@@ -69,7 +69,6 @@ export const api = {
     plan_source?: string;
     limit?: number;
   } = {}) => request<{ items: T.CaseRow[]; count: number }>(`/api/cases${q(f)}`),
-  case: (id: string) => request<{ case: T.CaseRow; plan: T.PlanRow | null; trace: T.StageRun[]; evidence: T.EvidenceItem[] }>(`/api/cases/${encodeURIComponent(id)}`),
   caseDetail: (id: string) => request<T.CaseDetail>(`/api/cases/${encodeURIComponent(id)}/detail`),
   replay: (id: string) =>
     request<{ ok: boolean; gen?: number }>(`/api/cases/${encodeURIComponent(id)}/replay`, {
@@ -86,5 +85,15 @@ export const api = {
       path_matrix: unknown;
     }>("/api/workflows"),
 
-  dlq: (limit = 20) => request<{ items: Record<string, unknown>[] }>(`/api/dlq${q({ limit })}`),
+  dlq: (limit = 20) => request<{ items: T.DlqItem[] }>(`/api/dlq${q({ limit })}`),
+
+  /** 只读配置快照（GET /api/config） */
+  config: () => request<T.AppConfig>("/api/config"),
+
+  /** 某天日报（GET /api/daily-report?day=YYYY-MM-DD）；缺该天返回 404 → ApiError */
+  dailyReport: (day?: string) => request<T.DailyReport>(`/api/daily-report${q({ day })}`),
+
+  /** 故障注入演练（POST /api/ops/inject）：真的往总线发命令，用来验证幂等与 DLQ */
+  inject: (body: T.InjectRequest) =>
+    request<T.InjectResult>("/api/ops/inject", { method: "POST", body: JSON.stringify(body) }),
 };

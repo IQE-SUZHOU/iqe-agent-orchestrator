@@ -1,13 +1,31 @@
 import { createRouter, createWebHistory } from "vue-router";
 
+/**
+ * 信息架构（REDESIGN-PLAN.md §1）：
+ * `/` 预留给聊天（A 型会话页），其余功能按分类进左侧栏。
+ * 生产形态由 orchestrator 在 /ui/* 下托管 dist（vite base=/ui/），SPA 深链接直接可访问。
+ */
 export const router = createRouter({
-  // 生产形态由 orchestrator 在 /ui/* 下托管 dist（vite base=/ui/），SPA 深链接直接可访问。
   history: createWebHistory("/ui/"),
   routes: [
-    { path: "/", name: "overview", component: () => import("./pages/OverviewPage.vue") },
+    { path: "/", name: "chat", component: () => import("./pages/ChatPage.vue") },
+    { path: "/dashboard", name: "dashboard", component: () => import("./pages/DashboardPage.vue") },
+    { path: "/tasks", name: "tasks", component: () => import("./pages/TasksPage.vue") },
     { path: "/cases/:id", name: "case", component: () => import("./pages/CaseDetailPage.vue") },
     { path: "/plans", name: "plans", component: () => import("./pages/PlansPage.vue") },
-    { path: "/health", name: "health", component: () => import("./pages/HealthPage.vue") },
-    { path: "/:pathMatch(.*)*", name: "not-found", component: () => import("./pages/NotFoundPage.vue") },
+    { path: "/scans", name: "scans", component: () => import("./pages/ScansPage.vue") },
+    { path: "/reports", name: "reports", component: () => import("./pages/ReportsPage.vue") },
+    { path: "/ops", name: "ops", component: () => import("./pages/OpsPage.vue") },
+    { path: "/settings", name: "settings", component: () => import("./pages/SettingsPage.vue") },
+
+    // 旧路由保留可访问（书签/文档链接）：总览 → 工作台，探活 → 运行状态
+    { path: "/overview", redirect: "/dashboard" },
+    { path: "/health", redirect: "/ops" },
+
+    {
+      path: "/:pathMatch(.*)*",
+      name: "not-found",
+      component: () => import("./pages/NotFoundPage.vue"),
+    },
   ],
 });
