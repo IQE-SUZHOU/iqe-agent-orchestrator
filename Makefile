@@ -1,14 +1,15 @@
-# 工作区入口：两个自包含子项目 orchestrator/ 与 agents/。
+# 工作区入口：三个自包含子项目 orchestrator/、agents/ 与 web-ui/（Vue SPA）。
 # venv 默认取仓库内 .venv，没有则用 ../.venv（本演示机的现有环境）。
 PY    ?= $(shell test -x .venv/bin/python && echo .venv/bin/python || echo ../.venv/bin/python)
 NS     = ci-triage
 PKGS   = orchestrator agents
 
-.PHONY: help install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check run-local deploy sync-common clean
+.PHONY: help install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check web-ui run-local deploy sync-common clean
 
 help:
-	@echo "make install          安装两个子项目（editable）"
+	@echo "make install          安装两个 Python 子项目（editable）"
 	@echo "make install-dev      上面 + 开发工具 + pre-commit 钩子"
+	@echo "make web-ui           构建 Vue SPA（web-ui/ → web-ui/dist，由 orchestrator 托管）"
 	@echo "make lint             ruff check（--fix）"
 	@echo "make format           isort + black"
 	@echo "make typecheck        mypy（两个子项目）"
@@ -62,7 +63,10 @@ smoke:
 	$(PY) -m iqe_orchestrator.tools.graph_smoke
 
 ui-check:
-	$(PY) -m iqe_orchestrator.tools.ui_render_check
+	$(PY) -m iqe_orchestrator.tools.api_contract_check
+
+web-ui:
+	cd web-ui && npm install && npm run build
 
 run-local:
 	bash scripts/run_local.sh

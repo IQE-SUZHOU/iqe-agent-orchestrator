@@ -21,7 +21,7 @@ orchestrator
  ├── validate_plan    : V0–V9 纯函数校验（schema / 白名单 / 形状 / 路由 / 循环 / 防注入 / 闭合）
  ├── CaseEngine       : StateGraph(resolve_plan → validate_plan → step → advance → finalize)
  ├── BusGateway       : Dispatch–Await：唯一的总线写者，按 idempotency_key 配对 in-process Future
- └── FastAPI app      : /healthz /readyz /metrics + /api/* + Web UI（/、/ui/*）
+ └── FastAPI app      : /healthz /readyz /metrics + /api/* + Vue SPA 托管（/ui/*）
 ```
 
 三条不变量：
@@ -374,7 +374,7 @@ Agent 自己只写过 `evidence`。写表失败会抛异常，step 判失败，�
 | GET | `/api/dlq` | 死信列表（编排层二次判定原因） |
 | GET | `/api/stats` | 计数与耗时 |
 | POST | `/api/ops/inject` | 故障注入（毒消息、超时、重复投递） |
-| GET | `/` `/ui/cases/{id}` `/ui/plans` `/ui/health` | 4 个页面 |
+| GET | `/api/cases/{id}/detail` · `/api/totals` · `/api/counters` · `/api/config` | Vue SPA 专用聚合接口（Case 详情一次取齐 / KPI / 计数 / 配置） |
 
 ---
 

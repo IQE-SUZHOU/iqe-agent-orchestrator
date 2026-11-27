@@ -142,7 +142,7 @@ done
 
 echo "== 6) 当前镜像（回滚锚点，请记下 digest）"
 kubectl -n "$NS" get deploy -o custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image
-echo "UI  http://172.31.0.3:30099/"
+echo "UI  http://172.31.0.3:30099/ui/ （根路径 / 会 302 跳到这里）"
 echo "API http://172.31.0.3:30099/api/cases"
 echo "跑端到端：set -a; . deploy/secrets.env; set +a; ORCH_BASE_URL=http://172.31.0.3:30099 \$PY -m pytest -m integration -q"
 echo "（PG_DSN 由 secrets.env 提供，已指向专属角色 $PG_APP_USER，不再用超户）"

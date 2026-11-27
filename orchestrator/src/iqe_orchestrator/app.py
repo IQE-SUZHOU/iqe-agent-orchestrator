@@ -1,16 +1,13 @@
-"""编排层服务入口：LangGraph 引擎 + 总线网关 + Admin API + Web UI。"""
+"""编排层服务入口：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 托管）。"""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
-from fastapi.templating import Jinja2Templates
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse, PlainTextResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -30,9 +27,9 @@ from .plan import LLMPlanner, PlanResolver, PlanStore
 from .reporting import trigger_daily
 from .scan import ScanRunner
 from .scheduler import Scheduler
+from .web import mount_web_ui
 
 log = logging.getLogger("orchestrator.app")
-UI_DIR = Path(__file__).resolve().parent / "ui"
 
 #: UI/运维面板展示夹具时用的目录（一个 Agent 一个目录，里面按场景分文件）。
 AGENT_FIXTURES = (
@@ -153,7 +150,6 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="CI Triage Orchestrator", lifespan=lifespan)
-templates = Jinja2Templates(directory=str(UI_DIR / "templates"))
 
 
 # --------------------------------------------------------------------------- 健康
@@ -419,46 +415,10 @@ async def api_inject(req: InjectRequest):
     }
 
 
-# --------------------------------------------------------------------------- Web UI
-@app.get("/", response_class=HTMLResponse)
-async def ui_index(request: Request):
-    cases = await RT.db.list_cases(limit=120)
-    scans = await RT.db.list_scans(8)
-    workflows = await RT.db.list_workflows()
-    async with RT.db.pool.acquire() as conn:
-        plans_n = await conn.fetchval("select count(*) from plans")
-        dlq_n = await conn.fetchval("select count(*) from dlq")
-        ev_n = await conn.fetchval("select count(*) from evidence")
-        runs_n = await conn.fetchval("select count(*) from stage_runs")
-    scenarios = sorted(p.stem for p in Fixtures().path("ci_feed").glob("*.json"))
-    return templates.TemplateResponse(
-        request,
-        "index.html",
-        {
-            "request": request,
-            "cases": cases,
-            "scans": scans,
-            "workflows": workflows,
-            "stats": {
-                "plans": plans_n,
-                "dlq": dlq_n,
-                "evidence": ev_n,
-                "stage_runs": runs_n,
-                "cases": len(cases),
-            },
-            "scenarios": scenarios,
-            "cfg": {
-                "plan_mode": cfg.plan_mode,
-                "scan_interval": cfg.monitor_scan_interval_s,
-                "repro_enabled": cfg.repro_enabled,
-                "ticket_autocreate": cfg.ticket_autocreate,
-            },
-        },
-    )
-
-
-@app.get("/ui/cases/{case_id}", response_class=HTMLResponse)
-async def ui_case(request: Request, case_id: str):
+# --------------------------------------------------------------------------- 聚合查询（Vue SPA 专用）
+@app.get("/api/cases/{case_id}/detail")
+async def api_case_detail(case_id: str):
+    """Case 详情页一次取齐的聚合视图（旧 Jinja 详情页的服务端拼装搬进 JSON API）。"""
     case = await RT.db.get_case(case_id)
     if not case:
         raise HTTPException(404, "case_not_found")
@@ -473,76 +433,74 @@ async def ui_case(request: Request, case_id: str):
             dict(r)
             for r in await conn.fetch("select * from reviews where case_id=$1 order by id", case_id)
         ]
-        fixes = [
+        remediations = [
             dict(r)
             for r in await conn.fetch("select * from remediations where case_id=$1", case_id)
         ]
-        vers = [
+        verifications = [
             dict(r)
             for r in await conn.fetch("select * from verifications where case_id=$1", case_id)
         ]
-        regs = [
+        regressions = [
             dict(r) for r in await conn.fetch("select * from regressions where case_id=$1", case_id)
         ]
-        kb = [
+        kb_entries = [
             dict(r)
             for r in await conn.fetch(
                 "select * from kb_entries where case_id=$1 order by id desc", case_id
             )
         ]
     plan_yaml = RT.store.read(case_id, plan["plan_id"]) if plan else None
-    steps = (plan or {}).get("steps") or []
-    step_status = (case.get("progress") or {}).get("step_status") or {}
-    attempts = (case.get("progress") or {}).get("attempts") or {}
-    return templates.TemplateResponse(
-        request,
-        "case.html",
-        {
-            "request": request,
-            "case": case,
-            "plan": plan,
-            "plan_yaml": plan_yaml,
-            "trace": trace,
-            "evidence": ev,
-            "tickets": tickets,
-            "reviews": reviews,
-            "fixes": fixes,
-            "vers": vers,
-            "regs": regs,
-            "kb": kb,
-            "steps": steps,
-            "step_status": step_status,
-            "attempts": attempts,
-            "json": json.dumps,
-        },
-    )
+    return {
+        "case": case,
+        "plan": plan,
+        "plan_yaml": plan_yaml,
+        "trace": trace,
+        "evidence": ev,
+        "tickets": tickets,
+        "reviews": reviews,
+        "remediations": remediations,
+        "verifications": verifications,
+        "regressions": regressions,
+        "kb_entries": kb_entries,
+    }
 
 
-@app.get("/ui/plans", response_class=HTMLResponse)
-async def ui_plans(request: Request):
-    return templates.TemplateResponse(
-        request,
-        "plans.html",
-        {
-            "request": request,
-            "plans": await RT.db.list_plans(60),
-            "workflows": await RT.db.list_workflows(),
-        },
-    )
-
-
-@app.get("/ui/health", response_class=HTMLResponse)
-async def ui_health(request: Request):
+@app.get("/api/totals")
+async def api_totals():
+    """首页 KPI 计数。"""
     async with RT.db.pool.acquire() as conn:
-        rows = [
-            dict(r)
-            for r in await conn.fetch(
-                "select stage, status, count(*) n, round(avg(latency_ms)) avg_ms, max(latency_ms) max_ms"
-                " from stage_runs group by 1,2 order by 1,2"
-            )
-        ]
-    return templates.TemplateResponse(
-        request,
-        "health.html",
-        {"request": request, "rows": rows, "counters": counters.render(), "dlq": await api_dlq(10)},
-    )
+        cases_n = await conn.fetchval("select count(*) from cases")
+        runs_n = await conn.fetchval("select count(*) from stage_runs")
+        plans_n = await conn.fetchval("select count(*) from plans")
+        ev_n = await conn.fetchval("select count(*) from evidence")
+        dlq_n = await conn.fetchval("select count(*) from dlq")
+    return {
+        "cases": cases_n,
+        "stage_runs": runs_n,
+        "plans": plans_n,
+        "evidence": ev_n,
+        "dlq": dlq_n,
+    }
+
+
+@app.get("/api/counters", response_class=PlainTextResponse)
+async def api_counters():
+    """进程内计数器（Prometheus 文本的独立取用口，运行状态页用）。"""
+    return PlainTextResponse(counters.render())
+
+
+@app.get("/api/config")
+async def api_config():
+    """UI 面板只读配置快照。"""
+    return {
+        "plan_mode": cfg.plan_mode,
+        "scan_interval_s": cfg.monitor_scan_interval_s,
+        "repro_enabled": cfg.repro_enabled,
+        "ticket_autocreate": cfg.ticket_autocreate,
+    }
+
+
+# --------------------------------------------------------------------------- Web UI（Vue SPA 托管）
+# 必须最后注册：/api/* 与探活端点先匹配，其余 /ui/* 由静态文件 + SPA 回落接管。
+mount_web_ui(app)

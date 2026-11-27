@@ -1,6 +1,6 @@
 # iqe-orchestrator —— CI 失败分诊编排层
 
-LangGraph 状态机 + 计划层（workflow 优先 / LLM 兜底）+ Dispatch-Await 网关 + HTTP API 与 Web UI。
+LangGraph 状态机 + 计划层（workflow 优先 / LLM 兜底）+ Dispatch-Await 网关 + HTTP API，并托管 Vue SPA（[`web-ui/`](../web-ui/README.md)）。
 **编排层是唯一的下游决定者**：Agent 之间不互相调用，也不直连编排层，一切跨单元通信只走 RabbitMQ。
 
 它按总体流程图的 **12 个阶段 / 两条分支 / 三道闸门**推进：分支与回炉都写在计划里（`next` / `jump`），
@@ -22,18 +22,18 @@ ci-orchestrator                                 # uvicorn :8080，后台跑引�
 
 | console script | 模块 | 用途 |
 |---|---|---|
-| `ci-orchestrator` | `iqe_orchestrator.main` | 服务进程：API + UI + LangGraph 引擎 + 网关 + 调度器 |
+| `ci-orchestrator` | `iqe_orchestrator.main` | 服务进程：API + Vue SPA 托管 + LangGraph 引擎 + 网关 + 调度器 |
 | `ci-db-migrate` | `iqe_orchestrator.migrate` | 建库、建表、`/readyz` 前置检查 |
 | `ci-broker-setup` | `iqe_orchestrator.tools.setup_broker` | 建 vhost/账号/权限/拓扑 |
 | `ci-graph-smoke` | `iqe_orchestrator.tools.graph_smoke` | 离线跑状态机（FakeGateway + 真 checkpointer） |
-| `ci-ui-check` | `iqe_orchestrator.tools.ui_render_check` | 4 个页面离线渲染断言 |
+| `ci-ui-check` | `iqe_orchestrator.tools.api_contract_check` | `/api/*` 响应形状离线断言（Vue SPA 契约） |
 
 ## 模块地图
 
 | 文件 | 职责 |
 |---|---|
-| `main.py` | 进程入口：uvicorn 承载 API/UI，后台起引擎、网关、调度器 |
-| `app.py` | FastAPI 应用：`/healthz` `/readyz` `/metrics`、`/api/*`、Web UI 页面 |
+| `main.py` | 进程入口：uvicorn 承载 API 与 SPA，后台起引擎、网关、调度器 |
+| `app.py` | FastAPI 应用：`/healthz` `/readyz` `/metrics`、`/api/*`（含 SPA 专用聚合接口） |
 | `graph.py` | 编排图：`resolve_plan → step → advance → finalize`；按 step_id 存输出，按 `on.<verb>` 选 `next`/`jump`/`end` |
 | `plan.py` | 计划层：Workflow Registry、`LLMPlanner`、`validate_plan`（V0–V9）、`PlanStore.seal/read`、`builtin_plan` |
 | `dispatch.py` | Dispatch–Await：编排层唯一的总线写者，按 `idempotency_key` 配对 in-process Future |
@@ -44,8 +44,8 @@ ci-orchestrator                                 # uvicorn :8080，后台跑引�
 | `common/` | 共享层（消息总线、DB、信封/幂等、契约、知识库、配置、路径、健康探针、日志、Mock） |
 | `common/data/` | 权威契约与资源：`schemas/`（envelope / stage-contracts / plan）、`workflows/`、`fixtures/` |
 | `migrations/` | DDL：cases / stage_runs / evidence / reviews(gate) / remediations / verifications / regressions / tickets / kb_entries / plans / workflows / daily_reports … |
-| `ui/templates/` | Jinja2 模板：Case 列表、Case 详情、计划、健康 |
-| `tools/` | 运维脚本：`graph_smoke` / `ui_render_check` / `setup_broker` |
+| `web.py` | Vue SPA 托管：`/ui/*` 挂载前端构建产物，深链回退 index.html，API 前缀不劫持，根路径 302 到 `/ui/` |
+| `tools/` | 运维脚本：`graph_smoke` / `api_contract_check` / `setup_broker` |
 
 ## 计划层
 
@@ -76,7 +76,8 @@ LLM 连续两次不通过就降级到内置安全网，并在 `plans` 表标 `de
 |---|---|---|
 | `AMQP_URL` | `amqp://guest:guest@127.0.0.1:5672/ci` | 总线 |
 | `PG_DSN` | `postgresql://postgres@127.0.0.1:5432/ci_triage` | 状态库 |
-| `HTTP_PORT` | `8080` | API / UI |
+| `HTTP_PORT` | `8080` | API / SPA 同端口 |
+| `IQE_WEB_DIST` | 自动探测 | Vue 构建产物目录（优先于内置 `web_dist/` 与 `../web-ui/dist`） |
 | `SCHEMAS_DIR` `FIXTURES_DIR` `WORKFLOWS_DIR` | 包内 `common/data/*` | 资源目录覆盖 |
 | `PLANS_DIR` | `$PWD/.plans` | 封存计划落盘目录 |
 | `PLAN_MODE` | `auto` | `auto` \| `strict`（不调 LLM）\| `llm_only` |
@@ -93,7 +94,7 @@ LLM 连续两次不通过就降级到内置安全网，并在 `plans` 表标 `de
 ```bash
 cd orchestrator && pytest -q                 # 计划层单测：注册表匹配、V0–V9、LLM 兜底、YAML 往返
 cd ..          && make test                  # 仓库根：unit + contract（含共享层一致性）
-PG_DSN=... make smoke ui-check               # 状态机 / UI 渲染（只要 Postgres 存 checkpoint）
+PG_DSN=... make smoke ui-check               # 状态机 / API 契约断言（只要 Postgres 存 checkpoint）
 ```
 
 ## 共享层

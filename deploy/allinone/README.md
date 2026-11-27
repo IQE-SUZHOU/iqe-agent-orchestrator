@@ -45,9 +45,9 @@ curl -s -XPOST localhost:18080/api/scan \
 
 # 观察链路与闸门结论
 curl -s localhost:18080/api/cases | head -c 400
-open http://localhost:18080/          # Case 列表
-open http://localhost:18080/ui/plans  # Workflow 注册表 + 已封存计划
-open http://localhost:18080/ui/health # Stage 执行情况 + DLQ
+open http://localhost:18080/ui/          # Vue SPA 总览（Case 列表、扫描/日报入口）
+open http://localhost:18080/ui/plans    # Workflow 注册表 + 已封存计划
+open http://localhost:18080/ui/health   # Stage 执行情况 + DLQ
 ```
 
 改口令（PG 与 MQ 同源）：
