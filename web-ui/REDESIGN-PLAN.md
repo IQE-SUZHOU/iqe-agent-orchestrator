@@ -126,3 +126,29 @@ export interface ChatAdapter {
 | `api.case()` 死代码 | 删除 |
 | `api/config` 被 AppShell 重复 fetch | 收敛到 `/settings` + 聊天页运行态（单一来源 store） |
 | vitest / playwright 视觉回归（规范 §8.4） | 本期不引入，列为下一期 |
+
+## 7. 实施结果（P0–P6 已完成）
+
+提交：`d3d5163 feat(web-ui): 按新布局规范重排页面…` + `a6684c3 chore(docs,ui-check): …`（分支 `feature/jsd_web_ui`）。
+
+已验证（全部在 web-worktree 内跑通）：
+
+| 检查 | 结果 |
+|---|---|
+| `npm run build`（`vue-tsc -b` + vite） | 通过，产出 9 页 + 共享层分包 |
+| `make test`（unit + contract，`PYTHONPATH` 指本 worktree 源码） | 62 passed |
+| `PG_DSN=… make ui-check`（真实库 + `--empty` 两条路径） | 全绿；新增 `/api/config` `/api/plans` `/api/scans` `/api/cases` `/api/daily-report` 断言 |
+| `make ui-hosting`（新增工具 `tools/hosting_smoke.py`，不连 DB/broker） | 16 项全绿：根 302 → `/ui/`、SPA 壳、`/ui/assets/*` 直出、5 条深链回落、`/ui/api/*` 不被接管、API 与探活优先、未知路径 404 |
+| 视觉硬规则扫描（脚本化） | 每页 ≤1 黑色 Primary（仅 `/ops`、`/scans` 各 1）；无禁用 Naive 组件；组件内无硬编码 hex、无 `box-shadow`；`outline: none` 只剩 Composer 一处（已注释说明等效焦点环） |
+
+与原计划的偏差（已接受，不改回）：
+
+1. `/ops` 的「执行注入」用**黑色 Primary**（计划里写 Secondary）：它是本页唯一的主动作，
+   且同一页只有它一个 Primary，配红字风险提示 + 折叠面板，避免和「刷新」按钮抢层级。
+2. `ListItem` 的 `tone` 不表达「禁用/启用」（`IconTile` 的 tone 只有 neutral/accent/success/warning/danger）：
+   Workflow 停用改用 `pill` 标签 + 描述里的说明，色点只承载状态语义。
+3. 令牌新增 `--text-inverse`（黑底前景），规范 §2.1 未单列，但组件内不许再写 `#fff`。
+
+仍遗留（下一期）：`make test-integration` 因 broker 拒连跑不起来（已在 AGENTS.md §11 记录）；
+vitest / Playwright 视觉回归；聊天后端 `/api/chat`。
+

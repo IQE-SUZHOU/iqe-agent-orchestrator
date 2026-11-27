@@ -169,19 +169,31 @@ npm run build              # vue-tsc -b && vite build（提交前必须通过）
 
 ```bash
 cd web-worktree            # 后端侧
+# 关键：.venv 里的 editable 安装指向主 worktree（code/）。在 web-worktree 里测本分支
+# 的后端必须显式指过来，否则测的是另一份代码：
+export PYTHONPATH="$PWD/orchestrator/src:$PWD/agents/src"
+
 make test                  # 单测 + 契约测（当前 62 passed）
-PG_DSN=... make ui-check   # JSON 契约断言，不许变红
+PG_DSN=... make ui-check   # JSON 契约断言（含 --empty 边界），不许变红
+make ui-hosting            # SPA 托管契约（不连 DB/broker）：根 302、深链回落、/api 不被接管
 ```
 
-起后端实测（本地联调，前端 :5173 代理或构建后由后端 :8090 直接托管 `/ui/`）：
+`secrets.env` 是 gitignored 的，**worktree 里没有**；取主 worktree 的：
+`set -a && source ../code/deploy/secrets.env && set +a`（含 `PG_DSN` / `CI_APP_PASS`）。
+
+起后端实测（本地联调，前端 :5173 代理或构建后由后端直接托管 `/ui/`）：
 
 ```bash
 cd web-worktree
-set -a && source deploy/secrets.env && set +a
+export PYTHONPATH="$PWD/orchestrator/src:$PWD/agents/src"
+set -a && source ../code/deploy/secrets.env && set +a
 AMQP_URL="amqp://ci_orch:$CI_APP_PASS@10.100.200.12/%2Fci_check" \
 HTTP_PORT=8090 SCHEDULER_ENABLED=false LOG_JSON=false \
 nohup ../.venv/bin/python -m iqe_orchestrator.main
 ```
+
+注意：编排进程会**等 broker 才绑端口**；broker 拒连时端口不会出现，此时用
+`make ui-hosting`（ASGI 直连）验托管、用 `make ui-check` 验 JSON 契约，不要因此以为没测。
 
 **不许**为了让检查变绿而放宽 `make ui-check` 的断言或删测试。
 
@@ -206,3 +218,8 @@ nohup ../.venv/bin/python -m iqe_orchestrator.main
 - 聊天后端 `/api/chat` 未实现；`httpAdapter` 是待接线的样板。
 - `StepChain.vue` 已删除：步骤链改用 `stepChainSummary()` + `.kv` / `.spec-table`。
 - 聊天「会话轨迹」Tab 是占位，等后端提供事件流后落地。
+- **两边后端暂时不一致**：主 worktree `code/` 有一批未提交的后端改动（`stage-contracts.json` 扩容、
+  `common/contracts.py`、`app.py` ±4 行、新增 `docs/architecture/08_*` `09_*`、`tests/contract/test_modes_detail.py`、
+  `tools/`、`scripts/dev_infra.sh`），尚未并入 `feature/jsd_web_ui`。合并前不要假设两个 worktree 的后端等价。
+- broker（RabbitMQ `10.100.200.12`）当前对新连接返回 `Connection.Close`（`broker not ready`），
+  因此 `make test-integration` 与手动起整进程会卡在等 broker；本期用 `make ui-check` + `make ui-hosting` 覆盖契约。
