@@ -1,0 +1,200 @@
+/**
+ * 模拟输入生成与本机校验（「点我试试」页专用）。
+ *
+ * 这里的值全部是**本机从契约推出来的**，不是后端返回的样本：
+ * 优先级 const → enum[0] → 名字提示 → 类型默认。页面上必须把来源写清楚，
+ * 不能把本机造的数据当成真实下发数据（AGENTS.md 规则 13 / 诚实性约束）。
+ */
+
+/** 契约字段的最小公共形状（api/types 的 AgentField 与本地样例的 AgentContractField 都满足） */
+export interface MockField {
+  name: string;
+  type: string;
+  required: boolean;
+  nullable?: boolean;
+  source?: string;
+  enum?: unknown[];
+  const?: unknown;
+  items?: Record<string, unknown>;
+}
+
+export interface MockIssue {
+  field: string;
+  message: string;
+  level: "error" | "warn";
+}
+
+/** 名字 → 像样的模拟值。命中不了就退回类型默认，不硬凑语义。 */
+const NAME_HINTS: { re: RegExp; value: (tag: string) => unknown }[] = [
+  { re: /^scan_id$/, value: (t) => `scan-${t}` },
+  { re: /^case_id$/, value: (t) => `mock-case-${t}` },
+  { re: /^run_id$/, value: (t) => `run-${t}` },
+  { re: /^step_id$/, value: () => "s1" },
+  { re: /^job(_name)?$/, value: () => "os-build-demo" },
+  { re: /^jobs_filter$|^jobs$/, value: () => ["os-build-demo"] },
+  { re: /^lookback$/, value: () => "24h" },
+  { re: /^signal$/, value: () => "error" },
+  { re: /^source$/, value: () => "mock-jenkins" },
+  { re: /^rca$|^reason$/, value: () => "本机模拟：链接阶段缺少符号" },
+  { re: /^key_frames$/, value: () => ["frame-1"] },
+  { re: /^evidence_count$/, value: () => 1 },
+  { re: /^confidence$/, value: () => 0.7 },
+  { re: /^loop_seq$|^attempt$|^attempts$/, value: () => 1 },
+  { re: /^dry_run$/, value: () => false },
+  { re: /^repro_attempted$/, value: () => false },
+  { re: /^branch$/, value: () => "main" },
+  { re: /^commit|^sha/, value: () => "a1b2c3d" },
+  { re: /^day$|^date$/, value: () => new Date().toISOString().slice(0, 10) },
+  { re: /^note$|^remark$/, value: () => "本机模拟数据" },
+  { re: /^scenario$/, value: () => "default" },
+];
+
+function shortTag(): string {
+  return Math.random().toString(16).slice(2, 8);
+}
+
+function defaultFor(f: MockField, tag: string): unknown {
+  if (f.const !== undefined) return f.const;
+  if (f.enum && f.enum.length) return f.enum[0];
+  if (f.source === "builtin_today") return new Date().toISOString().slice(0, 10);
+  for (const h of NAME_HINTS) if (h.re.test(f.name)) return h.value(tag);
+  switch (f.type) {
+    case "number":
+    case "integer":
+      return 1;
+    case "boolean":
+      return true;
+    case "array": {
+      const item = f.items?.type;
+      return [defaultFor({ name: f.name, type: String(item ?? "string"), required: false }, tag)];
+    }
+    case "object":
+      return {};
+    case "null":
+      return null;
+    default:
+      // 名字里带 id 的给一个可辨认的假 id，其余给中性占位
+      return /id$/i.test(f.name) ? `mock-${f.name}-${tag}` : "mock";
+  }
+}
+
+/** 按契约字段表造一份模拟输入：默认只填必填 + const/枚举（可展开成全部字段）。 */
+export function generateMockInput(fields: MockField[], includeOptional = false): Record<string, unknown> {
+  const tag = shortTag();
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    if (!f.required && !includeOptional && f.const === undefined) continue;
+    out[f.name] = defaultFor(f, tag);
+  }
+  return out;
+}
+
+function typeMatches(value: unknown, type: string): boolean {
+  switch (type) {
+    case "string":
+      return typeof value === "string";
+    case "number":
+    case "integer":
+      return typeof value === "number" && Number.isFinite(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+    case "null":
+      return value === null;
+    default:
+      return true; // 契约里出现没见过类型时不拦人
+  }
+}
+
+/**
+ * 本机预校验：必填、类型、枚举、可空、const 固定值，以及「契约里没有的字段」。
+ * 后端接口补齐后这套规则仍然有用——先在本机报错，省一次被拒的往返。
+ */
+export function validateMockInput(
+  input: Record<string, unknown>,
+  fields: MockField[],
+): MockIssue[] {
+  const issues: MockIssue[] = [];
+  const declared = new Set(fields.map((f) => f.name));
+
+  for (const f of fields) {
+    const has = Object.prototype.hasOwnProperty.call(input, f.name);
+    if (!has) {
+      if (f.required) issues.push({ field: f.name, message: "必填字段没给", level: "error" });
+      continue;
+    }
+    const v = input[f.name];
+    if (v === null) {
+      if (f.nullable === false)
+        issues.push({ field: f.name, message: "该字段不允许为 null", level: "error" });
+      continue;
+    }
+    if (!typeMatches(v, f.type)) {
+      issues.push({ field: f.name, message: `类型应为 ${f.type}`, level: "error" });
+      continue;
+    }
+    if (f.enum && f.enum.length && !f.enum.some((e) => e === v)) {
+      issues.push({
+        field: f.name,
+        message: `只能是 ${f.enum.map((e) => JSON.stringify(e)).join(" / ")}`,
+        level: "error",
+      });
+      continue;
+    }
+    if (f.const !== undefined && f.const !== v) {
+      issues.push({ field: f.name, message: `该字段由后端固定为 ${JSON.stringify(f.const)}`, level: "warn" });
+    }
+  }
+
+  for (const key of Object.keys(input)) {
+    if (!declared.has(key))
+      issues.push({ field: key, message: "契约里没有这个字段（agent 可能拒绝）", level: "warn" });
+  }
+  return issues;
+}
+
+/** 发送历史（本机 localStorage，页面上要标成「本机记录」，不是服务端记录） */
+export interface SendRecord {
+  at: number;
+  agent: string;
+  mode_key: string;
+  case_id: string;
+  outcome: "sent" | "rejected" | "empty" | "no_endpoint" | "failed";
+  note: string;
+}
+
+const HISTORY_KEY = "iqe.debug.history.v1";
+const HISTORY_MAX = 12;
+
+export function readHistory(): SendRecord[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((r): r is SendRecord => Boolean(r) && typeof r === "object" && "mode_key" in r);
+  } catch {
+    return [];
+  }
+}
+
+export function pushHistory(rec: SendRecord): SendRecord[] {
+  const list = [rec, ...readHistory()].slice(0, HISTORY_MAX);
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+  } catch {
+    /* 隐私模式等场景写不进去，历史只在内存里 */
+  }
+  return list;
+}
+
+export function clearHistory(): void {
+  try {
+    localStorage.removeItem(HISTORY_KEY);
+  } catch {
+    /* ignore */
+  }
+}

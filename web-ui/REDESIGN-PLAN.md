@@ -179,3 +179,47 @@ vitest / Playwright 视觉回归；聊天后端 `/api/chat`。
 硬规则扫描：每页 ≤1 黑色 Primary、无禁用 Naive 组件、组件内无 hex、阴影只剩焦点环与四档抬升令牌、
 `outline: none` 只有 Composer 与 Agent 契约编辑器两处复合输入区（均已注释说明等效焦点环）。
 
+## 7.2 追加：2026-11-30 「点我试试」调试页（第 12 页）
+
+- 侧栏第三组末尾新增 `/debug`「点我试试」（与 Agent 设置同级，图标复用已有 `flask`）：
+  按 agent 列该 agent 的模式 → 按契约造模拟输入 → 投给这一个 agent → 看回执与 DLQ 原因原文。
+- **发送通道 `POST /api/dev/agents/{stage}/send` 后端未实现**：页面按 404 走「接口未接入」分支，
+  给出完整请求预览与可复制 curl，并在折叠块里保留「走现有 `/api/ops/inject`（已知会被拒）」这条真能跑的路。
+  契约写在 `docs/debug-send-api.md`，缺口记进 `docs/backend-api-gaps.md` §11（含实测：monitor / triage 各投一条都是 `dlq_rows=1`，
+  原因是 `payload.mode` 要短名、`input` 要满足 `required_input`）。
+- 新增 `src/utils/mockGen.ts`：模拟输入生成（`const → enum[0] → 名字提示 → 类型默认`）+ 本机预校验
+  （必填 / 类型 / 枚举 / 可空 / const 固定值 / 契约外字段告警）+ 本机发送历史。
+  自检：拿真 `/api/agents/contracts` 的 12 组字段跑一遍，默认输入 12/12 通过本机校验。
+- 合规：本页 1 个黑色 Primary（发送），行内「快发」与工具按钮一律 Secondary；列表用 ListItem 行、
+  卡片用 `--elev-card`、选中行用 `--elev-selected`；JSON 编辑器是新的复合输入区（`outline: none` 已按规则 12 注释）；
+  输入来源实时标注「本机按契约字段生成 / 后端下发的默认输入 / 本地兜底样例（后端未连接）/ 已手工编辑」，不拿本机造的数据冒充后端。
+- 重跑：`npm run build` 通过（12 页）；`make test` 62 passed；`make ui-check` 真实库 + `--empty` 全绿；
+  `make ui-hosting` 全绿（深链清单补了 `/ui/debug`）。
+
+
+## 7.3 追加：2026-11-30 Event Bus 配置页（第 13 页）
+
+- 侧栏第三组末尾（紧跟「点我试试」）新增 `/bus`「Event Bus」，图标复用已有 `inbox`：
+  左列 8 个 agent 的队列行（tile 序号 + 队列 / prefetch / 绑定键 + 状态胶囊），右列编辑与回执，
+  底部跨两列一张只读卡摆交换机与共享队列（`ci.cmd` / `ci.result` / `ci.event` / `ci.dlx`，`q.orch.*` / `q.audit.*` / `q.dlq`）。
+- 可编辑 8 项：队列名、命令交换机、绑定键、prefetch、队列 TTL、死信交换机、死信路由键、broker 账号；
+  只读展示 AMQP_URL 模板、该 agent 的模式、账号 configure/write/read 权限矩阵、HTTP 探活端口、信封 TTL。
+- **两个接口后端都未实现**（实测均 `HTTP 404`）：读 `GET /api/bus/topology`、写 `PUT /api/bus/agents/{stage}`。
+  页面按「先实现界面，接口后补」处理：读不到就退回 `src/data/bus-topology.ts` 这份**本机镜像**
+  （逐字段抄自 `common/bus.py` 的 `AGENT_QUEUES` / `_queue_args` / `declare_topology`、`setup_broker.py` 的账号与权限矩阵、
+  `run_local.sh` 的账号与端口），卡片上明写「来源：本机镜像（…）（GET /api/bus/topology → HTTP 404）」；
+  下发拿 404 时回执「接口未接入（404）」，改动只存 `localStorage["iqe.bus.config.v1"]`，不伪造下发成功。
+  契约写在 `docs/event-bus-api.md`，缺口记进 `docs/backend-api-gaps.md` §12。
+- 契约里最该被后端看到的两条（写在 §3，页面折叠块也摆了一份）：
+  ① RabbitMQ **队列参数不可变**——改队列名 / TTL / 死信参数会撞 406 `PRECONDITION_FAILED`，默认不许自动删队列（会丢在途消息）；
+  ② `AGENT_QUEUES` 现在是代码常量，PUT 写完 agent 行为不变，所以契约要求先把它挪到数据文件，
+  否则「配置接口」只是写了张没人读的表。
+- 新增 `src/utils/busConfig.ts`：草稿存储 + 逐字段差异 + 13 条本机校验 + 跨 agent 冲突检查（规则全部取自 `bus.py` 与 `setup_broker.py` 的真实约束）。
+  自检：默认 8 个 agent 的现有配置 0 告警、无冲突；13 个故意写错的用例全部被拦住；
+  改动 monitor（prefetch 3 / TTL 30 秒 / 死信交换机改名）与 triage（队列名改成别人的队列）后，
+  本机报出 1 个 TTL 告警、1 个死信交换机错误、1 个队列权限错误，并额外抓到「两条 agent 抢同一条队列」。
+- 合规：本页 1 个黑色 Primary（下发），其余按钮 Secondary / chip；列表用 ListItem 行、卡片 `--elev-card`、选中行 `--elev-selected`；
+  输入框沿用全局 `.input`（焦点环由全局 `:focus-visible` 给，本页没有 `outline: none`）；硬规则扫描 48 个文件全部通过。
+- 重跑：`npm run build` 通过（13 页，`BusPage` 独立 chunk 22.82 kB）；`make test` 62 passed；
+  `make ui-check` 真实库 + `--empty` 全绿；`make ui-hosting` 全绿（深链清单补了 `/ui/bus`）。
+  headless DOM 抽查 `/ui/bus`：8 行队列、8 个输入框现值与 `bus.py` 一致、只读权限矩阵与共享队列表都渲染出来。
