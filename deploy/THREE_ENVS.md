@@ -78,6 +78,10 @@ kubectl -n ci-triage exec deploy/allinone -- \
 
 ## 业务侧连接
 
+带口令的完整接入清单（三环境账号、连接串、队列、PV 布局）不落仓库，放在运维机：
+`/home/amd/sut-target-os/python_langraph_os_demo/ops/iqe-three-envs.md`（权限 600）。
+本文件只描述怎么连、怎么部署，**任何口令都不要写进这里**。
+
 ```bash
 # 取口令
 kubectl -n ci-triage get secret allinone-credentials \
