@@ -15,6 +15,9 @@ LOG_DIR=/var/log/ci-triage
 PLANS_DIR="${PLANS_DIR:-/var/lib/ci-triage/plans}"
 HTTP_PORT="${HTTP_PORT:-8080}"
 MGMT_PORT="${MGMT_PORT:-15672}"
+# vhost 名就是 ci：AMQP URI amqp://user:pw@host/ci 里的路径首段是分隔符，
+# 带斜杠的 "/ci" 是另一个 vhost 名字（不存在）。rabbitmqctl -p 要用不带斜杠的这个。
+VHOST="${MQ_VHOST:-ci}"
 STAGES=(monitor triage reviewer remediation reproduction regression ticketing reporting)
 
 log() { printf '[entrypoint] %s\n' "$*"; }
@@ -102,16 +105,16 @@ case "${MGMT_CODE:-000}" in
 esac
 log "management API 已就绪（HTTP ${MGMT_CODE}）"
 
-log "创建 vhost /ci 与 9 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
+log "创建 vhost ${VHOST} 与 9 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
 runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
   --mgmt "http://127.0.0.1:${MGMT_PORT}" --admin-user guest --admin-pass guest \
-  --vhost ci --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
+  --vhost "$VHOST" --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
   || die "setup_broker 失败（见 $LOG_DIR/setup_broker.log）"
 
 # ── 2b) MQ 加固：拓扑建完立刻处理 guest ─────────────────────────────────
 # guest 带 administrator tag，默认口令 guest/guest。管理台 15672 一旦对外（NodePort /
 # docker -p），整个 broker 就交给办公网了：能建删 vhost、看所有消息、清队列、改权限。
-# 所以用完 guest 立刻废掉；再建一个只到 /ci、只有 management tag 的排障账号给业务看队列。
+# 所以用完 guest 立刻废掉；再建一个只在业务 vhost、只有 management tag 的排障账号给业务看队列。
 harden_mq() {
   local rnd
   rnd="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
@@ -119,15 +122,23 @@ harden_mq() {
     runuser -u rabbitmq -- rabbitmqctl change_password guest "$rnd" >/dev/null 2>&1 || true
     runuser -u rabbitmq -- rabbitmqctl set_user_tags guest >/dev/null 2>&1 || true
     runuser -u rabbitmq -- rabbitmqctl clear_permissions -p / guest >/dev/null 2>&1 || true
-    runuser -u rabbitmq -- rabbitmqctl clear_permissions -p /ci guest >/dev/null 2>&1 || true
+    runuser -u rabbitmq -- rabbitmqctl clear_permissions -p "$VHOST" guest >/dev/null 2>&1 || true
     log "guest 已废（随机口令 + 无 tag + 清空权限）"
   fi
-  # 业务/排障账号：能看管理台与 /ci，但不是 administrator（看不到别的 vhost、不能建用户）
+  # 业务/排障账号：能登管理台、能看本 vhost，但不是 administrator
+  # （看不到别的 vhost、不能建用户、不能改权限）
   if runuser -u rabbitmq -- rabbitmqctl add_user ci_integration "$CI_DEMO_PASS" >/dev/null 2>&1 \
      || runuser -u rabbitmq -- rabbitmqctl change_password ci_integration "$CI_DEMO_PASS" >/dev/null 2>&1; then
     runuser -u rabbitmq -- rabbitmqctl set_user_tags ci_integration management >/dev/null 2>&1 || true
-    runuser -u rabbitmq -- rabbitmqctl set_permissions -p /ci ci_integration '.*' '.*' '.*' >/dev/null 2>&1 || true
-    log "ci_integration 就绪（management tag，仅 /ci）"
+    runuser -u rabbitmq -- rabbitmqctl set_permissions -p "$VHOST" ci_integration '.*' '.*' '.*' >/dev/null 2>&1 || true
+    # 上面三条都挂着 || true，失败会被吞掉，所以这里真查一遍再报喜：
+    # 之前 -p /ci（不存在的 vhost）就是这么静默失败，业务登管理台看到一片空白。
+    if runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
+       | grep -qx ci_integration; then
+      log "ci_integration 就绪（management tag，vhost ${VHOST} 已授权）"
+    else
+      log "警告：ci_integration 在 vhost ${VHOST} 上没拿到权限，业务登管理台会看不到队列"
+    fi
   else
     log "警告：ci_integration 创建失败，业务将无法登录管理台"
   fi
