@@ -103,6 +103,26 @@ kubectl -n ci-triage get secret allinone-credentials \
 `Virtual host '/ci' does not exist`，而当时那行挂着 `|| true`，失败被吞掉，
 业务登管理台看到的是空白页。
 
+## 测试数据同步（本地 dev 栈 → 线上三环境）
+
+`bash deploy/sync_test_data.sh <dev|dev_red|dev_blue|all>`
+
+同步的是**整库 + 计划文件**：本地 `scripts/dev_infra.sh` 那套 PG（20 张表：cases /
+scans / plans / evidence / stage_runs / kb_entries / workflows / config_revisions /
+checkpoints …）以及 `.plans/` 目录下的计划 YAML。
+
+- **文件和库必须一起搬**：`plans.file_path` 存的是绝对路径，本地是 `$REPO/.plans/<case>/<plan>.yaml`，
+  容器里是 `/var/lib/ci-triage/plans/<case>/<plan>.yaml`。只恢复库的话 UI 上"查看计划"
+  全部 404，所以脚本恢复完会改写这一列，并断言"残留本地路径行数 = 0"。
+- **dump 必须 `--no-owner --no-privileges`**：本地把表授权给了 `ci_triage_app`，而 all-in-one
+  容器里应用用的是 `postgres`（见 `deploy/allinone/entrypoint.sh` 的 `PG_DSN`），线上没有
+  那个角色，带上 ACL 会直接 `role does not exist`。
+- **恢复前自动在 NFS 卷 `backups/pre_sync_<时间戳>.dump` 留一份现网备份**，同步错了能退。
+- **恢复完必须重建 pod**：all-in-one 是单容器（PG 与 orchestrator 同容器，entrypoint
+  任一子进程退出就整容器退出），做不到"只停应用不停库"，所以 `--clean` 的 DROP/CREATE
+  期间 orchestrator 是在跑的，个别在途查询会报错，重建 pod 收尾。
+- 验收看 `/api/totals`（不是 `/api/cases`，那个是分页，一页 100 条，`count` 是本页条数）。
+
 ## 已知代价
 
 1. **明文 AMQP，无 TLS**。要 5671/TLS 得给镜像里的 RabbitMQ 配证书并重做镜像。
