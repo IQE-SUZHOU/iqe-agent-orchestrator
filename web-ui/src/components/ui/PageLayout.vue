@@ -64,6 +64,7 @@ withDefaults(defineProps<{ type: "A" | "B"; /** A 型是否需要底部槽位（
 }
 .page[data-type="A"] .head-inner {
   padding-inline: 20px;
+  padding-top: 16px; /* 标题不再贴视口顶，基线约落在距顶 45 */
   border-bottom: 1px solid var(--border);
 }
 .page[data-type="B"] .head-inner {
@@ -84,6 +85,7 @@ withDefaults(defineProps<{ type: "A" | "B"; /** A 型是否需要底部槽位（
   margin-inline: auto;
   padding-inline: var(--col-gutter);
   padding-bottom: var(--sp-40);
+  min-height: 100%; /* 让页面内容（如空态）能在内容区内垂直居中 */
 }
 
 .page-foot {

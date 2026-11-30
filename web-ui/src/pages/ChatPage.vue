@@ -36,16 +36,18 @@ function md(text: string): string {
   return html;
 }
 
+/** 页头运行态：/readyz 通过只说明「服务就绪」，聊天通道是另一件事。
+ *  两者分开表述，避免「后端就绪」与「后端未接入」同屏矛盾。 */
 const runtimeNote = computed(() => {
-  if (runtime.ready.value === false) return runtime.healthNote.value ?? "后端未连接";
+  if (runtime.ready.value === false) return runtime.healthNote.value ?? "服务未连接";
   if (runtime.ready.value === null) return "运行态读取中";
-  return `后端就绪 · plan_mode=${runtime.planMode.value ?? "?"}`;
+  const channel = chat.adapter.live ? "聊天通道已接入" : "服务就绪 · 聊天未接入";
+  return `${channel} · plan_mode=${runtime.planMode.value ?? "?"}`;
 });
 
 const statusLine = computed(() =>
   [
-    chat.adapter.live ? "后端 /api/chat" : "后端未接入",
-    chat.adapter.label,
+    chat.adapter.live ? "聊天通道：/api/chat" : `聊天通道：${chat.adapter.label}（未接入后端）`,
     "Enter 发送",
     "Shift+Enter 换行",
   ].join(" · "),
@@ -115,7 +117,7 @@ onMounted(() => {
       </div>
     </template>
 
-    <div v-if="tab === 'chat'" class="chat-body">
+    <div v-if="tab === 'chat'" class="chat-body" :data-empty="!messages.length">
       <EmptyState v-if="!messages.length" title="问我关于 Case、编排计划或异常线索的事">
         <template #action>
           <button
@@ -155,7 +157,7 @@ onMounted(() => {
           v-model="draft"
           class="area"
           rows="3"
-          placeholder="问我关于 Case、编排计划、扫描与异常线索的事"
+          placeholder="描述要排查的问题，或粘贴异常线索…"
           aria-label="输入消息"
           @keydown="onKeydown"
         />
@@ -164,7 +166,7 @@ onMounted(() => {
             <Icon name="plus" :size="16" />
           </button>
           <span class="tool-text">上下文：本地会话</span>
-          <span class="tool-text">模型：未接入</span>
+          <span class="tool-text">模型：{{ chat.adapter.live ? "服务端配置" : "本地模拟" }}</span>
           <button
             type="button"
             class="btn-send"
@@ -205,6 +207,14 @@ onMounted(() => {
 /* 正文 680，区块间距 40 */
 .chat-body {
   padding-top: var(--sp-26);
+  min-height: 100%;
+}
+/* 空态：在「页头~输入框」之间垂直居中，而不是贴在内容区顶部（§6.1 empty） */
+.chat-body[data-empty="true"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 0;
 }
 .msg + .msg {
   margin-top: var(--sp-40);

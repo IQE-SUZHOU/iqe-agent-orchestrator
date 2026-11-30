@@ -42,6 +42,8 @@ function pick(key: string) {
 }
 .tab {
   height: 40px;
+  display: flex;
+  align-items: flex-end;
   padding: 0;
   border: none;
   background: none;
@@ -59,12 +61,13 @@ function pick(key: string) {
 .label {
   position: relative;
   display: inline-block;
+  padding-bottom: 10px; /* 文字底距 Header 底线 10（§5.3） */
 }
 .underline {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -1px; /* 与 Header 底线重叠，不留缝 */
+  bottom: 0; /* label 的 padding 撑到 Tab 底，线与 Header 底线重叠 */
   height: 2px;
   background: var(--accent);
   transform: scaleX(0);

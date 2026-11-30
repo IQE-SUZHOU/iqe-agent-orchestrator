@@ -30,6 +30,8 @@ const GROUPS: NavItem[][] = [
     { key: "scans", label: "巡检", icon: "scans", to: "/scans" },
     { key: "reports", label: "日报", icon: "report", to: "/reports" },
     { key: "ops", label: "运行状态", icon: "ops", to: "/ops" },
+    { key: "workflows", label: "Workflow 编排", icon: "flow", to: "/workflows" },
+    { key: "agents", label: "Agent 设置", icon: "layers", to: "/agents" },
   ],
 ];
 const SETTINGS: NavItem = { key: "settings", label: "设置", icon: "settings", to: "/settings" };
@@ -180,7 +182,7 @@ function openSession(id: string) {
     <!-- 展开态：390 全功能侧栏 -->
     <div v-else class="sidebar">
       <div class="brand">
-        <Icon name="logo" :size="24" />
+        <Icon name="logo" :size="22" />
         <span class="brand-name">IQE 控制台</span>
         <span class="brand-badge">ORCHESTRATOR</span>
         <button
@@ -197,7 +199,7 @@ function openSession(id: string) {
       </div>
 
       <button type="button" class="new-session" @click="startSession">
-        <Icon name="plus" :size="18" />
+        <Icon name="plus" :size="16" />
         <span>New Session</span>
       </button>
 
@@ -210,7 +212,7 @@ function openSession(id: string) {
           :data-active="isActive(item)"
           :aria-current="isActive(item) ? 'page' : undefined"
         >
-          <Icon :name="item.icon" :size="18" />
+          <Icon :name="item.icon" :size="17" />
           <span class="nav-label">{{ item.label }}</span>
         </RouterLink>
       </nav>
@@ -291,7 +293,7 @@ function openSession(id: string) {
         :data-active="isActive(SETTINGS)"
         :aria-current="isActive(SETTINGS) ? 'page' : undefined"
       >
-        <Icon :name="SETTINGS.icon" :size="18" />
+        <Icon :name="SETTINGS.icon" :size="17" />
         <span class="nav-label">{{ SETTINGS.label }}</span>
       </RouterLink>
     </div>
@@ -306,15 +308,34 @@ function openSession(id: string) {
   border-right: 1px solid var(--border-rail);
   height: 100%;
   display: flex;
+  overflow: hidden; /* 子项溢出不得污染主区，展开/折叠过渡期间也不会漏内容 */
   transition: width var(--t-tab);
+}
+/* 展开态宽度：tokens 的 --sidebar-w（390）必须在这里落地，
+   否则展开态 DOM 会被压进 56/72 的轨里（文字逐字竖排、品牌块溢出到主区）。 */
+.sidenav[data-expanded="true"] {
+  width: var(--sidebar-w);
 }
 
 /* ---------------- 折叠态图标轨 ---------------- */
 .rail {
+  --rail-gutter: 12px;
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 20px 12px 16px; /* 首图标距顶 20，设置贴底 16 */
+  gap: 8px; /* 与 .rail-nav/.rail-group 同节奏：命中区 40 + 8 = 视觉间距 28 */
+  padding: 20px var(--rail-gutter) 16px; /* 首图标距顶 20，设置贴底 16 */
+}
+@media (max-width: 1279px) {
+  .rail {
+    --rail-gutter: 8px; /* 56 − 2×8 = 40，命中区刚好占满 */
+  }
+}
+@media (max-width: 767px) {
+  .rail {
+    --rail-gutter: 4px; /* 48 − 2×4 = 40 */
+  }
 }
 .rail-nav {
   flex: 1;
@@ -322,11 +343,15 @@ function openSession(id: string) {
   flex-direction: column;
   gap: 8px; /* 命中区 40；图标间距按命中区取（规范 §3.1 的 28 是图标视觉间距） */
 }
-.rail-group + .rail-group {
-  margin-top: 20px; /* 分组靠留白，不画分割线 */
+.rail-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .rail-item {
   position: relative;
+  width: var(--rail-hit);
+  margin-inline: auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -346,51 +371,59 @@ function openSession(id: string) {
 .rail-item[data-active="true"]::before {
   content: "";
   position: absolute;
-  left: 0;
+  left: calc(-1 * var(--rail-gutter) - (var(--rail-w) - 2 * var(--rail-gutter) - var(--rail-hit)) / 2);
   top: 10px;
   bottom: 10px;
   width: 2px;
   border-radius: 2px;
   background: var(--accent);
 }
+/* 设置固定在左轨左下角：不参与上方导航的弹性分配，也不随内容滚动 */
 .rail-settings {
-  margin-top: var(--sp-16);
+  margin-top: auto;
+  flex: none;
 }
 
 /* ---------------- 展开态侧栏 ---------------- */
 .sidebar {
-  flex: 1;
-  min-width: 0;
+  flex: none;
+  width: var(--sidebar-w); /* 固定 390：过渡期间不重排文字，超出部分由 .sidenav 裁掉 */
+  height: 100%;
+  min-height: 0;
+  overflow: hidden; /* 侧栏自身不滚动，滚动只发生在 .tree */
   display: flex;
   flex-direction: column;
-  padding: 0 20px 8px; /* 左右内距 20，Settings 贴底 8 */
+  padding: 0 16px 8px; /* 左右内距 16，Settings 贴底 8 */
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
-  height: 88px;
+  gap: 10px;
+  height: 72px;
   flex: none;
 }
 .brand-name {
   font-size: var(--fs-brand);
   font-weight: 700;
+  letter-spacing: -0.01em;
   color: var(--text);
   white-space: nowrap;
 }
 .brand-badge {
   background: var(--action-primary);
   color: var(--text-inverse);
+  font-family: var(--font-mono);
   font-size: var(--fs-badge);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  border-radius: 4px;
-  padding: 2px 6px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.4;
+  border-radius: 3px;
+  padding: 2px 5px;
 }
 .collapse {
   margin-left: auto;
-  width: 28px;
-  height: 28px;
+  width: 40px; /* 命中区 40，图标 18 */
+  height: 40px;
   border: none;
   border-radius: var(--r-rail-hover);
   background: transparent;
@@ -406,10 +439,10 @@ function openSession(id: string) {
 }
 
 .new-session {
-  height: 48px;
+  height: 40px;
   width: 100%;
   border: 1px solid var(--border);
-  border-radius: var(--r-btn);
+  border-radius: var(--r-nav);
   background: var(--bg);
   color: var(--text);
   font-size: var(--fs-body);
@@ -417,8 +450,8 @@ function openSession(id: string) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--sp-8);
-  margin-bottom: var(--sp-16);
+  gap: var(--sp-6);
+  margin-bottom: var(--sp-12);
   flex: none;
   transition: background var(--t-hover);
 }
@@ -435,10 +468,10 @@ function openSession(id: string) {
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  height: 44px;
-  border-radius: var(--r-nav);
-  padding-inline: 10px;
+  gap: 10px;
+  height: 40px;
+  border-radius: var(--r-rail-hover);
+  padding-inline: 8px;
   color: var(--text-secondary);
   text-decoration: none;
   transition: background var(--t-hover), color var(--t-hover);
@@ -467,19 +500,20 @@ function openSession(id: string) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 32px;
-  margin-top: var(--sp-16);
+  height: 28px;
+  margin-top: var(--sp-12);
   flex: none;
 }
 .group-title {
-  font-size: var(--fs-secondary);
+  font-size: var(--fs-aux);
   font-weight: 500;
+  letter-spacing: 0.01em;
   color: var(--text-muted);
 }
 .group-tools {
   display: inline-flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
 }
 .tool {
   width: 24px;
@@ -505,20 +539,20 @@ function openSession(id: string) {
 }
 
 .tree {
-  flex: 1 1 auto;
+  flex: 1 1 0; /* 只吃剩余空间：会话再多也不撑高侧栏、不把设置顶出底部 */
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px; /* 行 44 + 节距 48 */
+  gap: 2px; /* 行 38 + 节距 40 */
 }
 .session {
   display: flex;
   align-items: center;
   gap: var(--sp-8);
-  height: 44px;
+  height: 38px;
   border: none;
-  border-radius: var(--r-nav);
+  border-radius: var(--r-rail-hover);
   background: transparent;
   padding-inline: 8px;
   text-align: left;
@@ -531,8 +565,8 @@ function openSession(id: string) {
   background: var(--surface-selected);
 }
 .dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: var(--r-pill);
   background: var(--status-green);
   flex: none;
@@ -554,7 +588,7 @@ function openSession(id: string) {
 }
 .session-time {
   flex: none;
-  width: 56px;
+  width: 44px;
   text-align: right;
   font-size: var(--fs-min);
   color: var(--text-muted);
@@ -565,12 +599,12 @@ function openSession(id: string) {
   color: var(--text-muted);
 }
 .more {
-  height: 36px;
+  height: 30px;
   border: none;
   background: transparent;
-  padding-left: 52px; /* 与会话标题左对齐 */
+  padding-left: 48px; /* 与会话标题左对齐 */
   text-align: left;
-  font-size: var(--fs-aux);
+  font-size: var(--fs-min);
   color: var(--text-muted);
   flex: none;
 }
@@ -578,8 +612,10 @@ function openSession(id: string) {
   color: var(--text);
 }
 
+/* 设置是底部固定槽位：margin-top:auto 把它钉在侧栏左下角，
+   会话树再长也只在自己区域内滚动，不会把设置挤出视口。 */
 .sidebar-settings {
-  margin-top: var(--sp-8);
+  margin-top: auto;
   flex: none;
 }
 </style>
