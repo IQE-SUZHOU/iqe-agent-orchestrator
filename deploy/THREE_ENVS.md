@@ -1,0 +1,121 @@
+# 三环境 all-in-one 部署（dev / dev_red / dev_blue）
+
+编排层以 **all-in-one 形态**（一个容器 = PostgreSQL + RabbitMQ + orchestrator + 8 个 mock agent）
+跑在集群里，对外暴露 UI/API、AMQP 和 MQ 管理台，供业务侧自行对接某个 stage。
+mock agent 已不再单独部署到集群（业务自主对接后不需要），编排层容器内的 8 个 agent
+只用于把链路跑通、给业务当参考实现。
+
+## 环境与命名矩阵
+
+| 环境 | git 分支 | namespace | Deployment | PVC 前缀 | NodePort（UI / AMQP / 管理台） |
+|---|---|---|---|---|---|
+| dev（日常开发） | `develop` | `ci-triage` | `allinone` | `allinone-pgdata` / `allinone-plans` | 30680 / 30672 / 30673 |
+| dev_red（红队测试） | `dev_red` | `ci-triage-red` | `allinone-red` | `allinone-red-pgdata` / `allinone-red-plans` | 30681 / 30682 / 30683 |
+| dev_blue（蓝队测试） | `dev_blue` | `ci-triage-blue` | `allinone-blue` | `allinone-blue-pgdata` / `allinone-blue-plans` | 30684 / 30685 / 30686 |
+
+三环境互相隔离：独立 namespace、独立 PV/PVC、独立 NodePort、独立口令。红蓝对抗
+各自压各自的库，不会互相踩数据，也不会互相消费对方的队列。
+
+节点 IP：`dell-r7625 = 172.31.0.3`、`jsd = 172.31.1.15`（NodePort 两个 IP 都通）。
+
+## 部署一条命令
+
+```bash
+# 镜像 tag 规则：YYYYmmdd-HHMM-<git short sha>，由 deploy/build_allinone.sh 产出
+bash deploy/allinone_env.sh list                    # 看环境矩阵
+bash deploy/allinone_env.sh deploy dev      <TAG>   # develop
+bash deploy/allinone_env.sh deploy dev_red  <TAG>
+bash deploy/allinone_env.sh deploy dev_blue <TAG>
+bash deploy/allinone_env.sh status dev              # 看某个环境状态
+```
+
+`deploy` 做的事：NFS 目录 → namespace + `secret/harbor-pull` + `secret/allinone-credentials`
+→ 静态 PV/PVC → Deployment → 等 rollout → NodePort → pod 内 `/readyz` 与管理台自证 → 打印连接串。
+口令由 `openssl rand` 生成，不回显、不落盘。
+
+镜像必须从干净的工作树构建（共享工作树里常有别的会话未提交的改动）：
+
+```bash
+git worktree add /tmp/aiomerge <sha>          # 已存在则 git -C /tmp/aiomerge checkout <sha>
+SECRETS_ENV=deploy/secrets.env TAG=<TAG> PUSH=1 bash deploy/build_allinone.sh
+```
+
+## 数据持久化：为什么是 0.3 上的静态 NFS PV
+
+`pgdata`（业务库）与 `plans`（编排产物）落在 NFS 服务端 `172.31.0.3:/mnt/data1/nfs/k8s/`，
+pod 重建、节点漂移都不丢数据：
+
+```
+/mnt/data1/nfs/k8s/ci-triage-dev-pgdata     ci-triage-dev-pgdata-pv     (20Gi)
+/mnt/data1/nfs/k8s/ci-triage-dev-plans      ci-triage-dev-plans-pv      (10Gi)
+/mnt/data1/nfs/k8s/ci-triage-red-pgdata     …  red/blue 同构
+```
+
+Manifest：`deploy/k8s/32-allinone-pv.yaml`（PV + PVC 一对一，`Retain`，`ReadWriteOnce`）。
+
+- **为什么用静态 PV，而不用集群里现成的 `nfs-dynamic`**：实测
+  `nfs-subdir-external-provisioner` 报 `ProvisioningSucceeded`、PVC 显示 `Bound`，
+  但 0.3 上**根本没建出目录**，kubelet 挂载时 `No such file or directory`；而
+  provisioner 镜像是 distroless，连 `sh` 都没有，无从排查。静态 PV 的目录由
+  `allinone_env.sh` 显式 `mkdir`，成败可见。
+- **PV 里写死 `claimRef`**：`nfs-static` 是 `kubernetes.io/no-provisioner`，没有
+  selector 时同 class 下任何后建的 PVC 都可能把这块盘抢走；三环境必须钉死一对一。
+- **PVC 的 `spec` 不可变**：换 storageClass 必须先停 Deployment、等 pod 消失、
+  删 PVC 再重建，否则会 `spec is immutable after creation`。
+- **`mqdata` 有意留在 emptyDir**：RabbitMQ 官方明确不建议把 mnesia 放 NFS
+  （文件锁 + 心跳丢包 → 节点被踢群/脑裂）。而 vhost、用户、队列全部由
+  `setup_broker` + 编排层启动时幂等重建，重建成本远低于数据损坏风险。
+- **pod 钉在 `dell-r7625`**：既是 NFS 服务端本机挂载最短路径，也因为只有它和
+  `jsd` 把 Harbor `172.31.0.3:7777`（HTTP）配成了 insecure registry，调度到别的
+  节点直接 `ErrImagePull: server gave HTTP response to HTTPS client`。
+
+备份（`mqdata` 不在其中，队列里的消息本来就允许丢）：
+
+```bash
+kubectl -n ci-triage exec deploy/allinone -- \
+  su postgres -c 'pg_dumpall -U postgres' > backup-$(date +%F).sql
+```
+
+## 业务侧连接
+
+```bash
+# 取口令
+kubectl -n ci-triage get secret allinone-credentials \
+  -o jsonpath='{.data.CI_DEMO_PASS}' | base64 -d
+```
+
+| 用途 | 连接 |
+|---|---|
+| 编排层账号 | `amqp://ci_orch:<CI_DEMO_PASS>@172.31.0.3:30672/ci` |
+| 业务实现某个 stage | `amqp://ci_agent_<stage>:<CI_DEMO_PASS>@172.31.0.3:30672/ci` |
+| MQ 管理台 | `http://172.31.0.3:30673/`，账号 `ci_integration` |
+| UI / API | `http://172.31.0.3:30680/ui/` · `/api/*` |
+
+`<stage>` ∈ monitor, triage, reviewer, remediation, reproduction, regression, ticketing, reporting。
+队列名 `q.agent.<stage>`；星型拓扑，只有 `ci_orch` 能写 `ci.cmd`。
+
+**vhost 的名字就叫 `ci`，不是 `/ci`。** AMQP URI 里的 `/ci` 是 URL 路径分隔符；
+登录管理台后 vhost 过滤框要填 `ci`。这个区别踩过：`rabbitmqctl -p /ci` 会报
+`Virtual host '/ci' does not exist`，而当时那行挂着 `|| true`，失败被吞掉，
+业务登管理台看到的是空白页。
+
+## 已知代价
+
+1. **明文 AMQP，无 TLS**。要 5671/TLS 得给镜像里的 RabbitMQ 配证书并重做镜像。
+2. 办公网任意机器都能对 NodePort 30672 发起认证，抗暴力只靠口令强度
+   （`openssl rand 24B`），建议基础设施侧再按来源 IP 限一道。
+3. `guest` 已在 `entrypoint.sh` 里废掉（随机口令 + 去掉 administrator tag + 清空权限），
+   实测 `rabbitmqctl authenticate_user guest guest` → `invalid credentials`。
+   加固必须写在镜像里的 entrypoint，运行时 `kubectl exec` 改的撑不过 pod 重启。
+4. `ci_integration` 只给 `management` tag（能看队列、不能建用户/改权限/看别的 vhost），
+   不给 administrator。
+
+## 改动前必读的两个坑
+
+- **容器原地重启会 CrashLoopBackOff**：`setup_broker` 用 guest/guest 登管理台，
+  而 guest 随即被加固掉；`emptyDir` 的生命周期是 pod 而非容器，OOM/崩溃原地重启时
+  卷里的 mnesia 还在 → 管理台 401 → `die` → 每次都失败。已由
+  `entrypoint.sh::broker_provisioned()` 守卫（用 `rabbitmqctl` 走本地 erlang cookie
+  判断拓扑已就绪则跳过）。
+- **`rabbitmqctl ... -q` 是制表符分隔的多列输出**，还会带一行表头（`name`、`user`）。
+  要按用户名比对必须先 `awk '{print $1}'`，直接 `grep -x` 整行永远不匹配。
