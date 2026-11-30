@@ -41,13 +41,18 @@ src/
   stores/runtime.ts      /readyz + /api/config 共享快照
   utils/format.ts        statusTone / fmtTime / relTime / fmtNum / stepChainSummary / textOf
   utils/markdown.ts      marked + DOMPurify → `.md-body` 用 HTML
+  utils/jsonCheck.ts     JSON 语法 + 顶层必填字段校验（行列定位，Agent 契约页用）
+  data/agent-contracts.ts 12 个阶段模式的 input/output 模拟契约（真实接口未接）
+  data/workflow.ts       DAG 数据模型 + 节点几何常量 + 分支算子 + 初始模板（编排页用）
+  utils/dag.ts           环检测/可达性/拓扑序/分层布局（纯函数，编排画布用）
+  components/workflow/FlowNode.vue  画布节点卡（头像/模式/分支端口，几何须与 data/workflow.ts 一致）
   router.ts              路由与信息架构
 ```
 
 分层规则：
 
 1. **全局样式只有 `tokens.css` 一处**。页面里只允许 `<style scoped>`；**禁止**再写非 scoped 的 `body/h2/.muted` 之类（旧模板遗留，已随页面删除，不许回来）。
-2. 页面不得直接写颜色/字号字面量，一律 `var(--token)`。需要新令牌 = 加到 `tokens.css`，不要在页面里私自定义量族。
+2. 页面不得直接写颜色/字号字面量，一律 `var(--token)`。需要新令牌 = 加到 `tokens.css`，不要在页面里私自定义量族。字号阶梯同样只读令牌；当前档位（2026-11-30 改档，理由见 `tokens.css` §2.3 注释与设计文档 §2.3）：page 26 / block 18 / section 16 / row 16 / body 14 / secondary 14 / aux 13 / min 12 / brand 20 / badge 9，`body` 与 `secondary` 同号是刻意的——正文与说明文字靠颜色分层而不是字号。
 3. 每个 SFC 必须**显式 import** 用到的组件（本项目没装 unplugin 自动导入）。
 4. 共享小组件先进 `components/ui/`；只在单页用的小块留在页面内（scoped）。
 
@@ -65,6 +70,8 @@ src/
 | `/scans` | 巡检 | B 型 | 触发扫描 + 扫描台账 |
 | `/reports` | 日报 | A 型 | `GET /api/daily-report` |
 | `/ops` | 运行状态 | B 型 | Stage/DLQ/计数器/注入演练 |
+| `/workflows` | Workflow 编排 | 三栏画布（palette / DAG / 属性） | 拖 12 个 agent 组 DAG，节点分支取输出参数；草稿存本机，接口清单见 `docs/workflow-api.md` |
+| `/agents` | Agent 设置 | 原生式设置卡 | 12 个模式 × 输入/输出 JSON 契约；模拟数据 + 前端校验，接口清单见 `docs/agent-contracts-api.md` |
 | `/settings` | 设置 | B 型 | 侧栏贴底，不进主导航分组 |
 | `/overview` `/health` | — | — | 旧路由 302 → `/dashboard` `/ops`，保留书签 |
 
@@ -75,7 +82,10 @@ src/
 
 ## 4. 视觉硬规则（来自设计规范，违反即返工）
 
-1. 白底 + 1px 描边；**无卡片填充、无 box-shadow**。全站唯一允许的阴影是焦点环 `var(--focus-ring)` = `0 0 0 3px rgba(65,118,230,.15)`。
+1. 白底 + 1px 描边；**无卡片填充、禁止彩色阴影与渐变**。阴影只允许两类：
+   - 焦点环 `var(--focus-ring)` = `0 0 0 3px rgba(65,118,230,.15)`——全站唯一带颜色的阴影；
+   - 中性灰抬升四档（§2.7 改档 2026-11-30）：`--elev-card`（大容器卡）/ `--elev-float`（画布悬浮面板）/ `--elev-raised`（小控件、画布节点基础）/ `--elev-selected`（节点选中）。
+   页面里**不得再写 `rgba()` 阴影字面量**；需要新档位先加到 `tokens.css`。描边可用 `box-shadow: inset 0 0 0 1px var(--border)` 代替 `border`，当 `border` 会推动内容位移、破坏与几何常量对齐时优先用它（如 FlowNode 与连线端点）。
 2. 三档灰不可混用：`--text`（正文/标题）、`--text-secondary`（副标题/次要）、`--text-muted`（辅助）。`--text-faint` **只用于占位/禁用，不得承载信息**。
 3. **每页最多 1 个黑色 Primary**（`class="btn-primary"`）。其余动作用 `btn-secondary` / `btn-icon` / `btn-round`。
 4. 强调色（`--accent`）只出现在两类位置：**当前 Tab** 与 **可操作控件**（发送钮、开关打开态、焦点环）。导航当前项只转近黑，不加蓝、不加填充。

@@ -55,6 +55,8 @@ export const ICONS = {
   link: '<path d="M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1.5 1.5"/><path d="M14 11a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6L12.5 18.5"/>',
   layers:
     '<path d="M12 3l9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
+  flow:
+    '<rect x="2.5" y="3.5" width="6" height="5" rx="1.5"/><rect x="15.5" y="3.5" width="6" height="5" rx="1.5"/><rect x="9" y="15.5" width="6" height="5" rx="1.5"/><path d="M8.5 6h7M18.5 8.5v3a2 2 0 0 1-2 2h-2.5M5.5 8.5v3a2 2 0 0 0 2 2h2.5"/>',
 } as const;
 
 export type IconName = keyof typeof ICONS;

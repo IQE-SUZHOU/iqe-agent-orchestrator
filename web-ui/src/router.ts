@@ -16,6 +16,8 @@ export const router = createRouter({
     { path: "/scans", name: "scans", component: () => import("./pages/ScansPage.vue") },
     { path: "/reports", name: "reports", component: () => import("./pages/ReportsPage.vue") },
     { path: "/ops", name: "ops", component: () => import("./pages/OpsPage.vue") },
+    { path: "/workflows", name: "workflows", component: () => import("./pages/WorkflowPage.vue") },
+    { path: "/agents", name: "agents", component: () => import("./pages/AgentSettingsPage.vue") },
     { path: "/settings", name: "settings", component: () => import("./pages/SettingsPage.vue") },
 
     // 旧路由保留可访问（书签/文档链接）：总览 → 工作台，探活 → 运行状态

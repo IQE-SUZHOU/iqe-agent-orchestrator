@@ -1,41 +1,35 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import { useMessage } from "naive-ui";
-import PageLayout from "../components/ui/PageLayout.vue";
-import PageHeader from "../components/ui/PageHeader.vue";
-import SectionHeader from "../components/ui/SectionHeader.vue";
-import ListItem from "../components/ui/ListItem.vue";
+import Icon from "../components/ui/Icon.vue";
+import SettingsRow from "../components/ui/SettingsRow.vue";
 import SpecSwitch from "../components/ui/SpecSwitch.vue";
 import StatusTag from "../components/ui/StatusTag.vue";
 import { api } from "../api/client";
 import type { AppConfig } from "../api/types";
+import type { IconName } from "../components/icons";
 import * as runtime from "../stores/runtime";
 import { fmtTime } from "../utils/format";
 
-/** B 型功能页（规范 §4.2）：配置只读快照 + 界面偏好 + 接口直链。
- *  运行配置由环境变量决定，本页不改后端配置（避免误操作生产行为）。 */
-const message = useMessage();
-const config = ref<AppConfig | null>(null);
+/** 设置（参考原生设置面板）：左侧分区，右侧「标签 / 说明 / 控件」行，行间 1px 分隔。
+ *  运行配置由环境变量决定，本页只呈现快照，不改后端行为。 */
+type SectionKey = "general" | "runtime" | "models" | "endpoints" | "about";
 
-const sidebarOpen = ref(readSidebarPref());
+const SECTIONS: { key: SectionKey; label: string; icon: IconName }[] = [
+  { key: "general", label: "常规", icon: "settings" },
+  { key: "runtime", label: "编排运行态", icon: "gauge" },
+  { key: "models", label: "模型", icon: "sparkles" },
+  { key: "endpoints", label: "接口入口", icon: "link" },
+  { key: "about", label: "关于", icon: "info" },
+];
 
-function readSidebarPref(): boolean {
-  try {
-    return localStorage.getItem("iqe.ui.sidebar") === "1";
-  } catch {
-    return true;
-  }
-}
-
-function setSidebar(open: boolean) {
-  sidebarOpen.value = open;
-  try {
-    localStorage.setItem("iqe.ui.sidebar", open ? "1" : "0");
-  } catch {
-    /* ignore */
-  }
-  window.dispatchEvent(new CustomEvent("iqe:sidebar", { detail: open }));
-}
+/** 外观：深色 token 已预留，切换器第二期接入，当前固定浅色。 */
+const APPEARANCE = [
+  { key: "light", label: "浅色" },
+  { key: "dark", label: "深色" },
+  { key: "system", label: "跟随系统" },
+];
 
 const LINKS = [
   { path: "/api/cases", note: "Case 台账（status / signal / plan_source / limit 过滤）" },
@@ -54,17 +48,87 @@ const LINKS = [
   { path: "/metrics", note: "监控指标" },
 ];
 
-const configRows = computed(() => {
-  const c = config.value;
-  return [
-    { k: "plan_mode", v: c?.plan_mode ?? "-", note: "sealed=只用注册表 / llm=允许模型出计划" },
-    { k: "scan_interval_s", v: c ? `${c.scan_interval_s}s` : "-", note: "Monitor 定周期扫描间隔" },
-    { k: "repro_enabled", v: c ? (c.repro_enabled ? "开" : "关") : "-", note: "是否允许复现阶段" },
-    { k: "ticket_autocreate", v: c ? (c.ticket_autocreate ? "开" : "关") : "-", note: "是否自动建工单" },
-    { k: "started_at", v: fmtTime(runtime.startedAt.value), note: "编排进程启动时间" },
-    { k: "workflows", v: runtime.workflowCount.value ?? "-", note: "已加载的 Workflow 数" },
-  ];
-});
+const ABOUT = [
+  { k: "前端栈", v: "Vue 3 + Naive UI + Vite（TS strict）" },
+  { k: "托管方式", v: "orchestrator 在 /ui/* 托管 dist，根路径 / 302 到 /ui/" },
+  { k: "设计规范", v: "架构设计 / Web界面布局与色调规划-聊天页-功能页-侧栏.md" },
+  { k: "本期实施计划", v: "web-ui/REDESIGN-PLAN.md" },
+];
+
+const router = useRouter();
+const message = useMessage();
+
+const section = ref<SectionKey>("general");
+const config = ref<AppConfig | null>(null);
+const sidebarOpen = ref(readSidebarPref());
+
+/** 与 SideNav 的 readExpanded 保持一致：有存档按存档，否则按窗口宽度。 */
+function readSidebarPref(): boolean {
+  try {
+    const saved = localStorage.getItem("iqe.ui.sidebar");
+    if (saved !== null) return saved === "1";
+  } catch {
+    /* ignore */
+  }
+  return window.innerWidth >= 1024;
+}
+
+function setSidebar(open: boolean) {
+  sidebarOpen.value = open;
+  try {
+    localStorage.setItem("iqe.ui.sidebar", open ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new CustomEvent("iqe:sidebar", { detail: open }));
+}
+
+const health = computed(() =>
+  runtime.ready.value === null ? "unknown" : runtime.ready.value ? "ok" : "error",
+);
+
+function boolText(v: boolean | null): string {
+  return v === null ? "-" : v ? "开" : "关";
+}
+
+const runtimeRows = computed(() => [
+  {
+    k: "plan_mode",
+    v: runtime.planMode.value ?? "-",
+    note: "sealed=只用注册表 / llm=允许模型出计划",
+  },
+  {
+    k: "scan_interval_s",
+    v: runtime.scanIntervalS.value === null ? "-" : `${runtime.scanIntervalS.value}s`,
+    note: "Monitor 定周期扫描间隔",
+  },
+  { k: "repro_enabled", v: boolText(runtime.reproEnabled.value), note: "是否允许复现阶段" },
+  { k: "ticket_autocreate", v: boolText(runtime.ticketAutocreate.value), note: "是否自动建工单" },
+  { k: "started_at", v: fmtTime(runtime.startedAt.value), note: "编排进程启动时间" },
+  { k: "workflows", v: runtime.workflowCount.value ?? "-", note: "已加载的 Workflow 数" },
+]);
+
+/** 与原生「Open configuration file」同义：导出只读配置快照。 */
+async function downloadConfig() {
+  try {
+    const snapshot = config.value ?? (await api.config());
+    config.value = snapshot;
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "iqe-config.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    message.error((e as Error).message);
+  }
+}
+
+function close() {
+  if (window.history.state && window.history.state.back) router.back();
+  else router.push("/");
+}
 
 onMounted(async () => {
   await runtime.refreshRuntime();
@@ -77,103 +141,344 @@ onMounted(async () => {
 </script>
 
 <template>
-  <PageLayout type="B">
-    <template #head>
-      <PageHeader
-        title="设置"
-        subtitle="只读配置快照、界面偏好与接口入口"
-        hint="运行配置由环境变量决定，UI 不修改后端配置"
-      />
-    </template>
+  <div class="settings-page">
+    <section class="card" aria-label="设置">
+      <header class="card-head">
+        <h1 class="card-title">设置</h1>
+        <div class="head-actions">
+          <button type="button" class="btn-secondary" @click="downloadConfig">
+            <Icon name="download" :size="15" />
+            打开配置文件
+          </button>
+          <button type="button" class="close" aria-label="关闭设置" title="关闭" @click="close">
+            <Icon name="close" :size="18" />
+          </button>
+        </div>
+      </header>
 
-    <SectionHeader title="编排运行态" />
-    <div class="kv">
-      <div class="kv-row">
-        <span class="k">healthz / readyz</span>
-        <span class="v">
-          <StatusTag :value="runtime.ready.value === null ? 'unknown' : runtime.ready.value ? 'ok' : 'error'" />
-        </span>
-      </div>
-      <div v-for="row in configRows" :key="row.k" class="kv-row">
-        <span class="k">{{ row.k }}<span class="sub">{{ row.note }}</span></span>
-        <span class="v">{{ row.v }}</span>
-      </div>
-    </div>
-    <p v-if="runtime.healthNote.value" class="error">{{ runtime.healthNote.value }}</p>
+      <div class="card-body">
+        <nav class="nav" aria-label="设置分区">
+          <button
+            v-for="s in SECTIONS"
+            :key="s.key"
+            type="button"
+            class="nav-item"
+            :data-active="section === s.key"
+            :aria-current="section === s.key ? 'true' : undefined"
+            @click="section = s.key"
+          >
+            <Icon :name="s.icon" :size="18" />
+            <span>{{ s.label }}</span>
+          </button>
+        </nav>
 
-    <SectionHeader title="界面偏好" />
-    <div class="kv">
-      <div class="kv-row">
-        <span class="k">
-          展开左侧栏
-          <span class="sub">窗口宽度 ≥1024 可展开到 390；窄窗口强制折叠为图标轨</span>
-        </span>
-        <span class="v">
-          <SpecSwitch :checked="sidebarOpen" label="展开左侧栏" @update:checked="setSidebar" />
-        </span>
-      </div>
-      <div class="kv-row">
-        <span class="k">
-          深色主题
-          <span class="sub">第二期实现：只覆盖 CSS 变量，不改组件结构</span>
-        </span>
-        <span class="v">
-          <SpecSwitch :checked="false" disabled label="深色主题（第二期）" />
-        </span>
-      </div>
-    </div>
+        <div class="panel">
+          <!-- 常规 -->
+          <template v-if="section === 'general'">
+            <SettingsRow
+              label="展开左侧栏"
+              desc="窗口宽度 ≥1024 展开到 390，更窄的窗口强制折叠为图标轨"
+            >
+              <SpecSwitch :checked="sidebarOpen" label="展开左侧栏" @update:checked="setSidebar" />
+            </SettingsRow>
 
-    <SectionHeader title="接口直链" :count="LINKS.length" />
-    <div class="list">
-      <ListItem
-        v-for="l in LINKS"
-        :key="l.path"
-        :href="l.path"
-        icon="link"
-        :title="l.path"
-        :description="l.note"
-      />
-    </div>
+            <SettingsRow
+              label="外观"
+              desc="深色与「跟随系统」在第二期接入，当前固定浅色"
+              stacked
+            >
+              <div class="options" role="radiogroup" aria-label="外观">
+                <button
+                  v-for="o in APPEARANCE"
+                  :key="o.key"
+                  type="button"
+                  role="radio"
+                  class="option"
+                  :data-active="o.key === 'light'"
+                  :aria-checked="o.key === 'light'"
+                  :disabled="o.key !== 'light'"
+                  :title="o.key === 'light' ? '当前外观' : '第二期接入'"
+                >
+                  <span class="option-label">{{ o.label }}</span>
+                  <span v-if="o.key !== 'light'" class="option-tag">第二期</span>
+                </button>
+              </div>
+            </SettingsRow>
 
-    <SectionHeader title="关于" />
-    <div class="kv">
-      <div class="kv-row">
-        <span class="k">前端栈</span>
-        <span class="v">Vue 3 + Naive UI + Vite（TS strict）</span>
+            <SettingsRow
+              label="主题实现方式"
+              desc="只覆盖 CSS 变量（--surface / --text / --border），组件结构不变"
+            >
+              <span class="val">变量级</span>
+            </SettingsRow>
+          </template>
+
+          <!-- 编排运行态 -->
+          <template v-else-if="section === 'runtime'">
+            <SettingsRow
+              label="healthz / readyz"
+              :desc="runtime.healthNote.value ?? '编排进程的存活与就绪探针（/readyz）'"
+            >
+              <StatusTag :value="health" />
+            </SettingsRow>
+            <SettingsRow
+              v-for="row in runtimeRows"
+              :key="row.k"
+              :label="row.k"
+              :desc="row.note"
+              mono
+            >
+              <span class="val tnum">{{ row.v }}</span>
+            </SettingsRow>
+          </template>
+
+          <!-- 模型 -->
+          <template v-else-if="section === 'models'">
+            <SettingsRow
+              label="聊天通道"
+              desc="VITE_CHAT_BACKEND=http 时走 orchestrator 的 /api/chat，否则用本地演练适配器"
+            >
+              <StatusTag value="pending" label="未接入（本地演练）" />
+            </SettingsRow>
+            <SettingsRow label="默认模型" desc="模型名与凭据由后端环境变量决定，前端不保存密钥">
+              <span class="val">未接入</span>
+            </SettingsRow>
+            <SettingsRow label="上下文" desc="会话只留在浏览器内存里，刷新即清空">
+              <span class="val">本地会话</span>
+            </SettingsRow>
+          </template>
+
+          <!-- 接口入口 -->
+          <template v-else-if="section === 'endpoints'">
+            <SettingsRow
+              v-for="l in LINKS"
+              :key="l.path"
+              :label="l.path"
+              :desc="l.note"
+              mono
+            >
+              <a
+                class="open-link"
+                :href="l.path"
+                target="_blank"
+                rel="noreferrer"
+                :aria-label="'打开 ' + l.path"
+              >
+                <Icon name="external" :size="16" />
+              </a>
+            </SettingsRow>
+          </template>
+
+          <!-- 关于 -->
+          <template v-else>
+            <SettingsRow v-for="row in ABOUT" :key="row.k" :label="row.k">
+              <span class="val">{{ row.v }}</span>
+            </SettingsRow>
+          </template>
+        </div>
       </div>
-      <div class="kv-row">
-        <span class="k">托管方式</span>
-        <span class="v">orchestrator 在 <span class="mono">/ui/*</span> 托管 dist，根路径 <span class="mono">/</span> 302 到 <span class="mono">/ui/</span></span>
-      </div>
-      <div class="kv-row">
-        <span class="k">设计规范</span>
-        <span class="v">架构设计 / Web界面布局与色调规划-聊天页-功能页-侧栏.md</span>
-      </div>
-      <div class="kv-row">
-        <span class="k">本期实施计划</span>
-        <span class="v mono">web-ui/REDESIGN-PLAN.md</span>
-      </div>
-      <div class="kv-row">
-        <span class="k">聊天后端</span>
-        <span class="v">
-          <StatusTag :value="runtime.ready.value === null ? 'unknown' : 'pending'" label="未接入（本地演练）" />
-        </span>
-      </div>
-    </div>
-  </PageLayout>
+    </section>
+  </div>
 </template>
 
 <style scoped>
-.sub {
-  display: block;
-  margin-top: var(--sp-4);
-  font-size: var(--fs-aux);
-  color: var(--text-muted);
-  max-width: 56ch;
+.settings-page {
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  display: flex;
+  justify-content: center;
+  padding: var(--sp-32) var(--sp-24);
+  background: var(--surface-rail); /* 让白色卡片从主区里「浮」起来，对应原生弹层 */
 }
-.error {
-  margin-top: var(--sp-14);
+
+.card {
+  width: 100%;
+  max-width: 1116px;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-tile);
+  box-shadow: var(--elev-card);
+}
+
+/* ---- 头部：标题左、动作右（原生 Settings 同序） ---- */
+.card-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-16);
+  padding: var(--sp-16) var(--sp-20) var(--sp-16) var(--sp-28);
+}
+.card-title {
+  font-size: var(--fs-block);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+.close {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: var(--r-rail-hover);
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color var(--t-hover), background var(--t-hover);
+}
+.close:hover {
+  color: var(--text);
+  background: var(--surface-hover-rail);
+}
+
+/* ---- 主体：左分区 + 右行列表 ---- */
+.card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.nav {
+  flex: none;
+  width: 260px;
+  padding: var(--sp-4) var(--sp-16) var(--sp-20);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  height: 44px;
+  padding: 0 var(--sp-12);
+  border: none;
+  border-radius: var(--r-nav);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-body);
+  text-align: left;
+  transition: background var(--t-hover), color var(--t-hover);
+}
+.nav-item:hover {
+  background: var(--surface-hover-rail);
+}
+.nav-item[data-active="true"] {
+  background: var(--surface-selected);
+  color: var(--text);
+}
+.nav-item[data-active="true"] .icon {
+  color: var(--text);
+}
+
+.panel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--sp-4) var(--sp-32) var(--sp-28) var(--sp-28);
+}
+
+.val {
   font-size: var(--fs-secondary);
-  color: var(--danger);
+  color: var(--text);
+}
+
+/* ---- 外观：三张选项卡（原生 Light / Dark / System） ---- */
+.options {
+  width: 100%; /* 网格作为 flex 子项默认按内容收缩，必须显式拉满整行 */
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-12);
+}
+.option {
+  height: 88px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-6);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-secondary);
+  transition: background var(--t-hover), border-color var(--t-hover), color var(--t-hover);
+}
+.option:hover:not(:disabled) {
+  border-color: var(--text-faint);
+}
+.option[data-active="true"] {
+  background: var(--surface-round);
+  border-color: var(--text-faint);
+  color: var(--text);
+}
+.option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.option-tag {
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+
+.open-link {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-rail-hover);
+  color: var(--text-muted);
+  transition: color var(--t-hover), background var(--t-hover);
+}
+.open-link:hover {
+  color: var(--text);
+  background: var(--surface-hover-rail);
+}
+
+/* ---- 窄窗口：分区转横排，行内控件下移 ---- */
+@media (max-width: 900px) {
+  .settings-page {
+    padding: var(--sp-16) var(--sp-12);
+  }
+  .card-body {
+    flex-direction: column;
+  }
+  .nav {
+    width: auto;
+    flex-direction: row;
+    gap: var(--sp-4);
+    padding: var(--sp-8) var(--sp-16);
+    overflow-x: auto;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .nav-item {
+    height: 36px;
+    flex: none;
+  }
+  .panel {
+    padding: var(--sp-4) var(--sp-20) var(--sp-20);
+  }
+}
+@media (max-width: 560px) {
+  .options {
+    grid-template-columns: 1fr;
+  }
+  .option {
+    height: 64px;
+  }
 }
 </style>
