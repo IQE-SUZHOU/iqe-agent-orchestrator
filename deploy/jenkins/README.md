@@ -138,9 +138,12 @@ MODE=deploy  CONFIRM=yes  SETUP=false  IMAGE_TAG=<日志开头那个旧 tag>
 - 长任务用远端 `setsid nohup` + 轮询 `##RC=` 的写法，不占着 ssh 连接；
   轮询上限构建 240×15s、部署 200×15s。超时（rc=124）不代表远端失败，
   远端日志路径会打在 console 上（`/tmp/iqe_build_<N>.log`、`/tmp/iqe_deploy_<N>.log`）。
-- **口令不进 Jenkins**：Harbor 推送账号、PG/MQ 口令都由脚本从 jsd 上的
-  `deploy/secrets.env` 读（该文件已 gitignore）。Jenkins 侧只用了凭据
-  `harbor-admin-pass` 做构建预检（读 Harbor `/v2/` 与项目是否存在），失败只告警不阻断。
+- **口令不进 Jenkins**：Harbor 推送账号、PG/MQ 口令由脚本自己读文件，查找顺序是
+  显式 `SECRETS_ENV` → 仓库内 `deploy/secrets.env` → **`~/.secrets/iqe-agent-orchestrator.env`**。
+  第三条是给 GitHub 克隆用的：`deploy/secrets.env` 已 gitignore，Jenkins 工作区里根本没有它
+  （踩过：构建跑到 `docker login` 才报「缺少 HARBOR_USER」）。同一道理，`deploy_image.sh`
+  找不到 `../.venv` 时会退回项目主 venv，并把 `PYTHONPATH` 钉到本次取码的源码上。
+  Jenkins 侧只用了凭据 `harbor-admin-pass` 做构建预检（读 Harbor `/v2/` 与项目是否存在），失败只告警不阻断。
 - Harbor `172.31.0.3:7777`，项目 `iqe-agent-orchestrator`；robot 账号
   `robot$iqe-agent-orchestrator+deploy` 只有 push 权限，它的 core API 会 403，
   所以部署前校验镜像存在用的是 registry v2 的 `HEAD /v2/<repo>/manifests/<tag>`。

@@ -26,7 +26,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Python：默认用仓库同级 .venv；干净克隆（Jenkins 工作区）旁边没有它，退回项目主 venv。
+# 不管用哪个解释器，PYTHONPATH 一律指到本次取码的源码上：建表 SQL 和 broker 初始化
+# 必须与这一代清单/镜像同源，否则会拿另一个克隆里的 migrations 去迁库。
 PY="${PY:-../.venv/bin/python}"
+if [ ! -x "$PY" ]; then
+  for _cand in "${IQE_PY:-}" "$HOME/sut-target-os/python_langraph_os_demo/.venv/bin/python"; do
+    [ -n "$_cand" ] && [ -x "$_cand" ] && { PY="$_cand"; break; }
+  done
+fi
+export PYTHONPATH="$PWD/orchestrator/src:$PWD/agents/src${PYTHONPATH:+:$PYTHONPATH}"
 NS="${NS:-ci-triage}"
 MODE="${MODE:-deploy}"
 SETUP="${SETUP:-1}"
@@ -35,16 +44,25 @@ case "$MODE" in
   *) echo "✗ MODE 只支持 status / dry-run / deploy（收到：$MODE）"; exit 2 ;;
 esac
 [ "$MODE" = status ] || [ -x "$PY" ] || {
-  echo "✗ 找不到 $PY：broker 初始化与建库建表要用项目的 Python 环境（可用 PY= 指定）"; exit 1
+  echo "✗ 找不到可用的 Python（试过 ../.venv 与项目主 venv）：broker 初始化与建库建表要用项目的 Python 环境"
+  echo "  用 PY=/abs/path/to/python 或 IQE_PY=/abs/path/to/python 指定后重跑"; exit 1
 }
 
-# ── 凭据只从 deploy/secrets.env 读（该文件已 .gitignore，仓库里不留明文）──
-SECRETS_ENV="${SECRETS_ENV:-deploy/secrets.env}"
-if [ -f "$SECRETS_ENV" ]; then
+# ── 凭据来源（优先级）：显式 SECRETS_ENV → 仓库内 deploy/secrets.env → 仓库外固定路径 ──
+# 第三条给"干净克隆"用：Jenkins 从 GitHub 拉出来的工作区里没有 gitignored 的 deploy/secrets.env。
+# 仓库外固定路径 = ~/.secrets/iqe-agent-orchestrator.env（600 权限）。
+SECRETS_ENV="${SECRETS_ENV:-}"
+if [ -z "$SECRETS_ENV" ]; then
+  for _cand in deploy/secrets.env "$HOME/.secrets/iqe-agent-orchestrator.env"; do
+    [ -f "$_cand" ] && { SECRETS_ENV="$_cand"; break; }
+  done
+fi
+if [ -n "${SECRETS_ENV:-}" ] && [ -f "$SECRETS_ENV" ]; then
   set -a; . "$SECRETS_ENV"; set +a
   echo "== 0) 已载入 $SECRETS_ENV"
 elif [ "$MODE" = deploy ]; then
-  echo "✗ 缺少 $SECRETS_ENV：真部署要它提供口令（cp deploy/secrets.env.example deploy/secrets.env 后填真实值）"
+  echo "✗ 没找到凭据文件：deploy/secrets.env（本机克隆）和 ~/.secrets/iqe-agent-orchestrator.env（干净克隆）都不存在"
+  echo "  本机：cp deploy/secrets.env.example deploy/secrets.env 后填真实值；Jenkins/干净克隆：把同一份内容放 ~/.secrets/iqe-agent-orchestrator.env（600）"
   exit 1
 fi
 

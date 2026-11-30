@@ -20,10 +20,18 @@ cd "$(dirname "$0")/.."
 PY="${PY:-../.venv/bin/python}"
 PUSH="${PUSH:-1}"
 
-# ── 凭据只从 deploy/secrets.env 读（该文件已 .gitignore，仓库里不留明文）──
+# ── 凭据来源（优先级）：显式 SECRETS_ENV → 仓库内 deploy/secrets.env → 仓库外固定路径 ──
 # 已经在环境里的变量优先（CI 显式传值时不会被本机文件盖掉）。
-SECRETS_ENV="${SECRETS_ENV:-deploy/secrets.env}"
-if [ -f "$SECRETS_ENV" ]; then
+# 第三条不是冗余设计：Jenkins 从 GitHub 克隆出来的工作区里没有 gitignored 的
+# deploy/secrets.env，只认仓库内路径的话，构建会一路跑到 docker login 才炸。
+# 仓库外固定路径 = ~/.secrets/iqe-agent-orchestrator.env（600 权限，内容同 secrets.env.example）。
+SECRETS_ENV="${SECRETS_ENV:-}"
+if [ -z "$SECRETS_ENV" ]; then
+  for _cand in deploy/secrets.env "$HOME/.secrets/iqe-agent-orchestrator.env"; do
+    [ -f "$_cand" ] && { SECRETS_ENV="$_cand"; break; }
+  done
+fi
+if [ -n "${SECRETS_ENV:-}" ] && [ -f "$SECRETS_ENV" ]; then
   set -a; . "$SECRETS_ENV"; set +a
   echo "== 0) 已载入 $SECRETS_ENV"
 fi
@@ -78,7 +86,7 @@ docker run --rm --entrypoint python -w /tmp -e HOME=/tmp "$IMAGE" \
   -c "import iqe_orchestrator.app, iqe_orchestrator.graph, iqe_agents.runtime; print('import OK')"
 
 if [ "$PUSH" = "1" ]; then
-  : "${HARBOR_USER:?缺少 HARBOR_USER：cp deploy/secrets.env.example deploy/secrets.env 后填真实值}"
+  : "${HARBOR_USER:?缺少 HARBOR_USER：本机 cp deploy/secrets.env.example deploy/secrets.env，干净克隆/Jenkins 工作区放 ~/.secrets/iqe-agent-orchestrator.env}"
   : "${HARBOR_PASS:?缺少 HARBOR_PASS}"
   echo "== 4) 推送 Harbor（$REGISTRY，推送账号 $HARBOR_USER）"
   printf '%s' "$HARBOR_PASS" | docker login "$REGISTRY" -u "$HARBOR_USER" --password-stdin >/dev/null
