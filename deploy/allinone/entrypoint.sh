@@ -79,6 +79,19 @@ for _ in $(seq 1 90); do
 done
 runuser -u rabbitmq -- rabbitmq-diagnostics -q ping >/dev/null 2>&1 || die "rabbitmq 未就绪"
 
+# management 插件的 HTTP 监听比 AMQP ping 晚几秒才起来。只等 ping 就冲
+# /api/vhosts/ci 会拿到 Connection refused（实测踩过，日志里只有一堆 requests 栈），
+# 所以显式等它真的在听：任意 HTTP 状态码（401 也算）都算起来。
+log "等待 RabbitMQ management API（15672）"
+MGMT_CODE=000
+for _ in $(seq 1 120); do
+  MGMT_CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 2 http://127.0.0.1:15672/api/overview 2>/dev/null || echo 000)
+  [ "$MGMT_CODE" != "000" ] && break
+  sleep 1
+done
+[ "$MGMT_CODE" != "000" ] \
+  || die "RabbitMQ management API 没在 15672 监听（enabled_plugins 没生效？看 /var/log/rabbitmq）"
+
 log "创建 vhost /ci 与 9 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
 runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
   --mgmt http://127.0.0.1:15672 --admin-user guest --admin-pass guest \
