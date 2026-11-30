@@ -65,6 +65,32 @@ runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
   --vhost ci --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
   || die "setup_broker 失败（见 $LOG_DIR/setup_broker.log）"
 
+# ── 2b) MQ 加固：拓扑建完立刻处理 guest ─────────────────────────────────
+# guest 带 administrator tag，默认口令 guest/guest。管理台 15672 一旦对外（NodePort /
+# docker -p），整个 broker 就交给办公网了：能建删 vhost、看所有消息、清队列、改权限。
+# 所以用完 guest 立刻废掉；再建一个只到 /ci、只有 management tag 的排障账号给业务看队列。
+harden_mq() {
+  local rnd
+  rnd="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
+  if runuser -u rabbitmq -- rabbitmqctl -q list_users 2>/dev/null | awk '{print $1}' | grep -qx guest; then
+    runuser -u rabbitmq -- rabbitmqctl change_password guest "$rnd" >/dev/null 2>&1 || true
+    runuser -u rabbitmq -- rabbitmqctl set_user_tags guest >/dev/null 2>&1 || true
+    runuser -u rabbitmq -- rabbitmqctl clear_permissions -p / guest >/dev/null 2>&1 || true
+    runuser -u rabbitmq -- rabbitmqctl clear_permissions -p /ci guest >/dev/null 2>&1 || true
+    log "guest 已废（随机口令 + 无 tag + 清空权限）"
+  fi
+  # 业务/排障账号：能看管理台与 /ci，但不是 administrator（看不到别的 vhost、不能建用户）
+  if runuser -u rabbitmq -- rabbitmqctl add_user ci_integration "$CI_DEMO_PASS" >/dev/null 2>&1 \
+     || runuser -u rabbitmq -- rabbitmqctl change_password ci_integration "$CI_DEMO_PASS" >/dev/null 2>&1; then
+    runuser -u rabbitmq -- rabbitmqctl set_user_tags ci_integration management >/dev/null 2>&1 || true
+    runuser -u rabbitmq -- rabbitmqctl set_permissions -p /ci ci_integration '.*' '.*' '.*' >/dev/null 2>&1 || true
+    log "ci_integration 就绪（management tag，仅 /ci）"
+  else
+    log "警告：ci_integration 创建失败，业务将无法登录管理台"
+  fi
+}
+harden_mq
+
 amqp() { printf 'amqp://%s:%s@127.0.0.1:5672/ci' "$1" "$CI_DEMO_PASS"; }
 
 PIDS=()
@@ -111,7 +137,7 @@ for s in "${STAGES[@]}"; do
     || die "agent-$s /healthz(:$port) 未就绪"
 done
 
-log "全部就绪：UI http://127.0.0.1:${HTTP_PORT}/ · MQ 管理台 :15672（guest/guest）· PG :5432"
+log "全部就绪：UI http://127.0.0.1:${HTTP_PORT}/ · MQ 管理台 :15672（ci_integration / \$CI_DEMO_PASS；guest 已废）· PG :5432"
 log "跑一次演示扫描：curl -s -XPOST localhost:${HTTP_PORT}/api/scan -H 'content-type: application/json' -d '{\"scenario\":\"new_failure\",\"wait\":true}'"
 
 # ------------------------------------------------------------------ 5) 前台守候
