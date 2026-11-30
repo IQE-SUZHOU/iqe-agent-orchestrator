@@ -31,9 +31,20 @@ mkdir -p "$LOG_DIR" "$PLANS_DIR"
 chown -R "$APP_USER:$APP_USER" "$LOG_DIR" "$PLANS_DIR"
 
 # ------------------------------------------------------------------ 1) Postgres
+# 只信数据目录里的 PG_VERSION，不要信 pg_lsclusters。
+# k8s 把 emptyDir 挂在 /var/lib/postgresql 上（docker -v 同理）时，镜像里烘好的
+# 集群注册信息还在 /etc/postgresql，pg_lsclusters 会说"集群存在"，但数据目录是空的，
+# pg_ctlcluster 直接报 "is not accessible or does not exist"。
+# 顺带把挂载点属主交给 postgres：emptyDir 的属主是 root，fsGroup 只给了组权限。
 PGVER="$(ls /usr/lib/postgresql | sort -V | tail -1)"
-if ! pg_lsclusters -h 2>/dev/null | grep -qE "^${PGVER}[[:space:]]+main"; then
-  log "创建 postgres 集群 ${PGVER}/main"
+PGDATA="/var/lib/postgresql/${PGVER}/main"
+if [ -d /var/lib/postgresql ]; then
+  chown postgres:postgres /var/lib/postgresql
+  chmod 0700 /var/lib/postgresql
+fi
+if [ ! -s "${PGDATA}/PG_VERSION" ]; then
+  log "创建 postgres 集群 ${PGVER}/main（数据目录为空，重建）"
+  pg_dropcluster --stop "$PGVER" main >/dev/null 2>&1 || true
   pg_createcluster "$PGVER" main >/dev/null
 fi
 log "启动 postgres ${PGVER}/main"
@@ -51,6 +62,15 @@ fi
 export PG_DSN="${PG_DSN:-postgresql://postgres:${CI_DEMO_PASS}@127.0.0.1:5432/ci_triage}"
 
 # ------------------------------------------------------------------ 2) RabbitMQ
+# MQ 数据目录同样要处理属主（emptyDir / PVC 挂进来属主都是 root，rabbitmq 用户建不出
+# mnesia 目录，报错只会是一句含糊的 permission denied）。
+# 注意：/var/lib/rabbitmq 在 k8s 清单里刻意保持 emptyDir——mnesia 放 NFS 是官方明确
+# 不建议的（文件锁语义不完整，坏起来是节点起不来 + 元数据不一致），而 vhost / 账号 /
+# 拓扑每次启动都由 setup_broker 幂等重建，真正需要持久化的只有编排层的 PG。
+if [ -d /var/lib/rabbitmq ]; then
+  chown -R rabbitmq:rabbitmq /var/lib/rabbitmq
+  chmod 0700 /var/lib/rabbitmq
+fi
 log "启动 rabbitmq"
 runuser -u rabbitmq -- /usr/sbin/rabbitmq-server -detached
 for _ in $(seq 1 90); do
