@@ -14,6 +14,7 @@ PYTHON=/usr/local/bin/python
 LOG_DIR=/var/log/ci-triage
 PLANS_DIR="${PLANS_DIR:-/var/lib/ci-triage/plans}"
 HTTP_PORT="${HTTP_PORT:-8080}"
+MGMT_PORT="${MGMT_PORT:-15672}"
 STAGES=(monitor triage reviewer remediation reproduction regression ticketing reporting)
 
 log() { printf '[entrypoint] %s\n' "$*"; }
@@ -82,19 +83,28 @@ runuser -u rabbitmq -- rabbitmq-diagnostics -q ping >/dev/null 2>&1 || die "rabb
 # management 插件的 HTTP 监听比 AMQP ping 晚几秒才起来。只等 ping 就冲
 # /api/vhosts/ci 会拿到 Connection refused（实测踩过，日志里只有一堆 requests 栈），
 # 所以显式等它真的在听：任意 HTTP 状态码（401 也算）都算起来。
+#
+# 两个坑：curl 连不上时自己就会输出 000，再 `|| echo 000` 会变成两行，
+# [ "$CODE" != "000" ] 直接成立——第一轮就"等好了"（这个坑我踩过一次）；
+# 另外 set -e 下 VAR=$(curl 失败) 会让脚本当场退出，所以必须挂 || true。
 log "等待 RabbitMQ management API（15672）"
 MGMT_CODE=000
 for _ in $(seq 1 120); do
-  MGMT_CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 2 http://127.0.0.1:15672/api/overview 2>/dev/null || echo 000)
-  [ "$MGMT_CODE" != "000" ] && break
-  sleep 1
+  MGMT_CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 2 \
+    "http://127.0.0.1:${MGMT_PORT}/api/overview" 2>/dev/null || true)
+  case "${MGMT_CODE:-000}" in
+    000 | "") sleep 1 ;;
+    *) break ;;
+  esac
 done
-[ "$MGMT_CODE" != "000" ] \
-  || die "RabbitMQ management API 没在 15672 监听（enabled_plugins 没生效？看 /var/log/rabbitmq）"
+case "${MGMT_CODE:-000}" in
+  000 | "") die "RabbitMQ management API 没在 ${MGMT_PORT} 监听（enabled_plugins 没生效？看 /var/log/rabbitmq）" ;;
+esac
+log "management API 已就绪（HTTP ${MGMT_CODE}）"
 
 log "创建 vhost /ci 与 9 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
 runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
-  --mgmt http://127.0.0.1:15672 --admin-user guest --admin-pass guest \
+  --mgmt "http://127.0.0.1:${MGMT_PORT}" --admin-user guest --admin-pass guest \
   --vhost ci --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
   || die "setup_broker 失败（见 $LOG_DIR/setup_broker.log）"
 
