@@ -14,56 +14,10 @@
 #   bash deploy/deploy_allinone.sh            # MODE=status 先看现状
 #   MODE=deploy CONFIRM=yes IMAGE_TAG=$TAG bash deploy/deploy_allinone.sh
 #
-# 数据落在 172.31.0.3 的 NFS 上（见下面的 PVC），Pod 重建不丢；详见「数据放在哪」。
----
-# 「数据放在哪」——一份 Pod 里三块状态，区别对待：
-#
-#   pgdata / plans → NFS PVC（StorageClass nfs-dynamic）
-#     provisioner 是 nfs-subdir-external-provisioner，NFS server 就是 172.31.0.3，
-#     实际目录落在 /mnt/data1/nfs/k8s/ci-triage-<pvc 名>-pvc-<uid>。
-#     reclaimPolicy=Retain + archiveOnDelete=false：删 PVC 只解绑，数据留在 0.3 上，
-#     误删可恢复（数据在，重建同名 PVC 挂不回来——要复用得手工建 static PV 指过去）。
-#     WaitForFirstConsumer：apply 后 PVC 先 Pending，Pod 调度起来那一刻才 Bound，别当成失败。
-#
-#   mqdata → 仍用 emptyDir
-#     RabbitMQ 官方明确不建议把 mnesia 放网络存储（文件锁语义不完整，坏起来是节点起不来
-#     + 元数据不一致）。这里的 vhost / 账号 / 拓扑每次启动都由 setup_broker 幂等重建，
-#     真正丢了会心疼的只有编排层的 case，所以只持久化 PG 与 plans。
-#     真要持久化队列里的消息，业务侧做发送端重试，别指望单机 broker 的落盘。
-#
-# 备份：0.3 上 /mnt/data1 是 14T 独立盘；PG 逻辑备份比冷拷 datadir 可靠
-#   kubectl -n ci-triage exec deploy/allinone -- \
-#     runuser -u postgres -- pg_dumpall -h 127.0.0.1 > backup.sql
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: allinone-pgdata
-  namespace: ci-triage
-  labels:
-    app.kubernetes.io/name: allinone
-    app.kubernetes.io/part-of: ci-triage-demo
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: nfs-dynamic
-  resources:
-    requests:
-      storage: 20Gi
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: allinone-plans
-  namespace: ci-triage
-  labels:
-    app.kubernetes.io/name: allinone
-    app.kubernetes.io/part-of: ci-triage-demo
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: nfs-dynamic
-  resources:
-    requests:
-      storage: 10Gi
----
+# 数据落在 172.31.0.3 的 NFS 上：PV/PVC 在 32-allinone-pv.yaml，必须先 apply 那一份。
+# 三个环境（dev / dev_red / dev_blue）各自独立一套，别共用 PV：
+#   bash deploy/allinone_env.sh status dev
+#   bash deploy/allinone_env.sh deploy dev_red <IMAGE_TAG>
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -149,12 +103,16 @@ spec:
             - { name: mqdata, mountPath: /var/lib/rabbitmq }
             - { name: plans, mountPath: /var/lib/ci-triage }
       volumes:
+        # PG 与 plans 走 172.31.0.3 的 NFS，PV/PVC 定义在 32-allinone-pv.yaml
         - name: pgdata
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: allinone-pgdata
+        # MQ 刻意不落网络存储，理由见 32-allinone-pv.yaml 头部
         - name: mqdata
           emptyDir: {}
         - name: plans
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: allinone-plans
 ---
 apiVersion: v1
 kind: Service
