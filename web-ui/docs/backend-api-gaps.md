@@ -8,7 +8,8 @@
 > 仍未实现：会话域（`POST /api/chat` 等）、`GET /api/agents/contracts/export`、
 > `POST /api/agents/contracts/publish`、`DELETE /api/workflows/drafts/{key}`、
 > `POST /api/workflows/validate|publish`、`POST /api/workflows/{key}/run`、
-> 模拟投递 `POST /api/dev/agents/{stage}/send`（**新增 §11**：前端 `/debug`「点我试试」页已按契约写好）。
+> 模拟投递 `POST /api/dev/agents/{stage}/send`（**新增 §11**：前端 `/debug`「点我试试」页已按契约写好）、
+> Event Bus 配置 `GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}`（**新增 §12**：前端 `/bus` 页已按契约写好，读不到就退回本机镜像）。
 > 联调后的形状以 [agent-contracts-api.md](agent-contracts-api.md)、[workflow-api.md](workflow-api.md)
 > 与 `code/docs/api/README.md` 为准（本文 §3 / §4 的响应形状是设计稿，字段更少）。
 
@@ -20,14 +21,14 @@
 
 | 项 | 数量 |
 | --- | --- |
-| 前端当前已发起的请求 | 21（client 20 + `POST /api/chat` 1） |
+| 前端当前已发起的请求 | 23（client 22 + `POST /api/chat` 1） |
 | 后端已实现 | 19（client 其余 19 个方法全部命中） |
-| **后端未实现** | **20**（P0 5 / P1 6 / P2 9） |
-| 其中已被前端调用、只差后端 | 2（`POST /api/chat` 需 `VITE_CHAT_BACKEND=http`；`POST /api/dev/agents/{stage}/send` 见 §11） |
+| **后端未实现** | **22**（P0 5 / P1 8 / P2 9） |
+| 其中已被前端调用、只差后端 | 4（`POST /api/chat` 需 `VITE_CHAT_BACKEND=http`；`POST /api/dev/agents/{stage}/send` 见 §11；`GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}` 见 §12） |
 | 其余 18 个：页面已就绪、尚未接线 | 会话 3 + 契约 5 + 编排 8 + 系统 2 |
 
 现状：19 个已实现端点覆盖了工作台、任务、计划、巡检、日报、运行状态、Case 详情全部只读页；
-缺口集中在四块——**聊天通道、Agent 契约配置、Workflow 编排、模拟投递（§11）**。
+缺口集中在五块——**聊天通道、Agent 契约配置、Workflow 编排、模拟投递（§11）、Event Bus 配置（§12）**。
 
 ## 1. 总览
 
@@ -53,6 +54,8 @@
 | 18 | 聊天 | `POST /api/chat/sessions/{id}/cancel` | P2 | 无入口 | AbortController |
 | 19 | 系统 | `PUT /api/config` | P2 | `SettingsPage.vue` 只读 | 只读展示 |
 | 20 | 调试 | `POST /api/dev/agents/{stage}/send` | P1 | `src/pages/DebugPage.vue`「点我试试」 | 请求预览 + curl；`/api/ops/inject` 能投但 input 写死、已知必被拒（§11） |
+| 21 | Event Bus | `GET /api/bus/topology` | P1 | `src/pages/BusPage.vue:138` | `src/data/bus-topology.ts` 本机镜像（抄自 `common/bus.py` 等三处），页面标注来源 |
+| 22 | Event Bus | `PUT /api/bus/agents/{stage}` | P1 | `src/pages/BusPage.vue:234` | 改动存 `localStorage["iqe.bus.config.v1"]` + 请求预览 + curl（§12） |
 
 ---
 
@@ -325,3 +328,37 @@
 - **调用点**：`src/api/client.ts: mockSend()` ← `src/pages/DebugPage.vue`（接口缺失时按 404 走「接口未接入」分支，不伪装成功）。
 - **当前兜底**：本机按契约字段造模拟输入（`src/utils/mockGen.ts`）+ 本机预校验 + 完整请求预览 + 可复制 curl。
 - **就绪后要做**：`tools/api_contract_check.py` 补断言（非法 `mode` → 422；合法 → 200 且带 `case_id / evidence_rows / dlq_rows`）。前端只需 `mockSend()` 一处对齐路径，页面不改。
+
+---
+
+## 12. Event Bus 配置（2 个，2026-11-30 新增）
+
+契约正文已写好：**[event-bus-api.md](event-bus-api.md)**（请后端按它实现，不要另立形状）。
+实测：`curl http://127.0.0.1:8080/api/bus/topology` → `HTTP 404 {"detail":"Not Found"}`；
+`GET /api/config` 里也没有任何 broker/队列字段（只有 `plan_mode / scan_interval_s / repro_enabled /
+ticket_autocreate / nodes{…}`），所以「复用现有接口读到队列配置」这条路现在不存在。
+
+### 12.1 `GET /api/bus/topology` — P1
+
+- **用途**：新页 `/ui/bus`（侧栏「Event Bus」，与「点我试试」同组、紧随其后）展示每个 agent 对接消息队列的现值：
+  队列名、绑到哪个交换机、绑定键、prefetch、队列 TTL、死信交换机与路由键、broker 账号。
+- **语义要求**：返回 **broker 现值**（用 RabbitMQ 管理 API 读 `/api/queues`、`/api/bindings`），不是回吐仓库常量；
+  读不到 broker 要回 **503**，前端才能把「读不到」和「没有配置」分开显示。
+- **现在的兜底**：`src/data/bus-topology.ts` —— 逐字段抄自 `orchestrator/src/iqe_orchestrator/common/bus.py`
+  （`AGENT_QUEUES` / `_queue_args` / `declare_topology`）、`tools/setup_broker.py`（账号与权限矩阵）、
+  `scripts/run_local.sh`（每 stage 的账号与端口）。页面写明「来源：本机镜像（…）」，不冒充后端返回。
+
+### 12.2 `PUT /api/bus/agents/{stage}` — P1
+
+- **用途**：允许编辑上述字段并下发。前端已做 8 个字段的表单、与现值的逐字段差异、13 条本机校验规则
+  （`src/utils/busConfig.ts`，规则取自 `bus.py` 与 `setup_broker.py` 的真实约束）与跨 agent 冲突检查。
+- **实现时最容易踩的两条**（详见契约 §3）：
+  1. **队列参数不可变**：`queue` / `x-message-ttl` / 死信参数的改动会撞 RabbitMQ 406 `PRECONDITION_FAILED`；
+     默认不能自动删队列（会丢在途消息），要显式 `?recreate=true`，并在响应里给出会丢多少条。
+  2. **改了要真的生效**：`AGENT_QUEUES` 现在是代码常量，PUT 写完 agent 行为不变。契约要求先把它挪到数据文件
+     （建议 `common/data/bus-queues.json`，默认值与现常量一致）——否则接口只是写了张没人读的表。
+- **调用点**：`src/api/client.ts: busTopology() / busUpdate()` ← `src/pages/BusPage.vue:138 / :234`；
+  404 走「接口未接入」分支，改动只存本机草稿并给出请求预览 + curl，不伪造下发成功。
+- **就绪后要做**：`tools/api_contract_check.py` 补断言（非法 `binding_key` → 422 带 `contract_errors`；
+  合法 → 200 且 `requires_queue_recreate` 与实际改的字段一致；broker 不可达 → 503）。
+  前端只需 `busTopology()` / `busUpdate()` 两处对齐路径，页面不改。

@@ -140,4 +140,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  /**
+   * Event Bus 现值（GET /api/bus/topology）。
+   * 接口未实现：现在拿到 404，BusPage 退回 src/data/bus-topology.ts 的本机镜像并标注来源。
+   */
+  busTopology: () => request<T.BusTopologyResponse>("/api/bus/topology"),
+
+  /**
+   * 下发某个 agent 的队列配置（PUT /api/bus/agents/{stage}）。
+   * 接口未实现：现在拿到 404，页面把它当「接口未接入」，改动只存本机草稿并给出请求预览。
+   * 校验语义、生效条件与待办见 web-ui/docs/event-bus-api.md 与 docs/backend-api-gaps.md §12。
+   */
+  busUpdate: (stage: string, body: T.BusUpdateRequest) =>
+    request<T.BusUpdateResult>(`/api/bus/agents/${encodeURIComponent(stage)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
 };

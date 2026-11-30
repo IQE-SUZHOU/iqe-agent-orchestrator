@@ -34,6 +34,8 @@ const GROUPS: NavItem[][] = [
     { key: "agents", label: "Agent 设置", icon: "layers", to: "/agents" },
     // 调试：给单个 agent 投模拟数据（发送接口待补，页面已把缺口写清楚）
     { key: "debug", label: "点我试试", icon: "flask", to: "/debug" },
+    // Event Bus：每个 agent 对接消息队列的参数（读写接口待补，现值取自本机镜像）
+    { key: "bus", label: "Event Bus", icon: "inbox", to: "/bus" },
   ],
 ];
 const SETTINGS: NavItem = { key: "settings", label: "设置", icon: "settings", to: "/settings" };

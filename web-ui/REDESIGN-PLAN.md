@@ -196,3 +196,30 @@ vitest / Playwright 视觉回归；聊天后端 `/api/chat`。
 - 重跑：`npm run build` 通过（12 页）；`make test` 62 passed；`make ui-check` 真实库 + `--empty` 全绿；
   `make ui-hosting` 全绿（深链清单补了 `/ui/debug`）。
 
+
+## 7.3 追加：2026-11-30 Event Bus 配置页（第 13 页）
+
+- 侧栏第三组末尾（紧跟「点我试试」）新增 `/bus`「Event Bus」，图标复用已有 `inbox`：
+  左列 8 个 agent 的队列行（tile 序号 + 队列 / prefetch / 绑定键 + 状态胶囊），右列编辑与回执，
+  底部跨两列一张只读卡摆交换机与共享队列（`ci.cmd` / `ci.result` / `ci.event` / `ci.dlx`，`q.orch.*` / `q.audit.*` / `q.dlq`）。
+- 可编辑 8 项：队列名、命令交换机、绑定键、prefetch、队列 TTL、死信交换机、死信路由键、broker 账号；
+  只读展示 AMQP_URL 模板、该 agent 的模式、账号 configure/write/read 权限矩阵、HTTP 探活端口、信封 TTL。
+- **两个接口后端都未实现**（实测均 `HTTP 404`）：读 `GET /api/bus/topology`、写 `PUT /api/bus/agents/{stage}`。
+  页面按「先实现界面，接口后补」处理：读不到就退回 `src/data/bus-topology.ts` 这份**本机镜像**
+  （逐字段抄自 `common/bus.py` 的 `AGENT_QUEUES` / `_queue_args` / `declare_topology`、`setup_broker.py` 的账号与权限矩阵、
+  `run_local.sh` 的账号与端口），卡片上明写「来源：本机镜像（…）（GET /api/bus/topology → HTTP 404）」；
+  下发拿 404 时回执「接口未接入（404）」，改动只存 `localStorage["iqe.bus.config.v1"]`，不伪造下发成功。
+  契约写在 `docs/event-bus-api.md`，缺口记进 `docs/backend-api-gaps.md` §12。
+- 契约里最该被后端看到的两条（写在 §3，页面折叠块也摆了一份）：
+  ① RabbitMQ **队列参数不可变**——改队列名 / TTL / 死信参数会撞 406 `PRECONDITION_FAILED`，默认不许自动删队列（会丢在途消息）；
+  ② `AGENT_QUEUES` 现在是代码常量，PUT 写完 agent 行为不变，所以契约要求先把它挪到数据文件，
+  否则「配置接口」只是写了张没人读的表。
+- 新增 `src/utils/busConfig.ts`：草稿存储 + 逐字段差异 + 13 条本机校验 + 跨 agent 冲突检查（规则全部取自 `bus.py` 与 `setup_broker.py` 的真实约束）。
+  自检：默认 8 个 agent 的现有配置 0 告警、无冲突；13 个故意写错的用例全部被拦住；
+  改动 monitor（prefetch 3 / TTL 30 秒 / 死信交换机改名）与 triage（队列名改成别人的队列）后，
+  本机报出 1 个 TTL 告警、1 个死信交换机错误、1 个队列权限错误，并额外抓到「两条 agent 抢同一条队列」。
+- 合规：本页 1 个黑色 Primary（下发），其余按钮 Secondary / chip；列表用 ListItem 行、卡片 `--elev-card`、选中行 `--elev-selected`；
+  输入框沿用全局 `.input`（焦点环由全局 `:focus-visible` 给，本页没有 `outline: none`）；硬规则扫描 48 个文件全部通过。
+- 重跑：`npm run build` 通过（13 页，`BusPage` 独立 chunk 22.82 kB）；`make test` 62 passed；
+  `make ui-check` 真实库 + `--empty` 全绿；`make ui-hosting` 全绿（深链清单补了 `/ui/bus`）。
+  headless DOM 抽查 `/ui/bus`：8 行队列、8 个输入框现值与 `bus.py` 一致、只读权限矩阵与共享队列表都渲染出来。
