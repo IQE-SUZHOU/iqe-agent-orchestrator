@@ -38,7 +38,10 @@ data:
   MAX_INFLIGHT_CASES: "4"
   RECURSION_LIMIT: "40"
   MONITOR_SCAN_INTERVAL_S: "3600"
-  SCHEDULER_ENABLED: "true"
+  # 2026-11-30：mock agent 已下线（后续由业务自主对接），定时扫描没人接活，
+  # 每小时只会产出必然失败的 case，所以关掉。业务接入后自行改回 "true"
+  # 或直接调 POST /api/scan 触发。下面两个间隔值保留，便于回滚。
+  SCHEDULER_ENABLED: "false"
   REPORT_AT: "18:00"
   REPORT_TZ: UTC                 # 日报的日界（与 Postgres now() 一致，跨时区不会漏统计）
   SCAN_STARTUP_DELAY_S: "30"     # 编排层就绪后到第一次定时扫描的宽限期

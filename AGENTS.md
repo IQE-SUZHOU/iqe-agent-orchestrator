@@ -19,7 +19,7 @@ Mock 出来的 CI 失败分诊流水线：**Jenkins 巡检发现失败 → 定�
 |---|---|---|
 | 契约 stage / mode | **8 个 stage 键，展开 13 个 mode** | `python -c "import json;d=json.load(open('orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json'));print(len(d['stages']), sum(len(v['modes']) for v in d['stages'].values()))"` |
 | 流程图节点 | 12 个（两分支三闸门；一个 stage 可对应多个节点：reviewer=gate1/2/3、reproduction=evidence/verify、regression=check/bisect、reporting=case/daily） | `docs/architecture/01-架构总览.md` |
-| Agent / 部署单元 | 代码里 8 个 Agent + 1 编排层；**k8s 只部署编排层**（agent 在本机跑，见 §5.6） | `grep -c 'command: \["ci-agent-' deploy/k8s/21-agents.yaml` |
+| Agent / 部署单元 | 代码里 8 个 Agent（降级为参考实现）+ 1 编排层；**线上只跑编排层** —— mock agent 已于 2026-11-30 从 k8s 删除，后续由业务自主对接（见 §5.6） | `kubectl -n ci-triage get deploy --no-headers \| grep -c '^agent-'` 期望 `0` |
 | 数据表 | 15 张 | `grep -c 'create table if not exists' orchestrator/src/iqe_orchestrator/migrations/001_init.sql` |
 | 北向 HTTP 端点 | 24 个 | `make api-audit` |
 | 编排节点声明 | 13 条（`nodes.json`，**生成物**，P3 起是执行期唯一依据） | `make gen-check` |
@@ -183,12 +183,18 @@ mypy 有存量错误（约 99 处 / 18 文件），**别新增**；不要顺手�
 | `deploy/deploy_image.sh` | 渲染清单 + 建库/建 broker/建 Secret + apply + rollout | 任何 build；**部署 8 个 Agent** |
 | `deploy/deploy.sh` | 二者串联（等价老行为） | — |
 
-**部署范围只有 orchestrator**：8 个 Agent 不在 k8s 部署 —— `deploy_image.sh` 只 apply
-`00-infra.yaml` + `20-orchestrator.yaml`，`k8s/21-agents.yaml` 仅留作参考（不 apply、不滚动、
-也不删除集群里现存的 `agent-*`）。Secret 里 8 个 `AMQP_<stage>` 键照旧生成（名单取自
-`setup_broker.STAGES`），否则现存 agent Deployment 下次重建会 `CreateContainerConfigError`。
-代价：agent 是 `q.agent.<stage>` 唯一的消费者，k8s 里没有 agent 时新 Case 会停在第一个 stage
-`running`，所以部署验收只看 orchestrator 的 rollout + `/readyz` + `/api/config`，不验端到端跑单；
+**部署范围只有 orchestrator；mock agent 已彻底下线（2026-11-30）**：`deploy_image.sh` 只 apply
+`00-infra.yaml` + `20-orchestrator.yaml`，永不 apply `k8s/21-agents.yaml`。集群里原先遗留的
+8 个 `agent-*` Deployment 已 scale 0 → 删除，Namespace `ci-triage` 只剩 `orchestrator` +
+`ci-triage-ui`(30099)（没有 per-agent Service，删它们不动任何服务发现）。
+**Agent 后续由各业务自主对接自己的实现**，`21-agents.yaml` 降级为参考实现（协议 / 队列 / 账号
+划分的样例），别 apply —— 那会把 8 个 mock 消费者拉起来抢同一批 `q.agent.<stage>` 队列。
+Secret 里 8 个 `AMQP_<stage>` 键照旧生成（名单取自 `setup_broker.STAGES`）：业务对接要复用同一批
+队列与账号，删了他们就接不上。
+`00-infra.yaml` 的 `SCHEDULER_ENABLED` 已置 `"false"`：没 agent 接活时定时扫描只会产出必然失败的
+case（`STAGE_TIMEOUT_S × STAGE_MAX_ATTEMPTS` 后 error）。业务接入后自行改回 `"true"`，或直接
+`POST /api/scan` 触发。
+部署验收只看 orchestrator 的 rollout + `/readyz` + `/api/config`，不验端到端跑单；
 要端到端就在本机起 agent（`scripts/run_local.sh`）连同一个 broker。
 
 `MODE=status`（只看现状）/ `dry-run`（`kubectl diff`，只读）/ `deploy`（真改）三档；
@@ -211,7 +217,8 @@ Jenkinsfile **不含任何构建/部署逻辑**，只是取码 + 调上面两个
 | Harbor 同 tag 重推不生效 | 节点缓存按 tag 命中 | tag 里带内容哈希，别复用 tag |
 | `common/` 两份漂移 | parity 测试按字节比 | 改完 `make sync-common` |
 | 阶段名单脚本硬编码 | 曾漂过 `review` vs `reviewer` | `deploy_image.sh` 取 `setup_broker.STAGES`（与 broker 账号同源），勿写死 |
-| 说好不部署 agent 却动了它们 | 裸 `kubectl rollout restart deployment` 会连集群里遗留的 `agent-*` 一起重启；Secret 里少了 `AMQP_<stage>`，它们下次重建就 `CreateContainerConfigError` | 滚动只写 `deployment/orchestrator`；agent 的凭证键照旧生成 |
+| 手滑把 mock agent 拉回线上 | `21-agents.yaml` 还在仓库里，顺手 `kubectl apply -f` 就把 8 个 mock 消费者重新上线，与业务自己的实现抢同一批 `q.agent.<stage>` 队列（同一队列 = 命令被随机一方吃掉） | 集群只 apply `00-infra.yaml` + `20-orchestrator.yaml`；要试 mock agent 用本机 `scripts/run_local.sh` |
+| 关了 `SCHEDULER_ENABLED` 以为全停 | `scheduler.py:start()` 无条件起 `_daily_loop`，`REPORT_AT`（默认 18:00 UTC）仍会发一条日报命令，只是没人消费（`TTL_MS` 15 分钟后进 DLQ） | 该开关只管 `_scan_loop`（每小时扫描）；日报要停得改代码或把 `REPORT_AT` 指向业务自己的实现 |
 | Jenkinsfile 里写 `\%`、`#` 注释、少个引号 | Groovy 解析失败，报错只给 `unexpected char`，跑完才看得见 | `make jenkins-check`（含 bash -n）先拦 |
 | Declarative 参数要首跑才注册 | 新任务 `buildWithParameters` 回 400 not parameterized | 安装器把参数定义直接写进 config.xml，并逐个核对参数名 |
 | 编排层多副本 | 回执配对是进程内 Future | 保持 `replicas: 1` + `Recreate` |
