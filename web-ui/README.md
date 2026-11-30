@@ -30,6 +30,15 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
 
 旧路径 `/overview` `/health` 保留重定向到新页；未匹配路径进 404 页。
 
+### 独立子应用：`/bigscreen/`（不在上面这 13 页里）
+
+12 agent 三维拓扑大屏，**独立 URL、独立构建产物、独立样式，侧栏没有入口，与 SPA 互不跳转**：
+12 节点 / 13 边的拓扑取自 `GET /api/workflows/modes` 的 `default_flow`，每个 agent 两块仪表
+（等待处理数据量 / 处理速度），中间是 agent 间数据流转动画，右侧流转明细与死信，底部吞吐曲线。
+两个实时接口（`WS /ws/bigscreen`、`GET /api/bus/queues`）**后端未实现**，页面按「界面先行」处理：
+读不到就显示「未接入」，开着「演示补位」时才用带「演示」标记 + 斜纹环的模拟值。
+详见 [bigscreen/README.md](bigscreen/README.md) 与 [docs/bigscreen-api.md](docs/bigscreen-api.md)。
+
 ## 开发与构建
 
 ```bash
@@ -38,6 +47,10 @@ npm run dev                # http://127.0.0.1:5173/ui/ —— 代理 /api /healt
 npm run build              # vue-tsc -b 类型检查 + vite build → dist/
 npm run typecheck          # 只跑 vue-tsc --noEmit
 npm run preview            # 预览 dist
+
+npm run dev:bigscreen      # 大屏独立 dev → http://127.0.0.1:5174/bigscreen/（代理含 /ws → :8080）
+npm run build:bigscreen    # 类型检查 + 构建 → dist-bigscreen/（base 已是 /bigscreen/）
+npm run typecheck:bigscreen # 独立 tsconfig.bigscreen.json，不参与主 SPA 的 vue-tsc -b
 ```
 
 开发时后端不必构建前端：`vite.config.ts` 已把 `/api/*` 等代理到本机编排层（默认 `8080`）。
@@ -59,6 +72,12 @@ web-ui/
 ├── AGENTS.md                       # 架构与规则（改代码前先读）
 ├── REDESIGN-PLAN.md                # 本次重排的实施计划与决策表
 ├── docs/chat-contract.md           # 聊天后端接线契约（ChatAdapter / SSE / 验收清单）
+├── docs/bigscreen-api.md           # 大屏 WS 协议 / /api/bus/queues 契约 / 独立 URL 托管方式
+├── bigscreen/                      # 独立大屏子应用（自己的 index.html / vite.config.ts / theme.css）
+│   ├── vite.config.ts              # root=bigscreen、base=/bigscreen/、port 5174、proxy 含 /ws
+│   └── src/{main.ts App.vue live.ts topology.ts engine3d.ts types.ts theme.css components/}
+├── tsconfig.bigscreen.json         # 大屏独立类型检查配置（不参与主 SPA 的 vue-tsc -b）
+├── dist-bigscreen/                 # 大屏产物（gitignore）
 ├── index.html                      # <div id="app">
 ├── vite.config.ts                  # base=/ui/、@ → src、dev proxy → :8080
 ├── tsconfig{,.app,.node}.json      # strict + noUnusedLocals；vue-tsc
@@ -73,7 +92,7 @@ web-ui/
     │                               #   SectionHeader ListItem IconTile StatusTag TabsBar
     │                               #   StatRow SpecSwitch EmptyState Icon）
     └── pages/                      # Chat Dashboard Tasks Plans Scans Reports Ops CaseDetail
-                                    #   Settings NotFound
+                                    #   WorkflowPage AgentSettings Debug Bus Settings NotFound
 ```
 
 ## 新增一个接口的用法

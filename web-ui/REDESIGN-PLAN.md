@@ -223,3 +223,40 @@ vitest / Playwright 视觉回归；聊天后端 `/api/chat`。
 - 重跑：`npm run build` 通过（13 页，`BusPage` 独立 chunk 22.82 kB）；`make test` 62 passed；
   `make ui-check` 真实库 + `--empty` 全绿；`make ui-hosting` 全绿（深链清单补了 `/ui/bus`）。
   headless DOM 抽查 `/ui/bus`：8 行队列、8 个输入框现值与 `bus.py` 一致、只读权限矩阵与共享队列表都渲染出来。
+
+## 7.4 追加：2026-11-30 科幻风 3D 大屏（独立子应用，不属于那 13 页）
+
+- 新增 `web-ui/bigscreen/`：URL `/bigscreen/`（dev 端口 5174，与 SPA 的 5173 分开）、独立 `index.html`、
+  独立 `vite.config.ts`（`root` 指自身、`base=/bigscreen/`、产物 `web-ui/dist-bigscreen/`、proxy 含 `/ws`）、
+  独立 `tsconfig.bigscreen.json` 与三条脚本（`dev:bigscreen` / `build:bigscreen` / `typecheck:bigscreen`）。
+  **按要求不进现有 web ui 层级**：没有 vue-router、不引 Naive UI、不引 `/ui` 的任何组件与令牌，
+  侧栏没加「大屏」入口，SPA 里也没有去大屏的链接，大屏里也没有回 `/ui` 的链接。
+- 版面：顶栏（案例 / 阶段执行 / 证据 / 死信 + 编排版本 + 时钟 + 「演示补位」开关）；左列 12 个 agent 各两块
+  SVG 圆弧仪表（等待处理数据量 / 处理速度）；中间 3D 拓扑画布；右列逐条流转明细 + 死信明细 + 编排口径；
+  底部吞吐曲线（命令下发 / 结果回传）与「数据源与缺口」清单。
+- 拓扑**取自 workflow 编排**：`GET /api/workflows/modes` 的 `default_flow`（12 节点 / 13 边 / 分支条件
+  `decision==internal` `verdict==approve` `is_regression==true` + 3 条 notes），前端不自己画拓扑；
+  接口不可用时退回 `src/topology.ts` 里那份 2026-11-30 实测快照，徽章会写「本机镜像（接口不可用）」。
+  布局是把 order 1→9 排成 1.35 圈螺旋（半径 320，泳道 4a/5a/6a 抬高 +110、4b…8b 压低 −110），
+  闸门与汇聚点的前驱表实测为 `7b ← 5b,6c`、`9 ← 6a,8b`。
+- 3D 是 `src/engine3d.ts` **自写**的透视投影 + 画家算法 + 贝塞尔边 + 粒子（无 three.js 等外部依赖，离线可构建）；
+  自动旋转 / 拖拽（yaw 无界、pitch 夹 −0.35..0.95）/ 滚轮缩放（距离夹 560..1700）/ 点节点出详情卡。
+  全部颜色由 `paletteFromCss()` 从 `--bs-*` 变量读，TS 与组件样式里不出现第二处色值（色值只在 `theme.css`）。
+- **两个实时接口后端都未实现**（实测：`GET /api/bus/queues` → 404；`ws://…/ws/bigscreen` 握手失败）：
+  「每个 agent 等待处理数据量」只能演示——开着「演示补位」时仪表是**琥珀色斜纹虚线环 + 「演示」标记**，
+  关掉开关显示「未接入」，两种状态都不会被当成 broker 真值；逐条流转缺失时用计数器增量造条目，
+  且**只在唯一前驱时才归因**（`7b`、`9` 这种两前驱的一律标「编排层 → 该 agent」），空闲窗口的动画条目也带「演示」。
+  契约写在 `docs/bigscreen-api.md`（WS 帧类型 `snapshot / agent_metrics / flow / dlq / ping`、字段口径、
+  心跳与背压、`/api/bus/queues` 的形状与「broker 不可达必须 503」、可选 `/api/bigscreen/snapshot`、托管方式），
+  缺口登记进 `docs/backend-api-gaps.md` §13（总览新增第 23 / 24 行，计数从 22 个未实现改为 24 个）。
+- 真数据读数（本机 `:8080`，2026-11-30 19:28）：编排版本 `2026.11.30.031104`、514 案例 / 2642 阶段执行 /
+  5051 证据 / 33 死信；12 行 agent 的完成 / 迟到 / 阻塞 / 均耗时 / 已下发 / 死信全部来自 `/api/stats` 与 `/api/counters`
+  （页脚写明「按 stage 计，同 stage 的多模式共用读数」，三个闸门共用 523 是真实现象不是 bug）。
+- 自检：`typecheck:bigscreen` 与 `build:bigscreen` 通过（105.96 kB JS / gzip 41.36 kB，12.75 kB CSS）；
+  `topology.ts` 本机跑一遍得 12 节点 / 13 边、0 条悬空边、前驱表与分支标注 5 条齐全；
+  headless DOM 抽查 `/bigscreen/`：12 个 mode key 齐全、24 个仪表 SVG、canvas 已建、
+  「轮询 2s（WS 未接入）」「未实现（实测握手失败）」「GET /api/bus/queues」「演示」「未接入」这些诚实标记都在页面上；
+  1920×1080 截图像素统计确认画布真在画东西（青蓝 ≈9.9k、流绿 ≈2.0k、危险红 ≈3.0k 像素，中央区域蓝通道分布有层次）。
+- 主 SPA 无回归：`npm run build` 13 页通过；`make test` 62 passed；`make ui-check`（真实库 + `--empty`）与
+  `make ui-hosting` 全绿。**没有**往 `api_contract_check.py` / `hosting_smoke.py` 加断言——接口与挂载都还不存在，
+  提前加会让门禁直接红；后端按 `docs/bigscreen-api.md` §7 落地后再补。
