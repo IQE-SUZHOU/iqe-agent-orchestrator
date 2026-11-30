@@ -3,12 +3,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useDialog, useMessage } from "naive-ui";
 import FlowCard from "../components/workflow/FlowNode.vue";
 import Icon from "../components/ui/Icon.vue";
+import { ApiError, api } from "../api/client";
+import type { WorkflowDraft, WorkflowMode } from "../api/types";
 import { AGENT_CONTRACTS, type AgentContract } from "../data/agent-contracts";
 import {
   BRANCH_H,
   BRANCH_HINT,
   BRANCH_OPS,
-  MODE_MAP,
   NODE_HEAD,
   NODE_META,
   NODE_W,
@@ -18,6 +19,7 @@ import {
   fallbackBranch,
   nodeHeight,
   uid,
+  type BranchHint,
   type BranchOp,
   type FlowBranch,
   type FlowEdge,
@@ -30,10 +32,14 @@ import { cycleNodes, layeredLayout, reachable, type FlowIssue } from "../utils/d
  * 每个节点的输出端口按「输出参数条件」分支（如 reviewer.gate1 的 decision == internal），
  * 因此分支由参数决定，而不是随便画线。
  *
- * 本期只有前端：草稿存 localStorage，读写接口未接（见 docs/workflow-api.md）。
+ * 目录与流程来自后端：``GET /api/workflows/modes`` 给 palette（12 个 mode 的输出端口 +
+ * 建议分支）和内置默认流程；``GET/PUT /api/workflows/drafts/{key}`` 存草稿。断网时退回
+ * data/workflow.ts 的离线模板，草稿落 localStorage（页头会标明是哪种落点）。
  */
 
 const STORE_KEY = "iqe.workflow.draft";
+/** 服务端草稿 key：default 是内置只读流程，用户改动写到 draft */
+const DRAFT_KEY = "draft";
 const DND_KEY = "application/x-iqe-mode";
 
 const message = useMessage();
@@ -49,11 +55,24 @@ const pending = ref<{ from: string; branch: string; x: number; y: number } | nul
 const dirty = ref(false);
 const paramTab = ref<"in" | "out">("in");
 const savedAt = ref("");
+const saving = ref(false);
+/** 草稿落点：server = config_revisions；local = 本机降级 */
+const savedTo = ref<"server" | "local" | "">("");
+/** 12 个 agent 的目录：后端 palette 优先，断网用本地样例 */
+const CATALOG = ref<AgentContract[]>(AGENT_CONTRACTS);
+/** 后端 palette 明细（输出字段 / 建议分支 / 必填入参） */
+const MODES = ref<Record<string, WorkflowMode>>({});
 
 /* ---------------------------------------------------------------- 基础派生 */
 
 /** 任何 agent 都能产出的字段集合；不在其中的必填项视为编排层注入（build/job 之类）。 */
-const ALL_OUTPUT = new Set(AGENT_CONTRACTS.flatMap((a) => Object.keys(a.output)));
+const MODE_MAP_R = computed<Record<string, AgentContract>>(() =>
+  Object.fromEntries(CATALOG.value.map((a) => [a.key, a])),
+);
+/** 任何 agent 都能产出的字段集合，随目录变化。 */
+const ALL_OUTPUT = computed(
+  () => new Set(CATALOG.value.flatMap((a) => Object.keys(a.output))),
+);
 
 const nodeMap = computed(() => new Map(nodes.value.map((n) => [n.id, n])));
 const heights = computed<Record<string, number>>(() =>
@@ -61,7 +80,14 @@ const heights = computed<Record<string, number>>(() =>
 );
 
 function contractOf(modeKey: string): AgentContract {
-  return MODE_MAP[modeKey] ?? AGENT_CONTRACTS[0];
+  return MODE_MAP_R.value[modeKey] ?? CATALOG.value[0] ?? AGENT_CONTRACTS[0];
+}
+
+/** 分支建议：后端按契约过滤过，优先用它；断网才用本地 BRANCH_HINT。 */
+function hintOf(modeKey: string): BranchHint | undefined {
+  const remote = MODES.value[modeKey]?.branch_hints?.[0];
+  if (remote) return { field: remote.field, op: remote.op as BranchOp, value: remote.value };
+  return BRANCH_HINT[modeKey];
 }
 
 function labelOf(id: string): string {
@@ -71,8 +97,8 @@ function labelOf(id: string): string {
 
 const filteredAgents = computed(() => {
   const q = search.value.trim().toLowerCase();
-  if (!q) return AGENT_CONTRACTS;
-  return AGENT_CONTRACTS.filter(
+  if (!q) return CATALOG.value;
+  return CATALOG.value.filter(
     (a) =>
       a.label.toLowerCase().includes(q) ||
       a.key.toLowerCase().includes(q) ||
@@ -121,7 +147,7 @@ const issues = computed<FlowIssue[]>(() => {
       if (src) for (const k of Object.keys(contractOf(src.modeKey).output)) provided.add(k);
     }
     const missing = contractOf(n.modeKey).requiredInput.filter(
-      (k) => !provided.has(k) && ALL_OUTPUT.has(k),
+      (k) => !provided.has(k) && ALL_OUTPUT.value.has(k),
     );
     if (missing.length) {
       out.push({ level: "warn", nodeId: n.id, text: `上游未提供：${missing.slice(0, 4).join("、")}${missing.length > 4 ? " …" : ""}` });
@@ -400,7 +426,7 @@ function onPaletteDrag(modeKey: string, e: DragEvent) {
 
 function onDrop(e: DragEvent) {
   const modeKey = e.dataTransfer?.getData(DND_KEY);
-  if (!modeKey || !MODE_MAP[modeKey]) return;
+  if (!modeKey || !MODE_MAP_R.value[modeKey]) return;
   e.preventDefault();
   const p = canvasPoint(e);
   addNode(modeKey, p.x - NODE_W / 2, p.y - NODE_HEAD / 2);
@@ -423,7 +449,7 @@ function addFromPalette(modeKey: string) {
 
 function addBranch(node: FlowNode, field?: string) {
   const keys = Object.keys(contractOf(node.modeKey).output);
-  const hint = BRANCH_HINT[node.modeKey];
+  const hint = hintOf(node.modeKey);
   const pick = field && keys.includes(field) ? field : hint && keys.includes(hint.field) ? hint.field : keys[0];
   const matched = !!hint && pick === hint.field;
   const branch: FlowBranch = {
@@ -464,7 +490,7 @@ function lockOf(node: FlowNode, field: string): { tone: "upstream" | "missing" |
     const src = nodeMap.value.get(e.from);
     if (src && field in contractOf(src.modeKey).output) return { tone: "upstream", text: "上游" };
   }
-  if (!ALL_OUTPUT.has(field)) return { tone: "env", text: "编排注入" };
+  if (!ALL_OUTPUT.value.has(field)) return { tone: "env", text: "编排注入" };
   return { tone: "missing", text: incoming.length ? "缺失" : "无入边" };
 }
 
@@ -536,24 +562,70 @@ function exportJson() {
   URL.revokeObjectURL(url);
 }
 
-function save() {
+/** 本机缓存：自动保存只写这里，避免每次拖动都打服务端。 */
+function saveLocal() {
   try {
     const now = new Date().toISOString();
     localStorage.setItem(STORE_KEY, JSON.stringify({ nodes: nodes.value, edges: edges.value, saved_at: now }));
     savedAt.value = now;
-    dirty.value = false;
+    savedTo.value = "local";
   } catch {
     /* 隐私模式写不进去，忽略 */
   }
 }
 
+/** 保存草稿：优先写服务端 config_revisions，没连库就退回本机。 */
+async function save() {
+  if (saving.value) return;
+  const payload = {
+    title: "默认编排：12 agent · 两分支三闸门",
+    nodes: nodes.value.map((n) => ({
+      id: n.id,
+      mode: n.modeKey,
+      x: n.x,
+      y: n.y,
+      branches: n.branches.map((b) => ({
+        id: b.id,
+        field: b.field,
+        op: b.op,
+        value: b.value,
+        fallback: b.fallback === true,
+      })),
+    })),
+    edges: edges.value.map((e) => ({ from: e.from, branch: e.branch, to: e.to })),
+  };
+  saving.value = true;
+  try {
+    const res = await api.saveWorkflowDraft(DRAFT_KEY, payload);
+    savedAt.value = res.draft?.saved_at ?? new Date().toISOString();
+    savedTo.value = "server";
+    dirty.value = false;
+    message.success(`草稿已保存到服务端 · ${res.sha256.slice(0, 8)}`);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 422) {
+      message.error(`服务端校验未通过：${e.message}`);
+    } else if (e instanceof ApiError && (e.status === 503 || e.status === 0)) {
+      saveLocal();
+      dirty.value = false;
+      message.warning("后端没连库，草稿先存本机");
+    } else {
+      message.error(`保存失败：${e instanceof ApiError ? e.message : String(e)}`);
+    }
+  } finally {
+    saving.value = false;
+  }
+}
+
+/** load() 期间不要让 watch 把 dirty 打上。 */
+let hydrating = true;
 let saveTimer: number | undefined;
 watch(
   [nodes, edges],
   () => {
+    if (hydrating) return;
     dirty.value = true;
     window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(save, 500);
+    saveTimer = window.setTimeout(saveLocal, 500);
   },
   { deep: true },
 );
@@ -566,7 +638,8 @@ function sanitizeNodes(raw: unknown): FlowNode[] {
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const n = item as Record<string, unknown>;
-    if (typeof n.modeKey !== "string" || !MODE_MAP[n.modeKey]) continue;
+    const mode = typeof n.modeKey === "string" ? n.modeKey : typeof n.mode === "string" ? n.mode : "";
+    if (!MODE_MAP_R.value[mode]) continue;
     const branches: FlowBranch[] = [];
     if (Array.isArray(n.branches)) {
       for (const b of n.branches) {
@@ -583,7 +656,7 @@ function sanitizeNodes(raw: unknown): FlowNode[] {
     }
     out.push({
       id: typeof n.id === "string" ? n.id : uid("n"),
-      modeKey: n.modeKey,
+      modeKey: mode,
       x: Number(n.x) || 0,
       y: Number(n.y) || 0,
       branches: branches.length ? branches : [fallbackBranch()],
@@ -607,24 +680,92 @@ function sanitizeEdges(raw: unknown, list: FlowNode[]): FlowEdge[] {
   return out;
 }
 
-function load() {
+/** palette 项 → 画布用的 AgentContract（输出的键集够画端口与分支）。 */
+function contractFromMode(m: WorkflowMode): AgentContract {
+  return {
+    key: m.mode_key,
+    label: m.label,
+    agent: m.agent,
+    mode: m.mode,
+    icon: m.icon as AgentContract["icon"],
+    summary: m.summary,
+    source: "",
+    input: {},
+    output: Object.fromEntries((m.output_fields ?? []).map((f) => [f.name, null])),
+    requiredInput: m.required_input ?? [],
+    requiredOutput: [],
+    order: m.order,
+    role: m.role,
+    lane: m.lane,
+    duties: m.duties,
+  };
+}
+
+/** 后端 palette + 内置默认流程；断网返回 null（调用方退回离线模板）。 */
+async function loadCatalog(): Promise<WorkflowDraft | null> {
   try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (raw) {
-      const data = JSON.parse(raw) as { nodes?: unknown; edges?: unknown; saved_at?: unknown };
-      const list = sanitizeNodes(data.nodes);
-      if (list.length) {
-        nodes.value = list;
-        edges.value = sanitizeEdges(data.edges, list);
-        if (typeof data.saved_at === "string") savedAt.value = data.saved_at;
-        return;
-      }
+    const res = await api.workflowModes();
+    const items = res.items ?? [];
+    if (items.length) {
+      MODES.value = Object.fromEntries(items.map((m) => [m.mode_key, m]));
+      CATALOG.value = items.map(contractFromMode);
     }
-  } catch {
-    /* 坏档直接回落到示例 */
+    return res.default_flow ?? null;
+  } catch (e) {
+    message.warning(`未连上编排层，用离线模板：${e instanceof ApiError ? e.message : String(e)}`);
+    return null;
   }
-  nodes.value = TEMPLATE.nodes.map((n) => ({ ...n, branches: n.branches.map((b) => ({ ...b })) }));
-  edges.value = TEMPLATE.edges.map((e) => ({ ...e }));
+}
+
+/** 用户存过的草稿（config_revisions.workflow_drafts）；没有或没连库都返回 null。 */
+async function loadRemoteDraft(): Promise<WorkflowDraft | null> {
+  try {
+    return await api.workflowDraft(DRAFT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function applyDraft(d: WorkflowDraft): boolean {
+  const list = sanitizeNodes(d.nodes);
+  if (!list.length) return false;
+  nodes.value = list;
+  edges.value = sanitizeEdges(d.edges, list);
+  if (typeof d.saved_at === "string") savedAt.value = d.saved_at;
+  if (d.source === "db") savedTo.value = "server";
+  return true;
+}
+
+async function load() {
+  try {
+    const builtin = await loadCatalog();
+    const remote = await loadRemoteDraft();
+    if (remote && applyDraft(remote)) return;
+    if (builtin && applyDraft(builtin)) return;
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (raw) {
+        const data = JSON.parse(raw) as { nodes?: unknown; edges?: unknown; saved_at?: unknown };
+        const list = sanitizeNodes(data.nodes);
+        if (list.length) {
+          nodes.value = list;
+          edges.value = sanitizeEdges(data.edges, list);
+          if (typeof data.saved_at === "string") savedAt.value = data.saved_at;
+          savedTo.value = "local";
+          return;
+        }
+      }
+    } catch {
+      /* 坏档直接回落到示例 */
+    }
+    nodes.value = TEMPLATE.nodes.map((n) => ({ ...n, branches: n.branches.map((b) => ({ ...b })) }));
+    edges.value = TEMPLATE.edges.map((e) => ({ ...e }));
+  } finally {
+    // 等本轮渲染副作用走完再放开 watch
+    await nextTick();
+    hydrating = false;
+    dirty.value = false;
+  }
 }
 
 /* ---------------------------------------------------------------- 生命周期 */
@@ -634,8 +775,7 @@ function onKeydown(e: KeyboardEvent) {
   if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
     e.preventDefault();
-    save();
-    message.success("草稿已保存到本机");
+    void save();
     return;
   }
   if (e.key === "Escape") {
@@ -650,7 +790,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
-  load();
+  void load();
   window.addEventListener("keydown", onKeydown);
   void nextTick(() => requestAnimationFrame(() => fitView(false)));
 });
@@ -658,7 +798,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
   window.clearTimeout(saveTimer);
-  if (dirty.value) save();
+  if (dirty.value) saveLocal();
 });
 </script>
 
@@ -685,8 +825,12 @@ onBeforeUnmount(() => {
           导出
         </button>
         <button type="button" class="btn-secondary" @click="clearAll">清空</button>
+        <button type="button" class="btn-secondary" :disabled="saving" @click="save">
+          <Icon name="check" :size="15" />
+          保存草稿
+        </button>
         <span class="saved" :data-dirty="dirty">
-          {{ dirty ? "保存中…" : savedAt ? "草稿已存本机" : "未保存" }}
+          {{ saving ? "保存中…" : dirty ? "有未保存改动" : savedAt ? (savedTo === "server" ? "已存服务端" : "草稿已存本机") : "未保存" }}
         </span>
       </div>
     </header>
@@ -694,7 +838,7 @@ onBeforeUnmount(() => {
     <div class="wf-body">
       <aside class="palette" aria-label="Agent 列表">
         <div class="palette-head">
-          <span class="palette-title">Agent · 12</span>
+          <span class="palette-title">Agent · {{ CATALOG.length }}</span>
           <input v-model="search" class="input" type="search" placeholder="搜索模式或名称" aria-label="搜索 Agent" />
         </div>
         <div class="palette-list">

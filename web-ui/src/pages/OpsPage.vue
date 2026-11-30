@@ -51,7 +51,7 @@ async function load() {
 /* ---------------- 故障注入演练 ---------------- */
 const KINDS: { key: InjectRequest["kind"]; label: string; note: string }[] = [
   { key: "duplicate_command", label: "重复命令（幂等）", note: "同 idempotency_key 连发多次，只应落一份证据" },
-  { key: "bad_command", label: "非法 mode（进 DLQ）", note: "发一个不存在的 mode，应进死信队列" },
+  { key: "bad_command", label: "非法 mode（进 DLQ）", note: "发一个不存在的 mode，应进死信队列；幂等键必须没被消费过" },
 ];
 const kind = ref<InjectRequest["kind"]>("duplicate_command");
 const stage = ref("triage");
@@ -78,7 +78,13 @@ async function inject() {
       attempt: Number(attempt.value) || 1,
       publish_times: Number(publishTimes.value) || 1,
     });
-    message.success(`注入完成：${injectResult.value.case_id}`);
+    const r = injectResult.value;
+    if (kind.value === "bad_command" && r.dlq_rows === 0) {
+      // 幂等层（claim / has_result）先命中就 ack 了，消息根本走不到契约校验，自然不进 DLQ
+      message.warning(`已发布但没进 DLQ：幂等键 ${r.idempotency_key} 已被消费过，换 case_id / step / attempt 再试`);
+    } else {
+      message.success(`注入完成：${r.case_id}`);
+    }
     await load();
   } catch (e) {
     message.error(`注入失败：${(e as Error).message}`);

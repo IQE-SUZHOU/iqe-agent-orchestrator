@@ -85,6 +85,39 @@ export const api = {
       path_matrix: unknown;
     }>("/api/workflows"),
 
+  /** 12 个 agent 的契约（GET /api/agents/contracts）：默认字段 + demos 样例 + 定制 */
+  agentContracts: () => request<T.AgentContractsResponse>("/api/agents/contracts"),
+  saveAgentContract: (
+    modeKey: string,
+    direction: "input" | "output",
+    content: Record<string, unknown>,
+    note?: string,
+  ) =>
+    request<T.AgentContractSaveResult>(
+      `/api/agents/contracts/${encodeURIComponent(modeKey)}/${direction}`,
+      { method: "PUT", body: JSON.stringify({ content, note }) },
+    ),
+  validateAgentContract: (body: {
+    mode_key: string;
+    direction: "input" | "output";
+    content: Record<string, unknown>;
+  }) =>
+    request<T.AgentContractValidateResult>("/api/agents/contracts/validate", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /** 编排画布的数据源：12 个 mode + 内置默认流程 */
+  workflowModes: () => request<T.WorkflowModesResponse>("/api/workflows/modes"),
+  /** key 默认 "draft"：PUT 的 `default` 是内置只读流程，会被后端 403 */
+  workflowDraft: (key = "draft") =>
+    request<T.WorkflowDraft>(`/api/workflows/drafts/${encodeURIComponent(key)}`),
+  saveWorkflowDraft: (key: string, body: { nodes: unknown[]; edges: unknown[]; title?: string }) =>
+    request<{ ok: boolean; key: string; sha256: string; draft: T.WorkflowDraft }>(
+      `/api/workflows/drafts/${encodeURIComponent(key)}`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+
   dlq: (limit = 20) => request<{ items: T.DlqItem[] }>(`/api/dlq${q({ limit })}`),
 
   /** 只读配置快照（GET /api/config） */

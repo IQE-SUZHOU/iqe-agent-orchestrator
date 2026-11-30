@@ -1,5 +1,16 @@
 # 前端所需、后端未实现的接口清单
 
+> **更新（2026-11-30）：Agent 契约与 Workflow 编排两块已联调，本文 §3 / §4 中的 P0/P1
+> 变成"已实现"，保留原始盘点作为历史依据。**
+> 已实现：`GET /api/agents/contracts`、`PUT /api/agents/contracts/{mode_key}/{direction}`、
+> `POST /api/agents/contracts/validate`、`GET /api/workflows/modes`、
+> `GET /api/workflows/drafts/{key}`、`PUT /api/workflows/drafts/{key}`。
+> 仍未实现：会话域（`POST /api/chat` 等）、`GET /api/agents/contracts/export`、
+> `POST /api/agents/contracts/publish`、`DELETE /api/workflows/drafts/{key}`、
+> `POST /api/workflows/validate|publish`、`POST /api/workflows/{key}/run`。
+> 联调后的形状以 [agent-contracts-api.md](agent-contracts-api.md)、[workflow-api.md](workflow-api.md)
+> 与 `code/docs/api/README.md` 为准（本文 §3 / §4 的响应形状是设计稿，字段更少）。
+
 盘点范围：`web-ui`（`/ui/*` SPA）对 orchestrator 的全部 HTTP 依赖。
 判定依据：前端调用面 `src/api/client.ts`、`src/api/chat.ts`；后端路由表
 `web-worktree/orchestrator/src/iqe_orchestrator/app.py`。

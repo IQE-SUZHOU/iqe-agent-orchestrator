@@ -1,73 +1,68 @@
-# Workflow 编排 — 缺失接口清单
+# Workflow 编排 — 接口与联调记录
 
 页面：`/ui/workflows`（`src/pages/WorkflowPage.vue`）
-状态：**界面已完成，后端接口未实现**。画布草稿只写 `localStorage["iqe.workflow.draft"]`，
-节点参数来自 `src/data/agent-contracts.ts`（与「Agent 设置」同一份模拟契约），
-分支条件取各模式的输出字段，不参与实际执行。
 
-## 1. 需要的接口
+状态：**已联调**。palette 与默认流程来自后端，草稿写 `config_revisions`
+（`kind=workflow_drafts`）；orchestrator 没起来时退回 `src/data/workflow.ts` 的离线模板，
+草稿落 localStorage（页头会标明是「已存服务端」还是「草稿已存本机」）。
 
-| # | 方法 | 路径 | 用途 | 现状 |
-| - | --- | --- | --- | --- |
-| 1 | GET | `/api/workflows/modes` | 12 个 agent 的模式清单 + input/output 参数（左侧 palette、分支下拉的数据源） | 未实现，用本地契约兜底 |
-| 2 | GET | `/api/workflows/drafts/{key}` | 读取草稿（页面进入时加载） | 未实现，localStorage 兜底 |
-| 3 | PUT | `/api/workflows/drafts/{key}` | 保存草稿（防抖 500ms，⌘/Ctrl+S 立即保存） | 未实现，localStorage 兜底 |
-| 4 | POST | `/api/workflows/validate` | 服务端校验：环、分支互斥、参数可达性（与前端规则一致，见 §3） | 未实现，仅前端校验 |
-| 5 | POST | `/api/workflows/publish` | 把草稿发布为可执行 workflow（写入 `/api/workflows` 注册表，即 `/plans` 页数据源） | 未实现，仅「导出」下载 JSON |
-| 6 | POST | `/api/workflows/{key}/run` | 按草稿试跑（可选，页面上尚无入口） | 未实现 |
+接口正文见 `code/docs/api/README.md`（`since v1.1.0`）。
 
-`key` 为草稿标识，前端默认用 `draft`（`exportJson()` 的 `key` 字段）。
+## 1. 接口
 
-## 2. 数据形状
+| # | 方法 | 路径 | 用途 | 状态 |
+|---|---|---|---|---|
+| 1 | GET | `/api/workflows/modes` | 12 个 mode 的输出端口 / 建议分支 + 内置默认流程 | 已实现 |
+| 2 | GET | `/api/workflows/drafts/{key}` | 读草稿（`default` 是内置只读流程） | 已实现 |
+| 3 | PUT | `/api/workflows/drafts/{key}` | 保存草稿，服务端复核环 / 引用 / 分支 | 已实现（422 / 403 / 503） |
+| 4 | POST | `/api/workflows/validate` | 独立校验端点 | 未实现（服务端校验合进 PUT） |
+| 5 | POST | `/api/workflows/publish` | 发布为可执行 workflow | 未实现（页面只有「导出」下载 JSON） |
+| 6 | POST | `/api/workflows/{key}/run` | 按草稿试跑 | 未实现（页面暂无入口） |
 
-与「导出」按钮产出的 JSON 一致（`workflow-draft.json`）：
+前端草稿 key 固定为 `draft`；`default` 是内置流程，PUT 会被 403 拒绝。
+
+## 2. 默认编排（图片流程）
+
+1 Monitor → 2 Triage → 3 闸门 1 分叉：
+
+| 分支 | 条件 | 去向 |
+|---|---|---|
+| internal | `decision == internal` | 4a 修复 → 5a 复核 → 6a 闸门 2 |
+| external | `decision == external` | 4b 复现 → 5b 回归检查 |
+| 兜底 | 其它（含 `decision == none`） | **不连线**，人工介入 |
+
+- 5b：`is_regression == true` → 6c 二分；兜底 → 7b 建单（**跳过 6c**）。
+- 6c → 7b → 8b 闸门 3（`verdict == approve` → 9；未批准不连线）。
+- 6a 闸门 2（`verdict == approve` → 9；rework 不在 DAG 里画环）。
+
+共 12 节点 13 边；节点 id（`a1`、`a3`、`a4a`…）与坐标和后端 `default_flow()` 一致，
+`src/data/workflow.ts` 的 `TEMPLATE` 是断网兜底，改一处要同时改另一处。
+
+## 3. 数据形状
 
 ```jsonc
 {
-  "key": "draft",
-  "nodes": [
-    {
-      "id": "n3",
-      "mode": "reviewer.gate1",          // = agent-contracts 的 key
-      "agent": "reviewer",
-      "x": 600, "y": 230,                 // 画布坐标（8px 网格）
-      "branches": [
-        { "id": "b3a", "field": "decision", "op": "==", "value": "internal", "fallback": false },
-        { "id": "b3b", "field": "", "op": "exists", "value": "", "fallback": true }
-      ]
-    }
-  ],
-  "edges": [ { "from": "n3", "branch": "b3a", "to": "n4" } ]
+  "key": "draft", "title": "默认编排：12 agent · 两分支三闸门",
+  "version": 1, "source": "db", "saved_at": "2026-11-30T08:12:00+00:00",
+  "nodes": [{
+    "id": "a3", "mode": "reviewer.gate1",     // 注意是 mode，不是 modeKey
+    "x": 560, "y": 270,
+    "branches": [
+      {"id": "ba3i", "field": "decision", "op": "==", "value": "internal", "fallback": false},
+      {"id": "ba3f", "field": "", "op": "exists", "value": "", "fallback": true}
+    ]
+  }],
+  "edges": [{"id": "e3", "from": "a3", "branch": "ba3i", "to": "a4a"}]
 }
 ```
 
-- `op` ∈ `==` `!=` `>` `<` `contains` `exists`；`exists` 忽略 `value`。
-- 每个 `branch` 是节点上的一个**输出端口**，一条边从端口出发指向下游节点；`fallback: true` 是「默认分支」（不比较参数，兜住其他情况）。
-- 上游 → 下游的字段传递目前按**字段名**隐式匹配，没有显式 `input_map`（见 §4 第 4 条）。
+前端内部仍用 `modeKey`，`sanitizeNodes()` 同时认 `mode` 与 `modeKey`，读进来统一成 `modeKey`。
 
-## 3. 校验规则（前端已实现，服务端需一致）
+## 4. 页面怎么用
 
-| 级别 | 规则 |
-| --- | --- |
-| error | 有向图存在环（Tarjan 强连通分量，含自环） |
-| error | 同一节点的同一分支被多条边占用（连接时即拦截并替换） |
-| warn | 多个入度为 0 的起点 |
-| warn | 从起点不可达的孤立节点 |
-| warn | 节点必填输入没有任何上游输出提供（仅当该字段属于「任一 agent 都能产出」的集合；`build`/`job`/`source`/`signal` 这类编排层注入字段不计） |
-
-环与重复分支阻止「自动布局」，其余只提示。
-
-## 4. 待确认
-
-1. 草稿是单人单档，还是要按用户/租户隔离？若要隔离，路径加 `owner`。
-2. 分支 `value` 现在统一是字符串；服务端是否按契约把 `"true"`/`"3"` 还原成 bool/number 再比较？
-3. 一个分支只允许一条边（多路需要显式拆成并行节点）。若产品需要「一对多」，连接逻辑与校验都要改。
-4. 字段映射是否要显式化：当前下游输入靠字段名匹配上游输出，若允许改名/常量注入，需要给 `nodes[]` 加 `input_map`（`{ "case_id": "$.upstream.case_id" }` 之类）。
-5. 发布后的 workflow 是否允许同一节点出现多次（复用 agent）？当前节点 id 唯一、可按模式重复添加，发布时需确认执行器的实例化方式。
-
-## 5. 前端需要配合改动的位置
-
-- `src/data/agent-contracts.ts` — 当 `GET /api/workflows/modes` 可用后，作为失败兜底。
-- `src/pages/WorkflowPage.vue` — `load()` / `save()` 换成 GET/PUT 草稿；`issues` 的计算结果与 `POST /validate` 合并展示；「发布」按钮接 `/publish`。
-- `src/api/client.ts` — 新增 `workflowModes()` / `loadWorkflowDraft()` / `saveWorkflowDraft()` / `validateWorkflow()` / `publishWorkflow()`。
-- `src/utils/dag.ts` — 环检测/拓扑序/分层布局为纯函数，服务端可用同一套规则（语言不同但语义照抄 §3）。
+1. 进入页面：`GET /api/workflows/modes`（palette + 默认流程）→ `GET /api/workflows/drafts/draft`
+   （存过就用它）→ localStorage → `TEMPLATE`。
+2. 自动保存只写 localStorage（拖动就 PUT 会把服务端刷爆）；「保存草稿」或 `⌘/Ctrl+S` 才 PUT。
+3. 校验：前端 `issues` 实时提示环 / 不可达 / 上游未提供 / 重复分支；服务端 PUT 时**重算**，
+   422 把第一条错误显示出来——不信任前端结论。
+4. 分支下拉的建议值优先用 `branch_hints`（后端按契约过滤过），断网才用 `BRANCH_HINT`。
