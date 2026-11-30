@@ -18,14 +18,14 @@ from pathlib import Path
 import yaml
 
 from iqe_orchestrator.common.config import cfg
-from iqe_orchestrator.common.contracts import MODE_AUTHORITY
+from iqe_orchestrator.common.contracts import mode_authority
 from iqe_orchestrator.common.envelope import now_iso, ulid, validate
 
 log = logging.getLogger("orchestrator.plan")
 
 #: 计划里允许出现的 stage：monitor 只由 Scheduler 触发，不进计划。
 STAGE_MODES: dict[str, set[str]] = {
-    stage: set(modes) for stage, modes in MODE_AUTHORITY.items() if stage != "monitor"
+    stage: set(modes) for stage, modes in mode_authority().items() if stage != "monitor"
 }
 ALLOWED_STAGES = set(STAGE_MODES)
 STATUS_ENUM = {

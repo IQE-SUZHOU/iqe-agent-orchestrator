@@ -14,7 +14,7 @@
 pip install -e ./agents               # 只装 Agent 侧
 ci-agent-monitor                      # 每个 Agent 一个 console script
 ci-agent-reviewer                     # （线上 = 8 个 Deployment，同一镜像换 command）
-ci-selfcheck                          # 离线自检：144 项断言，不连 MQ/DB
+ci-selfcheck                          # 离线自检：145 项断言，不连 MQ/DB
 ```
 
 | console script | 模块 |

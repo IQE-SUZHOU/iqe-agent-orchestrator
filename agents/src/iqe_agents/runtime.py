@@ -209,7 +209,7 @@ class AgentRuntime:
             output = await self.handler(ctx)
             if output is None:
                 output = {}
-            self._check_output(output, case_id)
+            self._check_output(output, case_id, mode)
             result = make_result(
                 command=env,
                 status="ok",
@@ -266,13 +266,13 @@ class AgentRuntime:
     async def _publish(self, command: dict, result: dict) -> None:
         await self.bus.publish_result(command, result)
 
-    def _check_output(self, output: dict, case_id: str | None) -> None:
+    def _check_output(self, output: dict, case_id: str | None, mode: str | None = None) -> None:
         """出参契约软校验：违反只告警（便于观察 Mock 与契约漂移），不阻断链路。"""
         import jsonschema
 
         try:
             jsonschema.validate(
-                instance=output, schema=validate_stage_contract(self.stage, "output")
+                instance=output, schema=validate_stage_contract(self.stage, "output", mode)
             )
         except jsonschema.ValidationError as exc:
             counters.inc("ci_output_contract_violations_total", stage=self.stage)

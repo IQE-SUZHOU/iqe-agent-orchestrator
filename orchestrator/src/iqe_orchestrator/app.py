@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common.config import cfg
-from iqe_orchestrator.common.contracts import MODE_AUTHORITY, path_matrix
+from iqe_orchestrator.common.contracts import mode_authority, path_matrix
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
 from iqe_orchestrator.common.logs import counters, log_with, setup_logging
@@ -82,6 +82,8 @@ class Runtime:
         self.saver: AsyncPostgresSaver | None = None
         self.ckpt_pool: AsyncConnectionPool | None = None
         self.started_at = now_iso()
+        #: hotreload.startup() 的结果：生效的节点配置世代摘要。
+        self.nodes_config: dict[str, object] = {}
 
 
 RT = Runtime()
@@ -90,11 +92,14 @@ RT = Runtime()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
+    from . import hotreload
     from .migrate import ensure_ready
 
     RT.db = await DB.create()
     await RT.db.init_schema()
     await ensure_ready(RT.db)
+    # 节点配置世代：库里 published 的那一版换掉镜像内基线（PG 不可用则退回基线并标 degraded）。
+    RT.nodes_config = await hotreload.startup(RT.db)
     await bus_mod.wait_ready(timeout=90)
     RT.bus = await bus_mod.connect(declare=True, prefetch=cfg.orch_prefetch)
     RT.gw = BusGateway(RT.bus, RT.db)
@@ -184,6 +189,9 @@ async def readyz():
         "svc": "orchestrator",
         "workflows": await RT.db.count_workflows(),
         "plan_mode": cfg.plan_mode,
+        # 生效的节点配置世代（doc 09 §6.1）：degraded_config=true 说明跑的是镜像基线，不是库里的版本。
+        "nodes_version": RT.nodes_config.get("nodes_version"),
+        "degraded_config": bool(RT.nodes_config.get("degraded_config")),
     }
 
 
@@ -318,7 +326,7 @@ async def api_workflows():
     return {
         "items": await RT.db.list_workflows(),
         "registry_dir": cfg.workflows_dir,
-        "mode_rules": {stage: list(modes) for stage, modes in MODE_AUTHORITY.items()},
+        "mode_rules": {stage: list(modes) for stage, modes in mode_authority().items()},
         "path_matrix": path_matrix(),
     }
 
@@ -493,11 +501,14 @@ async def api_counters():
 @app.get("/api/config")
 async def api_config():
     """UI 面板只读配置快照。"""
+    from . import hotreload
+
     return {
         "plan_mode": cfg.plan_mode,
         "scan_interval_s": cfg.monitor_scan_interval_s,
         "repro_enabled": cfg.repro_enabled,
         "ticket_autocreate": cfg.ticket_autocreate,
+        "nodes": hotreload.status(),
     }
 
 

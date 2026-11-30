@@ -272,7 +272,7 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 ```
 
 `selfcheck` 的 `MOCK_DELAY_MS` 固定为 `"0:0"`（只能是 `lo:hi` 形式，写成 `0-0` 会静默回落到默认 `150:500`），
-所以 144 项断言总耗时 < 1s；超时用例靠夹具里的 `sleep_s=45` 制造真实超时。
+所以 145 项断言总耗时 < 1s；超时用例靠夹具里的 `sleep_s=45` 制造真实超时。
 
 ---
 

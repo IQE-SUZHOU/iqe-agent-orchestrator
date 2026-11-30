@@ -56,7 +56,7 @@ def _dlq_reason(env: dict | None, headers: dict, original_rk: str) -> str:
 
         jsonschema.validate(
             instance=env.get("payload") or {},
-            schema=validate_stage_contract(env.get("stage") or "", "input"),
+            schema=validate_stage_contract(env.get("stage") or "", "input", env.get("mode")),
         )
     except Exception as exc:
         return f"contract_violation: {str(exc)[:160]}"

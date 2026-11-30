@@ -61,7 +61,7 @@ Postgres `10.96.75.0:5432`（`infra-database/postgres`）。可用 `AMQP_HOST_LO
 离线自检（不连 MQ；`graph_smoke` 只要一个 Postgres 存 checkpoint）：
 
 ```bash
-$VENV -m iqe_agents.tools.selfcheck                  # 144 项断言：8 Agent / 13 mode / 19 份 ci_feed / 计划语义
+$VENV -m iqe_agents.tools.selfcheck                  # 145 项断言：8 Agent / 13 mode / 19 份 ci_feed / 计划语义
 $VENV -m iqe_orchestrator.tools.graph_smoke          # 状态机 + 计划层，FakeGateway，13 个场景
 $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响应形状（Vue SPA 契约；空库 + 合成数据用 --empty）
 ```
@@ -381,7 +381,7 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
 
 | 项 | 结果 |
 |---|---|
-| 离线自检 `ci-selfcheck` | **144 项断言全通过**（8 Agent / 13 mode / 19 份 ci_feed / 计划语义） |
+| 离线自检 `ci-selfcheck` | **145 项断言全通过**（8 Agent / 13 mode / 19 份 ci_feed / 计划语义） |
 | 状态机 `graph_smoke` | 13 个场景（观察 / 内部分支 / 外部分支 / 三闸门回炉 / reject / blocked / timeout / s3 / LLM） |
 | 端到端 | 18 个 ci_feed 场景逐个 `POST /api/scan`，Case 全部按 §6 的期望收敛 |
 | 集成测试 | `pytest -m integration` **43 passed**（19 场景参数化 + 分支形态 + 三闸门 + 计划层 + 幂等/DLQ/重放 + API/UI） |
@@ -454,7 +454,7 @@ $VENV -m iqe_orchestrator.tools.graph_smoke          # 状态机与计划层
 
 | 项 | 结果 |
 |---|---|
-| 离线 | `pytest -m "unit or contract"` **62 passed**；`ci-selfcheck` 144 项；ruff / black / isort / `check_secrets.sh` 全绿 |
+| 离线 | `pytest -m "unit or contract"` **62 passed**；`ci-selfcheck` 145 项；ruff / black / isort / `check_secrets.sh` 全绿 |
 | 本机 9 进程（新口令） | `pytest -m integration` **43 passed** |
 | 集群（镜像 `20261127-1141-5126ec0-1f0777a47a23`） | `pytest -m integration` **43 passed**（先红后绿：修掉 `MAX_PLAN_STEPS` 漂移，见第 9 节） |
 | 回滚锚点 digest | `sha256:604b6b0643449d6e953bdf421d35d07a4d42962c0db2ae6d49d592b0188afcc5` |

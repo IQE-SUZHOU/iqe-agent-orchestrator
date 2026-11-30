@@ -3,8 +3,10 @@
 PY    ?= $(shell test -x .venv/bin/python && echo .venv/bin/python || echo ../.venv/bin/python)
 NS     = ci-triage
 PKGS   = orchestrator agents
+#: 接口审计要比对的运行实例（本机或 NodePort）
+ORCH_BASE ?= http://127.0.0.1:8080
 
-.PHONY: help install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check web-ui run-local deploy sync-common clean
+.PHONY: help install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check web-ui run-local deploy sync-common gen-check clean api-audit api-audit-live api-audit-update
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -19,7 +21,11 @@ help:
 	@echo "make demos            12 阶段离线 demo（两条分支跑一遍，不需要 broker/DB）"
 	@echo "make run-local        本机起 9 个进程（连集群 MQ/DB）"
 	@echo "make sync-common      把共享层从 orchestrator 同步到 agents（两份必须字节一致）"
+	@echo "make gen-check        生成物自检：modes_detail 与 nodes.json 是否与代码一致"
 	@echo "make deploy           构建镜像 → 推 Harbor → 部署 → rollout"
+	@echo "make api-audit        接口文档 vs 代码 vs 前端 三方比对（离线，有改动未标注就退出 1）"
+	@echo "make api-audit-live   同上，另比对线上 OpenAPI（ORCH_BASE=... 指定实例）"
+	@echo "make api-audit-update 认可现状，刷新 docs/api/openapi.snapshot.json 基线"
 
 install:
 	$(PY) -m pip install -e ./orchestrator -e ./agents
@@ -76,6 +82,24 @@ sync-common:
 
 deploy:
 	bash deploy/deploy.sh
+
+## 生成物自检：stage-contracts.json 的 modes_detail 与 nodes.json 都是脚本产物，
+## 手改会被这里拦下（详见 docs/architecture/09 §7）。
+gen-check:
+	$(PY) tools/gen_modes_detail.py --check
+	$(PY) tools/gen_nodes_v1.py --check
+
+## 接口文档审计：docs/api/README.md 是否跟上了代码与前端。
+## 改过 app.py / web.py / web-ui/src/api 之后必须跑一次，未标注的变更会被拦下。
+api-audit:
+	$(PY) tools/api_doc_audit.py
+
+api-audit-live:
+	$(PY) tools/api_doc_audit.py --live $(ORCH_BASE)
+
+## 变更已被前端确认吸收后，用它把新基线写盘（含版本号一致性检查）。
+api-audit-update:
+	$(PY) tools/api_doc_audit.py --update-snapshot --live $(ORCH_BASE)
 
 clean:
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov build dist \

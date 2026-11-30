@@ -15,6 +15,14 @@ if [ -f "$SECRETS_ENV" ]; then
 fi
 : "${CI_APP_PASS:?缺少 CI_APP_PASS：cp deploy/secrets.env.example deploy/secrets.env 后填真实值}"
 : "${PG_APP_PASS:?缺少 PG_APP_PASS（本系统专属库角色口令，同上）}"
+
+# LOCAL_INFRA=1：连本机 docker 中间件（scripts/dev_infra.sh 起的 PG/RabbitMQ），
+# 开发期用它，全程不碰集群；默认值仍是集群里的实例。
+if [ "${LOCAL_INFRA:-0}" = "1" ]; then
+  AMQP_HOST_LOCAL="127.0.0.1:${DEV_AMQP_PORT:-5672}"
+  PG_DSN="postgresql://${PG_APP_USER:-ci_triage_app}:${PG_APP_PASS}@127.0.0.1:${DEV_PG_PORT:-5432}/ci_triage"
+  echo "[run_local] 使用本机中间件（LOCAL_INFRA=1）：pg :${DEV_PG_PORT:-5432} amqp :${DEV_AMQP_PORT:-5672}"
+fi
 AMQP_HOST="${AMQP_HOST_LOCAL:-10.100.200.12:5672}"
 AMQP_PASS="${AMQP_PASS:-$CI_APP_PASS}"
 # 业务连库用专属角色，不用集群共享的 postgres 超户
@@ -89,7 +97,12 @@ done
 sleep 4
 echo "[run_local] 全部进程已启动，日志在 $LOG_DIR/"
 echo "[run_local] UI: http://127.0.0.1:$ORCH_PORT/   API base: http://127.0.0.1:$ORCH_PORT"
-echo "[run_local] 跑测试：set -a; . deploy/secrets.env; set +a; ORCH_BASE_URL=http://127.0.0.1:$ORCH_PORT $VENV -m pytest tests -q"
+if [ "${LOCAL_INFRA:-0}" = "1" ]; then
+  # 测试必须连同一个库：本机中间件的 DSN 由 dev_infra.sh env 给出（secrets.env 里的指集群）
+  echo "[run_local] 跑测试：eval \"\$(bash scripts/dev_infra.sh env)\"; ORCH_BASE_URL=http://127.0.0.1:$ORCH_PORT $VENV -m pytest tests -q"
+else
+  echo "[run_local] 跑测试：set -a; . deploy/secrets.env; set +a; ORCH_BASE_URL=http://127.0.0.1:$ORCH_PORT $VENV -m pytest tests -q"
+fi
 
 while true; do
   for entry in orchestrator monitor triage reviewer remediation reproduction regression ticketing reporting; do
