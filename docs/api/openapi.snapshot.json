@@ -1,162 +1,57 @@
 {
   "x_api_version": "v1.0.0",
-  "generated_at": "2026-11-27T09:08:26Z",
-  "source": "live",
+  "generated_at": "2026-11-30T04:02:13Z",
+  "source": "code（无参数级信息，建议带 --live 再刷新）",
   "paths": {
-    "/healthz": {
+    "/api/agents/contracts": {
       "GET": {
         "params": [],
-        "body": ""
-      }
-    },
-    "/readyz": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/metrics": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/scan": {
-      "POST": {
-        "params": [],
-        "body": "jobs_filter:any,lookback:string,scenario:any,wait:boolean"
-      }
-    },
-    "/api/scans": {
-      "GET": {
-        "params": [
-          "limit:query:opt"
-        ],
-        "body": ""
-      }
-    },
-    "/api/scenarios": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/report/daily": {
-      "POST": {
-        "params": [],
-        "body": "day:any"
-      }
-    },
-    "/api/daily-report": {
-      "GET": {
-        "params": [
-          "day:query:opt"
-        ],
         "body": ""
       }
     },
     "/api/cases": {
       "GET": {
-        "params": [
-          "limit:query:opt",
-          "plan_source:query:opt",
-          "signal:query:opt",
-          "status:query:opt"
-        ],
+        "params": [],
         "body": ""
       }
     },
     "/api/cases/{}": {
       "GET": {
-        "params": [
-          "case_id:path:req"
-        ],
+        "params": [],
         "body": ""
       }
     },
-    "/api/cases/{}/trace": {
+    "/api/cases/{}/detail": {
       "GET": {
-        "params": [
-          "case_id:path:req"
-        ],
-        "body": ""
-      }
-    },
-    "/api/cases/{}/plan": {
-      "GET": {
-        "params": [
-          "case_id:path:req"
-        ],
-        "body": ""
-      }
-    },
-    "/api/cases/{}/plan.yaml": {
-      "GET": {
-        "params": [
-          "case_id:path:req"
-        ],
-        "body": ""
-      }
-    },
-    "/api/cases/{}/replay": {
-      "POST": {
-        "params": [
-          "case_id:path:req"
-        ],
+        "params": [],
         "body": ""
       }
     },
     "/api/cases/{}/evidence": {
       "GET": {
-        "params": [
-          "case_id:path:req"
-        ],
+        "params": [],
         "body": ""
       }
     },
-    "/api/plans": {
-      "GET": {
-        "params": [
-          "limit:query:opt"
-        ],
-        "body": ""
-      }
-    },
-    "/api/workflows": {
+    "/api/cases/{}/plan": {
       "GET": {
         "params": [],
         "body": ""
       }
     },
-    "/api/dlq": {
-      "GET": {
-        "params": [
-          "limit:query:opt"
-        ],
-        "body": ""
-      }
-    },
-    "/api/stats": {
+    "/api/cases/{}/plan.yaml": {
       "GET": {
         "params": [],
         "body": ""
       }
     },
-    "/api/ops/inject": {
-      "POST": {
-        "params": [],
-        "body": "attempt:integer,case_id:any,kind!:string,mode:string,publish_times:integer,stage:string,step_id:string"
-      }
-    },
-    "/api/cases/{}/detail": {
+    "/api/cases/{}/trace": {
       "GET": {
-        "params": [
-          "case_id:path:req"
-        ],
+        "params": [],
         "body": ""
       }
     },
-    "/api/totals": {
+    "/api/config": {
       "GET": {
         "params": [],
         "body": ""
@@ -168,8 +63,120 @@
         "body": ""
       }
     },
-    "/api/config": {
+    "/api/daily-report": {
       "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/dlq": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/plans": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/scans": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/scenarios": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/stats": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/totals": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/workflows": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/workflows/drafts/{}": {
+      "GET": {
+        "params": [],
+        "body": ""
+      },
+      "PUT": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/workflows/modes": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/healthz": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/metrics": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/readyz": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/agents/contracts/validate": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/cases/{}/replay": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/ops/inject": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/report/daily": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/scan": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/agents/contracts/{}": {
+      "PUT": {
         "params": [],
         "body": ""
       }

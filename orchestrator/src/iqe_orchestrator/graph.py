@@ -25,6 +25,7 @@ from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import now_iso, ulid
 from iqe_orchestrator.common.kb import normalize_write
 from iqe_orchestrator.common.logs import counters, log_with
+from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common import node_registry as node_reg
 
 from .dispatch import BusGateway
@@ -505,6 +506,23 @@ class CaseEngine:
             if res.status == "ok":
                 outputs[step_id] = res.output
                 self._check_output(stage, mode, res.output, s["case_id"])
+                drift = self._pin_guard(raw, stage, mode, res.output, s["case_id"])
+                if drift:
+                    # 契约漂移：这一步的产物不再可信（agent 可能删了路由字段）。
+                    # 直接阻断，既不重试也不回落 default —— 回落会把漂移演成「走错分支」。
+                    step_status[step_id] = "blocked"
+                    counters.inc("ci_steps_blocked_total", stage=stage, mode=mode)
+                    merged = {
+                        **self._progress(s, outputs, attempts, step_status, trace),
+                        "terminated": True,
+                        "status": "blocked",
+                        "cursor": idx,
+                        "blocked_reason": drift[:300],
+                        "pending_verb": None,
+                        "pending_route": None,
+                    }
+                    await self._persist({**dict(s), **merged})
+                    return merged
                 verb = node_reg.resolve_verb(node, res.output)
                 step_status[step_id] = "done"
                 route = self._route_for(raw, verb)
@@ -845,6 +863,74 @@ class CaseEngine:
                 mode=mode,
                 err=str(exc)[:300],
             )
+
+    @staticmethod
+    def _pin_guard(raw: dict, stage: str, mode: str, output: dict, case_id: str) -> str | None:
+        """契约 pin 校验：返回阻断原因，``None`` = 放行（落后但兼容只告警）。
+
+        「agent 删字段 → workflow 静默走错分支」的硬闸（doc 10 §3.2/§3.3），两层：
+
+        1. **契约层**：pin 的版本到现在有没有 breaking 变更（契约文件被改）——
+           ``drift`` 阻断、``minor_behind`` 只告警、没 pin 只计数（推荐但不强制）；
+        2. **出参层**：拿 pin 时的字段定义查这次 output（agent 实现漂了但契约没改）——
+           缺必填 / 类型不符 / 枚举越界都算 ``output_contract_drift``。
+
+        绝不因为校验失败而回落 default 分支：回落会把「漂移」演成「走错分支」。
+        """
+        pin = raw.get("contract_pin") or None
+        verdict = contract_ver.check_pin(pin, stage, mode)
+        status = verdict["status"]
+        if status in (contract_ver.PIN_UNPINNED, contract_ver.PIN_UNVERSIONED):
+            counters.inc(f"ci_contract_{status}_total", stage=stage, mode=mode)
+            return None
+        if status == contract_ver.PIN_MINOR_BEHIND:
+            counters.inc("ci_contract_minor_behind_total", stage=stage, mode=mode)
+            log_with(
+                log,
+                "warn",
+                "contract_minor_behind",
+                case_id=case_id,
+                stage=stage,
+                mode=mode,
+                pinned=verdict.get("pinned"),
+                current=verdict.get("version"),
+                detail=verdict.get("detail"),
+            )
+        elif status == contract_ver.PIN_DRIFT:
+            counters.inc("ci_contract_drift_total", stage=stage, mode=mode)
+            log_with(
+                log,
+                "error",
+                "contract_drift",
+                case_id=case_id,
+                stage=stage,
+                mode=mode,
+                pinned=verdict.get("pinned"),
+                current=verdict.get("version"),
+                reason=verdict.get("reason"),
+                detail=verdict.get("detail"),
+            )
+            return (
+                f"{stage}:{mode} 契约漂移（output_contract_drift）：pin {verdict.get('pinned')} -> "
+                f"当前 {verdict.get('version')}，{verdict.get('detail')}"
+            )
+
+        bad = contract_ver.check_output(pin, stage, mode, output or {})
+        if bad:
+            counters.inc("ci_contract_output_drift_total", stage=stage, mode=mode)
+            log_with(
+                log,
+                "error",
+                "stage_output_drift",
+                case_id=case_id,
+                stage=stage,
+                mode=mode,
+                pin=(pin or {}).get("version"),
+                violations=bad[:5],
+            )
+            detail = "；".join(f"{b['field']} {b['kind']}: {b['detail']}" for b in bad[:4])
+            return f"{stage}:{mode} 出参与 pin 契约不符（output_contract_drift）：{detail}"
+        return None
 
     # ------------------------------------------------------------- 辅助
     @staticmethod

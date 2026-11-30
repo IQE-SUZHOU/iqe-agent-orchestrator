@@ -22,6 +22,42 @@
 
 ---
 
+### 🆕 ADDED
+
+前端 `/ui/agents`（Agent 契约设置）与 `/ui/workflows`（编排画布）从"纯前端模拟数据"改为真调后端。
+
+| # | 端点 | 用途 | 前端接入点 |
+|---|---|---|---|
+| A5 | `GET /api/agents/contracts` | 12 个 agent 的默认输入/输出字段 + demos 样例 + 已定制内容 | `client.ts:89` → AgentSettingsPage |
+| A6 | `PUT /api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向契约（字段级 422 校验） | `client.ts:97` → AgentSettingsPage |
+| A7 | `POST /api/agents/contracts/validate` | 只校验不落库，口径与 PUT 一致 | `client.ts:105` → AgentSettingsPage |
+| A8 | `GET /api/workflows/modes` | 画布 palette（12 mode 输出端口 + 建议分支）+ 内置默认流程 | `client.ts:111` → WorkflowPage |
+| A9 | `GET /api/workflows/drafts/{key}` | 读编排草稿（`default` 是内置只读流程） | `client.ts:114` → WorkflowPage |
+| A10 | `PUT /api/workflows/drafts/{key}` | 保存编排草稿（服务端复核环/引用/分支） | `client.ts:117` → WorkflowPage |
+
+**字段来源（不是手写）**：字段名/类型/必填/枚举取 `stage-contracts.json`（与执行期 `_check_output` 同口径），
+输入字段来源取 `nodes.json` 的 `input.fields`，编号与职责取 `AGENTS_CATALOG`。
+**存储复用** `config_revisions`：`kind=agent_contracts`（单世代 published，行锁合并）/ `kind=workflow_drafts`（多档并存）。
+**没连 PG 时**：GET 照常返回默认值 + `storage:"none"`；PUT 在字段校验通过后才 503，页面可降级只读。
+
+**前端要改的一处**（已在本次前端提交内完成）：mode 键从自造别名改为后端真名——
+`triage.route→triage.classify`、`remediation.propose→remediation.fix`、`ticketing.file→ticketing.create`、`reporting.daily→reporting.case`（`reporting.daily` 仍是日报模式的真实键，只是不属于这 12 个 agent）。
+
+### 🔧 FIXED（2026-11-30 全接口联调）
+
+对着真后端（PG + RabbitMQ + 8 个 Agent）把前端 26 个调用逐个打过一遍，修掉的都是**文档与前端**的问题，接口本身没有改动：
+
+| # | 对象 | 现象 | 处理 |
+|---|---|---|---|
+| F1 | README 索引表 UI 列 | **14 行行号漂移**（如 `/api/config` 标 `client.ts:39`，那里是 `q()` 辅助函数）；`/api/ops/inject`、`/api/daily-report` 在用却标「—」；`/api/cases/{id}` 标了「前端在用」，但前端只调 `/detail`（4 段详情早已被 11 段 detail 取代） | 按当前 `client.ts` 重新生成行号；两处补 ✅；`/api/cases/{id}` 改标「前端未用」，正文同步说明留给排障脚本 |
+| F2 | `tools/api_doc_audit.py` | 只发现「标了在用但搜不到」，发现不了「行号指到别的接口」和「标了未用却在调」 | 新增 `UI-LINE`（行号必须落在调用本端点的那一行 ±1）与 `UI-MARK`（标 — 却在调）两类检查；`/api/chat` 进 `PLANNED_CALLS`（契约已定、后端未实现，前端默认 mock）、`/metrics` 进 `LINK_ONLY`（只作地址速查外链） |
+| F3 | `web-ui/src/api/client.ts` | `workflowDraft()` 默认 key 是 `default` —— 那是内置只读流程，照着默认值 PUT 必 403 | 默认改 `draft`，与画布、后端可写草稿键一致 |
+| F4 | `web-ui/src/pages/OpsPage.vue` | `bad_command` 若复用已被消费过的幂等键，消息在 Agent 的 claim/`has_result` 层就 ack 了，走不到契约校验，**不进 DLQ**，页面仍报「注入完成」 | 改为 warning：提示换 `case_id` / `step_id` / `attempt` 再试；种类说明补「幂等键必须没被消费过」 |
+
+> 联调口径：`/api/workflows/drafts/draft` 首次 GET 404 属正常（还没存过草稿），前端落回内置流程；`/api/daily-report` 404 = 该日无日报，页面显示「没有日报」而不是报错。
+
+---
+
 ## v1.0.0 — 2026-11-27（当前基线，代码 `f0004df`，线上 `e429b0f7`）
 
 **这是接口文档首次成文。** 自本条起，24 个端点被冻结为基线，任何改动都必须在此追加条目。

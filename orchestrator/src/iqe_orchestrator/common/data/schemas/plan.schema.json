@@ -21,7 +21,7 @@
     "steps": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 12,
+      "maxItems": 24,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -53,6 +53,16 @@
               "not_regression": { "$ref": "#/$defs/route" },
               "done": { "$ref": "#/$defs/route" },
               "blocked": { "$ref": "#/$defs/route" }
+            }
+          },
+          "contract_pin": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "digest"],
+            "description": "编译期钉住的契约版本（系统生成的时间戳 + 内容指纹）；agent 删字段即 output_contract_drift",
+            "properties": {
+              "version": { "type": "string", "pattern": "^[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}\\.[0-9]{6}$" },
+              "digest": { "type": "string", "pattern": "^[0-9a-f]{12}$" }
             }
           }
         }

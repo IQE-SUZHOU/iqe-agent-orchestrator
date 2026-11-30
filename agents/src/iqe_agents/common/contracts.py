@@ -63,16 +63,18 @@ def is_valid_mode(stage: str, mode: str | None) -> bool:
     return mode in stage_modes(stage)
 
 
-def mode_detail(stage: str, mode: str | None) -> dict[str, Any] | None:
+def mode_detail(stage: str, mode: str | None, doc: dict | None = None) -> dict[str, Any] | None:
     """取 ``modes_detail[stage][mode]``（单 mode 的 input/output 契约），没有则 None。
 
     顶层 ``stages.<stage>.input/output`` 是该 stage 全部 mode 的**并集**，看不出
     「verify 必须带 remediation」这类单 mode 依赖；``modes_detail`` 由
     ``tools/gen_modes_detail.py`` 从 golden 运行样本派生，见该文件头部说明。
+
+    ``doc`` 传一份「尚未落盘」的契约文档，用于发布前的版本比对（见 contract_versions）。
     """
     if not mode:
         return None
-    return ((contracts_doc().get("modes_detail") or {}).get(stage) or {}).get(mode)
+    return (((doc or contracts_doc()).get("modes_detail") or {}).get(stage) or {}).get(mode)
 
 
 def _merge(base: dict, extra: dict) -> dict:
@@ -84,7 +86,9 @@ def _merge(base: dict, extra: dict) -> dict:
     return out
 
 
-def validate_stage_contract(stage: str, which: str, mode: str | None = None) -> dict:
+def validate_stage_contract(
+    stage: str, which: str, mode: str | None = None, doc: dict | None = None
+) -> dict:
     """取出某 stage（可选精确到 mode）的 input/output JSON Schema。
 
     顶层 ``$defs`` 会被拼进来，保证 ``$ref: "#/$defs/..."`` 能解析；
@@ -94,13 +98,13 @@ def validate_stage_contract(stage: str, which: str, mode: str | None = None) -> 
     ``modes_detail`` 的单 mode 约束。input 的信封是 ``{mode, input}``，
     所以业务字段要合进 ``properties.input`` 这一层，而不是信封顶层。
     """
-    doc = contracts_doc()
-    stage_doc = doc["stages"][stage]
-    schema: dict = {"$defs": doc["$defs"], "type": "object"}
+    source = doc or contracts_doc()
+    stage_doc = source["stages"][stage]
+    schema: dict = {"$defs": source["$defs"], "type": "object"}
     schema.update(stage_doc[which])
     schema["required"] = stage_doc[which].get("required", [])
 
-    detail = mode_detail(stage, mode)
+    detail = mode_detail(stage, mode, doc=source)
     if not detail:
         return schema
     mode_schema = detail.get(which) or {}

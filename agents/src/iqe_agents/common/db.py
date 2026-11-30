@@ -9,8 +9,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -467,6 +469,85 @@ class DB:
                 actor,
             )
         return res.endswith("1")
+
+    async def config_patch(
+        self,
+        *,
+        kind: str,
+        version: str,
+        patch: Callable[[dict], None],
+        note: str | None = None,
+        actor: str | None = None,
+    ) -> dict:
+        """事务内对当前 published 的 doc 做「读-改-写」（配置面板并发安全的唯一入口）。
+
+        面板一次只改一份 doc 里的一个格子，不能整份覆盖：两人同时改不同 agent 的契约时，
+        先读后整份写会把对方刚存的那格冲掉。这里 ``select … for update`` 锁行后再合并，
+        合并函数由调用方给（纯函数，读起来像在改内存）。
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """select doc from config_revisions
+                   where kind=$1 and status='published'
+                   order by published_at desc limit 1 for update""",
+                kind,
+            )
+            doc: dict = dict(row["doc"] or {}) if row else {}
+            patch(doc)
+            payload = json.dumps(doc, ensure_ascii=False, sort_keys=True)
+            sha = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            await conn.execute(
+                "update config_revisions set status='retired'"
+                " where kind=$1 and status='published' and version <> $2",
+                kind,
+                version,
+            )
+            await conn.execute(
+                """insert into config_revisions
+                     (kind, version, sha256, doc, status, note, actor, published_at)
+                   values($1,$2,$3,$4::jsonb,'published',$5,$6,now())
+                   on conflict (kind, version) do update set
+                     sha256=$3, doc=$4::jsonb, status='published',
+                     note=$5, actor=$6, published_at=now()""",
+                kind,
+                version,
+                sha,
+                json.dumps(doc, ensure_ascii=False),
+                note,
+                actor,
+            )
+            return {"kind": kind, "version": version, "sha256": sha, "doc": doc}
+
+    async def config_put(
+        self,
+        *,
+        kind: str,
+        key: str,
+        doc: dict,
+        note: str | None = None,
+        actor: str | None = None,
+    ) -> dict:
+        """按 key 存一份独立文档（workflow 草稿用）：**不 retire 其它行**。
+
+        草稿是多档并存的，和「配置世代」语义不同——后者一个 kind 只允许一版生效。
+        """
+        payload = json.dumps(doc, ensure_ascii=False, sort_keys=True)
+        sha = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """insert into config_revisions
+                     (kind, version, sha256, doc, status, note, actor, published_at)
+                   values($1,$2,$3,$4::jsonb,'published',$5,$6,now())
+                   on conflict (kind, version) do update set
+                     sha256=$3, doc=$4::jsonb, note=$5, actor=$6, published_at=now()""",
+                kind,
+                key,
+                sha,
+                json.dumps(doc, ensure_ascii=False),
+                note,
+                actor,
+            )
+        return {"kind": kind, "key": key, "sha256": sha}
 
     async def config_published(self, kind: str = "nodes") -> dict | None:
         """当前 published 的那一版（含整份 doc）。"""

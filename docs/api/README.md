@@ -106,7 +106,7 @@
 
 ---
 
-## 2. 端点索引（24 个）
+## 2. 端点索引（30 个）
 
 图例：**UI** = 前端在用（`web-ui/src/api/client.ts`）；— = 前端未调用（测试/手工/排障用）。
 定位正文条目：直接页内搜索路径，条目标题格式固定为 ``GET /路径`` 反引号包裹（一端点一节）。
@@ -117,26 +117,32 @@
 | 2 | GET | `/readyz` | 依赖就绪（探针用） | ✅ :49 | `v1.0.0` |
 | 3 | GET | `/metrics` | Prometheus 文本 | — | `v1.0.0` |
 | 4 | GET | `/api/counters` | 同上，给页面用 | ✅ :50 | `v1.0.0` |
-| 5 | GET | `/api/config` | 4 个开关快照 | ✅ :39 | `v1.0.0` |
+| 5 | GET | `/api/config` | 4 个开关快照 | ✅ :123 | `v1.0.0` |
 | 6 | POST | `/api/scan` | 触发一轮扫描并建 case | ✅ :62 | `v1.0.0` |
 | 7 | GET | `/api/scans` | 扫描历史 | ✅ :56 | `v1.0.0` |
 | 8 | GET | `/api/scenarios` | 可用 mock 场景清单 | ✅ :52 | `v1.0.0` |
 | 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :64 | `v1.0.0` |
-| 10 | GET | `/api/daily-report` | 读某天日报 | — | `v1.0.0` |
+| 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :126 | `v1.0.0` |
 | 11 | GET | `/api/cases` | Case 列表（过滤） | ✅ :71 | `v1.0.0` |
-| 12 | GET | `/api/cases/{id}` | Case 详情（4 段） | ✅ :72 | `v1.0.0` |
-| 13 | GET | `/api/cases/{id}/detail` | 详情页一次取齐（11 段） | ✅ :73 | `v1.0.0` |
+| 12 | GET | `/api/cases/{id}` | Case 详情（4 段） | — | `v1.0.0` |
+| 13 | GET | `/api/cases/{id}/detail` | 详情页一次取齐（11 段） | ✅ :72 | `v1.0.0` |
 | 14 | GET | `/api/cases/{id}/trace` | 只要执行轨迹 | — | `v1.0.0` |
 | 15 | GET | `/api/cases/{id}/plan` | 只要封存计划 | — | `v1.0.0` |
-| 16 | GET | `/api/cases/{id}/plan.yaml` | 计划原文 YAML | ✅ :78 | `v1.0.0` |
+| 16 | GET | `/api/cases/{id}/plan.yaml` | 计划原文 YAML | ✅ :77 | `v1.0.0` |
 | 17 | GET | `/api/cases/{id}/evidence` | 只要证据 | — | `v1.0.0` |
-| 18 | POST | `/api/cases/{id}/replay` | 重跑一代（gen+1） | ✅ :75 | `v1.0.0` |
-| 19 | GET | `/api/plans` | 计划列表 | ✅ :80 | `v1.0.0` |
-| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :87 | `v1.0.0` |
+| 18 | POST | `/api/cases/{id}/replay` | 重跑一代（gen+1） | ✅ :74 | `v1.0.0` |
+| 19 | GET | `/api/plans` | 计划列表 | ✅ :79 | `v1.0.0` |
+| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :86 | `v1.0.0` |
 | 21 | GET | `/api/stats` | 8 组分组统计 | ✅ :54 | `v1.0.0` |
 | 22 | GET | `/api/totals` | 首页 5 个 KPI | ✅ :53 | `v1.0.0` |
-| 23 | GET | `/api/dlq` | 死信队列 | ✅ :89 | `v1.0.0` |
-| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | — | `v1.0.0` |
+| 23 | GET | `/api/dlq` | 死信队列 | ✅ :120 | `v1.0.0` |
+| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | ✅ :130 | `v1.0.0` |
+| 25 | GET | `/api/agents/contracts` | 12 个 agent 默认字段 + demos 样例 | ✅ :89 | `v1.1.0` |
+| 26 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向的契约 | ✅ :97 | `v1.1.0` |
+| 27 | POST | `/api/agents/contracts/validate` | 契约字段校验（不落库） | ✅ :105 | `v1.1.0` |
+| 28 | GET | `/api/workflows/modes` | 画布 palette + 内置默认流程 | ✅ :111 | `v1.1.0` |
+| 29 | GET | `/api/workflows/drafts/{key}` | 读编排草稿（`default` 只读） | ✅ :113 | `v1.1.0` |
+| 30 | PUT | `/api/workflows/drafts/{key}` | 保存编排草稿 | ✅ :113 | `v1.1.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/docs`、`/openapi.json`。
 
@@ -214,7 +220,7 @@
 
 ### `POST /api/scan`
 
-`since v1.0.0` · 前端在用：[client.ts:57-62](../../web-ui/src/api/client.ts#L57) → OverviewPage
+`since v1.0.0` · 前端在用：[client.ts:62-67](../../web-ui/src/api/client.ts#L62) → OverviewPage
 
 **有副作用**：派 `monitor:scan` → 为每个观察建 case 并立即驱动图。`wait=true` 时会 `drain()` 等所有 case 跑完才返回（**可能几十秒**，注意前端超时与 nginx 超时）。
 
@@ -286,7 +292,7 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 ### `POST /api/report/daily`
 
-`since v1.0.0` · 前端在用：[client.ts:63-64](../../web-ui/src/api/client.ts#L63)
+`since v1.0.0` · 前端在用：[client.ts:64-65](../../web-ui/src/api/client.ts#L64)
 
 | 字段 | 类型 | 默认 |
 |---|---|---|
@@ -321,7 +327,7 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 ### `GET /api/cases`
 
-`since v1.0.0` · 前端在用：[client.ts:66-71](../../web-ui/src/api/client.ts#L66) → OverviewPage
+`since v1.0.0` · 前端在用：[client.ts:71-76](../../web-ui/src/api/client.ts#L71) → OverviewPage
 
 查询参数（都可省略，**无校验**）：`status`、`signal`（`none`\|`error`）、`plan_source`（`workflow`\|`llm`\|`builtin`）、`limit`（默认 100，见 [§1.5](#15-分页与上限后端不校验)）。
 
@@ -370,7 +376,7 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 ### `GET /api/cases/{id}`
 
-`since v1.0.0` · 前端在用：[client.ts:72](../../web-ui/src/api/client.ts#L72)
+`since v1.0.0` · 前端未用（详情页一次取齐走 `/api/cases/{id}/detail`；本端点留给排障脚本）
 
 ```jsonc
 {"case":{/* cases 19 列，无 stage_count/last_at */},
@@ -413,7 +419,7 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 ### `GET /api/cases/{id}/detail`
 
-`since v1.0.0` · 前端在用：[client.ts:73](../../web-ui/src/api/client.ts#L73) → CaseDetailPage
+`since v1.0.0` · 前端在用：[client.ts:72](../../web-ui/src/api/client.ts#L72) → CaseDetailPage
 
 详情页专用的聚合视图，11 段一次取齐（[app.py:419-466](../../orchestrator/src/iqe_orchestrator/app.py#L419)）：
 
@@ -462,7 +468,7 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 ### `GET /api/cases/{id}/plan.yaml`
 
-`since v1.0.0` · 前端在用：[client.ts:78](../../web-ui/src/api/client.ts#L78)（拼 URL 直接下载）
+`since v1.0.0` · 前端在用：[client.ts:77](../../web-ui/src/api/client.ts#L77)（拼 URL 直接下载）
 
 `Content-Type: application/yaml`（**不是 JSON**）。
 
@@ -493,13 +499,13 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 ### `GET /api/plans`
 
-`since v1.0.0` · 前端在用：[client.ts:80](../../web-ui/src/api/client.ts#L80) → PlansPage
+`since v1.0.0` · 前端在用：[client.ts:79](../../web-ui/src/api/client.ts#L79) → PlansPage
 
 `?limit=`（默认 50）。`{"items":[…]}`，每项 12 列同上 `/plan`。
 
 ### `GET /api/workflows`
 
-`since v1.0.0` · 前端在用：[client.ts:81-87](../../web-ui/src/api/client.ts#L81) → OverviewPage / PlansPage
+`since v1.0.0` · 前端在用：[client.ts:86-92](../../web-ui/src/api/client.ts#L86) → OverviewPage / PlansPage
 
 ```jsonc
 {"items":[{"key":"s2_full","title":"完整流水线…","enabled":true,"priority":100,
@@ -520,6 +526,108 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 | `path_matrix` | 5 条参考路径（与 3 个 workflow 是"文档级"对应，**非一一对应**） |
 
 > 🗑️ [09 方案](../architecture/09-编排层节点元数据化与热更新方案.md) 落地后，`mode_rules` 的读取源从 Python 常量改为 JSON，且会出现 `/api/admin/nodes` 一族编辑接口 → 届时本接口 ♻️ COMPAT（字段不变，来源变）。
+
+### `GET /api/agents/contracts`
+
+`since v1.1.0` · 前端在用：[client.ts:89](../../web-ui/src/api/client.ts#L89) → AgentSettingsPage
+
+12 个 agent 的输入 / 输出契约。**字段表不是手写的**，由三处真源合流
+（[agents_catalog.py](../../orchestrator/src/iqe_orchestrator/agents_catalog.py)）：
+
+| 来源 | 提供什么 |
+|---|---|
+| `common/data/schemas/stage-contracts.json` | 字段名、类型、必填、枚举、是否可空（与执行期 `_check_output` 同口径） |
+| `common/data/schemas/nodes.json` 的 `input.fields` | 输入字段**从哪来**（`state` / `observation` / `latest_output` / `db_evidence_count` / `const`） |
+| `agents_catalog.AGENT_SPECS` | 图上编号（1、2、3、4a…9）、英文职能名、三条职责、泳道、图标 |
+
+```jsonc
+{"version":"v1.1.0","count":12,"config_kind":"agent_contracts","storage":"config_revisions",
+ "items":[{"order":"1","key":"monitor.scan","mode_key":"monitor.scan","agent":"monitor","mode":"scan",
+           "name":"Monitor Agent","label":"扫描监视","role":"Failure Detection & Alerting",
+           "icon":"gauge","lane":"entry","summary":"…","duties":["…","…","…"],
+           "source":"01-monitor",
+           "input":{…}, "output":{…},                 // 当前生效内容（已定制优先，否则 demos 样例）
+           "sample_input":{…}, "sample_output":{…},   // demos 原始样例，截断到可阅读长度
+           "custom_input":null, "custom_output":null, // null = 没定制过
+           "required_input":["scan_id","lookback"], "required_output":[…],
+           "fields":{"input":[{"name":"lookback","type":"string","required":true,"nullable":false,
+                               "source":"const","source_label":"常量","const":"15m"}],
+                     "output":[…]},
+           "contract":{"version":"2026.11.29.101500","digest":"9f2c1a7b03de","level":"compatible"},
+           "source_kind":"default","updated_at":null}, …]}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `storage` | `config_revisions` = 能写；`none` = 没连库，页面只读（默认值照常返回） |
+| `items[].key` | **唯一权威 mode 键**（`agent.mode`），前端别自造别名 |
+| `fields[].source` | `scheduler` 仅 `monitor.scan`（ScanRunner 直接构造入参）；`unused` = nodes.json 没声明该字段；`agent` = 输出侧 |
+| `contract` | 该 mode 的契约账本版本 + 指纹，见 [10-契约版本账本](../architecture/10-前端编排驱动执行与路由DSL规划.md) |
+
+### `PUT /api/agents/contracts/{mode_key}/{direction}`
+
+`since v1.1.0` · 前端在用：[client.ts:97](../../web-ui/src/api/client.ts#L97) → AgentSettingsPage
+
+- `direction` ∈ `input` / `output`；body `{"content":{…},"note":"变更说明"}`
+- 先按契约校验，**未知字段 / 类型不符 / 枚举越界 / 必填缺失 → 422**：
+  `{"ok":false,"errors":[{"path":"$.lookback","message":"类型应为 string"}]}`
+- 校验过后没连库 → `503 db_not_ready`
+- 成功：`{"ok":true,"mode_key":"…","direction":"input","updated_at":"…","version":"2026.11.29.101500","sha256":"…"}`
+
+写入 `config_revisions`（`kind=agent_contracts`，单世代 published）：`doc={"overrides":{mode_key:{"input":{…},"output":{…},"updated_at":"…"}}}`，
+用行锁读改写合并，两个人改不同 agent 不会互相覆盖。版本号由 `contract_versions.now_version()` 生成，人不填。
+
+### `POST /api/agents/contracts/validate`
+
+`since v1.1.0` · 前端在用：[client.ts:105](../../web-ui/src/api/client.ts#L105) → AgentSettingsPage
+
+校验但不落库，body `{"mode_key":"reviewer.gate1","direction":"output","content":{…}}`，
+返回 `{"ok":true,"errors":[]}`。用于"保存前先看服务端怎么说"，口径与 PUT 完全一致。
+
+### `GET /api/workflows/modes`
+
+`since v1.1.0` · 前端在用：[client.ts:111](../../web-ui/src/api/client.ts#L111) → WorkflowPage
+
+画布左栏 palette + 内置默认流程，一次请求拿齐：
+
+```jsonc
+{"version":"v1.1.0","count":12,
+ "items":[{"mode_key":"reviewer.gate1","agent":"reviewer","mode":"gate1","name":"Reviewer Agent",
+           "label":"闸门 1","role":"Quality Gate 1 Approve Path","order":"3","icon":"shield-check",
+           "lane":"shared","summary":"…","duties":[…],
+           "output_fields":[{"name":"decision","type":"string","enum":["internal","external","none"]}, …],
+           "branch_hints":[{"field":"decision","op":"==","value":"internal"}, …],
+           "required_input":["case_id","evidence_count"]}],
+ "default_flow":{"key":"default","title":"默认编排：12 agent · 两分支三闸门","version":1,
+                 "source":"builtin","nodes":[…],"edges":[…],"notes":[…]}}
+```
+
+`branch_hints` 只在字段真存在于该 mode 输出契约时才给（被过滤掉就不给，宁缺勿错）。
+`default_flow` 的节点是 `{id,mode,x,y,branches[{id,field,op,value,fallback}]}`，
+边是 `{id,from,branch,to}`；`decision=none` 与闸门未批准**不连线**，那是人工介入口。
+
+### `GET /api/workflows/drafts/{key}`
+
+`since v1.1.0` · 前端在用：[client.ts:113](../../web-ui/src/api/client.ts#L113) → WorkflowPage
+
+`key=default` 返回内置流程（`source:"builtin"`，只读、不在库里）；其它 key 从
+`config_revisions`（`kind=workflow_drafts`，多档并存）取，返回 `source:"db"` + `saved_at`。
+没有 → `404 draft_not_found`；没连库（非 default）→ 同样 404，前端回落到内置流程。
+
+### `PUT /api/workflows/drafts/{key}`
+
+`since v1.1.0` · 前端在用：[client.ts:113](../../web-ui/src/api/client.ts#L113) → WorkflowPage
+
+body `{"title":"…","nodes":[…],"edges":[…]}`
+（节点用 `mode` 字段，与 GET 对称）。服务端**重新校验**，不信前端已校验的结论：
+
+| 错误 | 触发 |
+|---|---|
+| 422 | 空草稿、节点 id 重复、`mode` 不在 13 个 mode 里、分支 id 重复、非 fallback 分支的 `field` 不是该 mode 的真实输出字段、边引用不存在的节点/分支、一个分支两条出线、有环 |
+| 403 | `key=default`（内置流程只读） |
+| 503 | 校验过后没连库 |
+
+成功：`{"ok":true,"key":"draft","sha256":"…","draft":{…}}`。
 
 ### `GET /api/stats`
 
@@ -551,7 +659,7 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 ### `GET /api/dlq`
 
-`since v1.0.0` · 前端在用：[client.ts:89](../../web-ui/src/api/client.ts#L89) → HealthPage
+`since v1.0.0` · 前端在用：[client.ts:120](../../web-ui/src/api/client.ts#L120) → HealthPage
 
 `?limit=`（默认 20）。**只 select 7 列**（[app.py:329-333](../../orchestrator/src/iqe_orchestrator/app.py#L329)）：
 

@@ -14,6 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
 from iqe_orchestrator.common import bus as bus_mod
+from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.contracts import mode_authority, path_matrix
 from iqe_orchestrator.common.db import DB
@@ -21,6 +22,7 @@ from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
 from iqe_orchestrator.common.logs import counters, log_with, setup_logging
 from iqe_orchestrator.common.mock import Fixtures
 
+from . import agents_catalog
 from .dispatch import BusGateway
 from .graph import CaseEngine
 from .plan import LLMPlanner, PlanResolver, PlanStore
@@ -56,6 +58,25 @@ class ScanRequest(BaseModel):
 
 class DailyRequest(BaseModel):
     day: str | None = None
+
+
+class AgentContractBody(BaseModel):
+    """面板保存的一份契约：``content`` 就是编辑器里的 JSON 对象。"""
+
+    content: dict
+    note: str | None = None
+
+
+class AgentContractValidateBody(BaseModel):
+    mode_key: str
+    direction: str
+    content: dict
+
+
+class WorkflowDraftBody(BaseModel):
+    nodes: list[dict]
+    edges: list[dict]
+    title: str | None = None
 
 
 class InjectRequest(BaseModel):
@@ -329,6 +350,105 @@ async def api_workflows():
         "mode_rules": {stage: list(modes) for stage, modes in mode_authority().items()},
         "path_matrix": path_matrix(),
     }
+
+
+# --------------------------------------------------------------------------- Agent 契约 / 编排草稿
+async def _agent_overrides() -> dict:
+    """面板保存过的定制（没有 PG 或还没存过 → 空，页面照常显示默认字段）。"""
+    if RT.db is None:
+        return {}
+    row = await RT.db.config_published(agents_catalog.AGENT_CONFIG_KIND)
+    return ((row or {}).get("doc") or {}).get("overrides") or {}
+
+
+@app.get("/api/agents/contracts")
+async def api_agent_contracts():
+    """12 个 agent 的默认输入/输出字段：契约字段表 + demos 样例 + 面板定制。
+
+    字段清单来自 stage-contracts.json，字段来源来自 nodes.json 的 input 声明，
+    职责与编号来自 agents_catalog.AGENT_SPECS —— 三处都不在这里手写。
+    """
+    data = agents_catalog.build_contracts(await _agent_overrides())
+    # PG 没起来时默认值照样能看，只是存不住；前端据 storage 把保存按钮降级成只读
+    data["storage"] = "config_revisions" if RT.db else "none"
+    return data
+
+
+@app.put("/api/agents/contracts/{mode_key}/{direction}")
+async def api_agent_contract_put(mode_key: str, direction: str, body: AgentContractBody):
+    """保存某个 mode 某个方向的契约。校验不过返回 422 + 字段级错误。"""
+    errors = agents_catalog.validate_content(mode_key, direction, body.content)
+    if errors:
+        return JSONResponse(status_code=422, content={"ok": False, "errors": errors})
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    at = now_iso()
+    kind = agents_catalog.AGENT_CONFIG_KIND
+    prev = await RT.db.config_published(kind)
+    version = contract_ver.now_version((prev or {}).get("version"))
+    merged = agents_catalog.merge_override(
+        await _agent_overrides(), mode_key, direction, body.content, at
+    )
+    saved = await RT.db.config_patch(
+        kind=kind,
+        version=version,
+        patch=lambda doc: doc.update({"overrides": merged}),
+        note=body.note,
+        actor="web",
+    )
+    return {
+        "ok": True,
+        "mode_key": mode_key,
+        "direction": direction,
+        "updated_at": at,
+        "version": saved["version"],
+        "sha256": saved["sha256"],
+    }
+
+
+@app.post("/api/agents/contracts/validate")
+async def api_agent_contract_validate(body: AgentContractValidateBody):
+    errors = agents_catalog.validate_content(body.mode_key, body.direction, body.content)
+    return {"ok": not errors, "errors": errors}
+
+
+@app.get("/api/workflows/modes")
+async def api_workflow_modes():
+    """编排画布的 palette：12 个 mode、各自输出端口与建议分支 + 内置默认流程。"""
+    return agents_catalog.modes_payload()
+
+
+@app.get("/api/workflows/drafts/{key}")
+async def api_workflow_draft(key: str):
+    """读草稿；``default`` 是内置的图片流程（只读，不在库里）。"""
+    if key == agents_catalog.DEFAULT_DRAFT_KEY:
+        return agents_catalog.default_flow()
+    if RT.db is None:
+        raise HTTPException(404, "draft_not_found")
+    row = await RT.db.config_revision(agents_catalog.DRAFT_CONFIG_KIND, key)
+    if not row:
+        raise HTTPException(404, "draft_not_found")
+    doc = dict(row.get("doc") or {})
+    doc.update({"key": key, "source": "db", "saved_at": row.get("published_at")})
+    return doc
+
+
+@app.put("/api/workflows/drafts/{key}")
+async def api_workflow_draft_put(key: str, body: WorkflowDraftBody):
+    """保存草稿：服务端复核环/引用/分支唯一，不信任前端已校验过的结论。"""
+    if key == agents_catalog.DEFAULT_DRAFT_KEY:
+        raise HTTPException(403, "builtin_draft_readonly")
+    draft = {"title": body.title, "nodes": body.nodes, "edges": body.edges}
+    errors = agents_catalog.validate_draft(draft)
+    if errors:
+        return JSONResponse(status_code=422, content={"ok": False, "errors": errors})
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    doc = agents_catalog.normalize_draft(draft, key=key, source="db")
+    saved = await RT.db.config_put(
+        kind=agents_catalog.DRAFT_CONFIG_KIND, key=key, doc=doc, actor="web"
+    )
+    return {"ok": True, "key": key, "sha256": saved["sha256"], "draft": doc}
 
 
 @app.get("/api/dlq")

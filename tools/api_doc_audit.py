@@ -42,6 +42,15 @@ PAGE_EXEMPT_PREFIX = ("/ui",)
 #: `/` 有两条互斥实现（dist 在→302 且不入 OpenAPI；dist 缺→503），属页面入口而非数据契约
 PAGE_EXEMPT = {"/", "/docs", "/openapi.json", "/redoc"}
 
+#: 前端契约已定、后端尚未实现（前端默认走 mock）：UI-CALL / GONE 都放行，只做提示。
+#: 前端只当外链入口展示（SettingsPage 的地址速查清单），不走 fetch：不算数据依赖。
+LINK_ONLY = {"/metrics"}
+
+PLANNED_CALLS = {
+    # web-ui/docs/chat-contract.md 定义的 SSE 契约；VITE_CHAT_BACKEND=http 才会真的请求
+    "/api/chat",
+}
+
 
 def is_page(path: str) -> bool:
     return path in PAGE_EXEMPT or path.startswith(PAGE_EXEMPT_PREFIX)
@@ -142,6 +151,63 @@ def endpoints_from_doc() -> tuple[set[tuple[str, str]], set[tuple[str, str]], se
 
 
 # --------------------------------------------------------------------------- 前端侧
+#: 与 calls_from_ui 同一条路径字面量正则：校验「索引表 UI 列的行号」是否还指着 本端点。
+_UI_PATH = re.compile(r"""[`"'](/(?:api/|healthz|readyz|metrics)[A-Za-z0-9_./{}$()\-]*)""")
+
+
+def ui_refs_from_doc() -> dict[str, dict]:
+    """索引表的 UI 列：path → {method, lines, used}。
+
+    行号是「前端在用：client.ts:71」这种标注的锚点，代码一改就失效 —— 单独抽出来，
+    才能把「标了在用但行号指到别的接口」当成待办，而不是让人肉记得去核。
+    """
+    refs: dict[str, dict] = {}
+    for line in DOC.read_text(encoding="utf-8").splitlines():
+        if line.count("|") < 4:
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        meth = next((c for c in cells if c in ("GET", "POST", "PUT", "PATCH", "DELETE")), None)
+        if not meth:
+            continue
+        pm = re.search(r"`(/[A-Za-z0-9_/{}.:-]*)`", line)
+        if not pm:
+            continue
+        ui_cell = cells[5] if len(cells) > 5 else ""
+        lines: list[int] = []
+        for a, b in re.findall(r":(\d+)(?:-(\d+))?", ui_cell):
+            lines.append(int(a))
+            if b:
+                lines.append(int(b))
+        refs[norm(pm.group(1))] = {"method": meth, "lines": lines, "used": "✅" in line}
+    return refs
+
+
+def _ui_paths_in(line: str) -> set[str]:
+    return {norm(m.group(1)) for m in _UI_PATH.finditer(TMPL.sub(_interp, line))}
+
+
+def check_ui_refs(refs: dict[str, dict], ui: dict[str, list[str]]) -> list[str]:
+    """索引表 UI 列的两类偏差（死链与未标注），UI-LINE/UI-MARK。"""
+    out: list[str] = []
+    src = UI_SRC / "api/client.ts"
+    src_lines = src.read_text(encoding="utf-8").splitlines() if src.is_file() else []
+    real = real_calls(ui)
+    for path, ref in sorted(refs.items()):
+        if path in PLANNED_CALLS or path in LINK_ONLY:
+            continue
+        if path in real and not ref["used"]:
+            out.append(f"UI-MARK  {path} — 索引表标「—」，但前端在调：{ui[path][0]}")
+        if not ref["used"] or path not in real:
+            continue  # 未用的端点没有行号可校验；标了在用却搜不到由 UI-DEAD 报
+        for n in ref["lines"]:
+            window = src_lines[max(0, n - 1): n + 1]  # ±1 行：模板字符串常跨两行
+            if any(path in _ui_paths_in(ln) for ln in window):
+                break
+        else:
+            out.append(f"UI-LINE  {path} — 索引表指向 client.ts:{ref['lines']}，那里调的不是它")
+    return out
+
+
 def calls_from_ui() -> dict[str, list[str]]:
     """web-ui/src 里的后端路径字面量 → 出现位置（含绕过 client.ts 的裸 fetch）。
 
@@ -267,8 +333,15 @@ def main() -> int:
     # 3 前端调了、文档没登记
     doc_paths = {p for _, p in doc_pairs}
     for p, where in sorted(ui.items()):
+        if p in PLANNED_CALLS:
+            continue
         if p not in doc_paths:
             rep.todo.append(f"UI-CALL  {p} — 前端在调但文档未登记：{', '.join(where[:3])}")
+    for p in sorted(PLANNED_CALLS & set(ui)):
+        rep.note.append(
+            f"PLANNED  {p} — 契约已定、后端未实现（前端默认 mock，见 web-ui/docs/chat-contract.md）"
+        )
+    rep.todo.extend(check_ui_refs(ui_refs_from_doc(), ui))
     # 4 文档说在用，源码已无真调用（外链不算数据依赖）
     for p in sorted(doc_used - real_calls(ui)):
         rep.todo.append(f"UI-DEAD  {p} — 文档标「前端在用」，但 web-ui/src 已无真调用（外链不算）")

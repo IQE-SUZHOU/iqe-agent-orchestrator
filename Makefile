@@ -6,7 +6,7 @@ PKGS   = orchestrator agents
 #: 接口审计要比对的运行实例（本机或 NodePort）
 ORCH_BASE ?= http://127.0.0.1:8080
 
-.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check ui-hosting web-ui run-local deploy sync-common gen-check clean api-audit api-audit-live api-audit-update
+.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check ui-hosting web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -109,6 +109,17 @@ jenkins-install-one: jenkins-check
 gen-check:
 	$(PY) tools/gen_modes_detail.py --check
 	$(PY) tools/gen_nodes_v1.py --check
+	$(PY) tools/stamp_contracts.py --check
+
+## 契约版本：版本号系统生成（UTC 时间戳），改契约必须带变更说明发布一次。
+##   make contract-version NOTE="triage 增加 os_stage"   发布新版本
+##   make contract-version                               只校验账本与契约是否一致
+contract-version:
+ifdef NOTE
+	$(PY) tools/stamp_contracts.py --note "$(NOTE)"
+else
+	$(PY) tools/stamp_contracts.py --check
+endif
 
 ## 接口文档审计：docs/api/README.md 是否跟上了代码与前端。
 ## 改过 app.py / web.py / web-ui/src/api 之后必须跑一次，未标注的变更会被拦下。
