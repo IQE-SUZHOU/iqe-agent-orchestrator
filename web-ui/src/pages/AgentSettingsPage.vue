@@ -1,22 +1,39 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useDialog, useMessage } from "naive-ui";
 import Icon from "../components/ui/Icon.vue";
-import { AGENT_CONTRACTS, type AgentContract, type ContractDirection } from "../data/agent-contracts";
+import { ApiError, api } from "../api/client";
+import type { AgentContractItem } from "../api/types";
+import {
+  AGENT_CONTRACTS,
+  type AgentContract,
+  type AgentContractField,
+  type ContractDirection,
+} from "../data/agent-contracts";
 import { checkJson, formatJson, type CheckLevel } from "../utils/jsonCheck";
 
 /**
  * Agent 契约设置（沿用原生设置面板的弹层范式：白卡 + 左分区 + 右侧行/编辑区）。
  *
- * 左栏 12 个阶段模式，右侧为该模式的「输入格式 / 输出格式」两份 JSON。
- * 本期只做前端校验与本地存档：契约数据是 data/agent-contracts.ts 里的模拟样例，
- * 读写接口（GET/PUT /api/agents/contracts）未实现，接口清单见 docs/agent-contracts-api.md。
+ * 左栏 12 个 agent，右侧为该模式的「输入格式 / 输出格式」两份 JSON。
+ *
+ * 数据来自 ``GET /api/agents/contracts``：字段表由后端从 stage-contracts.json +
+ * nodes.json 合出来（类型/必填/来源），样例取 demos/ 的真实下发形态。后端没起时
+ * 退回 data/agent-contracts.ts 的本地样例，页面照常可读（只是存不到服务端）。
  */
 
-const STORE_KEY = "iqe.agent.contracts";
+/** v2：key 从自造名（triage.route…）换成后端真实 mode，旧档不再复用 */
+const STORE_KEY = "iqe.agent.contracts.v2";
 
-const AGENTS = AGENT_CONTRACTS;
+const AGENTS = ref<AgentContract[]>(AGENT_CONTRACTS);
+/** 服务端存储能力：config_revisions = 可写；none = 没连库 */
+const storage = ref<"config_revisions" | "none">("none");
+/** 是否已连上编排层（决定头部文案与保存提示） */
+const connected = ref(false);
+const saving = ref(false);
+/** 用户在拉取回来之前已经编辑过的格子：重灌样例时不要冲掉 */
+const edited = new Set<string>();
 const TABS: { dir: ContractDirection; label: string }[] = [
   { dir: "input", label: "输入格式" },
   { dir: "output", label: "输出格式" },
@@ -53,26 +70,122 @@ const router = useRouter();
 const message = useMessage();
 const dialog = useDialog();
 
-const activeKey = ref(AGENTS[0].key);
+const activeKey = ref(AGENTS.value[0].key);
 const dir = ref<ContractDirection>("input");
 const saved = ref<Record<string, string>>(readStore());
 const texts = reactive<Record<string, string>>({});
 const editor = ref<HTMLTextAreaElement | null>(null);
 const gutter = ref<HTMLElement | null>(null);
 
-for (const a of AGENTS) {
-  for (const t of TABS) {
-    const id = cellId(a.key, t.dir);
-    texts[id] = saved.value[id] ?? defaultText(a, t.dir);
+/** 用某份契约清单填充编辑器：本机存档优先，其次 demos 默认样例。 */
+function seedTexts(list: AgentContract[], onlyMissing = false) {
+  for (const a of list) {
+    for (const t of TABS) {
+      const id = cellId(a.key, t.dir);
+      if (onlyMissing && edited.has(id)) continue;
+      texts[id] = saved.value[id] ?? defaultText(a, t.dir);
+    }
+  }
+}
+seedTexts(AGENTS.value);
+
+/** 后端 GET /api/agents/contracts 的项 → 页面形状（字段与本地兜底样例一致）。 */
+function fromApi(items: AgentContractItem[]): AgentContract[] {
+  return items.map((it) => ({
+    key: it.key,
+    label: it.label,
+    agent: it.agent,
+    mode: it.mode,
+    icon: it.icon as AgentContract["icon"],
+    summary: it.summary,
+    source: it.source,
+    input: it.input,
+    output: it.output,
+    requiredInput: it.required_input ?? [],
+    requiredOutput: it.required_output ?? [],
+    sampleInput: it.sample_input,
+    sampleOutput: it.sample_output,
+    order: it.order,
+    name: it.name,
+    role: it.role,
+    lane: it.lane,
+    duties: it.duties,
+    fields: it.fields,
+    contract: it.contract,
+    sourceKind: it.source_kind,
+    updatedAt: it.updated_at,
+  }));
+}
+
+/** demos 原始样例（「恢复默认」回到这里，而不是回到已定制内容）。 */
+function sampleText(agent: AgentContract, dir: ContractDirection): string {
+  const sample = dir === "input" ? agent.sampleInput : agent.sampleOutput;
+  return JSON.stringify(sample ?? (dir === "input" ? agent.input : agent.output), null, 2);
+}
+
+/** 保存成功后把基线同步成服务端现值，dirty 才会重新变 false。 */
+function setContent(agent: AgentContract, direction: ContractDirection, content: Record<string, unknown>) {
+  if (direction === "input") agent.input = content;
+  else agent.output = content;
+  agent.sourceKind = "custom";
+  agent.updatedAt = new Date().toISOString();
+}
+
+/** 拉取 12 个 agent 的默认字段；拿不到就留在本机样例（只读降级）。 */
+async function loadContracts() {
+  try {
+    const res = await api.agentContracts();
+    const list = fromApi(res.items ?? []);
+    if (!list.length) return;
+    connected.value = true;
+    storage.value = res.storage ?? "none";
+    AGENTS.value = list;
+    if (!list.some((a) => a.key === activeKey.value)) activeKey.value = list[0].key;
+    // 服务端是唯一真源：清掉旧本机存档，再按服务端内容重灌（已手改的格子保留）
+    saved.value = {};
+    persist();
+    seedTexts(list, true);
+  } catch (e) {
+    connected.value = false;
+    storage.value = "none";
+    message.warning(`未连上编排层，先用本机样例：${e instanceof ApiError ? e.message : String(e)}`);
   }
 }
 
-const active = computed(() => AGENTS.find((a) => a.key === activeKey.value) ?? AGENTS[0]);
+/** 图上英文职能名较长，芯片里截一下，完整值放 title。 */
+const roleShort = computed(() => {
+  const r = active.value.role ?? "";
+  return r.length > 26 ? `${r.slice(0, 26)}…` : r;
+});
+
+const LANE_LABELS: Record<string, string> = {
+  entry: "入口泳道",
+  shared: "共用泳道",
+  internal: "内修路径",
+  external: "外派路径",
+  output: "收口泳道",
+};
+
+function enumText(v: unknown[] | undefined): string {
+  return (v ?? []).slice(0, 6).map((x) => String(x)).join(" / ");
+}
+
+const active = computed(
+  () => AGENTS.value.find((a) => a.key === activeKey.value) ?? AGENTS.value[0] ?? AGENT_CONTRACTS[0],
+);
+
+/** 当前模式的默认字段表（后端给；本地兜底时为空） */
+const activeFields = computed<AgentContractField[]>(() => {
+  const both = active.value.fields;
+  if (!both) return [];
+  return (dir.value === "input" ? both.input : both.output) ?? [];
+});
 const currentId = computed(() => cellId(active.value.key, dir.value));
 const text = computed({
   get: () => texts[currentId.value] ?? "",
   set: (v: string) => {
     texts[currentId.value] = v;
+    edited.add(currentId.value);
   },
 });
 const check = computed(() => checkJson(text.value, requiredOf(active.value, dir.value)));
@@ -83,7 +196,7 @@ const lineCount = computed(() => Math.max(1, text.value.split("\n").length));
 /** 每个模式取「输入/输出」两侧最严重的一档，给导航打点。 */
 const levels = computed<Record<string, CheckLevel>>(() => {
   const out: Record<string, CheckLevel> = {};
-  for (const a of AGENTS) {
+  for (const a of AGENTS.value) {
     let level: CheckLevel = "ok";
     for (const t of TABS) {
       const c = checkJson(texts[cellId(a.key, t.dir)] ?? "", requiredOf(a, t.dir));
@@ -135,15 +248,44 @@ function onKeydown(e: KeyboardEvent) {
   el.dispatchEvent(new Event("input"));
 }
 
-function save() {
+async function save() {
   if (check.value.level === "error") {
     message.error("JSON 有语法错误，先修正再保存");
     gotoIssue();
     return;
   }
-  saved.value = { ...saved.value, [currentId.value]: text.value };
-  persist();
-  message.success("已保存到本机（后端接口未接入）");
+  const agent = active.value;
+  const direction = dir.value;
+  // 后端没连库（或压根没连上）时退回本机存档，至少不丢改动
+  if (!connected.value || storage.value !== "config_revisions") {
+    saved.value = { ...saved.value, [currentId.value]: text.value };
+    persist();
+    message.warning(connected.value ? "后端没连库，改动只存在本机" : "未连上编排层，改动只存在本机");
+    return;
+  }
+  let content: Record<string, unknown>;
+  try {
+    content = JSON.parse(text.value) as Record<string, unknown>;
+  } catch {
+    message.error("JSON 有语法错误，先修正再保存");
+    gotoIssue();
+    return;
+  }
+  saving.value = true;
+  try {
+    const res = await api.saveAgentContract(agent.key, direction, content);
+    setContent(agent, direction, content);
+    saved.value = { ...saved.value, [currentId.value]: text.value };
+    persist();
+    edited.delete(currentId.value);
+    message.success(`已写入服务端 · ${res.version} · ${res.sha256.slice(0, 8)}`);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 422) message.error(`字段校验未通过：${e.message}`);
+    else if (e instanceof ApiError && e.status === 503) message.error("后端没连库，暂时存不了");
+    else message.error(`保存失败：${e instanceof ApiError ? e.message : String(e)}`);
+  } finally {
+    saving.value = false;
+  }
 }
 
 function format() {
@@ -157,14 +299,11 @@ function format() {
   message.success("已格式化为 2 空格缩进");
 }
 
-/** 只丢当前这一份的修改。 */
+/** 只丢当前这一份的修改：回到 demos 样例，按保存才写回服务端。 */
 function restore() {
-  const next = { ...saved.value };
-  delete next[currentId.value];
-  saved.value = next;
-  persist();
-  texts[currentId.value] = defaultText(active.value, dir.value);
-  message.info("已恢复默认样例");
+  texts[currentId.value] = sampleText(active.value, dir.value);
+  edited.add(currentId.value);
+  message.info("已恢复为 demos 默认样例，保存后生效");
 }
 
 function resetAll() {
@@ -176,10 +315,13 @@ function resetAll() {
     onPositiveClick: () => {
       saved.value = {};
       persist();
-      for (const a of AGENTS) {
-        for (const t of TABS) texts[cellId(a.key, t.dir)] = defaultText(a, t.dir);
+      for (const a of AGENTS.value) {
+        for (const t of TABS) {
+          texts[cellId(a.key, t.dir)] = sampleText(a, t.dir);
+          edited.add(cellId(a.key, t.dir));
+        }
       }
-      message.success("已恢复全部默认样例");
+      message.success("已恢复全部默认样例，逐个保存后写回服务端");
     },
   });
 }
@@ -187,18 +329,18 @@ function resetAll() {
 /** 全量校验：通过就报数，不通过跳到第一处。 */
 function validateAll() {
   const bad: { key: string; dir: ContractDirection }[] = [];
-  for (const a of AGENTS) {
+  for (const a of AGENTS.value) {
     for (const t of TABS) {
       const c = checkJson(texts[cellId(a.key, t.dir)] ?? "", requiredOf(a, t.dir));
       if (c.level !== "ok") bad.push({ key: a.key, dir: t.dir });
     }
   }
   if (!bad.length) {
-    message.success(`24 份契约全部通过校验（${AGENTS.length} 个模式 × 2）`);
+    message.success(`24 份契约全部通过校验（${AGENTS.value.length} 个模式 × 2）`);
     return;
   }
   const first = bad[0];
-  const target = AGENTS.find((a) => a.key === first.key);
+  const target = AGENTS.value.find((a) => a.key === first.key);
   activeKey.value = first.key;
   dir.value = first.dir;
   message.warning(`发现 ${bad.length} 处问题，已跳到第一处：${target?.label ?? first.key}`);
@@ -220,6 +362,8 @@ function gotoIssue() {
   syncScroll({ target: el } as unknown as Event);
 }
 
+onMounted(loadContracts);
+
 function close() {
   if (window.history.state && window.history.state.back) router.back();
   else router.push("/");
@@ -233,11 +377,19 @@ function close() {
         <div class="head-title">
           <h1 class="card-title">Agent 契约</h1>
           <p class="card-sub">
-            12 个阶段模式的输入 / 输出 JSON 格式 · 缺失接口：
+            12 个 agent 按职能给出默认输入 / 输出字段 · 字段表由
+            <code>stage-contracts.json</code> + <code>nodes.json</code> 合出 ·
             <code>GET/PUT /api/agents/contracts</code>
           </p>
         </div>
         <div class="head-actions">
+          <span
+            class="tag"
+            :data-level="connected && storage === 'config_revisions' ? 'ok' : 'warn'"
+            :title="connected ? '配置世代表 config_revisions' : '未连上 orchestrator'"
+          >
+            {{ connected ? (storage === "config_revisions" ? "已连后端 · 可写" : "已连后端 · 未连库") : "本机模式" }}
+          </span>
           <span class="tag" :data-level="issueCount ? 'warn' : 'ok'">
             {{ issueCount ? `${issueCount} 个模式待修` : "全部合法" }}
           </span>
@@ -265,7 +417,10 @@ function close() {
           >
             <Icon :name="a.icon" :size="18" />
             <span class="nav-text">
-              <span class="nav-label">{{ a.label }}</span>
+              <span class="nav-label">
+                <span v-if="a.order" class="nav-order mono">{{ a.order }}</span>
+                {{ a.label }}
+              </span>
               <span class="nav-mode mono">{{ a.mode }}</span>
             </span>
             <span
@@ -280,13 +435,22 @@ function close() {
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">
-              <h2>{{ active.label }}</h2>
+              <h2>
+                <span v-if="active.order" class="h2-order mono">{{ active.order }}</span>
+                {{ active.label }}
+              </h2>
               <p class="desc">{{ active.summary }}</p>
+              <ul v-if="active.duties?.length" class="duties">
+                <li v-for="d in active.duties" :key="d">{{ d }}</li>
+              </ul>
             </div>
             <div class="tags">
               <span class="tag mono">{{ active.key }}</span>
-              <span class="tag">agent: {{ active.agent }}</span>
-              <span class="tag">mode: {{ active.mode }}</span>
+              <span v-if="active.role" class="tag" :title="active.role">{{ roleShort }}</span>
+              <span v-if="active.lane" class="tag">{{ LANE_LABELS[active.lane] ?? active.lane }}</span>
+              <span v-if="active.contract?.version" class="tag mono" title="契约账本版本">
+                {{ active.contract.version }}
+              </span>
             </div>
           </div>
 
@@ -304,8 +468,29 @@ function close() {
               {{ t.label }}
               <span class="tab-count tnum">{{ requiredOf(active, t.dir).length }}</span>
             </button>
-            <span class="tabs-note">样例来源 demos/{{ active.source }}</span>
+            <span class="tabs-note">
+              样例 demos/{{ active.source }}<template v-if="active.sourceKind === 'custom'"> · 已定制</template>
+            </span>
           </div>
+
+          <div v-if="activeFields.length" class="fields" aria-label="默认字段">
+            <span class="fields-title">默认字段 {{ activeFields.length }}</span>
+            <span
+              v-for="f in activeFields"
+              :key="f.name"
+              class="field"
+              :data-source="f.source"
+              :data-required="f.required ? 'true' : undefined"
+              :title="`${f.source_label}${f.source_key ? ' · ' + f.source_key : ''}${f.required ? ' · 必填' : ''}`"
+            >
+              <span class="field-name mono">{{ f.name }}</span>
+              <span class="field-type">{{ f.type }}</span>
+              <span v-if="f.enum?.length" class="field-enum mono">{{ enumText(f.enum) }}</span>
+            </span>
+          </div>
+          <p v-else class="fields-empty">
+            本机兜底样例没有字段表：连上编排层后，这里按 stage-contracts.json + nodes.json 显示默认字段。
+          </p>
 
           <div class="editor" :data-level="check.level">
             <div ref="gutter" class="gutter" aria-hidden="true">
@@ -348,10 +533,10 @@ function close() {
             <button
               type="button"
               class="btn-primary"
-              :disabled="!dirty || check.level === 'error'"
+              :disabled="!dirty || check.level === 'error' || saving"
               @click="save"
             >
-              保存
+              {{ saving ? "保存中…" : "保存" }}
             </button>
           </div>
         </div>
@@ -492,6 +677,12 @@ function close() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.nav-order {
+  display: inline-block;
+  min-width: 22px;
+  margin-right: var(--sp-6);
+  color: var(--text-faint);
+}
 .nav-mode {
   font-size: var(--fs-min);
   line-height: 1.3;
@@ -534,6 +725,19 @@ function close() {
   line-height: 1.35;
   color: var(--text);
 }
+.h2-order {
+  margin-right: var(--sp-6);
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+}
+.duties {
+  margin-top: var(--sp-6);
+  padding-left: var(--sp-14);
+  font-size: var(--fs-min);
+  line-height: 1.6;
+  color: var(--text-muted);
+  list-style: disc;
+}
 .desc {
   margin-top: var(--sp-4);
   max-width: 64ch;
@@ -544,8 +748,11 @@ function close() {
 .tags {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--sp-6);
+  max-width: 46%;
 }
 .tag {
   display: inline-flex;
@@ -610,6 +817,56 @@ function close() {
   margin-left: auto;
   padding-right: var(--sp-8);
   font-family: var(--font-mono);
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+
+/* ---- 默认字段条 ---- */
+.fields {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  max-height: 88px;
+  margin-bottom: var(--sp-12);
+  overflow-y: auto;
+}
+.fields-title {
+  margin-right: var(--sp-2);
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+.field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  height: 24px;
+  padding: 0 var(--sp-8);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-pill);
+  background: var(--surface-subtle);
+  font-size: var(--fs-min);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.field-name {
+  color: var(--text);
+}
+.field-type {
+  color: var(--text-muted);
+}
+.field-enum {
+  color: var(--text-faint);
+}
+/* 必填用 * 标记，不额外加颜色块，避免 24 个字段看花 */
+.field[data-required="true"] .field-name::after {
+  content: " *";
+  color: var(--danger);
+}
+.fields-empty {
+  flex: none;
+  margin-bottom: var(--sp-12);
   font-size: var(--fs-min);
   color: var(--text-muted);
 }

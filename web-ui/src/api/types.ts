@@ -292,3 +292,126 @@ export interface InjectResult {
   evidence_rows: number;
   dlq_rows: number;
 }
+
+/* ------------------------------------------------------------------ Agent 契约 / 编排草稿 */
+
+/** 契约字段的来源（与后端 agents_catalog.SOURCE_LABELS 对齐） */
+export type FieldSource =
+  | "state"
+  | "observation"
+  | "latest_output"
+  | "db_evidence_count"
+  | "const"
+  | "builtin_today"
+  | "scheduler"
+  | "unused"
+  | "agent";
+
+/** 一个默认字段：类型/必填/枚举来自 stage-contracts，source 来自 nodes.json 的下发声明 */
+export interface AgentField {
+  name: string;
+  type: string;
+  required: boolean;
+  nullable: boolean;
+  source: FieldSource;
+  source_label: string;
+  source_key?: string;
+  enum?: unknown[];
+  const?: unknown;
+  items?: Record<string, unknown>;
+}
+
+/** GET /api/agents/contracts 的一项（12 个 agent，按图上编号） */
+export interface AgentContractItem {
+  order: string;
+  key: string;
+  mode_key: string;
+  agent: string;
+  mode: string;
+  name: string;
+  label: string;
+  role: string;
+  icon: string;
+  lane: "entry" | "shared" | "internal" | "external" | "output";
+  summary: string;
+  duties: string[];
+  source: string;
+  input: Record<string, unknown>;
+  output: Record<string, unknown>;
+  sample_input: Record<string, unknown>;
+  sample_output: Record<string, unknown>;
+  custom_input: Record<string, unknown> | null;
+  custom_output: Record<string, unknown> | null;
+  required_input: string[];
+  required_output: string[];
+  fields: { input: AgentField[]; output: AgentField[] };
+  contract: { version: string | null; digest: string | null; level?: string | null };
+  source_kind: "default" | "custom";
+  updated_at: string | null;
+}
+
+export interface AgentContractsResponse {
+  version: string | null;
+  count: number;
+  items: AgentContractItem[];
+  config_kind: string;
+  /** config_revisions = 可写；none = 没连库，页面只读 */
+  storage: "config_revisions" | "none";
+}
+
+export interface AgentContractSaveResult {
+  ok: boolean;
+  mode_key: string;
+  direction: "input" | "output";
+  updated_at: string;
+  version: string;
+  sha256: string;
+}
+
+export interface AgentContractValidateResult {
+  ok: boolean;
+  errors: { path: string; message: string }[];
+}
+
+/** GET /api/workflows/modes：画布 palette 的一项 */
+export interface WorkflowMode {
+  mode_key: string;
+  agent: string;
+  mode: string;
+  name: string;
+  label: string;
+  role: string;
+  order: string;
+  icon: string;
+  lane: string;
+  summary: string;
+  duties: string[];
+  output_fields: { name: string; type: string; enum?: unknown[] }[];
+  branch_hints: { field: string; op: string; value: string }[];
+  required_input: string[];
+}
+
+/** 画布草稿（GET/PUT /api/workflows/drafts/{key}；default 为内置只读流程） */
+export interface WorkflowDraft {
+  key: string;
+  title: string;
+  version: number;
+  source: "builtin" | "db";
+  nodes: {
+    id: string;
+    mode: string;
+    x: number;
+    y: number;
+    branches: { id: string; field: string; op: string; value: string; fallback: boolean }[];
+  }[];
+  edges: { id: string; from: string; branch: string; to: string }[];
+  saved_at?: string | null;
+  notes?: string[];
+}
+
+export interface WorkflowModesResponse {
+  version: string | null;
+  count: number;
+  items: WorkflowMode[];
+  default_flow: WorkflowDraft;
+}

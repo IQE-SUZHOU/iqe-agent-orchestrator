@@ -1,11 +1,23 @@
 /**
- * 12 个 agent 阶段模式的输入 / 输出 JSON 契约 —— **模拟数据**。
+ * 12 个 agent 阶段模式的输入 / 输出 JSON 契约 —— **离线兜底样例**。
  *
- * 取值来自仓库 `demos/<stage>/input.json` / `output.json`（真实编排下发形态的样例，
- * 字符串截断到 200 字符、数组保留前 4 项，便于在编辑器里阅读）。
- * 后端尚未提供契约读写接口，本文件即为前端唯一数据源；真实接口见 docs/agent-contracts-api.md。
+ * 页面启动即拉 ``GET /api/agents/contracts``：字段表（类型/必填/来源）与 demos 样例都由
+ * 后端从 ``stage-contracts.json`` + ``nodes.json`` 合出来，本文件的 12 条只在 orchestrator
+ * 没起来时顶上，保证断网也能看结构（此时保存降级为本机存档）。
+ * 接口见 docs/agent-contracts-api.md。
  */
 import type { IconName } from "../components/icons";
+
+export interface AgentContractField {
+  name: string;
+  type: string;
+  required: boolean;
+  nullable?: boolean;
+  source: string;
+  source_label: string;
+  source_key?: string;
+  enum?: unknown[];
+}
 
 export interface AgentContract {
   /** 阶段模式键（与 stage-contracts.json 的 stage.mode 对齐） */
@@ -22,12 +34,34 @@ export interface AgentContract {
   summary: string;
   /** 样例来源目录（demos/） */
   source: string;
+  /** 当前生效的下发内容（后端：已定制优先，否则 demos 样例） */
   input: Record<string, unknown>;
   output: Record<string, unknown>;
+  /** 后端 demos 原始样例（「恢复默认」回到这里） */
+  sampleInput?: Record<string, unknown>;
+  sampleOutput?: Record<string, unknown>;
   /** 输入必填字段（缺失时校验给出告警） */
   requiredInput: string[];
   /** 输出必填字段 */
   requiredOutput: string[];
+  /* ---- 以下字段由后端 GET /api/agents/contracts 补齐；本地兜底样例没有 ---- */
+  /** 图上编号（1、2、3、4a…9） */
+  order?: string;
+  /** 英文职能名，如 "Monitor Agent" */
+  name?: string;
+  /** 图下方的职能标签，如 "Quality Gate 1 Approve Path" */
+  role?: string;
+  /** 泳道：entry / shared / internal / external / output */
+  lane?: string;
+  /** 图上三条职责 */
+  duties?: string[];
+  /** 默认字段表（类型/必填/是否可空/从哪来） */
+  fields?: { input: AgentContractField[]; output: AgentContractField[] };
+  /** 契约版本（账本） */
+  contract?: { version: string | null; digest: string | null };
+  /** default = 未定制；custom = 面板存过 */
+  sourceKind?: "default" | "custom";
+  updatedAt?: string | null;
 }
 
 export type ContractDirection = "input" | "output";
@@ -47,10 +81,10 @@ export const AGENT_CONTRACTS: AgentContract[] = [
     requiredOutput: ["scan_id", "observations", "counts", "scan_window", "source_status"]
   },
   {
-    key: "triage.route",
+    key: "triage.classify",
     label: "分诊归因",
     agent: "triage",
-    mode: "route",
+    mode: "classify",
     icon: "filter",
     summary: "对失败做根因归类，判定 internal / external 走向，并给出置信度与关键帧。",
     source: "02-triage",
@@ -73,12 +107,12 @@ export const AGENT_CONTRACTS: AgentContract[] = [
     requiredOutput: ["case_id", "gate", "verdict", "decision", "reason_code", "requested_info", "checks", "quality_scores"]
   },
   {
-    key: "remediation.propose",
-    label: "修复建议",
+    key: "remediation.fix",
+    label: "内部修复",
     agent: "remediation",
-    mode: "propose",
+    mode: "fix",
     icon: "bolt",
-    summary: "面向 internal 路径，基于知识库给出最小改动与风险等级。",
+    summary: "内部路径的修复动作：最小改动、work item 跟踪、变更与证据留痕。",
     source: "04a-remediation",
     input: {"case_id": "demo-case-internal", "build": 1243, "source": "mock-jenkins", "job": "os-staging-image", "rca": "environment", "component": "toolchain", "signature": "toolchain:compile-error:26e973278578", "key_frames": ["src/copy_engine.c:212:7: error: undefined reference to 'gfx_copy_engine_flush'", "src/copy_engine.c:219:11: error: 'copy_ctx' undeclared (first use in this function)", "Finished: FAILURE", "[stage: compile-userspace-lib] make -C userspace all"], "kb_fix_refs": ["KB-FIX-002"], "requested_focus": null},
     output: {"case_id": "demo-case-internal", "fixed": true, "change_type": "script", "target": "ci/scripts/staging_install.sh", "diff_summary": "在安装步骤前清理残留 workspace 并重装依赖；失败时回退到上一版脚本", "work_item_key": "ADO-4821", "work_item_url": "http://ado.mock/_workitems/edit/4821", "risk": "low", "adopted_from_kb": "KB-FIX-002", "notes": ["修复来源：知识库 KB-FIX-001（同类问题曾以相同方式修复）", "采纳知识库修复方案 KB-FIX-002（cc1plus 编译失败：补 -march 兼容参数或固定 toolchain 版本），改动落到 ci/scripts/staging_install.sh"], "evidence": [{"kind": "remediation_plan", "uri": "db://evidence/8", "note": "4a 修复已生成：ci/scripts/staging_install.sh（script/low）"}]},
@@ -151,10 +185,10 @@ export const AGENT_CONTRACTS: AgentContract[] = [
     requiredOutput: ["case_id", "mode", "is_regression", "baseline", "change_window", "bisected", "guilty_patch", "candidates"]
   },
   {
-    key: "ticketing.file",
+    key: "ticketing.create",
     label: "工单建单",
     agent: "ticketing",
-    mode: "file",
+    mode: "create",
     icon: "file",
     summary: "把已确认的缺陷落到外部工单系统，回填单号、链接与优先级。",
     source: "07b-ticketing",
@@ -177,12 +211,12 @@ export const AGENT_CONTRACTS: AgentContract[] = [
     requiredOutput: ["case_id", "gate", "verdict", "decision", "reason_code", "requested_info", "checks", "quality_scores"]
   },
   {
-    key: "reporting.daily",
-    label: "日报汇总",
+    key: "reporting.case",
+    label: "报告收口",
     agent: "reporting",
-    mode: "daily",
+    mode: "case",
     icon: "report",
-    summary: "按天汇总当日流水线产出，生成日报正文、指标与知识库写入。",
+    summary: "收口：把一条 case 的结论、指标与未决风险写进日报与知识库。",
     source: "09-reporting",
     input: {"case_id": "demo-case-external", "day": null},
     output: {"case_id": "demo-case-external", "day": "2026-11-27", "report_md": "# Case 结案报告 demo-case-external\n\n## 结论摘要\n- 状态：**reported**（signal=error，job=os-staging-test#1223）\n- 签名：`driver:crash:877804487963`\n- 根因：**driver**（置信度 0.82，组件 driver，OS 阶段 staging-test）\n- 分流：**external…", "metrics": {"case_id": "demo-case-external", "status": "reported", "signal": "error", "job": "os-staging-test", "build": 1223, "signature": "driver:crash:877804487963", "plan_source": "workflow", "workflow_key": "s2_full_external", "path": "external", "rca": "driver", "confidence": 0.82, "verdicts": {"gate1": "approve", "gate2": "None", "gate3": "approve"}, "fix_verified": null, "reproducible": "yes", "is_regression": true, "guilty_patch": "a1b2c3d", "ticket_status": "created", "ticket_key": "OST-1654", "ticket_priority": "P1", "stages": [{"stage": "monitor", "mode": "scan", "status": "done", "ms": 120, "attempt": 1}, {"stage": "triage", "mode": "classify", "status": "done", "ms": 120, "attempt": 1}, {"stage": "reviewer", "mode": "gate1", "status": "done", "ms": 120, "attempt": 1}, {"stage": "reproduction", "mode": "evidence", "status": "done", "ms": 120, "attempt": 1}], "tat_ms": 960, "evidence_count": 13, "unresolved_count": 1}, "kb_writes": [{"kind": "failure", "component": "driver", "signature": "driver:crash:877804487963", "summary": "rca=driver，路径=external，置信度=0.82；签名族 driver:crash（签名 driver:crash:877804487963）：错误簇集中在 driver 侧，根因判定 driver，置信度 0.82。", "case_id": "demo-case-external"}, {"kind": "guilty_patch", "component": "driver", "signature": "driver:crash:877804487963", "summary": "a1b2c3d（PR-1187 / wang.lei）：在 a1b2c3d 上复现、在其父提交上通过；改动引入 smu_ops 未初始化", "case_id": "demo-case-external"}, {"kind": "best_practice", "component": "driver", "signature": "driver:crash:877804487963", "summary": "该路径（external）通过闸门复核：gate2=None，gate3=approve", "case_id": "demo-case-external"}]},
