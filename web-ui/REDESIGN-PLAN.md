@@ -25,6 +25,8 @@
 | 观测 | 巡检 | `/scans` | B 型 | 原 OverviewPage 的扫描触发卡 + 最近扫描台账 |
 | 观测 | 日报 | `/reports` | **A 型** | **新页**，接已有但前端未用的 `GET /api/daily-report?day=`，正文走 §5.10 Markdown |
 | 运维 | 运行状态 | `/ops` | B 型 | 原 HealthPage（Stage 执行 / DLQ / 计数器 / 探活） |
+| 编排 | Workflow 编排 | `/workflows` | 三栏画布 | **新页**：拖 12 个 agent 组 DAG，分支条件取各模式输出参数（草稿存本机 + 前端校验；后端接口未接，清单见 `docs/workflow-api.md`） |
+| 运维 | Agent 设置 | `/agents` | B 型 | **新页**：12 个阶段模式的输入/输出 JSON 契约（模拟数据 + 前端 JSON 校验；后端接口未接，清单见 `docs/agent-contracts-api.md`） |
 | 运维 | 设置 | `/settings` | B 型 | 原顶栏徽章下沉：`/api/config` 快照、`/metrics`、`/api/cases` 直链、主题（第二期，置灰说明） |
 
 - 旧 `/`（总览）→ 新 `/` 是聊天页；保留 `/overview` → `/dashboard`、`/health` → `/ops` 的 legacy 重定向。
@@ -135,11 +137,11 @@ export interface ChatAdapter {
 
 | 检查 | 结果 |
 |---|---|
-| `npm run build`（`vue-tsc -b` + vite） | 通过，产出 9 页 + 共享层分包 |
+| `npm run build`（`vue-tsc -b` + vite） | 通过，产出 9 页 + 共享层分包（扩到 11 页后见 §7.1，仍通过） |
 | `make test`（unit + contract，`PYTHONPATH` 指本 worktree 源码） | 62 passed |
 | `PG_DSN=… make ui-check`（真实库 + `--empty` 两条路径） | 全绿；新增 `/api/config` `/api/plans` `/api/scans` `/api/cases` `/api/daily-report` 断言 |
 | `make ui-hosting`（新增工具 `tools/hosting_smoke.py`，不连 DB/broker） | 16 项全绿：根 302 → `/ui/`、SPA 壳、`/ui/assets/*` 直出、5 条深链回落、`/ui/api/*` 不被接管、API 与探活优先、未知路径 404 |
-| 视觉硬规则扫描（脚本化） | 每页 ≤1 黑色 Primary（仅 `/ops`、`/scans` 各 1）；无禁用 Naive 组件；组件内无硬编码 hex、无 `box-shadow`；`outline: none` 只剩 Composer 一处（已注释说明等效焦点环） |
+| 视觉硬规则扫描（脚本化） | 每页 ≤1 黑色 Primary（仅 `/ops`、`/scans` 各 1）；无禁用 Naive 组件；组件内无硬编码 hex；阴影只剩焦点环与 §2.7 四档抬升令牌；`outline: none` 只剩 Composer 一处（已注释说明等效焦点环） |
 
 与原计划的偏差（已接受，不改回）：
 
@@ -151,4 +153,29 @@ export interface ChatAdapter {
 
 仍遗留（下一期）：`make test-integration` 因 broker 拒连跑不起来（已在 AGENTS.md §11 记录）；
 vitest / Playwright 视觉回归；聊天后端 `/api/chat`。
+
+---
+
+## 7.1 追加：2026-11-30 整理与合并
+
+信息架构扩到 **11 页**（新增 `/workflows` Workflow 编排画布、`/agents` Agent 契约设置），本轮整理成三笔提交：
+
+| 提交 | 内容 |
+|---|---|
+| `1158689` fix(web-ui) | 侧栏展开宽度真正落地（原 `.sidenav` 宽度写死 `--rail-w`，缺 `data-expanded` 规则 → 390 展开不生效）、Tab 下划线基线、页头留白、聊天运行态文案，并补回 `chat.sending.value` |
+| `197b5a6` feat(web-ui) | `/workflows` 画布 + `/agents` 契约页 + `/settings` 同构重构 + `utils/dag.ts` / `utils/jsonCheck.ts` / `data/` + 三份接口缺口文档 + `--elev-*` 四档抬升令牌 |
+| 本笔 docs | README / `docs/architecture/00` 页面清单同步、站名改 `IQE ORCHESTRATOR`、设计规范增补 §2.7 抬升 |
+
+规范侧同步（真源已改，不是实现私自偏离）：
+
+- **§2.7 抬升**：容器与画布悬浮面板允许四档中性灰阴影（`--elev-card/--elev-float/--elev-raised/--elev-selected`），
+  列表行 / SectionHeader / Composer / Tab 栏这类平铺元素仍然不用抬升；§2.2 第 3 条相应改为
+  「唯一允许的**带颜色**阴影是焦点环」。
+- **§2.3 字号**：实现与文档本来不一致（令牌是 30/20/18/15），现已按文档改成 26/18/16/14，字体族也换成文档写的 Inter 优先栈。
+- **`--fs-badge` 10 → 9px**：只作用于侧栏品牌小徽标（`SideNav`），不影响 §5.6 的 Badge（仍是 12/500）。可读性风险已知，需要时一句话就能拉回。
+
+本轮重跑：`npm run build` 通过（11 页 + 共享层分包）；`make test` 62 passed；
+`make ui-check` 真实库 + `--empty` 两条路径全绿；`make ui-hosting` 16 项全绿；
+硬规则扫描：每页 ≤1 黑色 Primary、无禁用 Naive 组件、组件内无 hex、阴影只剩焦点环与四档抬升令牌、
+`outline: none` 只有 Composer 与 Agent 契约编辑器两处复合输入区（均已注释说明等效焦点环）。
 

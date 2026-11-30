@@ -7,7 +7,7 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
   `NMessageProvider` / `NDialogProvider`，其余视觉全部自建，浅色主题）
 * 构建：Vite 5，`base: "/ui/"`，产物 `dist/` 由编排层挂载到 `/ui/*`
 * 路由：`createWebHistory("/ui/")` —— 深链（如 `/ui/cases/<id>`）由后端回退到 index.html
-* 视觉规范真源：`../架构设计/Web界面布局与色调规划-聊天页-功能页-侧栏.md`（浅色、描边优先、无阴影）
+* 视觉规范真源：`../架构设计/Web界面布局与色调规划-聊天页-功能页-侧栏.md`（浅色、描边优先；阴影只有焦点环与 §2.7 的四档中性灰抬升令牌）
 * 施工真源：`REDESIGN-PLAN.md`（本目录）；改动前请先读 **`AGENTS.md`**（硬规则与禁用清单）
 
 ## 页面（信息架构）
@@ -22,6 +22,8 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
 | `/reports` | A 型 | 日报：按 Markdown 渲染正文 + 指标 / Case 列表 | `/api/daily-report` `POST /api/report/daily` |
 | `/ops` | B 型 | 运行状态：Stage 执行、DLQ、探活、计数器、故障注入演练 | `/api/stats` `/api/dlq` `/api/counters` `/healthz` `/readyz` `POST /api/ops/inject` |
 | `/cases/:id` | A 型 | Case 详情：概览 / 步骤 / 证据与结论 / 产物（一次请求取齐） | `/api/cases/{id}/detail` `/api/plans/{id}/yaml` `POST /api/cases/{id}/replay` |
+| `/workflows` | 三栏画布（素材栏 / DAG / 属性） | Workflow 编排：拖 12 个阶段模式组 DAG，分支条件取各模式输出参数；草稿存本机 localStorage | 无（接口清单见 `docs/workflow-api.md`） |
+| `/agents` | 整页容器卡 | Agent 设置：12 个阶段模式的输入 / 输出 JSON 契约 + 前端校验 | 无（模拟数据，接口清单见 `docs/agent-contracts-api.md`） |
 | `/settings` | B 型（贴底） | 设置：只读配置快照、界面偏好、接口直链 | `/api/config` `/readyz` |
 
 旧路径 `/overview` `/health` 保留重定向到新页；未匹配路径进 404 页。
