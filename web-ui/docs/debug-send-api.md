@@ -1,0 +1,113 @@
+# 模拟投递接口契约（「点我试试」页）
+
+> **状态：后端未实现。** 前端 `DebugPage.vue`（`/ui/debug`，侧栏「点我试试」）已经按本契约写好，
+> 调用 `POST /api/dev/agents/{stage}/send` 现在必然拿 404 —— 页面把「接口未接入」写在界面上，
+> 并给出完整请求预览与 curl，接口补齐后前端**一行都不用改**。
+> 缺口同时记在 [backend-api-gaps.md](backend-api-gaps.md) §11。
+
+## 1. 为什么需要它（实测依据，2026-11-30）
+
+现存的 `POST /api/ops/inject` 不能当发送通道用：它的 `payload.input` 由后端写死
+（`source/job/signal/rca/key_frames…`），既不能由调用方指定，也不满足各模式的 `required_input`。
+在运行中的本机后端上实测两条「最接近正常发送」的调用（`kind=duplicate_command, publish_times=1`）：
+
+| 调用 | 返回 |
+| --- | --- |
+| `stage=monitor mode=monitor.scan` | `evidence_rows: 0`、`dlq_rows: 1` |
+| `stage=triage mode=triage.classify` | `evidence_rows: 0`、`dlq_rows: 1` |
+
+DLQ 原因原文：
+
+```text
+contract_violation: 'scan' was expected
+Failed validating 'const' in schema['properties']['mode']: {'const': 'scan'}
+On instance['mode']: 'monitor.scan'
+```
+
+两个坑，接口设计必须避开：
+
+1. `payload.mode` 要的是**模式短名**（`scan` / `classify` / `gate1`），不是 `monitor.scan`；
+   `make_command(...)` 的 `action` 与 `payload["mode"]` 都吃短名（见 `app.py: api_inject`）。
+2. `payload.input` 必须满足该模式的 `required_input`（`monitor.scan` 要 `lookback`、`scan_id`），
+   否则 agent 侧 `runtime.py` 的 `validate_stage_contract` 直接 nack 进 DLQ。
+
+`/api/ops/inject` 的定位是「故意发坏消息，演练 DLQ 与幂等」，保持不变；本接口是「发一条你指定的
+合法模拟数据，看 agent 接不接、接了产出什么」。两者职责分开，互不影响现有回归测试。
+
+## 2. 接口
+
+### `POST /api/dev/agents/{stage}/send`
+
+- `stage` ∈ 8 个 stage：`monitor triage reviewer remediation reproduction regression ticketing reporting`
+  （与 `scripts/run_local.sh` 的 stage 列表、`common/contracts.py: MODE_AUTHORITY` 对齐）。
+- 请求：
+
+```jsonc
+{
+  "mode": "scan",                      // 模式短名；全名 monitor.scan 会被契约拒收
+  "input": { "scan_id": "scan-9f2c1a", "lookback": "24h" },  // 调用方给的 payload
+  "case_id": "mock-case-9f2c1a",      // 可省略，后端生成（建议 mock- 前缀，台账里好认）
+  "scenario": "default",              // 可省略
+  "skip_validation": false            // true = 跳过服务端契约校验直接投，用来演练 DLQ
+}
+```
+
+- 行为（顺序很重要）：
+  1. **先校验**：用 `common.contracts.validate_stage_contract(stage, "input")` + `is_valid_mode(stage, mode)`
+     校验 `mode` 归属与 `input` 形状。**不通过就 422 返回，不投消息**，避免往 DLQ 灌垃圾；
+  2. 通过则 `make_command(stage=stage, action=mode, case_id=..., run_id=..., step_id="s1", attempt=1,
+     payload={"mode": mode, "input": input}, mode=mode, scenario_hint=scenario)`，
+     并设 `env["idempotency_key"] = f"{case_id}:{step_id}:{attempt}"`（与 `api_inject` 同款）；
+  3. `RT.gw.publish_command_only(env)` **一次**（重复投请继续用 `/api/ops/inject` 的 `duplicate_command`）；
+  4. 等 agent 处理（`api_inject` 用 `asyncio.sleep(2.5)`，可沿用；要更稳就轮询 `stage_runs` 到终态或超时）；
+  5. 回读该 case 的结果并返回。
+- 响应 200：
+
+```jsonc
+{
+  "case_id": "mock-case-9f2c1a",
+  "idempotency_key": "mock-case-9f2c1a:s1:1",
+  "stage": "monitor",
+  "mode": "scan",
+  "published": 1,
+  "evidence_rows": 3,          // > 0 = agent 真的处理了
+  "dlq_rows": 0,               // > 0 = 被 agent 拒收进 DLQ
+  "dlq_reason": null,          // 拒收原因原文（dlq.reason）
+  "contract_errors": [],       // 校验阶段的问题；非空时不会投
+  "stage_runs": [ { "stage": "monitor", "mode": "scan", "status": "done", "detail": null } ]
+}
+```
+
+- 错误：
+  - `422`：mode 不属于该 stage，或 `input` 不满足契约 → `{"detail": "...", "contract_errors": [{"path","message"}]}`；
+  - `404`：stage 不存在；
+  - 与前端约定：前端用 `ApiError.status === 404` 判定「接口未接入」，用 `400/422` 显示「服务端拒绝」。
+
+### 落点建议
+
+- 加在 `orchestrator/src/iqe_orchestrator/app.py`，紧跟 `api_inject`；请求模型 `MockSendRequest(BaseModel)`。
+- 复用现成件：`common/envelope.make_command`、`BusGateway.publish_command_only`、
+  `db.evidence(case_id)`、`db.trace(case_id)`、`dlq` 表按 `idempotency_key` 查原因。
+- 不设开关（本机默认就能用）：这套系统本身就是 mock SUT；投出去的数据建议统一 `mock-` 前缀的
+  `case_id`，方便台账过滤与批量清理。
+- 别把它接进 `PlanResolver` 或任何自动流程：它只由页面点击触发。
+
+## 3. 前端已经做了什么（接口缺失期也能用）
+
+| 能力 | 位置 | 数据来源（诚实标注） |
+| --- | --- | --- |
+| 8 个 agent / 12 个模式列表 | `DebugPage.vue` ← `GET /api/agents/contracts` | 后端真接口；后端没起时退回 `src/data/agent-contracts.ts` 本地样例，界面写「本地兜底样例」 |
+| 模拟输入生成 | `src/utils/mockGen.ts: generateMockInput()` | **本机按 `fields.input` 推导**：`const → enum[0] → 名字提示 → 类型默认`；不是后端样本 |
+| 本机预校验 | `src/utils/mockGen.ts: validateMockInput()` | 必填 / 类型 / 枚举 / 可空 / const 固定值 / 「契约里没有的字段」告警 |
+| 请求预览 + curl | `DebugPage.vue` | 本机生成，可复制后手动投 |
+| 发送历史 | `localStorage["iqe.debug.history.v1"]`（12 条） | 界面写明「本机记录，不是服务端台账」 |
+| 唯一能真跑的动作 | 折叠块「走现有 `/api/ops/inject`」 | 真投，但已知会被拒（本文 §1 的实测就是它做出来的） |
+
+## 4. 接口就绪后的验收
+
+1. `orchestrator/tools/api_contract_check.py` 补一条断言（`make ui-check` 覆盖），
+   至少校验 200 响应含 `case_id / evidence_rows / dlq_rows`，且非法 `mode` 回 422。
+2. 页面冒烟：`monitor.scan` 投合法输入 → 回执 `evidence_rows > 0`，台账能搜到该 `case_id`；
+   把 `scan_id` 删掉再投 → 本机校验拦住（不发请求）；打开「跳过契约校验」再投 → 回执显示 DLQ 原因原文。
+3. `make ui-hosting` 不用改（`/api/dev/*` 走同一个 `SERVER_PREFIXES`）。
+4. 若接口最终落在别的路径（例如 `/api/agents/{stage}/invoke`），改 `src/api/client.ts: mockSend()` 一处即可。

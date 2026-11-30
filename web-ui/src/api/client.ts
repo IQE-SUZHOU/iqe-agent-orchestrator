@@ -129,4 +129,15 @@ export const api = {
   /** 故障注入演练（POST /api/ops/inject）：真的往总线发命令，用来验证幂等与 DLQ */
   inject: (body: T.InjectRequest) =>
     request<T.InjectResult>("/api/ops/inject", { method: "POST", body: JSON.stringify(body) }),
+
+  /**
+   * 「点我试试」发送通道（POST /api/dev/agents/{stage}/send）。
+   * 接口未实现：现在会拿到 404，DebugPage 据此显示「接口未接入」并给出请求预览。
+   * 契约、校验语义与待办见 web-ui/docs/debug-send-api.md 与 docs/backend-api-gaps.md。
+   */
+  mockSend: (stage: string, body: T.MockSendRequest) =>
+    request<T.MockSendResult>(`/api/dev/agents/${encodeURIComponent(stage)}/send`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };

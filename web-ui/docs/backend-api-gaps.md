@@ -7,7 +7,8 @@
 > `GET /api/workflows/drafts/{key}`、`PUT /api/workflows/drafts/{key}`。
 > 仍未实现：会话域（`POST /api/chat` 等）、`GET /api/agents/contracts/export`、
 > `POST /api/agents/contracts/publish`、`DELETE /api/workflows/drafts/{key}`、
-> `POST /api/workflows/validate|publish`、`POST /api/workflows/{key}/run`。
+> `POST /api/workflows/validate|publish`、`POST /api/workflows/{key}/run`、
+> 模拟投递 `POST /api/dev/agents/{stage}/send`（**新增 §11**：前端 `/debug`「点我试试」页已按契约写好）。
 > 联调后的形状以 [agent-contracts-api.md](agent-contracts-api.md)、[workflow-api.md](workflow-api.md)
 > 与 `code/docs/api/README.md` 为准（本文 §3 / §4 的响应形状是设计稿，字段更少）。
 
@@ -19,14 +20,14 @@
 
 | 项 | 数量 |
 | --- | --- |
-| 前端当前已发起的请求 | 20（client 19 + `POST /api/chat` 1） |
-| 后端已实现 | 19（client 的 19 个方法全部命中） |
-| **后端未实现** | **19**（P0 5 / P1 5 / P2 9） |
-| 其中已被前端调用、只差后端 | 1（`POST /api/chat`，需 `VITE_CHAT_BACKEND=http`） |
+| 前端当前已发起的请求 | 21（client 20 + `POST /api/chat` 1） |
+| 后端已实现 | 19（client 其余 19 个方法全部命中） |
+| **后端未实现** | **20**（P0 5 / P1 6 / P2 9） |
+| 其中已被前端调用、只差后端 | 2（`POST /api/chat` 需 `VITE_CHAT_BACKEND=http`；`POST /api/dev/agents/{stage}/send` 见 §11） |
 | 其余 18 个：页面已就绪、尚未接线 | 会话 3 + 契约 5 + 编排 8 + 系统 2 |
 
 现状：19 个已实现端点覆盖了工作台、任务、计划、巡检、日报、运行状态、Case 详情全部只读页；
-缺口集中在三块——**聊天通道、Agent 契约配置、Workflow 编排**。
+缺口集中在四块——**聊天通道、Agent 契约配置、Workflow 编排、模拟投递（§11）**。
 
 ## 1. 总览
 
@@ -51,6 +52,7 @@
 | 17 | 聊天 | `GET /api/chat/sessions/{id}/events` | P2 | `ChatPage.vue:148` 占位 | 空占位 |
 | 18 | 聊天 | `POST /api/chat/sessions/{id}/cancel` | P2 | 无入口 | AbortController |
 | 19 | 系统 | `PUT /api/config` | P2 | `SettingsPage.vue` 只读 | 只读展示 |
+| 20 | 调试 | `POST /api/dev/agents/{stage}/send` | P1 | `src/pages/DebugPage.vue`「点我试试」 | 请求预览 + curl；`/api/ops/inject` 能投但 input 写死、已知必被拒（§11） |
 
 ---
 
@@ -283,3 +285,43 @@
 1. 每个新端点先加进 `orchestrator/tools/api_contract_check.py`，CI 跑通再交前端。
 2. 前端联调以「关掉本地兜底仍可用」为准：清 `localStorage` 后刷新，Agent 契约与 Workflow 草稿仍能加载。
 3. 契约接口以 `stage-contracts.json` 为准做 422 拒绝，禁止出现「前端保存成功、后端拒绝执行」的静默劣化。
+
+---
+
+## 11. 模拟投递（1 个，2026-11-30 新增）
+
+契约正文已写好：**[debug-send-api.md](debug-send-api.md)**（请后端按它实现，不要另立形状）。
+
+### 11.1 `POST /api/dev/agents/{stage}/send` — P1
+
+- **用途**：调试页「点我试试」（`/ui/debug`）按 agent 列 12 个模式，把调用方自己编的模拟数据投给某个 agent，回执说明接没接、接了产出几条证据。
+- **为什么不能复用 `POST /api/ops/inject`**：它的 `input` 由后端写死且不满足各模式 `required_input`。实测（本机 `:8080`，`kind=duplicate_command, publish_times=1`）：
+
+  | 调用 | 返回 |
+  | --- | --- |
+  | `stage=monitor mode=monitor.scan` | `evidence_rows=0`、`dlq_rows=1` |
+  | `stage=triage mode=triage.classify` | `evidence_rows=0`、`dlq_rows=1` |
+
+  DLQ 原因原文：`contract_violation: 'scan' was expected … On instance['mode']: 'monitor.scan'`
+  —— 记两条坑：`payload.mode` 要**短名**（`scan`），`payload.input` 要满足该模式 `required_input`。
+- **调用点**：`src/api/client.ts: mockSend()` ← `src/pages/DebugPage.vue`；现在拿 404，页面显示「接口未接入」并给请求预览 + curl，不伪造结果。
+- **本机兜底（已可用）**：`src/utils/mockGen.ts` 按契约字段造模拟输入 + 本机预校验；折叠块里保留「走现有 `/api/ops/inject`（已知会被拒）」这条路给想看 DLQ 场景的人。
+- **就绪后**：`tools/api_contract_check.py` 补断言（非法 `mode` → 422；合法 → 200 且含 `case_id / evidence_rows / dlq_rows`）。前端只可能改 `mockSend()` 一处路径，页面不动。
+
+---
+
+## 11. 模拟投递（1 个，2026-11-30 新增）
+
+契约正文已存在：**[debug-send-api.md](debug-send-api.md)**（请后端按该文件实现，不要另立形状）。
+
+### 11.1 `POST /api/dev/agents/{stage}/send` — P1
+
+- **用途**：调试页「点我试试」（`/ui/debug`）按 agent 列出 12 个模式，给选定模式投一条**调用方自己编**的模拟数据，回执告诉你好没接、接了产出几条证据。
+- **不能复用 `POST /api/ops/inject` 的实测依据**（本机后端 `:8080`）：它的 `payload.input` 由后端写死，
+  `stage=monitor/mode=monitor.scan` 与 `stage=triage/mode=triage.classify` 各投一条，
+  结果都是 `evidence_rows=0`、`dlq_rows=1`，DLQ 原因
+  `contract_violation: 'scan' was expected … On instance['mode']: 'monitor.scan'`
+  ——`payload.mode` 要短名，`input` 要满足该模式 `required_input`。
+- **调用点**：`src/api/client.ts: mockSend()` ← `src/pages/DebugPage.vue`（接口缺失时按 404 走「接口未接入」分支，不伪装成功）。
+- **当前兜底**：本机按契约字段造模拟输入（`src/utils/mockGen.ts`）+ 本机预校验 + 完整请求预览 + 可复制 curl。
+- **就绪后要做**：`tools/api_contract_check.py` 补断言（非法 `mode` → 422；合法 → 200 且带 `case_id / evidence_rows / dlq_rows`）。前端只需 `mockSend()` 一处对齐路径，页面不改。

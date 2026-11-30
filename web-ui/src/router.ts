@@ -18,6 +18,8 @@ export const router = createRouter({
     { path: "/ops", name: "ops", component: () => import("./pages/OpsPage.vue") },
     { path: "/workflows", name: "workflows", component: () => import("./pages/WorkflowPage.vue") },
     { path: "/agents", name: "agents", component: () => import("./pages/AgentSettingsPage.vue") },
+    // 调试页「点我试试」：给单个 agent 投模拟数据（发送接口待补，见 docs/debug-send-api.md）
+    { path: "/debug", name: "debug", component: () => import("./pages/DebugPage.vue") },
     { path: "/settings", name: "settings", component: () => import("./pages/SettingsPage.vue") },
 
     // 旧路由保留可访问（书签/文档链接）：总览 → 工作台，探活 → 运行状态

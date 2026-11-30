@@ -32,6 +32,8 @@ const GROUPS: NavItem[][] = [
     { key: "ops", label: "运行状态", icon: "ops", to: "/ops" },
     { key: "workflows", label: "Workflow 编排", icon: "flow", to: "/workflows" },
     { key: "agents", label: "Agent 设置", icon: "layers", to: "/agents" },
+    // 调试：给单个 agent 投模拟数据（发送接口待补，页面已把缺口写清楚）
+    { key: "debug", label: "点我试试", icon: "flask", to: "/debug" },
   ],
 ];
 const SETTINGS: NavItem = { key: "settings", label: "设置", icon: "settings", to: "/settings" };

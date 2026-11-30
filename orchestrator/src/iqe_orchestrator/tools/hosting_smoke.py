@@ -75,7 +75,7 @@ async def main() -> None:
             r = await c.get(css.group(1))
             check("真实 CSS 资产直出", r.status_code == 200, f"({r.status_code})")
 
-        for deep in ["/ui/tasks", "/ui/reports", "/ui/ops", "/ui/cases/abc123", "/ui/settings", "/ui/不存在的路由"]:
+        for deep in ["/ui/tasks", "/ui/reports", "/ui/ops", "/ui/debug", "/ui/cases/abc123", "/ui/settings", "/ui/不存在的路由"]:
             r = await c.get(deep)
             check(f"深链回落 {deep}", r.status_code == 200 and 'id="app"' in r.text, f"({r.status_code})")
 

@@ -22,8 +22,9 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
 | `/reports` | A 型 | 日报：按 Markdown 渲染正文 + 指标 / Case 列表 | `/api/daily-report` `POST /api/report/daily` |
 | `/ops` | B 型 | 运行状态：Stage 执行、DLQ、探活、计数器、故障注入演练 | `/api/stats` `/api/dlq` `/api/counters` `/healthz` `/readyz` `POST /api/ops/inject` |
 | `/cases/:id` | A 型 | Case 详情：概览 / 步骤 / 证据与结论 / 产物（一次请求取齐） | `/api/cases/{id}/detail` `/api/plans/{id}/yaml` `POST /api/cases/{id}/replay` |
-| `/workflows` | 三栏画布（素材栏 / DAG / 属性） | Workflow 编排：拖 12 个阶段模式组 DAG，分支条件取各模式输出参数；草稿存本机 localStorage | 无（接口清单见 `docs/workflow-api.md`） |
-| `/agents` | 整页容器卡 | Agent 设置：12 个阶段模式的输入 / 输出 JSON 契约 + 前端校验 | 无（模拟数据，接口清单见 `docs/agent-contracts-api.md`） |
+| `/workflows` | 三栏画布（素材栏 / DAG / 属性） | Workflow 编排：拖 12 个阶段模式组 DAG，分支条件取各模式输出参数；草稿存本机 localStorage | `/api/workflows/modes` `GET/PUT /api/workflows/drafts/{key}`；发布/校验等缺口见 `docs/workflow-api.md` |
+| `/agents` | 整页容器卡 | Agent 设置：12 个阶段模式的输入 / 输出 JSON 契约 + 前端校验 | `/api/agents/contracts` `PUT /api/agents/contracts/{mode_key}/{direction}` `POST /api/agents/contracts/validate`（后端没起时退回 `src/data/agent-contracts.ts` 本地样例） |
+| `/debug` | B 型（agent 列表 + 编辑双栏） | **点我试试**：按 agent 选模式 → 按契约造模拟输入 → 投给单个 agent → 看回执 / DLQ 原因 | `/api/agents/contracts`；发送通道 `POST /api/dev/agents/{stage}/send` **后端未实现**（页面按 404 显示「接口未接入」并给请求预览 + curl），契约见 `docs/debug-send-api.md` |
 | `/settings` | B 型（贴底） | 设置：只读配置快照、界面偏好、接口直链 | `/api/config` `/readyz` |
 
 旧路径 `/overview` `/health` 保留重定向到新页；未匹配路径进 404 页。
