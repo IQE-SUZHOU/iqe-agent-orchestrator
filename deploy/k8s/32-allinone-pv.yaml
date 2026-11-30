@@ -1,0 +1,110 @@
+# all-in-one 持久卷：NFS server = 172.31.0.3（dell-r7625），导出根 /mnt/data1/nfs/k8s
+#
+# 这一份是 **dev 环境（develop 分支）** 的 PV/PVC。三个环境各自独立一套：
+#   dev      → ns ci-triage        目录 ci-triage-dev-{pgdata,plans}   NodePort 30680/30672/30673
+#   dev_red  → ns ci-triage-red    目录 ci-triage-red-{pgdata,plans}   NodePort 30681/30682/30683
+#   dev_blue → ns ci-triage-blue   目录 ci-triage-blue-{pgdata,plans}  NodePort 30684/30685/30686
+# dev_red / dev_blue 不要手抄，用 deploy/allinone_env.sh 从这三份模板生成，
+# 数据目录与 claimRef 一一对应，删一个环境不会碰到另一个的数据。
+#
+# 为什么用静态 PV，而不用集群里现成的 StorageClass nfs-dynamic：
+#   实测 nfs-subdir-external-provisioner（kube-system，已跑 26 天）会报
+#   ProvisioningSucceeded、PVC 显示 Bound，但 0.3 上根本没建目录，Pod 一挂就
+#   mount.nfs: mounting ... failed, reason given by server: No such file or directory。
+#   它的镜像是 distroless，kubectl exec 连 sh 都没有，没法定位。静态 PV 的路径写在
+#   清单里，0.3 上 ls 就能看见，坏了一眼能看出来。
+#
+# 服务端（0.3）一次性准备：
+#   mkdir -p /mnt/data1/nfs/k8s/ci-triage-{dev,red,blue}-{pgdata,plans}
+#   chmod 0777 /mnt/data1/nfs/k8s/ci-triage-{dev,red,blue}-{pgdata,plans}
+#     # postgres(999) / appuser(10001) 是以自身 uid 直写 NFS 的，导出参数已经带
+#     # no_root_squash,no_all_squash，所以 entrypoint 里的 chown 也能生效。
+# /etc/exports 里 /mnt/data1/nfs/k8s 已导出给 172.31.0.0/16，不需要改、不需要 exportfs -r。
+#
+# 为什么 mqdata 不在这里：RabbitMQ 官方不建议把 mnesia 放网络存储（文件锁语义不完整，
+# 坏起来是节点起不来 + 元数据不一致）；而 vhost / 账号 / 拓扑每次启动都由 setup_broker
+# 幂等重建，真正丢了会心疼的只有编排层的 case 与 plans。
+#
+# 备份（PG 逻辑备份比冷拷 datadir 可靠，Retain 只是不删目录，不等于备份）：
+#   kubectl -n ci-triage exec deploy/allinone -- \
+#     runuser -u postgres -- pg_dumpall -h 127.0.0.1 > backup.sql
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: ci-triage-dev-pgdata-pv
+  labels:
+    app.kubernetes.io/name: allinone
+    app.kubernetes.io/part-of: ci-triage-demo
+    iqe.sut/env: dev
+spec:
+  capacity:
+    storage: 20Gi
+  accessModes: ["ReadWriteOnce"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-static
+  # 显式绑定：nfs-static 是 no-provisioner 且没有 selector，不写 claimRef 的话
+  # 同 class 下任何后建的 PVC 都可能把这块盘抢走——三环境必须一对一钉死。
+  claimRef:
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    namespace: ci-triage
+    name: allinone-pgdata
+  nfs:
+    server: 172.31.0.3
+    path: /mnt/data1/nfs/k8s/ci-triage-dev-pgdata
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: allinone-pgdata
+  namespace: ci-triage
+  labels:
+    app.kubernetes.io/name: allinone
+    app.kubernetes.io/part-of: ci-triage-demo
+    iqe.sut/env: dev
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: nfs-static
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: ci-triage-dev-plans-pv
+  labels:
+    app.kubernetes.io/name: allinone
+    app.kubernetes.io/part-of: ci-triage-demo
+    iqe.sut/env: dev
+spec:
+  capacity:
+    storage: 10Gi
+  accessModes: ["ReadWriteOnce"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: nfs-static
+  claimRef:
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    namespace: ci-triage
+    name: allinone-plans
+  nfs:
+    server: 172.31.0.3
+    path: /mnt/data1/nfs/k8s/ci-triage-dev-plans
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: allinone-plans
+  namespace: ci-triage
+  labels:
+    app.kubernetes.io/name: allinone
+    app.kubernetes.io/part-of: ci-triage-demo
+    iqe.sut/env: dev
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: nfs-static
+  resources:
+    requests:
+      storage: 10Gi

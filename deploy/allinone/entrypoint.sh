@@ -14,6 +14,10 @@ PYTHON=/usr/local/bin/python
 LOG_DIR=/var/log/ci-triage
 PLANS_DIR="${PLANS_DIR:-/var/lib/ci-triage/plans}"
 HTTP_PORT="${HTTP_PORT:-8080}"
+MGMT_PORT="${MGMT_PORT:-15672}"
+# vhost 名就是 ci：AMQP URI amqp://user:pw@host/ci 里的路径首段是分隔符，
+# 带斜杠的 "/ci" 是另一个 vhost 名字（不存在）。rabbitmqctl -p 要用不带斜杠的这个。
+VHOST="${MQ_VHOST:-ci}"
 STAGES=(monitor triage reviewer remediation reproduction regression ticketing reporting)
 
 log() { printf '[entrypoint] %s\n' "$*"; }
@@ -31,9 +35,20 @@ mkdir -p "$LOG_DIR" "$PLANS_DIR"
 chown -R "$APP_USER:$APP_USER" "$LOG_DIR" "$PLANS_DIR"
 
 # ------------------------------------------------------------------ 1) Postgres
+# 只信数据目录里的 PG_VERSION，不要信 pg_lsclusters。
+# k8s 把 emptyDir 挂在 /var/lib/postgresql 上（docker -v 同理）时，镜像里烘好的
+# 集群注册信息还在 /etc/postgresql，pg_lsclusters 会说"集群存在"，但数据目录是空的，
+# pg_ctlcluster 直接报 "is not accessible or does not exist"。
+# 顺带把挂载点属主交给 postgres：emptyDir 的属主是 root，fsGroup 只给了组权限。
 PGVER="$(ls /usr/lib/postgresql | sort -V | tail -1)"
-if ! pg_lsclusters -h 2>/dev/null | grep -qE "^${PGVER}[[:space:]]+main"; then
-  log "创建 postgres 集群 ${PGVER}/main"
+PGDATA="/var/lib/postgresql/${PGVER}/main"
+if [ -d /var/lib/postgresql ]; then
+  chown postgres:postgres /var/lib/postgresql
+  chmod 0700 /var/lib/postgresql
+fi
+if [ ! -s "${PGDATA}/PG_VERSION" ]; then
+  log "创建 postgres 集群 ${PGVER}/main（数据目录为空，重建）"
+  pg_dropcluster --stop "$PGVER" main >/dev/null 2>&1 || true
   pg_createcluster "$PGVER" main >/dev/null
 fi
 log "启动 postgres ${PGVER}/main"
@@ -51,6 +66,15 @@ fi
 export PG_DSN="${PG_DSN:-postgresql://postgres:${CI_DEMO_PASS}@127.0.0.1:5432/ci_triage}"
 
 # ------------------------------------------------------------------ 2) RabbitMQ
+# MQ 数据目录同样要处理属主（emptyDir / PVC 挂进来属主都是 root，rabbitmq 用户建不出
+# mnesia 目录，报错只会是一句含糊的 permission denied）。
+# 注意：/var/lib/rabbitmq 在 k8s 清单里刻意保持 emptyDir——mnesia 放 NFS 是官方明确
+# 不建议的（文件锁语义不完整，坏起来是节点起不来 + 元数据不一致），而 vhost / 账号 /
+# 拓扑每次启动都由 setup_broker 幂等重建，真正需要持久化的只有编排层的 PG。
+if [ -d /var/lib/rabbitmq ]; then
+  chown -R rabbitmq:rabbitmq /var/lib/rabbitmq
+  chmod 0700 /var/lib/rabbitmq
+fi
 log "启动 rabbitmq"
 runuser -u rabbitmq -- /usr/sbin/rabbitmq-server -detached
 for _ in $(seq 1 90); do
@@ -59,16 +83,38 @@ for _ in $(seq 1 90); do
 done
 runuser -u rabbitmq -- rabbitmq-diagnostics -q ping >/dev/null 2>&1 || die "rabbitmq 未就绪"
 
-log "创建 vhost /ci 与 9 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
+# management 插件的 HTTP 监听比 AMQP ping 晚几秒才起来。只等 ping 就冲
+# /api/vhosts/ci 会拿到 Connection refused（实测踩过，日志里只有一堆 requests 栈），
+# 所以显式等它真的在听：任意 HTTP 状态码（401 也算）都算起来。
+#
+# 两个坑：curl 连不上时自己就会输出 000，再 `|| echo 000` 会变成两行，
+# [ "$CODE" != "000" ] 直接成立——第一轮就"等好了"（这个坑我踩过一次）；
+# 另外 set -e 下 VAR=$(curl 失败) 会让脚本当场退出，所以必须挂 || true。
+log "等待 RabbitMQ management API（15672）"
+MGMT_CODE=000
+for _ in $(seq 1 120); do
+  MGMT_CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 2 \
+    "http://127.0.0.1:${MGMT_PORT}/api/overview" 2>/dev/null || true)
+  case "${MGMT_CODE:-000}" in
+    000 | "") sleep 1 ;;
+    *) break ;;
+  esac
+done
+case "${MGMT_CODE:-000}" in
+  000 | "") die "RabbitMQ management API 没在 ${MGMT_PORT} 监听（enabled_plugins 没生效？看 /var/log/rabbitmq）" ;;
+esac
+log "management API 已就绪（HTTP ${MGMT_CODE}）"
+
+log "创建 vhost ${VHOST} 与 9 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
 runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
-  --mgmt http://127.0.0.1:15672 --admin-user guest --admin-pass guest \
-  --vhost ci --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
+  --mgmt "http://127.0.0.1:${MGMT_PORT}" --admin-user guest --admin-pass guest \
+  --vhost "$VHOST" --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
   || die "setup_broker 失败（见 $LOG_DIR/setup_broker.log）"
 
 # ── 2b) MQ 加固：拓扑建完立刻处理 guest ─────────────────────────────────
 # guest 带 administrator tag，默认口令 guest/guest。管理台 15672 一旦对外（NodePort /
 # docker -p），整个 broker 就交给办公网了：能建删 vhost、看所有消息、清队列、改权限。
-# 所以用完 guest 立刻废掉；再建一个只到 /ci、只有 management tag 的排障账号给业务看队列。
+# 所以用完 guest 立刻废掉；再建一个只在业务 vhost、只有 management tag 的排障账号给业务看队列。
 harden_mq() {
   local rnd
   rnd="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
@@ -76,15 +122,23 @@ harden_mq() {
     runuser -u rabbitmq -- rabbitmqctl change_password guest "$rnd" >/dev/null 2>&1 || true
     runuser -u rabbitmq -- rabbitmqctl set_user_tags guest >/dev/null 2>&1 || true
     runuser -u rabbitmq -- rabbitmqctl clear_permissions -p / guest >/dev/null 2>&1 || true
-    runuser -u rabbitmq -- rabbitmqctl clear_permissions -p /ci guest >/dev/null 2>&1 || true
+    runuser -u rabbitmq -- rabbitmqctl clear_permissions -p "$VHOST" guest >/dev/null 2>&1 || true
     log "guest 已废（随机口令 + 无 tag + 清空权限）"
   fi
-  # 业务/排障账号：能看管理台与 /ci，但不是 administrator（看不到别的 vhost、不能建用户）
+  # 业务/排障账号：能登管理台、能看本 vhost，但不是 administrator
+  # （看不到别的 vhost、不能建用户、不能改权限）
   if runuser -u rabbitmq -- rabbitmqctl add_user ci_integration "$CI_DEMO_PASS" >/dev/null 2>&1 \
      || runuser -u rabbitmq -- rabbitmqctl change_password ci_integration "$CI_DEMO_PASS" >/dev/null 2>&1; then
     runuser -u rabbitmq -- rabbitmqctl set_user_tags ci_integration management >/dev/null 2>&1 || true
-    runuser -u rabbitmq -- rabbitmqctl set_permissions -p /ci ci_integration '.*' '.*' '.*' >/dev/null 2>&1 || true
-    log "ci_integration 就绪（management tag，仅 /ci）"
+    runuser -u rabbitmq -- rabbitmqctl set_permissions -p "$VHOST" ci_integration '.*' '.*' '.*' >/dev/null 2>&1 || true
+    # 上面三条都挂着 || true，失败会被吞掉，所以这里真查一遍再报喜：
+    # 之前 -p /ci（不存在的 vhost）就是这么静默失败，业务登管理台看到一片空白。
+    if runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
+       | grep -qx ci_integration; then
+      log "ci_integration 就绪（management tag，vhost ${VHOST} 已授权）"
+    else
+      log "警告：ci_integration 在 vhost ${VHOST} 上没拿到权限，业务登管理台会看不到队列"
+    fi
   else
     log "警告：ci_integration 创建失败，业务将无法登录管理台"
   fi

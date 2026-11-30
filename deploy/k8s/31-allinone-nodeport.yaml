@@ -10,6 +10,8 @@
 #   AMQP     amqp://ci_orch:<CI_DEMO_PASS>@172.31.0.3:30672/ci         （编排层账号）
 #            amqp://ci_agent_<stage>:<CI_DEMO_PASS>@172.31.0.3:30672/ci （业务实现某个 stage 时用）
 #   管理台   http://172.31.0.3:30673/  用 ci_integration / <CI_DEMO_PASS>  （guest 已在 entrypoint 废掉）
+#            登录后 vhost 过滤填 ci —— vhost 的名字就叫 ci，不是 /ci；
+#            上面 AMQP URI 里的 /ci 是 URL 路径分隔符，两边写法不同但指的是同一个 vhost。
 #   UI/API   http://172.31.0.3:30680/ui/
 #   CI_DEMO_PASS 取法：kubectl -n ci-triage get secret allinone-credentials \
 #                       -o jsonpath='{.data.CI_DEMO_PASS}' | base64 -d
