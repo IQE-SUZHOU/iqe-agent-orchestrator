@@ -6,7 +6,7 @@ PKGS   = orchestrator agents
 #: 接口审计要比对的运行实例（本机或 NodePort）
 ORCH_BASE ?= http://127.0.0.1:8080
 
-.PHONY: help install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check ui-hosting web-ui run-local deploy sync-common gen-check clean api-audit api-audit-live api-audit-update
+.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check ui-hosting web-ui run-local deploy sync-common gen-check clean api-audit api-audit-live api-audit-update
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -89,6 +89,20 @@ sync-common:
 
 deploy:
 	bash deploy/deploy.sh
+
+## Jenkins 流水线体检：Groovy 转义 / sh 语法 / 参数注册，装上任务之前先过这一关
+## （Jenkins 上的报错要排队跑完才看得见，而且报错行号离真正的错误很远）。
+jenkins-check:
+	$(PY) deploy/jenkins/check_jenkinsfiles.py
+
+## 装两个 Pipeline 任务到 Jenkins（先 export JENKINS_AUTH='jsd:<api-token>'）。
+## 装之前自动体检；装完会用 sha256 自证 Jenkins 里存的脚本与源文件逐字节一致。
+jenkins-install: jenkins-check
+	bash deploy/jenkins/install_jobs.sh
+
+## 只装一个：make jenkins-install-one JOB=iqe-agent-orchestrator_build-image
+jenkins-install-one: jenkins-check
+	bash deploy/jenkins/install_jobs.sh $(JOB)
 
 ## 生成物自检：stage-contracts.json 的 modes_detail 与 nodes.json 都是脚本产物，
 ## 手改会被这里拦下（详见 docs/architecture/09 §7）。

@@ -1,0 +1,141 @@
+# Jenkins 流水线：构建镜像 / 部署到 k8s
+
+两条 Pipeline 任务，一条打镜像推 Harbor，一条把镜像上线到集群：
+
+| 任务名 | 干什么 | 默认参数下的行为 |
+|---|---|---|
+| `iqe-agent-orchestrator_build-image` | `docker build` + 镜像内自检 + 推 Harbor | 从 GitHub 取 `feature/jsd_orchestrator`，构建并推送，**不碰集群** |
+| `iqe-agent-orchestrator_deploy-image` | 换镜像、必要时建库/建 Secret、盯 rollout | `MODE=status`：**只读现状**，什么都不改 |
+
+## 设计：逻辑在仓库里，Jenkins 只是遥控器
+
+所有 docker / kubectl 的实际动作都写在仓库脚本里：
+
+- `deploy/build_image.sh` —— 构建 + 镜像内 selfcheck + 推 Harbor（**永不 kubectl**）
+- `deploy/deploy_image.sh` —— 渲染清单 + 建库/建 broker/建 Secret + apply + rollout（**永不 build**）
+- `deploy/deploy.sh` —— 二者的串联（等价于老的 `make deploy`）
+
+Jenkinsfile 里**不写**任何构建/部署细节，只做「取码 → 调脚本 → 转述结果」。
+理由只有一个：避免 Jenkins 上一份、本地一份，跑几天就漂移。本地能跑的命令，
+Jenkins 跑的就是同一条。脚本结尾都会打印机器可读的 `##KEY=value`
+（`##IMAGE=` `##TAG=` `##DIGEST=` `##GIT_SHA=` `##CONTENT_HASH=` `##RC=`），
+Jenkinsfile 靠这些行拼构建描述、并把 tag 交给部署段。
+
+## 装任务
+
+```bash
+export JENKINS_AUTH='jsd:<api-token>'      # token 不进仓库，只认环境变量
+make jenkins-check        # 体检两个 Jenkinsfile（见下）
+make jenkins-install      # 体检通过后装（幂等：没有就建，有就更新）
+```
+
+`install_jobs.sh` 有三道自保：
+
+1. **白名单**：只允许动 `iqe-agent-orchestrator_build-image` / `iqe-agent-orchestrator_deploy-image`，
+   传别的任务名直接拒。
+2. **走 Script Console**：这台 Jenkins（2.587 / Jetty12）的 `POST /job/<name>/config.xml` 实测 500，
+   所以脚本用 `/scriptText` + `j.updateByXml(...)`；Jenkinsfile 内容用 base64 送进去，
+   避开「Groovy 字符串里套 Groovy」的转义地狱。
+3. **装完自证**：让 Jenkins 把**真正存下来**的脚本算 sha256，跟源文件比；再核对参数名一个不少。
+   两项任一不符就退非零。
+
+## 体检：`make jenkins-check`
+
+`check_jenkinsfiles.py` 拦的四类错，全是这台环境上真踩过的：
+
+| 检查 | 踩过的坑 |
+|---|---|
+| Groovy 转义 | `sh '''…'''` 里写 `${USE%%\%}`，`\%` 对 Groovy 是非法转义 → **整条流水线解析失败**，报错只给个 `unexpected char: '\'` |
+| sh 语法（先按 Groovy 规则还原转义，再 `bash -n`） | 远端命令**少个收尾双引号**，装上去要跑到那一步才炸 |
+| Groovy 对象写进 sh | `currentBuild.description = …` 写在 `sh` 里，bash 只会回 command not found |
+| 参数定义 | Declarative 的 `parameters {}` 要等**首跑**才注册；安装器直接把它写进 `config.xml`，装完就能 `buildWithParameters`。类名写成 `jenkins.model.ChoiceParameterDefinition` 时 XStream **不报错、静默丢掉整个参数**，所以必须逐个核对参数名 |
+
+## 运行
+
+### 构建段 `iqe-agent-orchestrator_build-image`
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `BRANCH` | `feature/jsd_orchestrator` | 要打包的分支（必填） |
+| `GIT_URL` | GitHub 仓库地址 | 公开仓库匿名可克隆 |
+| `LOCAL_REPO` | 空 | **非空 = 用 jsd 上已有的克隆构建**（见「开发期：分支还没 push」） |
+| `IMAGE_TAG` | 空 | 空 = 按仓库规则生成 `YYYYmmdd-HHMM-<git短sha>[-dirty]-<内容哈希12位>` |
+| `PUSH` | `true` | `false` = 只构建不推 Harbor，验证用 |
+| `DEPLOY_AFTER` | `false` | `true` = 构建成功后触发部署段 |
+| `DEPLOY_CONFIRM` | 空 | 只有填 `yes`，交接过去的才是 `MODE=deploy`；否则是 `dry-run` |
+
+产物：归档 `build.log`、`.built_tag`；构建描述写成 `<sha> → <tag>`；
+`deploy/.last_build`（在 **jsd 上、源码目录里**）记下本次 tag/digest，供部署段默认取用。
+
+### 部署段 `iqe-agent-orchestrator_deploy-image`
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `MODE` | **`status`** | `status` 只看现状；`dry-run` 渲染清单 + `kubectl diff`（只读）；`deploy` 真部署 |
+| `IMAGE_TAG` | 空 | `MODE≠status` 必填。回滚 = 把旧 tag 再部署一次 |
+| `SETUP` | `true` | 是否一并做 broker vhost/账号、建库建表、生成 Secret；回滚时建议 `false` |
+| `CONFIRM` | 空 | `MODE=deploy` 时必须原样填 `yes`，否则任务在 stage 0 直接拒（**闸门在任何 kubectl 之前**） |
+| `BRANCH` / `GIT_URL` / `LOCAL_REPO` | 同构建段 | 清单和镜像要同一代，否则环境变量跟代码错位 |
+| `VERIFY` | `true` | `MODE=deploy` 后盯 `/readyz` 到 `status=ready`，并检查 `nodes_version` / `degraded_config` |
+| `NOTE` | 空 | 只写进构建描述，事后追溯是谁让上的 |
+
+安全梯（三层，互相独立）：
+
+1. 默认 `MODE=status`，误点只会读；
+2. `dry-run` 全程只做 `kubectl diff`，把 diff 当结果打印（rc≤1 视为正常，diff 本来就返回 1）；
+3. 真改动必须 `MODE=deploy` **且** `CONFIRM=yes`。
+
+### 回滚
+
+部署段每次日志开头都会打印当前 9 个 Deployment 的镜像（= 回滚锚点），
+结束时（无论成败）再打印一次命令：
+
+```
+MODE=deploy  CONFIRM=yes  SETUP=false  IMAGE_TAG=<日志开头那个旧 tag>
+```
+
+镜像 tag 里带 git 短 sha 和内容哈希，`MODE=status` 还会列出 Harbor 上的历史 tag，
+所以「回到上一版」永远是填一个具体 tag，而不是 `latest`。
+
+## 开发期：分支还没 push 到 GitHub
+
+现在（写这份文档时）GitHub 上的 `feature/jsd_orchestrator` 还停在 `96ab3fe`，
+没有 `deploy/build_image.sh` / `deploy/deploy_image.sh`。此时若从 GitHub 克隆，
+任务会在取码 stage **exit 3** 并明确说「把分支 push 到 GitHub，或填 LOCAL_REPO」——
+不会悄悄构建出一份旧代码却打着新 tag。
+
+过渡办法：把 `LOCAL_REPO` 填成 jsd 上已有的克隆（例如
+`/home/amd/sut-target-os/python_langraph_os_demo/code`）。该克隆**只读使用**：
+不 fetch、不 checkout，只取工作区内容和 HEAD。push 之后把 `LOCAL_REPO` 留空即可。
+
+## 环境事实（踩坑记录）
+
+- Jenkins `http://172.31.0.3:30080`（2.587 / Jetty 12）。crumb 已关。
+- Pipeline 跑在 **`agent { label 'built-in' }`**，也就是 Jenkins pod 里。pod 里**没有**
+  docker、没有 kubectl、没有项目目录，所以所有实际动作都通过
+  `ssh -i /var/jenkins_home/.ssh/jsd_key amd@172.31.1.15`（本机 jsd）执行。
+- 长任务用远端 `setsid nohup` + 轮询 `##RC=` 的写法，不占着 ssh 连接；
+  轮询上限构建 240×15s、部署 200×15s。超时（rc=124）不代表远端失败，
+  远端日志路径会打在 console 上（`/tmp/iqe_build_<N>.log`、`/tmp/iqe_deploy_<N>.log`）。
+- **口令不进 Jenkins**：Harbor 推送账号、PG/MQ 口令都由脚本从 jsd 上的
+  `deploy/secrets.env` 读（该文件已 gitignore）。Jenkins 侧只用了凭据
+  `harbor-admin-pass` 做构建预检（读 Harbor `/v2/` 与项目是否存在），失败只告警不阻断。
+- Harbor `172.31.0.3:7777`，项目 `iqe-agent-orchestrator`；robot 账号
+  `robot$iqe-agent-orchestrator+deploy` 只有 push 权限，它的 core API 会 403，
+  所以部署前校验镜像存在用的是 registry v2 的 `HEAD /v2/<repo>/manifests/<tag>`。
+- 集群：namespace `ci-triage`，清单 `deploy/k8s/{00-infra,20-orchestrator,21-agents,30-allinone}.yaml`，
+  UI `http://172.31.0.3:30099`。`30-allinone.yaml` 是本地单容器演示用的，
+  构建脚本会**拒绝**把镜像往 `*-allinone` 仓库推。
+
+## 手工等价命令（不经过 Jenkins）
+
+```bash
+# 只构建不推
+PUSH=0 bash deploy/build_image.sh
+# 看现状（只读）
+MODE=status bash deploy/deploy_image.sh
+# 看会改什么（只读）
+MODE=dry-run IMAGE_TAG=<tag> bash deploy/deploy_image.sh
+# 真上线（会读 deploy/secrets.env，需要人确认）
+MODE=deploy IMAGE_TAG=<tag> bash deploy/deploy_image.sh
+```

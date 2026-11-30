@@ -46,7 +46,7 @@ web-ui/                 Vue 3 + Naive UI SPA（base=/ui/），src/api/client.ts 
 tests/                  unit / contract / integration 三层（markers）
 docs/api/               北向接口文档 + 变更日志 + OpenAPI 快照（前端对接权威）
 docs/architecture/      00–09 设计文档（07 是通信契约总表，09 是节点元数据化方案）
-deploy/                 deploy.sh + k8s 清单 + secrets.env(gitignored)
+deploy/                 build_image.sh / deploy_image.sh（deploy.sh = 两者串联）+ jenkins/ 两条流水线 + k8s 清单 + secrets.env(gitignored)
 scripts/                sync_common.sh / run_local.sh / check_secrets.sh
 tools/api_doc_audit.py  接口文档四方比对（代码/文档/前端/线上）
 demos/                  12 阶段离线 demo，一目录一阶段
@@ -175,8 +175,24 @@ mypy 有存量错误（约 99 处 / 18 文件），**别新增**；不要顺手�
 ⚠️ `deploy/secrets.env` 里的 `PG_DSN` 指向**集群库**，不 eval 本机 env 会把测试数据写进线上。
 
 ### 5.6 部署
-只从本仓库根跑 `bash deploy/deploy.sh`。它有内容哈希门禁（文件数 < 100 直接退出，防把构建上下文搞丢）与 selfcheck 前置。
+构建与部署是**两个脚本**，各管一段、互不越界：
+
+| 脚本 | 只做 | 绝不做 |
+|---|---|---|
+| `deploy/build_image.sh` | `docker build` + 镜像内 selfcheck + 推 Harbor | 任何 kubectl |
+| `deploy/deploy_image.sh` | 渲染清单 + 建库/建 broker/建 Secret + apply + rollout | 任何 build |
+| `deploy/deploy.sh` | 二者串联（等价老行为） | — |
+
+`MODE=status`（只看现状）/ `dry-run`（`kubectl diff`，只读）/ `deploy`（真改）三档；
+tag 规则只在 `build_image.sh` 里（`时间-git短sha[-dirty]-内容哈希12位`）。
+两个脚本都有内容哈希门禁（tracked 文件数 < 100 直接退出，防把构建上下文搞丢）。
 **别在 git worktree 的 `backend/` 分支目录里跑部署** —— 那是重构前的旧代码。
+
+CI 侧两条 Jenkins Pipeline 任务（`deploy/jenkins/`，详见该目录 README）：
+`iqe-agent-orchestrator_build-image` 与 `iqe-agent-orchestrator_deploy-image`。
+Jenkinsfile **不含任何构建/部署逻辑**，只是取码 + 调上面两个脚本 + 转述 `##KEY=value`。
+装任务前先 `make jenkins-check`（拦 Groovy 转义 / sh 语法 / 参数注册三类"一跑就炸"的错），
+再 `make jenkins-install`（需 `JENKINS_AUTH`；装完用 sha256 自证与源文件逐字节一致）。
 
 ---
 
@@ -186,7 +202,9 @@ mypy 有存量错误（约 99 处 / 18 文件），**别新增**；不要顺手�
 |---|---|---|
 | Harbor 同 tag 重推不生效 | 节点缓存按 tag 命中 | tag 里带内容哈希，别复用 tag |
 | `common/` 两份漂移 | parity 测试按字节比 | 改完 `make sync-common` |
-| 阶段名单脚本硬编码 | 曾漂过 `review` vs `reviewer` | `deploy.sh` 从 k8s 清单反解，勿写死 |
+| 阶段名单脚本硬编码 | 曾漂过 `review` vs `reviewer` | `deploy_image.sh` 从 k8s 清单反解，勿写死 |
+| Jenkinsfile 里写 `\%`、`#` 注释、少个引号 | Groovy 解析失败，报错只给 `unexpected char`，跑完才看得见 | `make jenkins-check`（含 bash -n）先拦 |
+| Declarative 参数要首跑才注册 | 新任务 `buildWithParameters` 回 400 not parameterized | 安装器把参数定义直接写进 config.xml，并逐个核对参数名 |
 | 编排层多副本 | 回执配对是进程内 Future | 保持 `replicas: 1` + `Recreate` |
 | `/` 返回 HTML | 现在 302 → `/ui/`；`dist` 缺失时改 503 | 别 `fetch("/")` 解析 HTML |
 | `/ui/api/*` 404 变 HTML | SPA 回落对服务端前缀**不生效**（`web.py:SERVER_PREFIXES`） | 探活别打 `/ui/...` |
