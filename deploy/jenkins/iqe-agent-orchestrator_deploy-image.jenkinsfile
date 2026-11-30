@@ -4,8 +4,15 @@
 //   本任务从不 docker build（那是 iqe-agent-orchestrator_build-image 的事）。
 //
 // 真正的部署逻辑是仓库自带的 deploy/deploy_image.sh（镜像存在性校验、MAX_PLAN_STEPS 防漂移、
-// broker/建库建表/Secret、清单渲染与遗留 Deployment 清理、滚动等待都在那一份里）。
+// broker/建库建表/Secret、清单渲染、滚动等待都在那一份里）。
 // pipeline 只负责：取码 → 在 jsd 上跑那个脚本 → 盯 /readyz 验收 → 把失败说清楚。
+//
+// 部署范围（务必先看）：只有 orchestrator 一个 Deployment。
+//   8 个 Agent 已决定不在 k8s 部署：deploy_image.sh 不 apply deploy/k8s/21-agents.yaml，
+//   不滚动也不删除集群里现存的 agent-* Deployment（日志里它们只做展示，改不了）。
+//   连带后果：agent 进程是 q.agent.<stage> 唯一的消费者，k8s 侧没有 agent 时
+//   端到端流程会停在第一个 stage（Case 一直 running）。所以本任务的验收只看
+//   orchestrator 的 rollout / /readyz / /api/config，**不验端到端跑单**。
 //
 // 安全默认（务必看懂再点 Build）：
 //   * MODE 默认 status = 只看现状，什么都不改。
@@ -28,8 +35,8 @@ pipeline {
                  description: 'true = 一并做 broker vhost/账号、建库建表、生成 Secret（首次或口令变了要开）；false = 只换镜像与清单，回滚时更保守')
     string(name: 'CONFIRM', defaultValue: '',
            description: 'MODE=deploy 时必须原样填 yes，否则本任务拒绝执行。这是防误触集群的闸门')
-    string(name: 'BRANCH', defaultValue: 'feature/jsd_orchestrator',
-           description: '取哪条分支的 deploy/k8s 清单（清单和镜像要同一代，否则环境变量会跟代码错位）')
+    string(name: 'BRANCH', defaultValue: 'develop',
+           description: '取哪条分支的 deploy/k8s 清单（清单和镜像要同一代，否则环境变量会跟代码错位）。默认 develop = 线上交付分支')
     string(name: 'GIT_URL', defaultValue: 'https://github.com/IQE-SUZHOU/iqe-agent-orchestrator.git',
            description: '仓库地址（公开仓库匿名可克隆）')
     string(name: 'LOCAL_REPO', defaultValue: '',
@@ -81,6 +88,7 @@ pipeline {
         # 部署前把现状钉进日志：真出事时这就是回滚锚点
         echo "== ${NS} 现状（部署前的回滚锚点）"
         ${SSH} ${JSD} "kubectl -n ${NS} get deploy -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,IMAGE:.spec.template.spec.containers[0].image"
+        echo "   注：只有 orchestrator 在本任务管辖内；agent-* 不在 k8s 部署，不会被 apply/滚动/删除。"
         '''
       }
     }
@@ -105,8 +113,8 @@ pipeline {
             git -C $SRC clean -qfdx
           "
         fi
-        ${SSH} ${JSD} "test -f $SRC/deploy/deploy_image.sh && test -f $SRC/deploy/k8s/21-agents.yaml" || {
-          echo "✗ $SRC 里没有 deploy/deploy_image.sh 或 deploy/k8s/21-agents.yaml —— 这个分支还没有拆分后的部署脚本/清单。"
+        ${SSH} ${JSD} "test -f $SRC/deploy/deploy_image.sh && test -f $SRC/deploy/k8s/20-orchestrator.yaml" || {
+          echo "✗ $SRC 里没有 deploy/deploy_image.sh 或 deploy/k8s/20-orchestrator.yaml —— 这个分支还没有拆分后的部署脚本/清单。"
           echo "  做法：把包含它们的分支 push 到 GitHub（或填 LOCAL_REPO 指向含这些文件的本机克隆），再重跑。"
           exit 3
         }
@@ -145,7 +153,7 @@ BODY
         echo "远端日志：jsd:$LOG"
 
         RC=124
-        for i in $(seq 1 200); do                      # 最长 200*15s = 50min（9 个 Deployment 各自 240s 窗口）
+        for i in $(seq 1 200); do                      # 最长 200*15s = 50min（SETUP 建库建表 + orchestrator 240s 滚动窗口）
           OUT=$(${SSH} ${JSD} "grep -a '^##RC=' $LOG 2>/dev/null | tail -1; echo ---; tail -2 $LOG 2>/dev/null")
           echo "[$i] $(echo "$OUT" | tr '\\n' ' ' | cut -c1-220)"
           if echo "$OUT" | grep -q '^##RC='; then
@@ -196,6 +204,9 @@ BODY
         fi
         echo "-- 验收：API 列 3 条 case"
         curl -s --noproxy '*' -m 10 "${UI}/api/cases?limit=3" | head -c 300; echo
+        echo '   本任务到此为止：不提交新 case、不等 12 节点跑完。'
+        echo '   8 个 agent 不在 k8s 跑，新 case 会停在第一个 stage —— 那是「没人消费队列」，不是编排层挂了。'
+        echo '   要端到端跑单：在本机 jsd 起 8 个 ci-agent-*（连同一个 broker），或临时手动 apply 21-agents.yaml。'
         echo "UI  ${UI}/ui/"
         '''
       }

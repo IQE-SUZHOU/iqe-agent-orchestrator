@@ -3,6 +3,12 @@
 # 一个 Agent 承载多个 mode（reviewer 三闸门、reproduction evidence|verify、regression check|bisect、
 # reporting case|daily），mode 由命令载荷里的 payload.mode 决定，队列与账号按 Agent 划分。
 # 同一个镜像不同 command —— 已在 docs/architecture/05 记录为可接受的演示偏离。
+#
+# ⚠ 现状（已定）：8 个 Agent 不在 k8s 部署，本文件已**不在流水线范围内**。
+#   deploy/deploy_image.sh 只 apply 00-infra.yaml + 20-orchestrator.yaml，
+#   既不 apply 本文件，也不滚动 / 删除集群里现存的 agent-* Deployment（它们原样留着跑）。
+#   这份清单留作参考：真要把 agent 放回集群，手动 kubectl apply -f deploy/k8s/21-agents.yaml；
+#   平时 agent 在本机跑（scripts/run_local.sh），连同一个 broker。
 ---
 apiVersion: apps/v1
 kind: Deployment

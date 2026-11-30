@@ -11,6 +11,10 @@
 SPA 深链接（/ui/cases/xxx 等）由回落到 index.html 实现；服务端前缀
 （/api/*、/healthz、/readyz、/metrics、docs）绝不回落——否则 curl 探活
 会被 HTML 壳骗过。挂载必须是最后一条路由：先注册的 API/探活先匹配。
+
+缓存：带内容哈希的 /ui/assets/* 长缓存（immutable），HTML 壳一律 ``no-cache``
+每次回源校验。缺了这条，浏览器会按 Last-Modified 启发式缓存 index.html，
+发版后用户仍看到上一版页面且不发任何请求（详见 CACHE_NO_CACHE 注释）。
 """
 
 from __future__ import annotations
@@ -31,6 +35,20 @@ PKG_DIR = Path(__file__).resolve().parent
 
 #: 这些首段路径属于服务端，SPA 不得接管（未命中路由时返回 404 而不是 HTML 壳）。
 SERVER_PREFIXES = ("api", "healthz", "readyz", "metrics", "docs", "openapi.json", "redoc")
+
+#: 缓存策略。vite 产物文件名带内容哈希（``assets/index-<hash>.js``），可永久缓存；
+#: SPA 壳（``index.html`` 与深链回落到的同一份）必须每次回源校验。
+#: 不显式写 Cache-Control 时，浏览器按 Last-Modified 启发式自定新鲜期
+#: （约 ``(now - last-modified) / 10``）；镜像里 index.html 的 mtime 是构建时间，
+#: 于是发版后旧壳能赖在浏览器里好几个小时且完全不发请求——真踩过：
+#: 新版浅色 UI 已上线，用户看到的仍是上一版黑色页面。
+CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
+CACHE_NO_CACHE = "no-cache"
+
+
+def cache_control_for(path: str) -> str:
+    """带内容哈希的静态资源走 immutable，其余（HTML 壳与回落壳）走 no-cache。"""
+    return CACHE_IMMUTABLE if path.startswith("assets/") else CACHE_NO_CACHE
 
 
 def find_dist() -> Path | None:
@@ -55,15 +73,20 @@ class SpaStaticFiles(StaticFiles):
         if first in SERVER_PREFIXES:
             return PlainTextResponse("not found", status_code=404)
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
                 raise
             # 前端路由（/ui/cases/xxx、/ui/plans）：回落到 SPA 壳
             index = Path(str(self.directory)) / self._index_name
             if index.is_file():
-                return FileResponse(index, media_type="text/html")
+                return FileResponse(
+                    index, media_type="text/html",
+                    headers={"Cache-Control": CACHE_NO_CACHE},
+                )
             raise
+        response.headers.setdefault("Cache-Control", cache_control_for(path))
+        return response
 
 
 def mount_web_ui(app: FastAPI) -> Path | None:
