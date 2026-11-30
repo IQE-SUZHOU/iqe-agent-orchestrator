@@ -1,0 +1,1838 @@
+{
+  "capture_note": "按 trace 真实执行序列重建；jump 按 plan 顺序作废目标及其之后产出",
+  "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+  "evidence_count": 26,
+  "final_status": "closed",
+  "job": "os-staging-test",
+  "jump_replays": 1,
+  "label": "s2_full",
+  "plan_source": "workflow",
+  "signal": "error",
+  "steps": [
+    {
+      "artifact_calls": [],
+      "index": 0,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "context": {
+          "branch": "master",
+          "component": "driver",
+          "duration_s": 1012,
+          "failed_stage": "kernel-mode-suite",
+          "family": "driver:crash",
+          "locked_resource": "sut-gfx1151-01",
+          "mock_scenario": "new_failure",
+          "scan_id": "01M8DGRX6KM7K49E6SJYHJYT15",
+          "started_at": "<TS>"
+        },
+        "evidence_refs": [
+          {
+            "kind": "log_excerpt",
+            "note": "build 1223 失败段",
+            "uri": "db://evidence/3230"
+          }
+        ],
+        "job": "os-staging-test",
+        "log_excerpt": "Started by upstream project os-staging-test #1221\nRunning on sut-gfx1151-01 (locked) in /tmp/ws-9f2c/os-staging-test\n[checkout] Cloning branch master (sha 5b91a02)\n[stage: kmod-load] 加载 amdgpu-dkms 24.04.1 模块，耗时 41s\n[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）\namdgpu 0000:61:00.0: GPU page fault at 0x7f10c0000000, vmid 1\namdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)\n[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt\n[  412.881240] Call Trace: amdgpu_irq_handler+0x1a4/0x4c0 [amdgpu]\n[  412.881260] RIP: 0010:amdgpu_vm_handle_fault+0x1d8/0x520 [amdgpu]\ndmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1\n构建机被看护程序重启，12 个用例未跑完\nFinished: FAILURE",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "context",
+        "evidence_refs",
+        "job",
+        "log_excerpt",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "classify",
+      "output_keys": [
+        "case_id",
+        "component",
+        "confidence",
+        "duplicate_of",
+        "evidence",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "path",
+        "rca",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "component": "string",
+        "confidence": "number",
+        "duplicate_of": "null",
+        "evidence": "array",
+        "kb_refs": "array",
+        "key_frames": "array",
+        "llm_calls": "number",
+        "os_stage": "string",
+        "path": "string",
+        "rca": "string",
+        "routed_reason": "string",
+        "signature": "string",
+        "skill_refs": "array",
+        "triage_notes": "array"
+      },
+      "plan_index": 0,
+      "replay": false,
+      "route": {},
+      "stage": "triage",
+      "status_after": "triaged",
+      "status_from_route_only": false,
+      "step_id": "t1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_review",
+          {
+            "gate": "gate1",
+            "loop_seq": 1
+          }
+        ]
+      ],
+      "index": 1,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "confidence": 0.82,
+        "evidence_count": 26,
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "loop_seq": 1,
+        "path": "external",
+        "rca": "driver",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "confidence",
+        "evidence_count",
+        "job",
+        "key_frames",
+        "loop_seq",
+        "path",
+        "rca",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "gate1",
+      "output_keys": [
+        "case_id",
+        "checks",
+        "decision",
+        "gate",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info",
+        "verdict"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "checks": "array",
+        "decision": "string",
+        "gate": "string",
+        "notes": "string",
+        "quality_scores": "object",
+        "reason_code": "string",
+        "requested_info": "array",
+        "verdict": "string"
+      },
+      "plan_index": 1,
+      "replay": false,
+      "route": {
+        "next": "e1",
+        "set_status": "routed_external"
+      },
+      "stage": "reviewer",
+      "status_after": "routed_external",
+      "status_from_route_only": true,
+      "step_id": "g1",
+      "verb": "external"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_verification",
+          {}
+        ]
+      ],
+      "index": 2,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "rca": "driver",
+        "requested_focus": null,
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "job",
+        "key_frames",
+        "rca",
+        "requested_focus",
+        "signature",
+        "source"
+      ],
+      "mode": "evidence",
+      "output_keys": [
+        "attempts",
+        "blocked_reason",
+        "case_id",
+        "failing_tests",
+        "fix_verified",
+        "log_excerpt",
+        "matrix",
+        "mode",
+        "new_evidence",
+        "passing_tests",
+        "reproducible",
+        "steps_summary"
+      ],
+      "output_types": {
+        "attempts": "number",
+        "blocked_reason": "null",
+        "case_id": "string",
+        "failing_tests": "array",
+        "fix_verified": "null",
+        "log_excerpt": "string",
+        "matrix": "array",
+        "mode": "string",
+        "new_evidence": "array",
+        "passing_tests": "array",
+        "reproducible": "string",
+        "steps_summary": "array"
+      },
+      "plan_index": 5,
+      "replay": false,
+      "route": {},
+      "stage": "reproduction",
+      "status_after": "reproduced",
+      "status_from_route_only": false,
+      "step_id": "e1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_regression",
+          {}
+        ]
+      ],
+      "index": 3,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "rca": "driver",
+        "reproduction": {
+          "attempts": 2,
+          "blocked_reason": null,
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "failing_tests": [
+            "kernel-mode/queue_reinit",
+            "kernel-mode/smu_ops"
+          ],
+          "fix_verified": null,
+          "log_excerpt": "repro attempt 1: amdgpu GPU page fault at 0x7f10c0000000 vmid 1\nKernel panic - not syncing: Fatal exception in interrupt\nrepro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
+          "matrix": [
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            },
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            }
+          ],
+          "mode": "evidence",
+          "new_evidence": [
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 1 → fail",
+              "uri": "db://evidence/3245"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 2 → fail",
+              "uri": "db://evidence/3246"
+            }
+          ],
+          "passing_tests": [],
+          "reproducible": "yes",
+          "steps_summary": [
+            "锁定 sut-gfx1151-01 机位",
+            "以原参数重建 os-staging-test 同参任务",
+            "执行 kernel-mode 用例集（12 例）",
+            "抓取 dmesg 与 console 并做指纹比对",
+            "释放机位并登记制品"
+          ]
+        },
+        "requested_focus": null,
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "job",
+        "key_frames",
+        "rca",
+        "reproduction",
+        "requested_focus",
+        "signature",
+        "source"
+      ],
+      "mode": "check",
+      "output_keys": [
+        "baseline",
+        "bisected",
+        "candidates",
+        "case_id",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "is_regression",
+        "mode",
+        "notes"
+      ],
+      "output_types": {
+        "baseline": "string",
+        "bisected": "boolean",
+        "candidates": "array",
+        "case_id": "string",
+        "change_window": "string",
+        "evidence": "array",
+        "guilty_patch": "null",
+        "is_regression": "boolean",
+        "mode": "string",
+        "notes": "array"
+      },
+      "plan_index": 6,
+      "replay": false,
+      "route": {
+        "next": "b1",
+        "set_status": "regression_checked"
+      },
+      "stage": "regression",
+      "status_after": "regression_checked",
+      "status_from_route_only": true,
+      "step_id": "c1",
+      "verb": "regression"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_regression",
+          {}
+        ]
+      ],
+      "index": 4,
+      "input": {
+        "baseline": "staging-pass-2026-11-24",
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "change_window": "a1b2c3d..f4e5d6a",
+        "component": "driver",
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "rca": "driver",
+        "reproduction": {
+          "attempts": 2,
+          "blocked_reason": null,
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "failing_tests": [
+            "kernel-mode/queue_reinit",
+            "kernel-mode/smu_ops"
+          ],
+          "fix_verified": null,
+          "log_excerpt": "repro attempt 1: amdgpu GPU page fault at 0x7f10c0000000 vmid 1\nKernel panic - not syncing: Fatal exception in interrupt\nrepro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
+          "matrix": [
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            },
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            }
+          ],
+          "mode": "evidence",
+          "new_evidence": [
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 1 → fail",
+              "uri": "db://evidence/3245"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 2 → fail",
+              "uri": "db://evidence/3246"
+            }
+          ],
+          "passing_tests": [],
+          "reproducible": "yes",
+          "steps_summary": [
+            "锁定 sut-gfx1151-01 机位",
+            "以原参数重建 os-staging-test 同参任务",
+            "执行 kernel-mode 用例集（12 例）",
+            "抓取 dmesg 与 console 并做指纹比对",
+            "释放机位并登记制品"
+          ]
+        },
+        "requested_focus": null,
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "baseline",
+        "build",
+        "case_id",
+        "change_window",
+        "component",
+        "job",
+        "key_frames",
+        "rca",
+        "reproduction",
+        "requested_focus",
+        "signature",
+        "source"
+      ],
+      "mode": "bisect",
+      "output_keys": [
+        "baseline",
+        "bisected",
+        "candidates",
+        "case_id",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "is_regression",
+        "mode",
+        "notes"
+      ],
+      "output_types": {
+        "baseline": "string",
+        "bisected": "boolean",
+        "candidates": "array",
+        "case_id": "string",
+        "change_window": "string",
+        "evidence": "array",
+        "guilty_patch": "object",
+        "is_regression": "boolean",
+        "mode": "string",
+        "notes": "array"
+      },
+      "plan_index": 7,
+      "replay": false,
+      "route": {},
+      "stage": "regression",
+      "status_after": "bisected",
+      "status_from_route_only": false,
+      "step_id": "b1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_ticket",
+          {
+            "backend": "jira-mock"
+          }
+        ]
+      ],
+      "index": 5,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "duplicate_of": null,
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "path": "external",
+        "rca": "driver",
+        "regression": {
+          "baseline": "staging-pass-2026-11-24",
+          "bisected": true,
+          "candidates": [],
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "change_window": "a1b2c3d..f4e5d6a",
+          "evidence": [
+            {
+              "kind": "regression_bisect",
+              "note": "6c 二分定位到 a1b2c3d",
+              "uri": "db://evidence/3249"
+            }
+          ],
+          "guilty_patch": {
+            "author": "wang.lei",
+            "commit": "a1b2c3d",
+            "confidence": 0.86,
+            "pr": "PR-1187",
+            "rationale": "在 a1b2c3d 上复现、在其父提交上通过；改动引入 smu_ops 未初始化"
+          },
+          "is_regression": true,
+          "mode": "bisect",
+          "notes": [
+            "二分 3 轮定位到单提交"
+          ]
+        },
+        "reproduction": {
+          "attempts": 2,
+          "blocked_reason": null,
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "failing_tests": [
+            "kernel-mode/queue_reinit",
+            "kernel-mode/smu_ops"
+          ],
+          "fix_verified": null,
+          "log_excerpt": "repro attempt 1: amdgpu GPU page fault at 0x7f10c0000000 vmid 1\nKernel panic - not syncing: Fatal exception in interrupt\nrepro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
+          "matrix": [
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            },
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            }
+          ],
+          "mode": "evidence",
+          "new_evidence": [
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 1 → fail",
+              "uri": "db://evidence/3245"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 2 → fail",
+              "uri": "db://evidence/3246"
+            }
+          ],
+          "passing_tests": [],
+          "reproducible": "yes",
+          "steps_summary": [
+            "锁定 sut-gfx1151-01 机位",
+            "以原参数重建 os-staging-test 同参任务",
+            "执行 kernel-mode 用例集（12 例）",
+            "抓取 dmesg 与 console 并做指纹比对",
+            "释放机位并登记制品"
+          ]
+        },
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "duplicate_of",
+        "job",
+        "key_frames",
+        "path",
+        "rca",
+        "regression",
+        "reproduction",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "create",
+      "output_keys": [
+        "assignee_team",
+        "audit",
+        "backend",
+        "case_id",
+        "duplicate_of",
+        "external_key",
+        "linked_patches",
+        "priority",
+        "sections",
+        "ticket_status",
+        "url"
+      ],
+      "output_types": {
+        "assignee_team": "string",
+        "audit": "object",
+        "backend": "string",
+        "case_id": "string",
+        "duplicate_of": "null",
+        "external_key": "string",
+        "linked_patches": "array",
+        "priority": "string",
+        "sections": "array",
+        "ticket_status": "string",
+        "url": "string"
+      },
+      "plan_index": 8,
+      "replay": false,
+      "route": {},
+      "stage": "ticketing",
+      "status_after": "ticketed",
+      "status_from_route_only": false,
+      "step_id": "k1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_review",
+          {
+            "gate": "gate3",
+            "loop_seq": 2
+          }
+        ]
+      ],
+      "index": 6,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "confidence": 0.82,
+        "evidence_count": 26,
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "loop_seq": 2,
+        "path": "external",
+        "rca": "driver",
+        "regression": {
+          "baseline": "staging-pass-2026-11-24",
+          "bisected": true,
+          "candidates": [],
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "change_window": "a1b2c3d..f4e5d6a",
+          "evidence": [
+            {
+              "kind": "regression_bisect",
+              "note": "6c 二分定位到 a1b2c3d",
+              "uri": "db://evidence/3249"
+            }
+          ],
+          "guilty_patch": {
+            "author": "wang.lei",
+            "commit": "a1b2c3d",
+            "confidence": 0.86,
+            "pr": "PR-1187",
+            "rationale": "在 a1b2c3d 上复现、在其父提交上通过；改动引入 smu_ops 未初始化"
+          },
+          "is_regression": true,
+          "mode": "bisect",
+          "notes": [
+            "二分 3 轮定位到单提交"
+          ]
+        },
+        "reproduction": {
+          "attempts": 2,
+          "blocked_reason": null,
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "failing_tests": [
+            "kernel-mode/queue_reinit",
+            "kernel-mode/smu_ops"
+          ],
+          "fix_verified": null,
+          "log_excerpt": "repro attempt 1: amdgpu GPU page fault at 0x7f10c0000000 vmid 1\nKernel panic - not syncing: Fatal exception in interrupt\nrepro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
+          "matrix": [
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            },
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            }
+          ],
+          "mode": "evidence",
+          "new_evidence": [
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 1 → fail",
+              "uri": "db://evidence/3245"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 2 → fail",
+              "uri": "db://evidence/3246"
+            }
+          ],
+          "passing_tests": [],
+          "reproducible": "yes",
+          "steps_summary": [
+            "锁定 sut-gfx1151-01 机位",
+            "以原参数重建 os-staging-test 同参任务",
+            "执行 kernel-mode 用例集（12 例）",
+            "抓取 dmesg 与 console 并做指纹比对",
+            "释放机位并登记制品"
+          ]
+        },
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins",
+        "ticketing": {
+          "assignee_team": "OS-Driver",
+          "audit": {
+            "assignee_team": "OS-Driver",
+            "autocreate": true,
+            "backend": "jira-mock",
+            "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+            "dedup_source": "none",
+            "priority": "P1",
+            "project_key": "OST",
+            "routing_rule": "rca×reproducible×regression",
+            "scenario": "new_failure",
+            "signature": "driver:crash:877804487963"
+          },
+          "backend": "jira-mock",
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "duplicate_of": null,
+          "external_key": "OST-1213",
+          "linked_patches": [
+            "a1b2c3d"
+          ],
+          "priority": "P1",
+          "sections": [
+            {
+              "content": "根因判定：driver（组件 driver，签名 driver:crash:877804487963）。",
+              "key": "rca",
+              "title": "根因结论"
+            },
+            {
+              "content": "复现结论：yes（2 次）\n- sut-target-os 24.04 / default → fail\n- sut-target-os 24.04 / default → fail",
+              "key": "repro",
+              "title": "复现结论与矩阵"
+            },
+            {
+              "content": "判定为回归，guilty patch：a1b2c3d（PR-1187 / wang.lei，置信度 0.86）\n在 a1b2c3d 上复现、在其父提交上通过；改动引入 smu_ops 未初始化",
+              "key": "regression",
+              "title": "回归判定与 guilty patch"
+            },
+            {
+              "content": "- repro_log db://evidence/3245 [evidence] attempt 1 → fail\n- repro_log db://evidence/3246 [evidence] attempt 2 → fail",
+              "key": "evidence",
+              "title": "证据清单"
+            },
+            {
+              "content": "影响 job：os-staging-test#1223（OST 流水线）。同签名族在本次扫描内已合并处理。",
+              "key": "impact",
+              "title": "影响面"
+            },
+            {
+              "content": "建议：OS-Driver 复核 a1b2c3d 并决定回滚或补丁修复。",
+              "key": "next_steps",
+              "title": "建议下一步"
+            }
+          ],
+          "ticket_status": "created",
+          "url": "http://jira.mock/browse/OST-1213"
+        }
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "confidence",
+        "evidence_count",
+        "job",
+        "key_frames",
+        "loop_seq",
+        "path",
+        "rca",
+        "regression",
+        "reproduction",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source",
+        "ticketing"
+      ],
+      "mode": "gate3",
+      "output_keys": [
+        "case_id",
+        "checks",
+        "decision",
+        "gate",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info",
+        "verdict"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "checks": "array",
+        "decision": "string",
+        "gate": "string",
+        "notes": "string",
+        "quality_scores": "object",
+        "reason_code": "string",
+        "requested_info": "array",
+        "verdict": "string"
+      },
+      "plan_index": 9,
+      "replay": false,
+      "route": {
+        "next": "p1",
+        "set_status": "ticket_approved"
+      },
+      "stage": "reviewer",
+      "status_after": "ticket_approved",
+      "status_from_route_only": true,
+      "step_id": "g3",
+      "verb": "approve"
+    },
+    {
+      "artifact_calls": [
+        [
+          "kb_write",
+          {
+            "kind": "failure"
+          }
+        ],
+        [
+          "kb_write",
+          {
+            "kind": "guilty_patch"
+          }
+        ],
+        [
+          "kb_write",
+          {
+            "kind": "best_practice"
+          }
+        ],
+        [
+          "case_report",
+          {
+            "chars": 3697
+          }
+        ]
+      ],
+      "index": 7,
+      "input": {
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "day": null
+      },
+      "input_fields": [
+        "case_id",
+        "day"
+      ],
+      "mode": "case",
+      "output_keys": [
+        "case_id",
+        "day",
+        "kb_writes",
+        "metrics",
+        "report_md"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "day": "string",
+        "kb_writes": "array",
+        "metrics": "object",
+        "report_md": "string"
+      },
+      "plan_index": 10,
+      "replay": false,
+      "route": {},
+      "stage": "reporting",
+      "status_after": "reported",
+      "status_from_route_only": false,
+      "step_id": "p1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [],
+      "index": 8,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "context": {
+          "branch": "master",
+          "component": "driver",
+          "duration_s": 1012,
+          "failed_stage": "kernel-mode-suite",
+          "family": "driver:crash",
+          "locked_resource": "sut-gfx1151-01",
+          "mock_scenario": "new_failure",
+          "scan_id": "01M8DGRX6KM7K49E6SJYHJYT15",
+          "started_at": "<TS>"
+        },
+        "evidence_refs": [
+          {
+            "kind": "log_excerpt",
+            "note": "build 1223 失败段",
+            "uri": "db://evidence/3230"
+          }
+        ],
+        "job": "os-staging-test",
+        "log_excerpt": "Started by upstream project os-staging-test #1221\nRunning on sut-gfx1151-01 (locked) in /tmp/ws-9f2c/os-staging-test\n[checkout] Cloning branch master (sha 5b91a02)\n[stage: kmod-load] 加载 amdgpu-dkms 24.04.1 模块，耗时 41s\n[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）\namdgpu 0000:61:00.0: GPU page fault at 0x7f10c0000000, vmid 1\namdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)\n[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt\n[  412.881240] Call Trace: amdgpu_irq_handler+0x1a4/0x4c0 [amdgpu]\n[  412.881260] RIP: 0010:amdgpu_vm_handle_fault+0x1d8/0x520 [amdgpu]\ndmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1\n构建机被看护程序重启，12 个用例未跑完\nFinished: FAILURE",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "context",
+        "evidence_refs",
+        "job",
+        "log_excerpt",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "classify",
+      "output_keys": [
+        "case_id",
+        "component",
+        "confidence",
+        "duplicate_of",
+        "evidence",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "path",
+        "rca",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "component": "string",
+        "confidence": "number",
+        "duplicate_of": "null",
+        "evidence": "array",
+        "kb_refs": "array",
+        "key_frames": "array",
+        "llm_calls": "number",
+        "os_stage": "string",
+        "path": "string",
+        "rca": "string",
+        "routed_reason": "string",
+        "signature": "string",
+        "skill_refs": "array",
+        "triage_notes": "array"
+      },
+      "plan_index": 0,
+      "replay": true,
+      "route": {},
+      "stage": "triage",
+      "status_after": "triaged",
+      "status_from_route_only": false,
+      "step_id": "t1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_review",
+          {
+            "gate": "gate1",
+            "loop_seq": 1
+          }
+        ]
+      ],
+      "index": 9,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "confidence": 0.82,
+        "evidence_count": 26,
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "loop_seq": 1,
+        "path": "external",
+        "rca": "driver",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "confidence",
+        "evidence_count",
+        "job",
+        "key_frames",
+        "loop_seq",
+        "path",
+        "rca",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "gate1",
+      "output_keys": [
+        "case_id",
+        "checks",
+        "decision",
+        "gate",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info",
+        "verdict"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "checks": "array",
+        "decision": "string",
+        "gate": "string",
+        "notes": "string",
+        "quality_scores": "object",
+        "reason_code": "string",
+        "requested_info": "array",
+        "verdict": "string"
+      },
+      "plan_index": 1,
+      "replay": false,
+      "route": {
+        "next": "e1",
+        "set_status": "routed_external"
+      },
+      "stage": "reviewer",
+      "status_after": "routed_external",
+      "status_from_route_only": true,
+      "step_id": "g1",
+      "verb": "external"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_verification",
+          {}
+        ]
+      ],
+      "index": 10,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "rca": "driver",
+        "requested_focus": null,
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "job",
+        "key_frames",
+        "rca",
+        "requested_focus",
+        "signature",
+        "source"
+      ],
+      "mode": "evidence",
+      "output_keys": [
+        "attempts",
+        "blocked_reason",
+        "case_id",
+        "failing_tests",
+        "fix_verified",
+        "log_excerpt",
+        "matrix",
+        "mode",
+        "new_evidence",
+        "passing_tests",
+        "reproducible",
+        "steps_summary"
+      ],
+      "output_types": {
+        "attempts": "number",
+        "blocked_reason": "null",
+        "case_id": "string",
+        "failing_tests": "array",
+        "fix_verified": "null",
+        "log_excerpt": "string",
+        "matrix": "array",
+        "mode": "string",
+        "new_evidence": "array",
+        "passing_tests": "array",
+        "reproducible": "string",
+        "steps_summary": "array"
+      },
+      "plan_index": 5,
+      "replay": false,
+      "route": {},
+      "stage": "reproduction",
+      "status_after": "reproduced",
+      "status_from_route_only": false,
+      "step_id": "e1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_regression",
+          {}
+        ]
+      ],
+      "index": 11,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "rca": "driver",
+        "reproduction": {
+          "attempts": 2,
+          "blocked_reason": null,
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "failing_tests": [
+            "kernel-mode/queue_reinit",
+            "kernel-mode/smu_ops"
+          ],
+          "fix_verified": null,
+          "log_excerpt": "repro attempt 1: amdgpu GPU page fault at 0x7f10c0000000 vmid 1\nKernel panic - not syncing: Fatal exception in interrupt\nrepro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
+          "matrix": [
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            },
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            }
+          ],
+          "mode": "evidence",
+          "new_evidence": [
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 1 → fail",
+              "uri": "db://evidence/3258"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 2 → fail",
+              "uri": "db://evidence/3259"
+            }
+          ],
+          "passing_tests": [],
+          "reproducible": "yes",
+          "steps_summary": [
+            "锁定 sut-gfx1151-01 机位",
+            "以原参数重建 os-staging-test 同参任务",
+            "执行 kernel-mode 用例集（12 例）",
+            "抓取 dmesg 与 console 并做指纹比对",
+            "释放机位并登记制品"
+          ]
+        },
+        "requested_focus": null,
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "job",
+        "key_frames",
+        "rca",
+        "reproduction",
+        "requested_focus",
+        "signature",
+        "source"
+      ],
+      "mode": "check",
+      "output_keys": [
+        "baseline",
+        "bisected",
+        "candidates",
+        "case_id",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "is_regression",
+        "mode",
+        "notes"
+      ],
+      "output_types": {
+        "baseline": "string",
+        "bisected": "boolean",
+        "candidates": "array",
+        "case_id": "string",
+        "change_window": "string",
+        "evidence": "array",
+        "guilty_patch": "null",
+        "is_regression": "boolean",
+        "mode": "string",
+        "notes": "array"
+      },
+      "plan_index": 6,
+      "replay": false,
+      "route": {
+        "next": "b1",
+        "set_status": "regression_checked"
+      },
+      "stage": "regression",
+      "status_after": "regression_checked",
+      "status_from_route_only": true,
+      "step_id": "c1",
+      "verb": "regression"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_regression",
+          {}
+        ]
+      ],
+      "index": 12,
+      "input": {
+        "baseline": "staging-pass-2026-11-24",
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "change_window": "a1b2c3d..f4e5d6a",
+        "component": "driver",
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "rca": "driver",
+        "reproduction": {
+          "attempts": 2,
+          "blocked_reason": null,
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "failing_tests": [
+            "kernel-mode/queue_reinit",
+            "kernel-mode/smu_ops"
+          ],
+          "fix_verified": null,
+          "log_excerpt": "repro attempt 1: amdgpu GPU page fault at 0x7f10c0000000 vmid 1\nKernel panic - not syncing: Fatal exception in interrupt\nrepro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
+          "matrix": [
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            },
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            }
+          ],
+          "mode": "evidence",
+          "new_evidence": [
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 1 → fail",
+              "uri": "db://evidence/3258"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 2 → fail",
+              "uri": "db://evidence/3259"
+            }
+          ],
+          "passing_tests": [],
+          "reproducible": "yes",
+          "steps_summary": [
+            "锁定 sut-gfx1151-01 机位",
+            "以原参数重建 os-staging-test 同参任务",
+            "执行 kernel-mode 用例集（12 例）",
+            "抓取 dmesg 与 console 并做指纹比对",
+            "释放机位并登记制品"
+          ]
+        },
+        "requested_focus": null,
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "baseline",
+        "build",
+        "case_id",
+        "change_window",
+        "component",
+        "job",
+        "key_frames",
+        "rca",
+        "reproduction",
+        "requested_focus",
+        "signature",
+        "source"
+      ],
+      "mode": "bisect",
+      "output_keys": [
+        "baseline",
+        "bisected",
+        "candidates",
+        "case_id",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "is_regression",
+        "mode",
+        "notes"
+      ],
+      "output_types": {
+        "baseline": "string",
+        "bisected": "boolean",
+        "candidates": "array",
+        "case_id": "string",
+        "change_window": "string",
+        "evidence": "array",
+        "guilty_patch": "object",
+        "is_regression": "boolean",
+        "mode": "string",
+        "notes": "array"
+      },
+      "plan_index": 7,
+      "replay": false,
+      "route": {},
+      "stage": "regression",
+      "status_after": "bisected",
+      "status_from_route_only": false,
+      "step_id": "b1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_ticket",
+          {
+            "backend": "jira-mock"
+          }
+        ]
+      ],
+      "index": 13,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "duplicate_of": null,
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "path": "external",
+        "rca": "driver",
+        "regression": {
+          "baseline": "staging-pass-2026-11-24",
+          "bisected": true,
+          "candidates": [],
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "change_window": "a1b2c3d..f4e5d6a",
+          "evidence": [
+            {
+              "kind": "regression_bisect",
+              "note": "6c 二分定位到 a1b2c3d",
+              "uri": "db://evidence/3262"
+            }
+          ],
+          "guilty_patch": {
+            "author": "wang.lei",
+            "commit": "a1b2c3d",
+            "confidence": 0.86,
+            "pr": "PR-1187",
+            "rationale": "在 a1b2c3d 上复现、在其父提交上通过；改动引入 smu_ops 未初始化"
+          },
+          "is_regression": true,
+          "mode": "bisect",
+          "notes": [
+            "二分 3 轮定位到单提交"
+          ]
+        },
+        "reproduction": {
+          "attempts": 2,
+          "blocked_reason": null,
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "failing_tests": [
+            "kernel-mode/queue_reinit",
+            "kernel-mode/smu_ops"
+          ],
+          "fix_verified": null,
+          "log_excerpt": "repro attempt 1: amdgpu GPU page fault at 0x7f10c0000000 vmid 1\nKernel panic - not syncing: Fatal exception in interrupt\nrepro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
+          "matrix": [
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            },
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            }
+          ],
+          "mode": "evidence",
+          "new_evidence": [
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 1 → fail",
+              "uri": "db://evidence/3258"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 2 → fail",
+              "uri": "db://evidence/3259"
+            }
+          ],
+          "passing_tests": [],
+          "reproducible": "yes",
+          "steps_summary": [
+            "锁定 sut-gfx1151-01 机位",
+            "以原参数重建 os-staging-test 同参任务",
+            "执行 kernel-mode 用例集（12 例）",
+            "抓取 dmesg 与 console 并做指纹比对",
+            "释放机位并登记制品"
+          ]
+        },
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "duplicate_of",
+        "job",
+        "key_frames",
+        "path",
+        "rca",
+        "regression",
+        "reproduction",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "create",
+      "output_keys": [
+        "assignee_team",
+        "audit",
+        "backend",
+        "case_id",
+        "duplicate_of",
+        "external_key",
+        "linked_patches",
+        "priority",
+        "sections",
+        "ticket_status",
+        "url"
+      ],
+      "output_types": {
+        "assignee_team": "string",
+        "audit": "object",
+        "backend": "string",
+        "case_id": "string",
+        "duplicate_of": "null",
+        "external_key": "string",
+        "linked_patches": "array",
+        "priority": "string",
+        "sections": "array",
+        "ticket_status": "string",
+        "url": "string"
+      },
+      "plan_index": 8,
+      "replay": false,
+      "route": {},
+      "stage": "ticketing",
+      "status_after": "ticketed",
+      "status_from_route_only": false,
+      "step_id": "k1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_review",
+          {
+            "gate": "gate3",
+            "loop_seq": 2
+          }
+        ]
+      ],
+      "index": 14,
+      "input": {
+        "build": 1223,
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "component": "driver",
+        "confidence": 0.82,
+        "evidence_count": 26,
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  412.881203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 3s，模块版本 24.04.1",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
+        ],
+        "loop_seq": 2,
+        "path": "external",
+        "rca": "driver",
+        "regression": {
+          "baseline": "staging-pass-2026-11-24",
+          "bisected": true,
+          "candidates": [],
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "change_window": "a1b2c3d..f4e5d6a",
+          "evidence": [
+            {
+              "kind": "regression_bisect",
+              "note": "6c 二分定位到 a1b2c3d",
+              "uri": "db://evidence/3262"
+            }
+          ],
+          "guilty_patch": {
+            "author": "wang.lei",
+            "commit": "a1b2c3d",
+            "confidence": 0.86,
+            "pr": "PR-1187",
+            "rationale": "在 a1b2c3d 上复现、在其父提交上通过；改动引入 smu_ops 未初始化"
+          },
+          "is_regression": true,
+          "mode": "bisect",
+          "notes": [
+            "二分 3 轮定位到单提交"
+          ]
+        },
+        "reproduction": {
+          "attempts": 2,
+          "blocked_reason": null,
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "failing_tests": [
+            "kernel-mode/queue_reinit",
+            "kernel-mode/smu_ops"
+          ],
+          "fix_verified": null,
+          "log_excerpt": "repro attempt 1: amdgpu GPU page fault at 0x7f10c0000000 vmid 1\nKernel panic - not syncing: Fatal exception in interrupt\nrepro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
+          "matrix": [
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            },
+            {
+              "config": "default",
+              "os": "sut-target-os 24.04",
+              "outcome": "fail"
+            }
+          ],
+          "mode": "evidence",
+          "new_evidence": [
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 1 → fail",
+              "uri": "db://evidence/3258"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[evidence] attempt 2 → fail",
+              "uri": "db://evidence/3259"
+            }
+          ],
+          "passing_tests": [],
+          "reproducible": "yes",
+          "steps_summary": [
+            "锁定 sut-gfx1151-01 机位",
+            "以原参数重建 os-staging-test 同参任务",
+            "执行 kernel-mode 用例集（12 例）",
+            "抓取 dmesg 与 console 并做指纹比对",
+            "释放机位并登记制品"
+          ]
+        },
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:877804487963",
+        "source": "mock-jenkins",
+        "ticketing": {
+          "assignee_team": "OS-Driver",
+          "audit": {
+            "assignee_team": "OS-Driver",
+            "autocreate": true,
+            "backend": "jira-mock",
+            "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+            "dedup_source": "none",
+            "priority": "P1",
+            "project_key": "OST",
+            "routing_rule": "rca×reproducible×regression",
+            "scenario": "new_failure",
+            "signature": "driver:crash:877804487963"
+          },
+          "backend": "jira-mock",
+          "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "duplicate_of": null,
+          "external_key": "OST-1213",
+          "linked_patches": [
+            "a1b2c3d"
+          ],
+          "priority": "P1",
+          "sections": [
+            {
+              "content": "根因判定：driver（组件 driver，签名 driver:crash:877804487963）。",
+              "key": "rca",
+              "title": "根因结论"
+            },
+            {
+              "content": "复现结论：yes（2 次）\n- sut-target-os 24.04 / default → fail\n- sut-target-os 24.04 / default → fail",
+              "key": "repro",
+              "title": "复现结论与矩阵"
+            },
+            {
+              "content": "判定为回归，guilty patch：a1b2c3d（PR-1187 / wang.lei，置信度 0.86）\n在 a1b2c3d 上复现、在其父提交上通过；改动引入 smu_ops 未初始化",
+              "key": "regression",
+              "title": "回归判定与 guilty patch"
+            },
+            {
+              "content": "- repro_log db://evidence/3258 [evidence] attempt 1 → fail\n- repro_log db://evidence/3259 [evidence] attempt 2 → fail",
+              "key": "evidence",
+              "title": "证据清单"
+            },
+            {
+              "content": "影响 job：os-staging-test#1223（OST 流水线）。同签名族在本次扫描内已合并处理。",
+              "key": "impact",
+              "title": "影响面"
+            },
+            {
+              "content": "建议：OS-Driver 复核 a1b2c3d 并决定回滚或补丁修复。",
+              "key": "next_steps",
+              "title": "建议下一步"
+            }
+          ],
+          "ticket_status": "created",
+          "url": "http://jira.mock/browse/OST-1213"
+        }
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "confidence",
+        "evidence_count",
+        "job",
+        "key_frames",
+        "loop_seq",
+        "path",
+        "rca",
+        "regression",
+        "reproduction",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source",
+        "ticketing"
+      ],
+      "mode": "gate3",
+      "output_keys": [
+        "case_id",
+        "checks",
+        "decision",
+        "gate",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info",
+        "verdict"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "checks": "array",
+        "decision": "string",
+        "gate": "string",
+        "notes": "string",
+        "quality_scores": "object",
+        "reason_code": "string",
+        "requested_info": "array",
+        "verdict": "string"
+      },
+      "plan_index": 9,
+      "replay": false,
+      "route": {
+        "next": "p1",
+        "set_status": "ticket_approved"
+      },
+      "stage": "reviewer",
+      "status_after": "ticket_approved",
+      "status_from_route_only": true,
+      "step_id": "g3",
+      "verb": "approve"
+    },
+    {
+      "artifact_calls": [
+        [
+          "kb_write",
+          {
+            "kind": "failure"
+          }
+        ],
+        [
+          "kb_write",
+          {
+            "kind": "guilty_patch"
+          }
+        ],
+        [
+          "kb_write",
+          {
+            "kind": "best_practice"
+          }
+        ],
+        [
+          "case_report",
+          {
+            "chars": 4000
+          }
+        ]
+      ],
+      "index": 15,
+      "input": {
+        "case_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "day": null
+      },
+      "input_fields": [
+        "case_id",
+        "day"
+      ],
+      "mode": "case",
+      "output_keys": [
+        "case_id",
+        "day",
+        "kb_writes",
+        "metrics",
+        "report_md"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "day": "string",
+        "kb_writes": "array",
+        "metrics": "object",
+        "report_md": "string"
+      },
+      "plan_index": 10,
+      "replay": false,
+      "route": {},
+      "stage": "reporting",
+      "status_after": "reported",
+      "status_from_route_only": false,
+      "step_id": "p1",
+      "verb": "done"
+    }
+  ],
+  "workflow_key": "s2_full"
+}

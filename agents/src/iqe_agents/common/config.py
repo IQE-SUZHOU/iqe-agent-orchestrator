@@ -106,6 +106,9 @@ class Config:
     http_port: int = field(default_factory=lambda: _i("HTTP_PORT", 8080))
     log_level: str = field(default_factory=lambda: _s("LOG_LEVEL", "info"))
     log_json: bool = field(default_factory=lambda: _b("LOG_JSON", True))
+    # 把每条命令/结果的完整载荷打进日志（默认关闭）：本机控制台演示 LOG_IO=1 即可
+    # 看到 input/output 全量数据流，而不只是 stage/mode/status 这些元数据。
+    log_io: bool = field(default_factory=lambda: _b("LOG_IO", False))
 
     def redacted(self) -> dict:
         return {

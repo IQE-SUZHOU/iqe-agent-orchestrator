@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# 把一个**已经在 Harbor 里的镜像**部署到 ci-triage。不构建镜像（那是 build_image.sh 的事）。
+#
+# 用法（三种模式，默认最危险的那个都不在默认位上）：
+#   MODE=status  bash deploy/deploy_image.sh                      # 只看现状，只读
+#   MODE=dry-run IMAGE_TAG=<tag> bash deploy/deploy_image.sh      # 渲染清单 + kubectl diff，只读
+#   MODE=deploy  IMAGE_TAG=<tag> bash deploy/deploy_image.sh      # 真部署
+#   IMAGE_TAG=<上一个 tag> SETUP=0 MODE=deploy …                  # 回滚 = 把旧 tag 再部署一次
+#
+# 谁在调这个脚本：
+#   * 人工（或 make deploy → deploy/deploy.sh，它先跑 build_image.sh 再跑本脚本）
+#   * Jenkins 任务 iqe-agent-orchestrator_deploy-image
+#
+# 变量：
+#   IMAGE / IMAGE_TAG  要部署的镜像（IMAGE 可写完整引用含 registry；都不给则取 deploy/.last_build）
+#   SETUP              1（默认）= 一并做 broker vhost/账号、建库建表、生成 Secret；
+#                      0 = 只 apply 清单 + 滚动（只换镜像 / 回滚时更保守，不碰数据和口令）
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PY="${PY:-../.venv/bin/python}"
+NS="${NS:-ci-triage}"
+MODE="${MODE:-deploy}"
+SETUP="${SETUP:-1}"
+case "$MODE" in
+  status|dry-run|deploy) ;;
+  *) echo "✗ MODE 只支持 status / dry-run / deploy（收到：$MODE）"; exit 2 ;;
+esac
+[ "$MODE" = status ] || [ -x "$PY" ] || {
+  echo "✗ 找不到 $PY：broker 初始化与建库建表要用项目的 Python 环境（可用 PY= 指定）"; exit 1
+}
+
+# ── 凭据只从 deploy/secrets.env 读（该文件已 .gitignore，仓库里不留明文）──
+SECRETS_ENV="${SECRETS_ENV:-deploy/secrets.env}"
+if [ -f "$SECRETS_ENV" ]; then
+  set -a; . "$SECRETS_ENV"; set +a
+  echo "== 0) 已载入 $SECRETS_ENV"
+elif [ "$MODE" = deploy ]; then
+  echo "✗ 缺少 $SECRETS_ENV：真部署要它提供口令（cp deploy/secrets.env.example deploy/secrets.env 后填真实值）"
+  exit 1
+fi
+
+REGISTRY="${HARBOR_REGISTRY:-172.31.0.3:7777}"
+REPO="${IMAGE_REPO:-$REGISTRY/iqe-agent-orchestrator/iqe-agent-orchestrator}"
+
+# 阶段名单从清单里反解，避免脚本与 Deployment 漂移（曾经就漂过一次：review → reviewer）。
+STAGES="${STAGES:-$(grep -hoE 'command: \["ci-agent-[a-z]+"\]' deploy/k8s/21-agents.yaml |
+                    sed -E 's/.*ci-agent-([a-z]+)".*/\1/' | sort -u | tr '\n' ' ')}"
+[ -n "${STAGES// /}" ] || { echo "无法从 deploy/k8s/21-agents.yaml 解析阶段名单"; exit 1; }
+
+# 本机直连 Postgres 只能走 ClusterIP 10.96.75.0（172.31.0.3:5432 被 pg_hba 拒绝）
+PG_ADMIN="${PG_ADMIN:-postgresql://postgres:${PG_PASSWORD:-}@10.96.75.0:5432/ci_triage}"
+PG_CLUSTER_HOST="${PG_CLUSTER_HOST:-postgres.infra-database.svc.cluster.local}"
+PG_PORT="${PG_PORT:-5432}"
+AMQP_HOST="${AMQP_HOST:-rabbitmq.infra-database.svc.cluster.local}"
+AMQP_PORT="${AMQP_PORT:-5672}"
+NODE_BASE="${NODE_BASE:-http://172.31.0.3:30099}"
+
+# ── 只读模式：看现状（不需要镜像参数，所以排在镜像解析之前）──
+if [ "$MODE" = status ]; then
+  echo "== 现状（$NS）"
+  kubectl -n "$NS" get deploy \
+    -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,DESIRED:.spec.replicas,IMAGE:.spec.template.spec.containers[0].image
+  echo "-- Harbor 里可回滚的 tag（按名字序，最新在末尾）："
+  # 响应形如 {"name":"…","tags":["a","b"]}：只把 tags 数组里的字符串抠出来，
+  # 别整个 JSON 往上糊（早先用 tr -d '[]"' 会把 name/tags 两个键名也吐出来，很难看）。
+  TAGS=$(curl -fsS --noproxy '*' -m 15 ${HARBOR_USER:+"-u"} ${HARBOR_USER:+${HARBOR_USER}:${HARBOR_PASS}} \
+    "http://$REGISTRY/v2/${REPO#"$REGISTRY"/}/tags/list" 2>/dev/null |
+    sed 's/.*"tags":\[//; s/\].*//' | tr -d '"' | tr ',' '\n' | sed 's/^ *//' | grep -v '^$' | sort || true)
+  if [ -n "$TAGS" ]; then printf '%s\n' "$TAGS" | tail -12; else
+    echo "   （列不出来：缺 Harbor 只读权限或 Harbor 不可达，不影响上面的现状）"
+  fi
+  echo "UI  $NODE_BASE/ui/    API $NODE_BASE/api/cases"
+  echo "##MODE=status"
+  exit 0
+fi
+
+# ── 要部署哪个镜像 ──
+if [ -z "${IMAGE:-}" ]; then
+  if [ -z "${IMAGE_TAG:-}" ] && [ -f "$(dirname "$0")/.last_build" ]; then
+    # shellcheck disable=SC1091
+    . "$(dirname "$0")/.last_build"   # 同一次构建刚跑完时，直接沿用它的 tag
+    echo "== 沿用上一次构建的 tag：${TAG:-（空）}"
+  fi
+  [ -n "${IMAGE_TAG:-}" ] || {
+    echo "✗ 没给 IMAGE_TAG：先跑 deploy/build_image.sh（结尾会打印 ##TAG=），或 MODE=status 看现成镜像"
+    exit 2
+  }
+  IMAGE="$REPO:$IMAGE_TAG"
+fi
+case "$IMAGE" in
+  "$REGISTRY"/*) ;;
+  *) echo "✗ IMAGE 必须是从 $REGISTRY 拉的全引用（收到 $IMAGE）"; exit 1 ;;
+esac
+TAG_PART="${IMAGE##*:}"
+# 带端口的仓库地址（172.31.0.3:7777/foo/bar）不带 tag 时，上面那行会截出 "7777/foo/bar"，
+# 看着像 tag 其实不是——必须用「含 /」判掉，否则会拿这个垃圾串去查 Harbor manifest。
+case "$TAG_PART" in
+  */*|"") echo "✗ IMAGE 少了 tag（收到 $IMAGE）"; exit 2 ;;
+esac
+
+# ── 部署前先确认镜像真在 Harbor 里（否则 Pod 只会 ErrImagePull，20 分钟后才看出来）──
+echo "== 1) 校验镜像存在于 Harbor：$IMAGE"
+CODE=$(curl -s --noproxy '*' -m 15 -o /dev/null -w '%{http_code}' \
+  ${HARBOR_USER:+"-u"} ${HARBOR_USER:+${HARBOR_USER}:${HARBOR_PASS}} \
+  -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+  "http://$REGISTRY/v2/${REPO#"$REGISTRY"/}/manifests/$TAG_PART" || echo 000)
+case "$CODE" in
+  200) echo "   ✓ Harbor 返回 200" ;;
+  401|403) echo "   ! Harbor 认证不通（$CODE）—— 无法预检 tag，继续（可能拉不到镜像）" ;;
+  404) echo "   ✗ Harbor 里没有这个 tag（$IMAGE）→ 先跑 deploy/build_image.sh，别急着部署"; exit 1 ;;
+  *)   echo "   ! 预检没拿到明确结果（HTTP $CODE），继续";  ;;
+esac
+
+# 防漂移：ConfigMap 里的计划步数上限必须 ≥ 最长内置 workflow。
+# 曾经钉在 8 而 s2_full 有 11 步：线上每个长计划都被校验器 V1 判非法、Case 变 blocked，
+# 本机却不读 ConfigMap（代码默认 24）测试全绿——只有部署前自检能挡住这类"线上配置滞后代码"。
+WF_DIR="orchestrator/src/iqe_orchestrator/common/data/workflows"
+longest=$(grep -c '^  - id:' "$WF_DIR"/*.yaml 2>/dev/null | awk -F: '{if ($2 > m) m = $2} END {print m + 0}')
+cm_steps=$(sed -n 's/^[[:space:]]*MAX_PLAN_STEPS:[[:space:]]*"\([0-9]*\)".*/\1/p' deploy/k8s/00-infra.yaml)
+if [ -n "$cm_steps" ] && [ "$longest" -gt 0 ] && [ "$longest" -gt "$cm_steps" ]; then
+  echo "   ✗ ConfigMap MAX_PLAN_STEPS=$cm_steps < 最长内置 workflow $longest 步 → 长计划会被判非法，拒绝部署"
+  exit 1
+fi
+echo "   计划步数上限 ${cm_steps:-（未设，用代码默认）} ≥ 最长内置 workflow $longest 步"
+
+# 同 tag 已在跑 → 说清楚（这是"同 tag 重推不生效"那个坑的现场版）
+CUR=$(kubectl -n "$NS" get deploy orchestrator -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || echo none)
+if [ "$CUR" = "$IMAGE" ]; then
+  echo "   ! 线上已经在跑这个 tag（$IMAGE）。若你刚才覆盖重推过它，kubelet 不会重新拉，"
+  echo "     节点上还是旧镜像——要真更新就换个 tag 重新构建（构建脚本的 tag 自带内容哈希，正常不会撞）。"
+fi
+
+# 清单渲染（IMAGE_TAG → 真实 tag）放到临时目录，apply / diff 都用它
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+for f in deploy/k8s/*.yaml; do sed "s|IMAGE_TAG|$TAG_PART|g" "$f" > "$TMP/$(basename "$f")"; done
+
+# ── 只读模式：渲染 + diff，不动集群 ──
+if [ "$MODE" = dry-run ]; then
+  echo "== 2) dry-run：kubectl diff（只读；不建 Secret、不 apply、不滚动）"
+  RC_ALL=0
+  for f in 00-infra 20-orchestrator 21-agents; do
+    echo "-- diff $f.yaml"
+    set +e; kubectl -n "$NS" diff -f "$TMP/$f.yaml"; RC=$?; set -e
+    # kubectl diff 的 1 表示"有差异"，不是错误；≥2 才是真失败
+    [ "$RC" -le 1 ] || { echo "   ✗ $f.yaml diff 失败（rc=$RC）"; RC_ALL=$RC; }
+    [ "$RC" -eq 1 ] && echo "   （$f.yaml 有差异 → 真部署会改这些）"
+  done
+  [ "$RC_ALL" -eq 0 ] && { echo "##DRYRUN=ok"; echo "##IMAGE=$IMAGE"; } || exit 1
+  exit 0
+fi
+
+# ── 真部署 ──
+: "${PG_APP_USER:?缺少 PG_APP_USER：cp deploy/secrets.env.example deploy/secrets.env 后填真实值}"
+: "${PG_APP_PASS:?缺少 PG_APP_PASS（本系统专属库角色口令）}"
+: "${CI_APP_PASS:?缺少 CI_APP_PASS（编排层 + 8 个 Agent 共 9 个 MQ 账号共用的口令）}"
+: "${RABBITMQ_ADMIN_PASS:?缺少 RABBITMQ_ADMIN_PASS}"
+: "${HARBOR_USER:?缺少 HARBOR_USER}"
+: "${HARBOR_PASS:?缺少 HARBOR_PASS}"
+PG_APP_DSN="${PG_APP_DSN:-postgresql://${PG_APP_USER}:${PG_APP_PASS}@${PG_CLUSTER_HOST}:${PG_PORT}/ci_triage}"
+PG_APP_DSN_LOCAL="${PG_APP_DSN_LOCAL:-postgresql://${PG_APP_USER}:${PG_APP_PASS}@10.96.75.0:5432/ci_triage}"
+
+if [ "$SETUP" = "1" ]; then
+  echo "== 2) 前置：vhost /ci + 1 编排账号 + $(echo $STAGES | wc -w) 个 Agent 账号 + 目标数据库"
+  kubectl -n infra-database port-forward svc/rabbitmq 15690:15672 >/dev/null 2>&1 &
+  PF=$!; trap 'kill $PF 2>/dev/null || true; rm -rf "$TMP"' EXIT; sleep 2
+  $PY -m iqe_orchestrator.tools.setup_broker --mgmt http://127.0.0.1:15690
+  # 建库需要超户（库已存在时这步只是确认）；建表用专属角色，跑在本机 ClusterIP 连接上。
+  PG_DSN="$PG_ADMIN" $PY -c "import asyncio; from iqe_orchestrator.migrate import ensure_database; asyncio.run(ensure_database())"
+  PG_DSN="$PG_APP_DSN_LOCAL" $PY -m iqe_orchestrator.migrate
+
+  echo "== 3) 生成 Secret（凭证来源：deploy/secrets.env）"
+  kubectl -n "$NS" create secret docker-registry harbor-pull \
+    --docker-server="$REGISTRY" --docker-username="$HARBOR_USER" --docker-password="$HARBOR_PASS" \
+    --dry-run=client -o yaml | kubectl apply -f -
+  CREDS=$(mktemp)
+  {
+    echo "PG_DSN=$PG_APP_DSN"
+    echo "AMQP_ORCH=amqp://ci_orch:${CI_APP_PASS}@${AMQP_HOST}:${AMQP_PORT}/ci"
+    for s in $STAGES; do
+      echo "AMQP_${s^^}=amqp://ci_agent_${s}:${CI_APP_PASS}@${AMQP_HOST}:${AMQP_PORT}/ci"
+    done
+  } > "$CREDS"
+  # 口令只走 --from-env-file 文件，绝不 echo 到日志里
+  kubectl -n "$NS" create secret generic ci-triage-credentials --from-env-file="$CREDS" \
+    --dry-run=client -o yaml | kubectl apply -f -
+  rm -f "$CREDS"
+else
+  echo "== 2/3) SETUP=0 → 跳过 broker / 建库建表 / Secret，只换镜像与清单"
+fi
+
+echo "== 4) 应用清单（镜像 $TAG_PART）"
+CMV=$(kubectl -n "$NS" get cm ci-triage-config -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || echo none)
+SECV=$(kubectl -n "$NS" get secret ci-triage-credentials -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || echo none)
+kubectl apply -f "$TMP/00-infra.yaml"
+kubectl apply -f "$TMP/20-orchestrator.yaml"
+kubectl apply -f "$TMP/21-agents.yaml"
+# 先清掉上一代遗留的 Agent Deployment：阶段改名（review → reviewer、ticket → ticketing）后，
+# 旧 Deployment 会拿新镜像跑已经不存在的模块，CrashLoop 之外还会抢旧队列。
+for d in $(kubectl -n "$NS" get deploy -l app=ci-triage-agent -o jsonpath='{.items[*].metadata.name}'); do
+  stage="${d#agent-}"
+  case " $STAGES " in
+    *" $stage "*) ;;
+    *) echo "  删除遗留 Deployment $d"; kubectl -n "$NS" delete deploy "$d" --wait=false ;;
+  esac
+done
+
+# ConfigMap / Secret 变了不会自动重启 Pod：改了 MAX_PLAN_STEPS 这类上限或轮换口令后，
+# 线上进程还带着旧环境变量继续跑。这里比对 apply 前后的 resourceVersion，变了就滚动一次。
+CMV2=$(kubectl -n "$NS" get cm ci-triage-config -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || echo none)
+SECV2=$(kubectl -n "$NS" get secret ci-triage-credentials -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || echo none)
+if [ "$CMV" != "$CMV2" ] || [ "$SECV" != "$SECV2" ]; then
+  echo "  ConfigMap/Secret 有变更（$CMV→$CMV2 / $SECV→$SECV2）→ 滚动重启，让新环境变量生效"
+  kubectl -n "$NS" rollout restart deployment
+fi
+
+echo "== 5) 等滚动完成"
+kubectl -n "$NS" rollout status deployment/orchestrator --timeout=240s
+for s in $STAGES; do
+  kubectl -n "$NS" rollout status deployment/agent-"$s" --timeout=240s
+done
+
+echo "== 6) 当前镜像（回滚锚点，请记下 digest）"
+kubectl -n "$NS" get deploy -o custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image
+echo "##IMAGE=$IMAGE"
+echo "##ROLLOUT=ok"
+echo "UI  $NODE_BASE/ui/ （根路径 / 会 302 跳到这里）"
+echo "API $NODE_BASE/api/cases"
+echo "回滚 = 把上一个 tag 再部署一次：IMAGE_TAG=<旧 tag> SETUP=0 MODE=deploy bash deploy/deploy_image.sh"

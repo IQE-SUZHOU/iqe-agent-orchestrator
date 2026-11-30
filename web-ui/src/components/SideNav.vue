@@ -1,0 +1,621 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { RouterLink, useRoute, useRouter } from "vue-router";
+import Icon from "./ui/Icon.vue";
+import { useChat } from "../stores/chat";
+import { relTime } from "../utils/format";
+import type { IconName } from "./icons";
+
+/**
+ * 左侧栏（规范 §3.1 §3.2 §5.1 §6.2）：同一组件的两种宽度。
+ * 折叠态 = 56/72 图标轨（分组靠留白，不画分割线）；展开态 = 390 全功能侧栏。
+ * ≥1024 默认展开可手动折叠；<1024 强制折叠并隐藏展开按钮。
+ * 展开/折叠只做宽度过渡（180ms），文字 opacity 淡入淡出，无横向位移。
+ */
+interface NavItem {
+  key: string;
+  label: string;
+  icon: IconName;
+  to: string;
+}
+
+const GROUPS: NavItem[][] = [
+  [{ key: "chat", label: "助手", icon: "chat", to: "/" }],
+  [
+    { key: "dashboard", label: "工作台", icon: "dashboard", to: "/dashboard" },
+    { key: "tasks", label: "任务", icon: "tasks", to: "/tasks" },
+    { key: "plans", label: "计划", icon: "plans", to: "/plans" },
+  ],
+  [
+    { key: "scans", label: "巡检", icon: "scans", to: "/scans" },
+    { key: "reports", label: "日报", icon: "report", to: "/reports" },
+    { key: "ops", label: "运行状态", icon: "ops", to: "/ops" },
+    { key: "workflows", label: "Workflow 编排", icon: "flow", to: "/workflows" },
+    { key: "agents", label: "Agent 设置", icon: "layers", to: "/agents" },
+  ],
+];
+const SETTINGS: NavItem = { key: "settings", label: "设置", icon: "settings", to: "/settings" };
+const NAV = GROUPS.flat();
+
+const route = useRoute();
+const router = useRouter();
+const { sorted, activeId, statusOf, select, newSession } = useChat();
+
+const WIDE_QUERY = "(min-width: 1024px)";
+const expanded = ref(readExpanded());
+const canExpand = ref(true);
+let mq: MediaQueryList | null = null;
+
+function readExpanded(): boolean {
+  try {
+    const saved = localStorage.getItem("iqe.ui.sidebar");
+    if (saved !== null) return saved === "1";
+  } catch {
+    /* ignore */
+  }
+  return window.innerWidth >= 1024;
+}
+
+function syncMedia(e: MediaQueryList | MediaQueryListEvent) {
+  canExpand.value = e.matches;
+  if (!e.matches) expanded.value = false; // §6.2：<1024 强制折叠
+}
+
+/** 设置页可以直接切换侧栏形态（写 localStorage 后派发这个事件）。 */
+function onSidebarRequest(e: Event) {
+  const detail = (e as CustomEvent).detail;
+  if (typeof detail === "boolean") expanded.value = detail && canExpand.value;
+}
+
+onMounted(() => {
+  mq = window.matchMedia(WIDE_QUERY);
+  mq.addEventListener("change", syncMedia);
+  syncMedia(mq);
+  window.addEventListener("iqe:sidebar", onSidebarRequest);
+});
+onBeforeUnmount(() => {
+  mq?.removeEventListener("change", syncMedia);
+  window.removeEventListener("iqe:sidebar", onSidebarRequest);
+});
+
+watch(expanded, (v) => {
+  try {
+    localStorage.setItem("iqe.ui.sidebar", v ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+});
+
+function toggleSidebar() {
+  expanded.value = !expanded.value;
+}
+
+function isActive(item: NavItem): boolean {
+  return item.to === "/" ? route.path === "/" : route.path.startsWith(item.to);
+}
+
+/* ---- 会话树 ---- */
+type SessionFilter = "all" | "unread" | "done";
+const FILTER_LABEL: Record<SessionFilter, string> = {
+  all: "全部会话",
+  unread: "只看待回应",
+  done: "只看已完成",
+};
+const searchOpen = ref(false);
+const search = ref("");
+const filter = ref<SessionFilter>("all");
+const showAll = ref(false);
+const TREE_LIMIT = 8;
+
+const filtered = computed(() =>
+  sorted.value.filter((s) => {
+    if (search.value && !s.title.toLowerCase().includes(search.value.toLowerCase())) return false;
+    const st = statusOf(s);
+    if (filter.value === "unread") return st === "unread" || st === "running";
+    if (filter.value === "done") return st === "done";
+    return true;
+  }),
+);
+const visible = computed(() =>
+  showAll.value ? filtered.value : filtered.value.slice(0, TREE_LIMIT),
+);
+const hiddenCount = computed(() => Math.max(0, filtered.value.length - visible.value.length));
+
+function cycleFilter() {
+  filter.value = filter.value === "all" ? "unread" : filter.value === "unread" ? "done" : "all";
+}
+
+function startSession() {
+  newSession();
+  if (route.path !== "/") router.push("/");
+}
+
+function openSession(id: string) {
+  select(id);
+  if (route.path !== "/") router.push("/");
+}
+</script>
+
+<template>
+  <aside id="sidenav" class="sidenav" :data-expanded="expanded" aria-label="导航侧栏">
+    <!-- 折叠态：图标轨 -->
+    <div v-if="!expanded" class="rail">
+      <button
+        v-if="canExpand"
+        type="button"
+        class="rail-item"
+        aria-label="展开侧栏"
+        aria-controls="sidenav"
+        aria-expanded="false"
+        @click="toggleSidebar"
+      >
+        <Icon name="panelLeft" :size="20" />
+      </button>
+
+      <nav class="rail-nav" aria-label="功能导航">
+        <div v-for="(group, gi) in GROUPS" :key="gi" class="rail-group">
+          <RouterLink
+            v-for="item in group"
+            :key="item.key"
+            :to="item.to"
+            class="rail-item"
+            :data-active="isActive(item)"
+            :aria-label="item.label"
+            :aria-current="isActive(item) ? 'page' : undefined"
+          >
+            <Icon :name="item.icon" :size="20" />
+          </RouterLink>
+        </div>
+      </nav>
+
+      <RouterLink
+        :to="SETTINGS.to"
+        class="rail-item rail-settings"
+        :data-active="isActive(SETTINGS)"
+        :aria-label="SETTINGS.label"
+        :aria-current="isActive(SETTINGS) ? 'page' : undefined"
+      >
+        <Icon :name="SETTINGS.icon" :size="20" />
+      </RouterLink>
+    </div>
+
+    <!-- 展开态：390 全功能侧栏 -->
+    <div v-else class="sidebar">
+      <div class="brand">
+        <Icon name="logo" :size="22" />
+        <span class="brand-name">IQE 控制台</span>
+        <span class="brand-badge">ORCHESTRATOR</span>
+        <button
+          v-if="canExpand"
+          type="button"
+          class="collapse"
+          aria-label="收起侧栏"
+          aria-controls="sidenav"
+          aria-expanded="true"
+          @click="toggleSidebar"
+        >
+          <Icon name="panelLeft" :size="18" />
+        </button>
+      </div>
+
+      <button type="button" class="new-session" @click="startSession">
+        <Icon name="plus" :size="16" />
+        <span>New Session</span>
+      </button>
+
+      <nav class="nav" aria-label="功能导航">
+        <RouterLink
+          v-for="item in NAV"
+          :key="item.key"
+          :to="item.to"
+          class="nav-item"
+          :data-active="isActive(item)"
+          :aria-current="isActive(item) ? 'page' : undefined"
+        >
+          <Icon :name="item.icon" :size="17" />
+          <span class="nav-label">{{ item.label }}</span>
+        </RouterLink>
+      </nav>
+
+      <div class="group-head">
+        <span class="group-title">会话</span>
+        <span class="group-tools">
+          <button
+            type="button"
+            class="tool"
+            :aria-pressed="searchOpen"
+            aria-label="搜索会话"
+            @click="searchOpen = !searchOpen"
+          >
+            <Icon name="search" :size="16" />
+          </button>
+          <button
+            type="button"
+            class="tool"
+            :aria-label="FILTER_LABEL[filter]"
+            :title="FILTER_LABEL[filter]"
+            @click="cycleFilter"
+          >
+            <Icon name="filter" :size="16" />
+          </button>
+          <button type="button" class="tool" aria-label="新建会话" @click="startSession">
+            <Icon name="plus" :size="16" />
+          </button>
+        </span>
+      </div>
+
+      <input
+        v-if="searchOpen"
+        v-model="search"
+        class="input tree-search"
+        type="search"
+        placeholder="搜索会话标题"
+        aria-label="搜索会话标题"
+      />
+
+      <!-- 树区是侧栏内唯一滚动容器（§3.2 规则 2） -->
+      <div class="tree">
+        <button
+          v-for="s in visible"
+          :key="s.id"
+          type="button"
+          class="session"
+          :data-active="s.id === activeId"
+          @click="openSession(s.id)"
+        >
+          <span
+            class="dot"
+            :data-status="statusOf(s)"
+            :title="statusOf(s) === 'unread' ? '待回应' : statusOf(s) === 'running' ? '进行中' : '已完成'"
+          />
+          <span class="session-title">{{ s.title }}</span>
+          <span class="session-time tnum">{{ relTime(s.updated_at) }}</span>
+        </button>
+
+        <p v-if="!filtered.length" class="tree-empty">还没有会话</p>
+
+        <button
+          v-if="hiddenCount"
+          type="button"
+          class="more"
+          @click="showAll = true"
+        >
+          显示另外 {{ hiddenCount }} 个会话
+        </button>
+        <button v-else-if="showAll && filtered.length > TREE_LIMIT" type="button" class="more" @click="showAll = false">
+          收起会话列表
+        </button>
+      </div>
+
+      <RouterLink
+        :to="SETTINGS.to"
+        class="nav-item sidebar-settings"
+        :data-active="isActive(SETTINGS)"
+        :aria-current="isActive(SETTINGS) ? 'page' : undefined"
+      >
+        <Icon :name="SETTINGS.icon" :size="17" />
+        <span class="nav-label">{{ SETTINGS.label }}</span>
+      </RouterLink>
+    </div>
+  </aside>
+</template>
+
+<style scoped>
+.sidenav {
+  flex: none;
+  width: var(--rail-w);
+  background: var(--surface-rail);
+  border-right: 1px solid var(--border-rail);
+  height: 100%;
+  display: flex;
+  overflow: hidden; /* 子项溢出不得污染主区，展开/折叠过渡期间也不会漏内容 */
+  transition: width var(--t-tab);
+}
+/* 展开态宽度：tokens 的 --sidebar-w（390）必须在这里落地，
+   否则展开态 DOM 会被压进 56/72 的轨里（文字逐字竖排、品牌块溢出到主区）。 */
+.sidenav[data-expanded="true"] {
+  width: var(--sidebar-w);
+}
+
+/* ---------------- 折叠态图标轨 ---------------- */
+.rail {
+  --rail-gutter: 12px;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px; /* 与 .rail-nav/.rail-group 同节奏：命中区 40 + 8 = 视觉间距 28 */
+  padding: 20px var(--rail-gutter) 16px; /* 首图标距顶 20，设置贴底 16 */
+}
+@media (max-width: 1279px) {
+  .rail {
+    --rail-gutter: 8px; /* 56 − 2×8 = 40，命中区刚好占满 */
+  }
+}
+@media (max-width: 767px) {
+  .rail {
+    --rail-gutter: 4px; /* 48 − 2×4 = 40 */
+  }
+}
+.rail-nav {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px; /* 命中区 40；图标间距按命中区取（规范 §3.1 的 28 是图标视觉间距） */
+}
+.rail-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rail-item {
+  position: relative;
+  width: var(--rail-hit);
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--rail-hit);
+  border-radius: var(--r-rail-hover);
+  color: var(--text-muted);
+  text-decoration: none;
+  transition: color var(--t-hover), background var(--t-hover);
+}
+.rail-item:hover {
+  background: var(--surface-hover-rail);
+  color: var(--text);
+}
+.rail-item[data-active="true"] {
+  color: var(--text);
+}
+.rail-item[data-active="true"]::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--rail-gutter) - (var(--rail-w) - 2 * var(--rail-gutter) - var(--rail-hit)) / 2);
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+/* 设置固定在左轨左下角：不参与上方导航的弹性分配，也不随内容滚动 */
+.rail-settings {
+  margin-top: auto;
+  flex: none;
+}
+
+/* ---------------- 展开态侧栏 ---------------- */
+.sidebar {
+  flex: none;
+  width: var(--sidebar-w); /* 固定 390：过渡期间不重排文字，超出部分由 .sidenav 裁掉 */
+  height: 100%;
+  min-height: 0;
+  overflow: hidden; /* 侧栏自身不滚动，滚动只发生在 .tree */
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px 8px; /* 左右内距 16，Settings 贴底 8 */
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 72px;
+  flex: none;
+}
+.brand-name {
+  font-size: var(--fs-brand);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+.brand-badge {
+  background: var(--action-primary);
+  color: var(--text-inverse);
+  font-family: var(--font-mono);
+  font-size: var(--fs-badge);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.4;
+  border-radius: 3px;
+  padding: 2px 5px;
+}
+.collapse {
+  margin-left: auto;
+  width: 40px; /* 命中区 40，图标 18 */
+  height: 40px;
+  border: none;
+  border-radius: var(--r-rail-hover);
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color var(--t-hover), background var(--t-hover);
+}
+.collapse:hover {
+  color: var(--text);
+  background: var(--surface-hover-rail);
+}
+
+.new-session {
+  height: 40px;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--r-nav);
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-6);
+  margin-bottom: var(--sp-12);
+  flex: none;
+  transition: background var(--t-hover);
+}
+.new-session:hover {
+  background: var(--surface-subtle);
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: none;
+}
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  border-radius: var(--r-rail-hover);
+  padding-inline: 8px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  transition: background var(--t-hover), color var(--t-hover);
+}
+.nav-item :deep(svg) {
+  color: var(--text-muted);
+  transition: color var(--t-hover);
+}
+.nav-item:hover {
+  background: var(--surface-selected);
+}
+/* 当前项只转近黑，不加蓝色、不加填充（§8.3 #4） */
+.nav-item[data-active="true"] {
+  color: var(--text);
+}
+.nav-item[data-active="true"] :deep(svg) {
+  color: var(--text);
+}
+.nav-label {
+  font-size: var(--fs-body);
+  line-height: 1.4;
+  opacity: 1;
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  margin-top: var(--sp-12);
+  flex: none;
+}
+.group-title {
+  font-size: var(--fs-aux);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--text-muted);
+}
+.group-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.tool {
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-rail-hover);
+  transition: color var(--t-hover);
+}
+.tool:hover,
+.tool[aria-pressed="true"] {
+  color: var(--text);
+}
+
+.tree-search {
+  width: 100%;
+  margin-bottom: var(--sp-8);
+  flex: none;
+}
+
+.tree {
+  flex: 1 1 0; /* 只吃剩余空间：会话再多也不撑高侧栏、不把设置顶出底部 */
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px; /* 行 38 + 节距 40 */
+}
+.session {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  height: 38px;
+  border: none;
+  border-radius: var(--r-rail-hover);
+  background: transparent;
+  padding-inline: 8px;
+  text-align: left;
+  transition: background var(--t-hover);
+}
+.session:hover {
+  background: var(--surface-selected);
+}
+.session[data-active="true"] {
+  background: var(--surface-selected);
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-pill);
+  background: var(--status-green);
+  flex: none;
+}
+.dot[data-status="unread"] {
+  background: var(--status-orange);
+}
+.dot[data-status="running"] {
+  background: var(--status-blue);
+}
+.session-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-secondary);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-time {
+  flex: none;
+  width: 44px;
+  text-align: right;
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+.tree-empty {
+  padding: var(--sp-16) 8px;
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+}
+.more {
+  height: 30px;
+  border: none;
+  background: transparent;
+  padding-left: 48px; /* 与会话标题左对齐 */
+  text-align: left;
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+  flex: none;
+}
+.more:hover {
+  color: var(--text);
+}
+
+/* 设置是底部固定槽位：margin-top:auto 把它钉在侧栏左下角，
+   会话树再长也只在自己区域内滚动，不会把设置挤出视口。 */
+.sidebar-settings {
+  margin-top: auto;
+  flex: none;
+}
+</style>

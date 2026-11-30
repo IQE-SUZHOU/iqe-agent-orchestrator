@@ -59,6 +59,6 @@ python demos/harness.py 01-monitor --chain internal # mixed → toolchain:compil
 
 - **幂等**：同一 `scan_id` 重复投递不能造出重复观测，用 `obs_id` 去重；
 - 别在这里做根因判断，判断是 ② Triage 的事；Monitor 只回答「哪条失败值得看」；
-- `counts`（`observed/promoted/suppressed`）是运维指标，会在 `/ui/health` 展示，别少算；
+- `counts`（`observed/promoted/suppressed`）是运维指标，会在 `/ui/health`（Vue SPA 运行状态页）展示，别少算；
 - `context.mock_scenario` 是 Mock 专用开关。接真实 CI 时删掉，换成 `failed_stage`、
   `locked_resource`、`console_url` 这类真实上下文。

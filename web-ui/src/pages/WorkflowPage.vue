@@ -1,0 +1,1780 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useDialog, useMessage } from "naive-ui";
+import FlowCard from "../components/workflow/FlowNode.vue";
+import Icon from "../components/ui/Icon.vue";
+import { ApiError, api } from "../api/client";
+import type { WorkflowDraft, WorkflowMode } from "../api/types";
+import { AGENT_CONTRACTS, type AgentContract } from "../data/agent-contracts";
+import {
+  BRANCH_H,
+  BRANCH_HINT,
+  BRANCH_OPS,
+  NODE_HEAD,
+  NODE_META,
+  NODE_W,
+  TEMPLATE,
+  branchLabel,
+  createNode,
+  fallbackBranch,
+  nodeHeight,
+  uid,
+  type BranchHint,
+  type BranchOp,
+  type FlowBranch,
+  type FlowEdge,
+  type FlowNode,
+} from "../data/workflow";
+import { cycleNodes, layeredLayout, reachable, type FlowIssue } from "../utils/dag";
+
+/**
+ * Workflow 编排（DAG 画布）：从左侧把 12 个 agent 拖进画布，节点之间有向连线构成 DAG；
+ * 每个节点的输出端口按「输出参数条件」分支（如 reviewer.gate1 的 decision == internal），
+ * 因此分支由参数决定，而不是随便画线。
+ *
+ * 目录与流程来自后端：``GET /api/workflows/modes`` 给 palette（12 个 mode 的输出端口 +
+ * 建议分支）和内置默认流程；``GET/PUT /api/workflows/drafts/{key}`` 存草稿。断网时退回
+ * data/workflow.ts 的离线模板，草稿落 localStorage（页头会标明是哪种落点）。
+ */
+
+const STORE_KEY = "iqe.workflow.draft";
+/** 服务端草稿 key：default 是内置只读流程，用户改动写到 draft */
+const DRAFT_KEY = "draft";
+const DND_KEY = "application/x-iqe-mode";
+
+const message = useMessage();
+const dialog = useDialog();
+
+const nodes = ref<FlowNode[]>([]);
+const edges = ref<FlowEdge[]>([]);
+const selected = ref<{ type: "node" | "edge"; id: string } | null>(null);
+const search = ref("");
+const wrapEl = ref<HTMLElement | null>(null);
+const canvasEl = ref<HTMLElement | null>(null);
+const pending = ref<{ from: string; branch: string; x: number; y: number } | null>(null);
+const dirty = ref(false);
+const paramTab = ref<"in" | "out">("in");
+const savedAt = ref("");
+const saving = ref(false);
+/** 草稿落点：server = config_revisions；local = 本机降级 */
+const savedTo = ref<"server" | "local" | "">("");
+/** 12 个 agent 的目录：后端 palette 优先，断网用本地样例 */
+const CATALOG = ref<AgentContract[]>(AGENT_CONTRACTS);
+/** 后端 palette 明细（输出字段 / 建议分支 / 必填入参） */
+const MODES = ref<Record<string, WorkflowMode>>({});
+
+/* ---------------------------------------------------------------- 基础派生 */
+
+/** 任何 agent 都能产出的字段集合；不在其中的必填项视为编排层注入（build/job 之类）。 */
+const MODE_MAP_R = computed<Record<string, AgentContract>>(() =>
+  Object.fromEntries(CATALOG.value.map((a) => [a.key, a])),
+);
+/** 任何 agent 都能产出的字段集合，随目录变化。 */
+const ALL_OUTPUT = computed(
+  () => new Set(CATALOG.value.flatMap((a) => Object.keys(a.output))),
+);
+
+const nodeMap = computed(() => new Map(nodes.value.map((n) => [n.id, n])));
+const heights = computed<Record<string, number>>(() =>
+  Object.fromEntries(nodes.value.map((n) => [n.id, nodeHeight(n.branches.length)])),
+);
+
+function contractOf(modeKey: string): AgentContract {
+  return MODE_MAP_R.value[modeKey] ?? CATALOG.value[0] ?? AGENT_CONTRACTS[0];
+}
+
+/** 分支建议：后端按契约过滤过，优先用它；断网才用本地 BRANCH_HINT。 */
+function hintOf(modeKey: string): BranchHint | undefined {
+  const remote = MODES.value[modeKey]?.branch_hints?.[0];
+  if (remote) return { field: remote.field, op: remote.op as BranchOp, value: remote.value };
+  return BRANCH_HINT[modeKey];
+}
+
+function labelOf(id: string): string {
+  const n = nodeMap.value.get(id);
+  return n ? contractOf(n.modeKey).label : id;
+}
+
+const filteredAgents = computed(() => {
+  const q = search.value.trim().toLowerCase();
+  if (!q) return CATALOG.value;
+  return CATALOG.value.filter(
+    (a) =>
+      a.label.toLowerCase().includes(q) ||
+      a.key.toLowerCase().includes(q) ||
+      a.mode.toLowerCase().includes(q),
+  );
+});
+
+/* ---------------------------------------------------------------- 校验 */
+
+const issues = computed<FlowIssue[]>(() => {
+  const out: FlowIssue[] = [];
+  const ids = nodes.value.map((n) => n.id);
+
+  const cyclic = cycleNodes(ids, edges.value);
+  if (cyclic.length) {
+    out.push({ level: "error", nodeId: cyclic[0], text: `存在环：${cyclic.map(labelOf).join(" → ")}` });
+  }
+
+  for (const n of nodes.value) {
+    const seen = new Set<string>();
+    for (const b of n.branches) {
+      if (b.fallback) continue;
+      const key = `${b.field}|${b.op}|${b.value}`;
+      if (seen.has(key)) out.push({ level: "error", nodeId: n.id, text: `重复分支条件：${branchLabel(b)}` });
+      seen.add(key);
+    }
+  }
+
+  const roots = nodes.value.filter((n) => !edges.value.some((e) => e.to === n.id));
+  if (roots.length > 1) {
+    out.push({ level: "warn", text: `${roots.length} 个无入边起点：${roots.map((n) => contractOf(n.modeKey).label).join("、")}` });
+  }
+  if (roots.length) {
+    const seen = reachable(roots.map((n) => n.id), edges.value);
+    for (const n of nodes.value) {
+      if (!seen.has(n.id)) out.push({ level: "warn", nodeId: n.id, text: "从起点不可达" });
+    }
+  }
+
+  for (const n of nodes.value) {
+    const incoming = edges.value.filter((e) => e.to === n.id);
+    if (!incoming.length) continue; // 起点参数由编排层注入
+    const provided = new Set<string>();
+    for (const e of incoming) {
+      const src = nodeMap.value.get(e.from);
+      if (src) for (const k of Object.keys(contractOf(src.modeKey).output)) provided.add(k);
+    }
+    const missing = contractOf(n.modeKey).requiredInput.filter(
+      (k) => !provided.has(k) && ALL_OUTPUT.value.has(k),
+    );
+    if (missing.length) {
+      out.push({ level: "warn", nodeId: n.id, text: `上游未提供：${missing.slice(0, 4).join("、")}${missing.length > 4 ? " …" : ""}` });
+    }
+  }
+  return out;
+});
+
+const errors = computed(() => issues.value.filter((i) => i.level === "error").length);
+const warns = computed(() => issues.value.filter((i) => i.level === "warn").length);
+
+/* ---------------------------------------------------------------- 画布几何 */
+
+const canvasSize = computed(() => {
+  let w = 960;
+  let h = 560;
+  for (const n of nodes.value) {
+    w = Math.max(w, n.x + NODE_W + 200);
+    h = Math.max(h, n.y + nodeHeight(n.branches.length) + 200);
+  }
+  return { w, h };
+});
+const canvasStyle = computed(() => ({
+  width: `${canvasSize.value.w}px`,
+  height: `${canvasSize.value.h}px`,
+  transform: `scale(${zoom.value})`,
+  transformOrigin: "0 0",
+}));
+
+/* 缩放：canvas 用 transform 缩放，外层 scaler 承担真实滚动尺寸，坐标换算统一除以 zoom。 */
+const ZOOM_MIN = 0.4;
+const ZOOM_MAX = 1.4;
+const zoom = ref(1);
+
+const scalerStyle = computed(() => ({
+  width: `${canvasSize.value.w * zoom.value}px`,
+  height: `${canvasSize.value.h * zoom.value}px`,
+}));
+
+function setZoom(next: number) {
+  const wrap = wrapEl.value;
+  const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next));
+  if (!wrap || Math.abs(z - zoom.value) < 0.001) return;
+  const cx = (wrap.scrollLeft + wrap.clientWidth / 2) / zoom.value;
+  const cy = (wrap.scrollTop + wrap.clientHeight / 2) / zoom.value;
+  zoom.value = z;
+  void nextTick(() => {
+    wrap.scrollLeft = Math.max(0, cx * z - wrap.clientWidth / 2);
+    wrap.scrollTop = Math.max(0, cy * z - wrap.clientHeight / 2);
+  });
+}
+
+function zoomStep(dir: number) {
+  setZoom(Math.round((zoom.value + dir * 0.1) * 100) / 100);
+}
+
+/**
+ * 全部节点落进视口（留呼吸位）。首次进入不让缩得过小（保持可读），
+ * 点「适应」才允许压到 40% 看全图。
+ */
+function fitView(allowSmall = true) {
+  const wrap = wrapEl.value;
+  if (!wrap || !nodes.value.length) return;
+  const pad = 40;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const n of nodes.value) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + NODE_W);
+    maxY = Math.max(maxY, n.y + nodeHeight(n.branches.length));
+  }
+  const availW = Math.max(160, wrap.clientWidth - pad * 2);
+  const availH = Math.max(160, wrap.clientHeight - pad * 2);
+  const z = Math.min(availW / Math.max(1, maxX - minX), availH / Math.max(1, maxY - minY), 1);
+  const floor = allowSmall ? ZOOM_MIN : 0.65;
+  const next = Math.max(floor, Math.min(ZOOM_MAX, Math.floor(z * 20) / 20));
+  zoom.value = next;
+  void nextTick(() => {
+    wrap.scrollLeft = Math.max(0, minX * next - pad);
+    wrap.scrollTop = Math.max(0, minY * next - pad);
+  });
+}
+
+function onWheel(e: WheelEvent) {
+  if (!e.ctrlKey && !e.metaKey) return;
+  e.preventDefault();
+  setZoom(zoom.value + (e.deltaY > 0 ? -0.1 : 0.1));
+}
+
+interface EdgeGeom {
+  edge: FlowEdge;
+  d: string;
+  label: string;
+  lx: number;
+  ly: number;
+}
+
+function portPoint(node: FlowNode, branchId: string): { x: number; y: number } | null {
+  const bi = node.branches.findIndex((b) => b.id === branchId);
+  if (bi < 0) return null;
+  return {
+    x: node.x + NODE_W,
+    y: node.y + NODE_HEAD + NODE_META + bi * BRANCH_H + BRANCH_H / 2,
+  };
+}
+
+const edgeGeoms = computed<EdgeGeom[]>(() => {
+  const out: EdgeGeom[] = [];
+  for (const edge of edges.value) {
+    const from = nodeMap.value.get(edge.from);
+    const to = nodeMap.value.get(edge.to);
+    if (!from || !to) continue;
+    const branch = from.branches.find((b) => b.id === edge.branch);
+    const start = portPoint(from, edge.branch);
+    if (!branch || !start) continue;
+    const end = { x: to.x, y: to.y + nodeHeight(to.branches.length) / 2 };
+    const dx = Math.max(48, Math.abs(end.x - start.x) * 0.45);
+    const d = `M ${start.x} ${start.y} C ${start.x + dx} ${start.y}, ${end.x - dx} ${end.y}, ${end.x} ${end.y}`;
+    out.push({
+      edge,
+      d,
+      label: branchLabel(branch),
+      lx: (start.x + 3 * (start.x + dx) + 3 * (end.x - dx) + end.x) / 8,
+      ly: (start.y + end.y) / 2,
+    });
+  }
+  return out;
+});
+
+const pendingPath = computed(() => {
+  const p = pending.value;
+  if (!p) return "";
+  const node = nodeMap.value.get(p.from);
+  if (!node) return "";
+  const start = portPoint(node, p.branch);
+  if (!start) return "";
+  const dx = Math.max(40, Math.abs(p.x - start.x) * 0.45);
+  return `M ${start.x} ${start.y} C ${start.x + dx} ${start.y}, ${p.x - dx} ${p.y}, ${p.x} ${p.y}`;
+});
+
+const selectedNode = computed<FlowNode | null>(() =>
+  selected.value?.type === "node" ? nodeMap.value.get(selected.value.id) ?? null : null,
+);
+const selectedEdge = computed<FlowEdge | null>(() =>
+  selected.value?.type === "edge"
+    ? edges.value.find((e) => e.id === selected.value?.id) ?? null
+    : null,
+);
+/** 选中连线所对应的那条分支条件。放在 script 里算：模板里嵌套箭头函数会让 TS 丢掉
+ *  selectedEdge 的非空收窄（TS18047），而且模板规则要求复杂表达式挪进 script。 */
+const selectedEdgeBranch = computed(() => {
+  const edge = selectedEdge.value;
+  if (!edge) return null;
+  return nodeMap.value.get(edge.from)?.branches.find((b) => b.id === edge.branch) ?? null;
+});
+
+/* ---------------------------------------------------------------- 选择 */
+
+function selectNode(id: string) {
+  selected.value = { type: "node", id };
+  paramTab.value = "in";
+  // 属性栏出现后画布变窄，把刚选中的节点带回视野
+  void nextTick(() => {
+    canvasEl.value
+      ?.querySelector<HTMLElement>(`[data-node-id="${id}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  });
+}
+function selectEdge(id: string) {
+  selected.value = { type: "edge", id };
+}
+
+function onStagePointerDown(e: PointerEvent) {
+  if (e.target === wrapEl.value || e.target === canvasEl.value) selected.value = null;
+}
+
+function focusIssue(issue: FlowIssue) {
+  if (!issue.nodeId) return;
+  selectNode(issue.nodeId);
+  const el = canvasEl.value?.querySelector<HTMLElement>(`[data-node-id="${issue.nodeId}"]`);
+  el?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+}
+
+/* ---------------------------------------------------------------- 拖拽与连线 */
+
+const snap = (v: number) => Math.max(0, Math.round(v / 8) * 8);
+
+function canvasPoint(e: PointerEvent | DragEvent): { x: number; y: number } {
+  const el = canvasEl.value;
+  if (!el) return { x: 0, y: 0 };
+  const rect = el.getBoundingClientRect();
+  return { x: (e.clientX - rect.left) / zoom.value, y: (e.clientY - rect.top) / zoom.value };
+}
+
+let drag: { id: string; dx: number; dy: number } | null = null;
+
+function onNodeDragStart(id: string, e: PointerEvent) {
+  if (e.button !== 0) return;
+  const node = nodeMap.value.get(id);
+  if (!node) return;
+  selectNode(id);
+  const p = canvasPoint(e);
+  drag = { id, dx: p.x - node.x, dy: p.y - node.y };
+  e.preventDefault();
+  window.addEventListener("pointermove", onDragMove);
+  window.addEventListener("pointerup", onDragEnd, { once: true });
+}
+
+function onDragMove(e: PointerEvent) {
+  if (!drag) return;
+  const node = nodeMap.value.get(drag.id);
+  if (!node) return;
+  const p = canvasPoint(e);
+  node.x = snap(p.x - drag.dx);
+  node.y = snap(p.y - drag.dy);
+}
+
+function onDragEnd() {
+  drag = null;
+  window.removeEventListener("pointermove", onDragMove);
+}
+
+function onPortDown(nodeId: string, branchId: string, e: PointerEvent) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const p = canvasPoint(e);
+  pending.value = { from: nodeId, branch: branchId, x: p.x, y: p.y };
+  window.addEventListener("pointermove", onConnectMove);
+  window.addEventListener("pointerup", onConnectUp, { once: true });
+}
+
+function onConnectMove(e: PointerEvent) {
+  if (!pending.value) return;
+  const p = canvasPoint(e);
+  pending.value = { ...pending.value, x: p.x, y: p.y };
+}
+
+function onConnectUp(e: PointerEvent) {
+  window.removeEventListener("pointermove", onConnectMove);
+  const from = pending.value;
+  pending.value = null;
+  if (!from) return;
+  const target = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+  const host = target?.closest<HTMLElement>("[data-node-id]");
+  if (!host?.dataset.nodeId) return;
+  connect(from.from, from.branch, host.dataset.nodeId);
+}
+
+function connect(fromId: string, branchId: string, toId: string) {
+  if (fromId === toId) {
+    message.error("不能连到自身");
+    return;
+  }
+  if (edges.value.some((e) => e.from === fromId && e.to === toId)) {
+    message.info("这两个节点之间已有连线");
+    return;
+  }
+  const trial: FlowEdge = { id: "__trial", from: fromId, branch: branchId, to: toId };
+  if (cycleNodes(nodes.value.map((n) => n.id), [...edges.value, trial]).length) {
+    message.error("会形成环，已阻止这次连接");
+    return;
+  }
+  const kept = edges.value.filter((e) => !(e.from === fromId && e.branch === branchId));
+  const edge: FlowEdge = { ...trial, id: uid("e") };
+  edges.value = [...kept, edge];
+  selectEdge(edge.id);
+}
+
+function onPaletteDrag(modeKey: string, e: DragEvent) {
+  e.dataTransfer?.setData(DND_KEY, modeKey);
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
+}
+
+function onDrop(e: DragEvent) {
+  const modeKey = e.dataTransfer?.getData(DND_KEY);
+  if (!modeKey || !MODE_MAP_R.value[modeKey]) return;
+  e.preventDefault();
+  const p = canvasPoint(e);
+  addNode(modeKey, p.x - NODE_W / 2, p.y - NODE_HEAD / 2);
+}
+
+function addNode(modeKey: string, x: number, y: number) {
+  const node = createNode(modeKey, snap(x), snap(y));
+  nodes.value = [...nodes.value, node];
+  selectNode(node.id);
+  return node;
+}
+
+function addFromPalette(modeKey: string) {
+  const wrap = wrapEl.value;
+  const offset = (nodes.value.length % 6) * 24;
+  addNode(modeKey, (wrap?.scrollLeft ?? 0) + 120 + offset, (wrap?.scrollTop ?? 0) + 120 + offset);
+}
+
+/* ---------------------------------------------------------------- 编辑 */
+
+function addBranch(node: FlowNode, field?: string) {
+  const keys = Object.keys(contractOf(node.modeKey).output);
+  const hint = hintOf(node.modeKey);
+  const pick = field && keys.includes(field) ? field : hint && keys.includes(hint.field) ? hint.field : keys[0];
+  const matched = !!hint && pick === hint.field;
+  const branch: FlowBranch = {
+    id: uid("b"),
+    field: pick,
+    op: matched ? hint.op : "==",
+    value: matched ? hint.value : "",
+  };
+  const fallbackAt = node.branches.findIndex((b) => b.fallback);
+  if (fallbackAt >= 0) node.branches.splice(fallbackAt, 0, branch);
+  else node.branches.push(branch);
+}
+
+function removeBranch(node: FlowNode, branchId: string) {
+  node.branches = node.branches.filter((b) => b.id !== branchId);
+  edges.value = edges.value.filter((e) => !(e.from === node.id && e.branch === branchId));
+}
+
+function addFallback(node: FlowNode) {
+  if (node.branches.some((b) => b.fallback)) return;
+  node.branches.push(fallbackBranch());
+}
+
+function removeNode(id: string) {
+  nodes.value = nodes.value.filter((n) => n.id !== id);
+  edges.value = edges.value.filter((e) => e.from !== id && e.to !== id);
+  if (selected.value?.id === id) selected.value = null;
+}
+
+function removeEdge(id: string) {
+  edges.value = edges.value.filter((e) => e.id !== id);
+  if (selected.value?.id === id) selected.value = null;
+}
+
+function lockOf(node: FlowNode, field: string): { tone: "upstream" | "missing" | "env"; text: string } {
+  const incoming = edges.value.filter((e) => e.to === node.id);
+  for (const e of incoming) {
+    const src = nodeMap.value.get(e.from);
+    if (src && field in contractOf(src.modeKey).output) return { tone: "upstream", text: "上游" };
+  }
+  if (!ALL_OUTPUT.value.has(field)) return { tone: "env", text: "编排注入" };
+  return { tone: "missing", text: incoming.length ? "缺失" : "无入边" };
+}
+
+/* ---------------------------------------------------------------- 工具栏 */
+
+function autoLayout() {
+  const pos = layeredLayout(nodes.value, edges.value, heights.value);
+  if (!Object.keys(pos).length) {
+    message.error("存在环，先解除循环再自动布局");
+    return;
+  }
+  for (const n of nodes.value) {
+    const p = pos[n.id];
+    if (p) {
+      n.x = p.x;
+      n.y = p.y;
+    }
+  }
+  message.success("已按拓扑分层重排");
+  void nextTick(fitView);
+}
+
+function clearAll() {
+  dialog.warning({
+    title: "清空画布",
+    content: "会删除全部节点与连线（本机草稿也会被覆盖），确定吗？",
+    positiveText: "清空",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      nodes.value = [];
+      edges.value = [];
+      selected.value = null;
+      message.success("画布已清空");
+    },
+  });
+}
+
+function exportJson() {
+  const payload = {
+    key: "draft",
+    exported_at: new Date().toISOString(),
+    nodes: nodes.value.map((n) => ({
+      id: n.id,
+      mode: n.modeKey,
+      agent: contractOf(n.modeKey).agent,
+      x: n.x,
+      y: n.y,
+      branches: n.branches.map((b) => ({
+        id: b.id,
+        field: b.field,
+        op: b.op,
+        value: b.value,
+        fallback: b.fallback === true,
+      })),
+    })),
+    edges: edges.value.map((e) => ({ from: e.from, branch: e.branch, to: e.to })),
+    validation: {
+      errors: errors.value,
+      warnings: warns.value,
+      issues: issues.value.map((i) => ({ level: i.level, node: i.nodeId ?? null, text: i.text })),
+    },
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "workflow-draft.json";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** 本机缓存：自动保存只写这里，避免每次拖动都打服务端。 */
+function saveLocal() {
+  try {
+    const now = new Date().toISOString();
+    localStorage.setItem(STORE_KEY, JSON.stringify({ nodes: nodes.value, edges: edges.value, saved_at: now }));
+    savedAt.value = now;
+    savedTo.value = "local";
+  } catch {
+    /* 隐私模式写不进去，忽略 */
+  }
+}
+
+/** 保存草稿：优先写服务端 config_revisions，没连库就退回本机。 */
+async function save() {
+  if (saving.value) return;
+  const payload = {
+    title: "默认编排：12 agent · 两分支三闸门",
+    nodes: nodes.value.map((n) => ({
+      id: n.id,
+      mode: n.modeKey,
+      x: n.x,
+      y: n.y,
+      branches: n.branches.map((b) => ({
+        id: b.id,
+        field: b.field,
+        op: b.op,
+        value: b.value,
+        fallback: b.fallback === true,
+      })),
+    })),
+    edges: edges.value.map((e) => ({ from: e.from, branch: e.branch, to: e.to })),
+  };
+  saving.value = true;
+  try {
+    const res = await api.saveWorkflowDraft(DRAFT_KEY, payload);
+    savedAt.value = res.draft?.saved_at ?? new Date().toISOString();
+    savedTo.value = "server";
+    dirty.value = false;
+    message.success(`草稿已保存到服务端 · ${res.sha256.slice(0, 8)}`);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 422) {
+      message.error(`服务端校验未通过：${e.message}`);
+    } else if (e instanceof ApiError && (e.status === 503 || e.status === 0)) {
+      saveLocal();
+      dirty.value = false;
+      message.warning("后端没连库，草稿先存本机");
+    } else {
+      message.error(`保存失败：${e instanceof ApiError ? e.message : String(e)}`);
+    }
+  } finally {
+    saving.value = false;
+  }
+}
+
+/** load() 期间不要让 watch 把 dirty 打上。 */
+let hydrating = true;
+let saveTimer: number | undefined;
+watch(
+  [nodes, edges],
+  () => {
+    if (hydrating) return;
+    dirty.value = true;
+    window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(saveLocal, 500);
+  },
+  { deep: true },
+);
+
+/* ---------------------------------------------------------------- 持久化 */
+
+function sanitizeNodes(raw: unknown): FlowNode[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FlowNode[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const n = item as Record<string, unknown>;
+    const mode = typeof n.modeKey === "string" ? n.modeKey : typeof n.mode === "string" ? n.mode : "";
+    if (!MODE_MAP_R.value[mode]) continue;
+    const branches: FlowBranch[] = [];
+    if (Array.isArray(n.branches)) {
+      for (const b of n.branches) {
+        if (!b || typeof b !== "object") continue;
+        const bb = b as Record<string, unknown>;
+        branches.push({
+          id: typeof bb.id === "string" ? bb.id : uid("b"),
+          field: typeof bb.field === "string" ? bb.field : "",
+          op: (typeof bb.op === "string" ? bb.op : "exists") as BranchOp,
+          value: typeof bb.value === "string" ? bb.value : "",
+          fallback: bb.fallback === true,
+        });
+      }
+    }
+    out.push({
+      id: typeof n.id === "string" ? n.id : uid("n"),
+      modeKey: mode,
+      x: Number(n.x) || 0,
+      y: Number(n.y) || 0,
+      branches: branches.length ? branches : [fallbackBranch()],
+    });
+  }
+  return out;
+}
+
+function sanitizeEdges(raw: unknown, list: FlowNode[]): FlowEdge[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map(list.map((n) => [n.id, n]));
+  const out: FlowEdge[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const e = item as Record<string, unknown>;
+    if (typeof e.from !== "string" || typeof e.to !== "string" || typeof e.branch !== "string") continue;
+    const from = byId.get(e.from);
+    if (!from || !byId.has(e.to) || !from.branches.some((b) => b.id === e.branch)) continue;
+    out.push({ id: typeof e.id === "string" ? e.id : uid("e"), from: e.from, branch: e.branch, to: e.to });
+  }
+  return out;
+}
+
+/** palette 项 → 画布用的 AgentContract（输出的键集够画端口与分支）。 */
+function contractFromMode(m: WorkflowMode): AgentContract {
+  return {
+    key: m.mode_key,
+    label: m.label,
+    agent: m.agent,
+    mode: m.mode,
+    icon: m.icon as AgentContract["icon"],
+    summary: m.summary,
+    source: "",
+    input: {},
+    output: Object.fromEntries((m.output_fields ?? []).map((f) => [f.name, null])),
+    requiredInput: m.required_input ?? [],
+    requiredOutput: [],
+    order: m.order,
+    role: m.role,
+    lane: m.lane,
+    duties: m.duties,
+  };
+}
+
+/** 后端 palette + 内置默认流程；断网返回 null（调用方退回离线模板）。 */
+async function loadCatalog(): Promise<WorkflowDraft | null> {
+  try {
+    const res = await api.workflowModes();
+    const items = res.items ?? [];
+    if (items.length) {
+      MODES.value = Object.fromEntries(items.map((m) => [m.mode_key, m]));
+      CATALOG.value = items.map(contractFromMode);
+    }
+    return res.default_flow ?? null;
+  } catch (e) {
+    message.warning(`未连上编排层，用离线模板：${e instanceof ApiError ? e.message : String(e)}`);
+    return null;
+  }
+}
+
+/** 用户存过的草稿（config_revisions.workflow_drafts）；没有或没连库都返回 null。 */
+async function loadRemoteDraft(): Promise<WorkflowDraft | null> {
+  try {
+    return await api.workflowDraft(DRAFT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function applyDraft(d: WorkflowDraft): boolean {
+  const list = sanitizeNodes(d.nodes);
+  if (!list.length) return false;
+  nodes.value = list;
+  edges.value = sanitizeEdges(d.edges, list);
+  if (typeof d.saved_at === "string") savedAt.value = d.saved_at;
+  if (d.source === "db") savedTo.value = "server";
+  return true;
+}
+
+async function load() {
+  try {
+    const builtin = await loadCatalog();
+    const remote = await loadRemoteDraft();
+    if (remote && applyDraft(remote)) return;
+    if (builtin && applyDraft(builtin)) return;
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (raw) {
+        const data = JSON.parse(raw) as { nodes?: unknown; edges?: unknown; saved_at?: unknown };
+        const list = sanitizeNodes(data.nodes);
+        if (list.length) {
+          nodes.value = list;
+          edges.value = sanitizeEdges(data.edges, list);
+          if (typeof data.saved_at === "string") savedAt.value = data.saved_at;
+          savedTo.value = "local";
+          return;
+        }
+      }
+    } catch {
+      /* 坏档直接回落到示例 */
+    }
+    nodes.value = TEMPLATE.nodes.map((n) => ({ ...n, branches: n.branches.map((b) => ({ ...b })) }));
+    edges.value = TEMPLATE.edges.map((e) => ({ ...e }));
+  } finally {
+    // 等本轮渲染副作用走完再放开 watch
+    await nextTick();
+    hydrating = false;
+    dirty.value = false;
+  }
+}
+
+/* ---------------------------------------------------------------- 生命周期 */
+
+function onKeydown(e: KeyboardEvent) {
+  const t = e.target as HTMLElement | null;
+  if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    void save();
+    return;
+  }
+  if (e.key === "Escape") {
+    pending.value = null;
+    return;
+  }
+  if (e.key !== "Delete" && e.key !== "Backspace") return;
+  if (!selected.value) return;
+  e.preventDefault();
+  if (selected.value.type === "node") removeNode(selected.value.id);
+  else removeEdge(selected.value.id);
+}
+
+onMounted(() => {
+  void load();
+  window.addEventListener("keydown", onKeydown);
+  void nextTick(() => requestAnimationFrame(() => fitView(false)));
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeydown);
+  window.clearTimeout(saveTimer);
+  if (dirty.value) saveLocal();
+});
+</script>
+
+<template>
+  <div class="wf-page">
+    <header class="wf-head">
+      <div class="head-title">
+        <h1>Workflow 编排</h1>
+        <p class="sub">
+          拖入 12 个 agent 组成 DAG，分支条件取各模式的输出参数
+        </p>
+      </div>
+      <div class="head-actions">
+        <span class="tag" :data-level="errors ? 'error' : warns ? 'warn' : 'ok'">
+          {{ errors ? `${errors} 处错误` : warns ? `${warns} 处提示` : "校验通过" }}
+        </span>
+        <span class="tag mono tnum">{{ nodes.length }} 节点 · {{ edges.length }} 连线</span>
+        <button type="button" class="btn-secondary" @click="autoLayout">
+          <Icon name="refresh" :size="15" />
+          自动布局
+        </button>
+        <button type="button" class="btn-secondary" @click="exportJson">
+          <Icon name="download" :size="15" />
+          导出
+        </button>
+        <button type="button" class="btn-secondary" @click="clearAll">清空</button>
+        <button type="button" class="btn-secondary" :disabled="saving" @click="save">
+          <Icon name="check" :size="15" />
+          保存草稿
+        </button>
+        <span class="saved" :data-dirty="dirty">
+          {{ saving ? "保存中…" : dirty ? "有未保存改动" : savedAt ? (savedTo === "server" ? "已存服务端" : "草稿已存本机") : "未保存" }}
+        </span>
+      </div>
+    </header>
+
+    <div class="wf-body">
+      <aside class="palette" aria-label="Agent 列表">
+        <div class="palette-head">
+          <span class="palette-title">Agent · {{ CATALOG.length }}</span>
+          <input v-model="search" class="input" type="search" placeholder="搜索模式或名称" aria-label="搜索 Agent" />
+        </div>
+        <div class="palette-list">
+          <button
+            v-for="a in filteredAgents"
+            :key="a.key"
+            type="button"
+            class="agent"
+            draggable="true"
+            :title="`拖到画布或点击加入：${a.key}`"
+            @dragstart="onPaletteDrag(a.key, $event)"
+            @click="addFromPalette(a.key)"
+          >
+            <Icon :name="a.icon" :size="16" />
+            <span class="agent-text">
+              <span class="agent-label">{{ a.label }}</span>
+              <span class="agent-mode mono">{{ a.key }}</span>
+            </span>
+            <span class="agent-plus" aria-hidden="true"><Icon name="plus" :size="14" /></span>
+          </button>
+          <p v-if="!filteredAgents.length" class="palette-empty">没有匹配的模式</p>
+        </div>
+        <p class="palette-hint">拖入画布或点击加入；节点右侧圆点是分支输出口，拖到目标节点即成边。</p>
+      </aside>
+
+      <section class="stage" aria-label="编排画布">
+        <div
+          ref="wrapEl"
+          class="canvas-wrap"
+          @dragover.prevent
+          @drop="onDrop"
+          @wheel="onWheel"
+          @pointerdown="onStagePointerDown"
+        >
+          <div class="canvas-scaler" :style="scalerStyle">
+            <div ref="canvasEl" class="canvas" :style="canvasStyle">
+              <svg class="edges" aria-hidden="true">
+                <defs>
+                  <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" class="arrow" />
+                  </marker>
+                  <marker id="wf-arrow-on" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" class="arrow-on" />
+                  </marker>
+                </defs>
+                <g v-for="g in edgeGeoms" :key="g.edge.id">
+                  <path class="edge-hit" :d="g.d" @pointerdown.stop="selectEdge(g.edge.id)" />
+                  <path
+                    class="edge"
+                    :d="g.d"
+                    :data-selected="selected?.type === 'edge' && selected.id === g.edge.id"
+                    :marker-end="selected?.type === 'edge' && selected.id === g.edge.id ? 'url(#wf-arrow-on)' : 'url(#wf-arrow)'"
+                  />
+                </g>
+                <path v-if="pending" class="edge pending" :d="pendingPath" />
+              </svg>
+
+              <div
+                v-for="g in edgeGeoms"
+                :key="'l' + g.edge.id"
+                class="edge-label"
+                :data-selected="selected?.type === 'edge' && selected.id === g.edge.id"
+                :style="{ left: g.lx + 'px', top: g.ly + 'px' }"
+              >
+                {{ g.label }}
+              </div>
+
+              <FlowCard
+                v-for="n in nodes"
+                :key="n.id"
+                :node="n"
+                :contract="contractOf(n.modeKey)"
+                :selected="selected?.type === 'node' && selected.id === n.id"
+                @select="selectNode"
+                @drag-start="onNodeDragStart"
+                @port-down="onPortDown"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="zoom-bar" role="group" aria-label="画布缩放">
+          <button type="button" aria-label="缩小" @click="zoomStep(-1)">
+            <Icon name="minus" :size="12" />
+          </button>
+          <span class="zoom-pct">{{ Math.round(zoom * 100) }}%</span>
+          <button type="button" aria-label="放大" @click="zoomStep(1)">
+            <Icon name="plus" :size="12" />
+          </button>
+          <button type="button" class="zoom-fit" @click="fitView()">适应</button>
+        </div>
+        <p v-if="!nodes.length" class="stage-empty">从左侧拖入 Agent 开始编排</p>
+
+        <aside v-if="!selected" class="issues-dock" aria-label="编排提示与校验">
+          <p class="dock-hint">拖节点标题移动 · 右圆点拉线到目标节点 · 点节点编辑分支 · ⌘/Ctrl + S 保存</p>
+          <section class="ins-block issues">
+            <h3>编排校验 <span>{{ errors }} 错误 · {{ warns }} 提示</span></h3>
+            <button
+              v-for="(it, i) in issues"
+              :key="i"
+              type="button"
+              class="issue"
+              :data-level="it.level"
+              @click="focusIssue(it)"
+            >
+              <Icon :name="it.level === 'error' ? 'warning' : 'info'" :size="14" />
+              <span class="issue-text">{{ it.nodeId ? `${labelOf(it.nodeId)}：` : "" }}{{ it.text }}</span>
+            </button>
+            <p v-if="!issues.length" class="ok-note">
+              <Icon name="check" :size="14" />
+              无环、无重复分支、上游参数齐备
+            </p>
+          </section>
+        </aside>
+      </section>
+
+      <aside v-if="selected" class="inspector" aria-label="属性与校验">
+        <!-- 选中节点 -->
+        <template v-if="selectedNode">
+          <div class="ins-head">
+            <h2>{{ contractOf(selectedNode.modeKey).label }}</h2>
+            <span class="tag mono">{{ contractOf(selectedNode.modeKey).mode }}</span>
+          </div>
+          <p class="ins-desc">{{ contractOf(selectedNode.modeKey).summary }}</p>
+
+          <div class="param-tabs" role="tablist" aria-label="参数">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="paramTab === 'in'"
+              :data-on="paramTab === 'in'"
+              @click="paramTab = 'in'"
+            >
+              输入参数 <span class="tnum">{{ contractOf(selectedNode.modeKey).requiredInput.length }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="paramTab === 'out'"
+              :data-on="paramTab === 'out'"
+              @click="paramTab = 'out'"
+            >
+              输出参数 <span class="tnum">{{ Object.keys(contractOf(selectedNode.modeKey).output).length }}</span>
+            </button>
+          </div>
+
+          <section v-if="paramTab === 'in'" class="ins-block">
+            <ul class="params">
+              <li v-for="f in contractOf(selectedNode.modeKey).requiredInput" :key="f">
+                <span class="mono">{{ f }}</span>
+                <span class="pstate" :data-tone="lockOf(selectedNode, f).tone">{{ lockOf(selectedNode, f).text }}</span>
+              </li>
+            </ul>
+          </section>
+
+          <section v-else class="ins-block">
+            <ul class="params">
+              <li v-for="f in Object.keys(contractOf(selectedNode.modeKey).output)" :key="f">
+                <span class="mono">{{ f }}</span>
+                <button type="button" class="mini" @click="addBranch(selectedNode, f)">+ 分支</button>
+              </li>
+            </ul>
+            <p class="params-note">点「+ 分支」用该输出参数建条件端口，再拖端口连线。</p>
+          </section>
+
+          <section class="ins-block">
+            <h3>分支（按输出参数） <span>{{ selectedNode.branches.length }}</span></h3>
+            <div v-for="b in selectedNode.branches" :key="b.id" class="branch-edit">
+              <template v-if="b.fallback">
+                <span class="fallback">默认（不比较参数）</span>
+              </template>
+              <template v-else>
+                <select v-model="b.field" class="mini-field mono" aria-label="分支参数">
+                  <option v-for="f in Object.keys(contractOf(selectedNode.modeKey).output)" :key="f" :value="f">{{ f }}</option>
+                </select>
+                <select v-model="b.op" class="mini-field" aria-label="比较方式">
+                  <option v-for="op in BRANCH_OPS" :key="op.value" :value="op.value">{{ op.label }}</option>
+                </select>
+                <input
+                  v-if="b.op !== 'exists'"
+                  v-model="b.value"
+                  class="mini-field mono"
+                  placeholder="值"
+                  aria-label="比较值"
+                />
+              </template>
+              <button type="button" class="mini-btn" aria-label="删除分支" @click="removeBranch(selectedNode, b.id)">
+                <Icon name="close" :size="12" />
+              </button>
+            </div>
+            <div class="branch-actions">
+              <button type="button" class="btn-secondary small" @click="addBranch(selectedNode)">+ 参数分支</button>
+              <button type="button" class="btn-secondary small" @click="addFallback(selectedNode)">+ 默认分支</button>
+            </div>
+          </section>
+
+          <button type="button" class="btn-secondary danger" @click="removeNode(selectedNode.id)">删除节点</button>
+        </template>
+
+        <!-- 选中连线 -->
+        <template v-else-if="selectedEdge">
+          <div class="ins-head">
+            <h2>连线</h2>
+            <span class="tag mono">{{ selectedEdge.id }}</span>
+          </div>
+          <div class="ins-block">
+            <h3>走向</h3>
+            <p class="edge-path">
+              {{ labelOf(selectedEdge.from) }} <span class="arrow">→</span> {{ labelOf(selectedEdge.to) }}
+            </p>
+            <p class="ins-desc">
+              条件：
+              <span class="mono">
+                {{ selectedEdgeBranch ? branchLabel(selectedEdgeBranch) : "源节点上已没有这条分支" }}
+              </span>
+            </p>
+            <p class="ins-desc">条件在源节点的「分支」里改，改完这条线自动跟着走。</p>
+          </div>
+          <button type="button" class="btn-secondary danger" @click="removeEdge(selectedEdge.id)">删除连线</button>
+        </template>
+
+        <section class="ins-block issues">
+          <h3>编排校验 <span>{{ errors }} 错误 · {{ warns }} 提示</span></h3>
+          <button
+            v-for="(it, i) in issues"
+            :key="i"
+            type="button"
+            class="issue"
+            :data-level="it.level"
+            @click="focusIssue(it)"
+          >
+            <Icon :name="it.level === 'error' ? 'warning' : 'info'" :size="14" />
+            <span class="issue-text">{{ it.nodeId ? `${labelOf(it.nodeId)}：` : "" }}{{ it.text }}</span>
+          </button>
+          <p v-if="!issues.length" class="ok-note">
+            <Icon name="check" :size="14" />
+            无环、无重复分支、上游参数齐备
+          </p>
+        </section>
+      </aside>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.wf-page {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+/* ---- 顶栏 ---- */
+.wf-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-16);
+  padding: var(--sp-14) var(--sp-24);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.head-title {
+  min-width: 0;
+}
+.wf-head h1 {
+  font-size: var(--fs-block);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+}
+.sub {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sub code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-min);
+  color: var(--text-secondary);
+}
+.head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--sp-8);
+  border-radius: var(--r-pill);
+  background: var(--surface-round);
+  color: var(--text-secondary);
+  font-size: var(--fs-min);
+  white-space: nowrap;
+}
+.tag[data-level="ok"] {
+  background: rgba(47, 158, 111, 0.1);
+  color: var(--success);
+}
+.tag[data-level="warn"] {
+  background: rgba(184, 114, 31, 0.1);
+  color: var(--warning);
+}
+.tag[data-level="error"] {
+  background: rgba(207, 74, 74, 0.1);
+  color: var(--danger);
+}
+.saved {
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+  min-width: 76px;
+  text-align: right;
+}
+.saved[data-dirty="true"] {
+  color: var(--warning);
+}
+
+/* 本页滚动区域多，滚动条收细（不改全局） */
+.canvas-wrap::-webkit-scrollbar,
+.palette-list::-webkit-scrollbar,
+.inspector::-webkit-scrollbar,
+.params::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.canvas-wrap::-webkit-scrollbar-thumb,
+.palette-list::-webkit-scrollbar-thumb,
+.inspector::-webkit-scrollbar-thumb,
+.params::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--r-pill);
+  background-clip: content-box;
+  background-color: var(--border-rail);
+}
+.canvas-wrap::-webkit-scrollbar-thumb:hover,
+.palette-list::-webkit-scrollbar-thumb:hover,
+.inspector::-webkit-scrollbar-thumb:hover,
+.params::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-faint);
+}
+
+/* ---- 三栏 ---- */
+.wf-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+/* 左侧 palette */
+.palette {
+  flex: none;
+  width: 248px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-subtle);
+}
+.palette-head {
+  flex: none;
+  padding: var(--sp-12) var(--sp-12) var(--sp-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.palette-title {
+  font-size: var(--fs-min);
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.palette-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--sp-8);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.agent {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-10);
+  padding: var(--sp-8) var(--sp-10);
+  border: none;
+  border-radius: var(--r-rail-hover);
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: grab;
+  transition: background var(--t-hover), color var(--t-hover);
+}
+.agent:hover {
+  background: var(--surface-hover-rail);
+  color: var(--text);
+}
+.agent:active {
+  cursor: grabbing;
+}
+.agent-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.agent-label {
+  font-size: var(--fs-secondary);
+  line-height: 1.3;
+}
+.agent-mode {
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-plus {
+  flex: none;
+  opacity: 0;
+  transition: opacity var(--t-hover);
+}
+.agent:hover .agent-plus {
+  opacity: 1;
+}
+.palette-empty {
+  padding: var(--sp-12) var(--sp-10);
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+.palette-hint {
+  flex: none;
+  margin: 0;
+  padding: var(--sp-10) var(--sp-12) var(--sp-12);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--fs-min);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+/* 画布 */
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--surface-rail);
+}
+.canvas-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: auto;
+}
+/* margin:auto 让内容小于视口时居中；flex:none 防止被 flex 压缩 */
+.canvas-scaler {
+  flex: none;
+  margin: auto;
+}
+.canvas {
+  position: relative;
+  background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
+  background-size: 16px 16px;
+  background-position: 8px 8px;
+}
+/* 未选中时贴左下（模板节点多在画布中部，右下会挡住复现/复核节点） */
+.issues-dock {
+  position: absolute;
+  left: var(--sp-16);
+  bottom: 58px;
+  z-index: 3;
+  width: 304px;
+  max-height: 44%;
+  overflow-y: auto;
+  padding: var(--sp-10) var(--sp-12) var(--sp-12);
+  border: 1px solid var(--border-field);
+  border-radius: var(--r-tile);
+  background: var(--bg);
+  box-shadow: var(--elev-float);
+}
+.dock-hint {
+  margin: 0 0 var(--sp-6);
+  font-size: var(--fs-min);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.issues-dock::-webkit-scrollbar {
+  width: 10px;
+}
+.issues-dock::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--r-pill);
+  background-clip: content-box;
+  background-color: var(--border-rail);
+}
+
+.zoom-bar {
+  position: absolute;
+  left: var(--sp-16);
+  bottom: var(--sp-16);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border-field);
+  border-radius: var(--r-btn);
+  background: var(--bg);
+  box-shadow: var(--elev-raised);
+}
+.zoom-bar button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-code);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.zoom-bar button:hover {
+  background: var(--surface-round);
+  color: var(--text);
+}
+.zoom-pct {
+  min-width: 40px;
+  text-align: center;
+  font-size: var(--fs-min);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.zoom-bar .zoom-fit {
+  width: auto;
+  flex: none;
+  padding: 0 var(--sp-8);
+  font-size: var(--fs-min);
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.stage-empty {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  padding: var(--sp-10) var(--sp-16);
+  border: 1px dashed var(--border-rail);
+  border-radius: var(--r-btn);
+  background: var(--bg);
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.edge {
+  fill: none;
+  stroke: var(--border-rail);
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+.edge[data-selected="true"] {
+  stroke: var(--text-secondary);
+  stroke-width: 1.75;
+}
+.edge.pending {
+  stroke: var(--accent);
+  stroke-dasharray: 4 3;
+}
+.arrow {
+  fill: var(--text-faint);
+}
+.arrow-on {
+  fill: var(--text-secondary);
+}
+.edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.edge-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 1px var(--sp-6);
+  border: 1px solid var(--border);
+  border-radius: var(--r-code);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-min);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.edge-label[data-selected="true"] {
+  border-color: var(--text-faint);
+  color: var(--text);
+}
+
+/* 右侧属性面板 */
+.inspector {
+  flex: none;
+  width: 320px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-16) var(--sp-16) var(--sp-24);
+  border-left: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-14);
+}
+.ins-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+}
+.ins-head .tag {
+  flex: none;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.ins-head h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-row);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+.ins-desc {
+  margin: 0;
+  font-size: var(--fs-aux);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.ins-block h3 {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-6);
+  font-size: var(--fs-min);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.ins-block h3 span {
+  color: var(--text-muted);
+}
+.param-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-btn);
+  background: var(--surface-round);
+}
+.param-tabs button {
+  flex: 1 1 0;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-code);
+  background: transparent;
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+  transition: color var(--t-hover), background var(--t-hover), box-shadow var(--t-hover);
+}
+.param-tabs button:hover {
+  color: var(--text-secondary);
+}
+.param-tabs button[data-on="true"] {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--elev-raised);
+}
+.param-tabs button span {
+  color: var(--text-faint);
+}
+.params-note {
+  margin: var(--sp-8) 0 0;
+  font-size: var(--fs-min);
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+.params {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 208px;
+  overflow-y: auto;
+}
+.params li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: 2px 0;
+  font-size: var(--fs-min);
+  color: var(--text-secondary);
+}
+.params .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pstate {
+  flex: none;
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+.pstate[data-tone="upstream"] {
+  color: var(--success);
+}
+.pstate[data-tone="missing"] {
+  color: var(--warning);
+}
+.mini {
+  flex: none;
+  height: 20px;
+  padding: 0 var(--sp-6);
+  border: 1px solid var(--border-field);
+  border-radius: var(--r-code);
+  background: var(--bg);
+  font-size: var(--fs-min);
+  color: var(--text-faint);
+  transition: color var(--t-hover), border-color var(--t-hover);
+}
+.params li:hover .mini {
+  color: var(--text-secondary);
+}
+.mini:hover {
+  border-color: var(--text-faint);
+  color: var(--text);
+}
+
+.branch-edit {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-4) 0;
+}
+.branch-edit select.mini-field:first-of-type {
+  flex: 1 1 auto;
+  width: auto;
+}
+.branch-edit .mini-field {
+  min-width: 0;
+}
+.branch-edit select.mini-field:first-of-type {
+  flex: 1 1 auto;
+}
+.mini-field {
+  height: 26px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--border-field);
+  border-radius: var(--r-code);
+  background: var(--bg);
+  font-size: var(--fs-min);
+  color: var(--text);
+  min-width: 0;
+}
+.branch-edit select.mini-field {
+  flex: none;
+  width: 60px;
+}
+.branch-edit input.mini-field {
+  flex: none;
+  width: 76px;
+}
+.fallback {
+  flex: 1 1 auto;
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+.mini-btn {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--r-code);
+  background: transparent;
+  color: var(--text-muted);
+}
+.mini-btn:hover {
+  background: var(--surface-hover-rail);
+  color: var(--danger);
+}
+.branch-actions {
+  display: flex;
+  gap: var(--sp-6);
+  margin-top: var(--sp-8);
+}
+.btn-secondary.small {
+  height: 26px;
+  padding: 0 var(--sp-8);
+  font-size: var(--fs-min);
+}
+.btn-secondary.danger {
+  color: var(--danger);
+}
+.btn-secondary.danger:hover {
+  border-color: var(--danger);
+}
+
+.edge-path {
+  margin: 0 0 var(--sp-6);
+  font-size: var(--fs-secondary);
+  color: var(--text);
+}
+.edge-path .arrow {
+  color: var(--text-muted);
+  margin: 0 var(--sp-4);
+}
+
+/* 校验区 */
+.issues {
+  margin-top: auto;
+  padding-top: var(--sp-12);
+  border-top: 1px solid var(--border-subtle);
+}
+.issue {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-6);
+  border: none;
+  border-radius: var(--r-code);
+  background: transparent;
+  text-align: left;
+  font-size: var(--fs-min);
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.issue:hover {
+  background: var(--surface-hover-rail);
+}
+.issue[data-level="error"] {
+  color: var(--danger);
+}
+.issue[data-level="warn"] {
+  color: var(--warning);
+}
+.issue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ok-note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  margin: 0;
+  font-size: var(--fs-min);
+  color: var(--success);
+}
+
+/* ---- 窄窗口：palette 收窄，属性面板下移 ---- */
+@media (max-width: 1280px) {
+  .inspector {
+    width: 272px;
+  }
+  .palette {
+    width: 196px;
+  }
+}
+@media (max-width: 1100px) {
+  .inspector {
+    width: 264px;
+  }
+  .palette {
+    width: 184px;
+  }
+  .head-actions .saved {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .wf-page {
+    overflow: auto;
+  }
+  .wf-head {
+    flex-wrap: wrap;
+    padding: var(--sp-12) var(--sp-16);
+  }
+  .wf-body {
+    flex-direction: column;
+  }
+  .palette {
+    width: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .palette-list {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 0 var(--sp-12) var(--sp-8);
+  }
+  .agent {
+    flex: none;
+  }
+  .palette-hint {
+    display: none;
+  }
+  /* 纵向堆叠时 stage 必须固定高度，否则被 flex 压缩成一条 */
+  .stage {
+    flex: none;
+    height: 440px;
+    min-height: 440px;
+  }
+  .inspector {
+    width: auto;
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
+}
+</style>

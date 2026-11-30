@@ -17,15 +17,16 @@ from pathlib import Path
 
 import yaml
 
+from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common.config import cfg
-from iqe_orchestrator.common.contracts import MODE_AUTHORITY
+from iqe_orchestrator.common.contracts import mode_authority
 from iqe_orchestrator.common.envelope import now_iso, ulid, validate
 
 log = logging.getLogger("orchestrator.plan")
 
 #: 计划里允许出现的 stage：monitor 只由 Scheduler 触发，不进计划。
 STAGE_MODES: dict[str, set[str]] = {
-    stage: set(modes) for stage, modes in MODE_AUTHORITY.items() if stage != "monitor"
+    stage: set(modes) for stage, modes in mode_authority().items() if stage != "monitor"
 }
 ALLOWED_STAGES = set(STAGE_MODES)
 STATUS_ENUM = {
@@ -73,6 +74,9 @@ class Step:
     max_attempts: int = 2
     timeout_s: float = 30.0
     on: dict = field(default_factory=dict)
+    #: 编译期钉住的契约版本（``{version, digest}``），见 common/contract_versions.py。
+    #: 空 = 没 pin（内置 workflow 的历史状态），运行期按 ``unpinned`` 计数，不阻断。
+    contract_pin: dict = field(default_factory=dict)
 
     @staticmethod
     def parse(raw: dict) -> Step:
@@ -84,6 +88,7 @@ class Step:
             timeout_s=float(raw.get("timeout_s", cfg.stage_timeout_s)),
             # 路由表可能与注册表/内置计划共享同一份对象，解析时立刻深拷贝
             on=copy.deepcopy(raw.get("on") or {}),
+            contract_pin=copy.deepcopy(raw.get("contract_pin") or {}),
         )
 
 
@@ -132,6 +137,7 @@ class Plan:
                     "max_attempts": s.max_attempts,
                     "timeout_s": s.timeout_s,
                     **({"on": copy.deepcopy(s.on)} if s.on else {}),
+                    **({"contract_pin": copy.deepcopy(s.contract_pin)} if s.contract_pin else {}),
                 }
                 for s in self.steps
             ],
@@ -284,6 +290,33 @@ def validate_plan(plan_dict: dict, *, max_steps: int | None = None) -> list[str]
             "regression" not in on or "not_regression" not in on
         ):
             v.append(f"V9 step={s['id']}（5b）必须同时给出 regression 与 not_regression 路由")
+
+    # ---------------- V11 / V12 契约 pin（doc 10 §4.3） ----------------
+    for s in steps:
+        pin = s.get("contract_pin")
+        if not pin:
+            # 推荐但不强制：内置 workflow 先保持无 pin，运行期按 unpinned 计数
+            continue
+        if not isinstance(pin, dict):
+            v.append(f"V11 step={s['id']} 的 contract_pin 必须是 {{version, digest}} 对象")
+            continue
+        version = str(pin.get("version") or "")
+        dg = str(pin.get("digest") or "")
+        if not contract_ver.VERSION_RE.match(version):
+            v.append(
+                f"V11 step={s['id']} 的 contract_pin.version 非法: {version!r}"
+                "（系统生成的时间戳 YYYY.MM.DD.HHMMSS）"
+            )
+            continue
+        if not contract_ver.DIGEST_RE.match(dg):
+            v.append(f"V11 step={s['id']} 的 contract_pin.digest 非法: {dg!r}")
+            continue
+        verdict = contract_ver.check_pin(pin, s["stage"], s["mode"])
+        if verdict["status"] == contract_ver.PIN_DRIFT:
+            v.append(
+                f"V12 step={s['id']}（{s['stage']}:{s['mode']}）契约漂移：pin {version} -> "
+                f"当前 {verdict.get('version')}，{verdict.get('detail')}"
+            )
     return v
 
 

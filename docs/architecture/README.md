@@ -72,6 +72,10 @@
 | [04-Mock-Agent设计.md](04-Mock-Agent设计.md) | 8 个 Agent × 13 mode 的剧本、夹具、证据与结论词 |
 | [05-数据模型与部署演示.md](05-数据模型与部署演示.md) | 表的写权分工、目录骨架、部署拓扑、演示脚本、观测 |
 | [06-边界与待确认.md](06-边界与待确认.md) | 非目标、风险、从 Mock 到真实的替换点 |
+| [07-通信契约总表.md](07-通信契约总表.md) | **面向改契约的人**：拓扑/账号权限、信封逐字段、12 阶段逐一收发契约、事件、失败矩阵、北向 HTTP 与指标清单 |
+| [08-后端请求与编排逻辑.md](08-后端请求与编排逻辑.md) | **面向读代码的人**：进程装配、HTTP 层规则、触发链、Dispatch–Await 全链路与幂等分层、计划三级来源与 V0–V9、五节点图语义与状态机、持久化与并发、已知缺陷清单 |
+| [09-编排层节点元数据化与热更新方案.md](09-编排层节点元数据化与热更新方案.md) | **规划稿（未执行）**：节点全自定义的 `nodes.json` 规格、契约补到 mode 粒度、三层热更新与在飞 case 版本 pin、编辑/校验/发布接口、P0–P6 实施与验收 |
+| [10-前端编排驱动执行与路由DSL规划.md](10-前端编排驱动执行与路由DSL规划.md) | **v4（P1 已落地）**：前端 DAG 即执行依据——契约按 mode 版本化（版本号系统生成的 UTC 时间戳 + sha256 指纹，账本 `contract-versions.json`，改契约必须带变更说明，`make gen-check` 拦），workflow 用 `contract_pin` 钉完整版本，运行期两层硬校验（契约漂移 `drift` 阻断、`compatible` 落后只告警、出参缺字段/类型/枚举越界即 `output_contract_drift`）；余下：`routes` 字段路由 DSL + `shape: free`、DAG→steps 编译器、N8 反向门禁（批次 1b–5，聊天域不做） |
 | [schemas/stage-contracts.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json) | mode 归属与出入参形状（唯一权威） |
 | [schemas/plan.schema.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/plan.schema.json) | 计划契约：steps / on 路由 / validator 版本 |
 | [schemas/envelope.schema.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/envelope.schema.json) | 消息信封 |

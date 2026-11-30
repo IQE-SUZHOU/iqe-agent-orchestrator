@@ -8,6 +8,15 @@
 #
 # 注意：镜像内跑的是 mock 剧本 + 演示口令（默认 ci-demo-pass），仅供演示/参考，
 # 不要当作生产镜像使用（生产请用根目录 Dockerfile：无状态进程 + 外部 PG/MQ）。
+
+# ---------- 前端构建阶段：web-ui（Vue3 + Naive UI） → web_dist 静态产物 ----------
+FROM node:22-alpine AS webui
+WORKDIR /build/web-ui
+COPY web-ui/package.json web-ui/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web-ui/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -31,6 +40,8 @@ COPY orchestrator/pyproject.toml orchestrator/MANIFEST.in orchestrator/README.md
 COPY orchestrator/src ./orchestrator/src
 COPY agents/pyproject.toml agents/MANIFEST.in agents/README.md ./agents/
 COPY agents/src ./agents/src
+# Vue SPA 产物随包安装（web.py find_dist：包内 web_dist）
+COPY --from=webui /build/web-ui/dist ./orchestrator/src/iqe_orchestrator/web_dist
 RUN python -m pip install --no-cache-dir ./orchestrator ./agents && rm -rf /build
 
 # 运行用户：9 个 python 进程用 10001（与根 Dockerfile 的 UID 保持一致）；

@@ -1,6 +1,6 @@
 # 文档索引
 
-两层：**架构文档**（为什么要这样设计）与**运行手册**（怎么跑、怎么排障、踩过哪些坑）。
+三层：**架构文档**（为什么要这样设计）、**接口文档**（前端/调用方怎么对接）与**运行手册**（怎么跑、怎么排障、踩过哪些坑）。
 
 ## 架构文档 `architecture/`
 
@@ -18,6 +18,16 @@
 > 文档里的路径一律按**当前代码布局**书写：`common/data/schemas/` 指包内资源目录
 > （`orchestrator/src/iqe_orchestrator/common/data/schemas/`，agents 侧同构副本）。
 
+## 接口文档 `api/`
+
+| 文档 | 读它来回答 |
+|---|---|
+| [api/README · 北向接口总表](api/README.md) | 24 个 HTTP 端点的请求/响应字段、错误码、真实样例；前端对接的唯一入口 |
+| [api/CHANGELOG · 接口变更日志](api/CHANGELOG.md) | 本版接口改了什么（🆕/♻️/⚠️/🗑️/❌ 标记），前端要跟着改哪几处 |
+| `api/openapi.snapshot.json` | 上次被认可的 OpenAPI 基线，审计工具用它做参数级 diff |
+
+> 改了 `app.py` / `web.py` / `web-ui/src/api` 就跑 `make api-audit`：**未标注的变更会被拦下**（退出 1）。
+
 ## 运行手册
 
 | 文档 | 内容 |
@@ -28,4 +38,6 @@
 
 * 契约的**唯一权威**是 `common/data/schemas/` 下的 JSON 文件；文档解释它，不改写它。
 * 新增/修改计划结构、subject、表结构时，先改 schema 与 `migrations/`，再回填文档。
+* HTTP 端点的权威描述在 [api/README.md](api/README.md)，每次改动必须在 [api/CHANGELOG.md](api/CHANGELOG.md) 打标；
+  [07 · 通信契约总表](architecture/07-通信契约总表.md) 的北向接口表只是索引。
 * 拆分相关规则（共享层真源、同步命令、门禁测试）见 [00 · 代码结构与拆分](architecture/00-代码结构与拆分.md)。

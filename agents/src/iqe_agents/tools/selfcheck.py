@@ -25,7 +25,7 @@ import jsonschema
 
 from iqe_agents.common import paths
 from iqe_agents.common.config import cfg
-from iqe_agents.common.contracts import MODE_AUTHORITY
+from iqe_agents.common.contracts import contracts_doc, mode_authority
 from iqe_agents.common.mock import Fixtures, pick_scenario
 from iqe_agents.common.tools import fingerprint
 from iqe_agents.monitor.playbook import handler as monitor_handler
@@ -344,9 +344,10 @@ def check(label: str, cond: bool, detail: str = "") -> bool:
     return False
 
 
-def validate_output(stage: str, out: dict) -> tuple[bool, str]:
+def validate_output(stage: str, out: dict, mode: str | None = None) -> tuple[bool, str]:
+    """按 stage + 单 mode 校验出参：modes_detail 里写了该 mode 的必出字段（doc 09 §4）。"""
     try:
-        jsonschema.validate(instance=out, schema=validate_stage_contract(stage, "output"))
+        jsonschema.validate(instance=out, schema=validate_stage_contract(stage, "output", mode))
         return True, ""
     except jsonschema.ValidationError as exc:
         return False, f"{stage} 输出违反契约: {exc.message} @ {'/'.join(map(str, exc.path))}"
@@ -381,7 +382,7 @@ class Runner:
         ctx = Ctx(stage=stage, env=env, scenario=pick_scenario(env), db=self.db, fixtures=FIXTURES)
         coro = HANDLERS[stage](ctx)
         out = await (asyncio.wait_for(coro, timeout_s) if timeout_s else coro)
-        ok, detail = validate_output(stage, out)
+        ok, detail = validate_output(stage, out, mode)
         if not ok:
             FAILURES.append(f"{stage}/{scenario} 契约")
             print(f"FAIL {stage}/{scenario} 输出契约 :: {detail}")
@@ -1972,6 +1973,7 @@ async def selfcheck_reporting() -> None:
 def plan_semantics(raw: dict) -> list[str]:
     """计划语义自检（schema 表达不了的：双分支、回炉方向、mode 归属）。"""
     issues: list[str] = []
+    authority = mode_authority()
     steps = list(raw.get("steps") or [])
     ids = [str(s.get("id")) for s in steps]
     index = {sid: i for i, sid in enumerate(ids)}
@@ -1979,10 +1981,10 @@ def plan_semantics(raw: dict) -> list[str]:
         issues.append("计划里不应出现 monitor（由 Scheduler 触发）")
     for step in steps:
         sid, stage, mode = str(step.get("id")), str(step.get("stage")), str(step.get("mode"))
-        if stage not in MODE_AUTHORITY:
+        if stage not in authority:
             issues.append(f"{sid}: 未知 stage={stage}")
             continue
-        if mode not in MODE_AUTHORITY[stage]:
+        if mode not in authority[stage]:
             issues.append(f"{sid}: {stage} 不接受 mode={mode}")
         for verb, act in (step.get("on") or {}).items():
             act = act or {}
@@ -2082,10 +2084,19 @@ async def selfcheck_alias() -> None:
 async def main() -> int:
     print(f"selfcheck_agents: data={DATA}")
     print(f"interpreter={sys.version.split()[0]}")
+    authority = mode_authority()
     check(
         "8 个 Agent 都对上了 stage-contracts 的 mode 归属",
-        set(HANDLERS) == set(MODE_AUTHORITY) and sum(len(m) for m in MODE_AUTHORITY.values()) == 13,
-        json.dumps({k: list(v) for k, v in MODE_AUTHORITY.items()}, ensure_ascii=False),
+        set(HANDLERS) == set(authority) and sum(len(m) for m in authority.values()) == 13,
+        json.dumps({k: list(v) for k, v in authority.items()}, ensure_ascii=False),
+    )
+    detail_map = contracts_doc().get("modes_detail") or {}
+    wanted = {(s_, m) for s_, ms in authority.items() for m in ms}
+    have = {(s_, m) for s_, mm in detail_map.items() for m in mm}
+    check(
+        "13 个 mode 都有单 mode 契约（modes_detail，含无 golden 覆盖的 2 个）",
+        wanted <= have,
+        f"缺少 {sorted(wanted - have)}",
     )
     await selfcheck_monitor()
     await selfcheck_triage()

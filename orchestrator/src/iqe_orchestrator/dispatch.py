@@ -16,7 +16,7 @@ from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import age_ms, load, make_command, now_iso
-from iqe_orchestrator.common.logs import counters, log_with
+from iqe_orchestrator.common.logs import counters, log_io, log_with
 
 log = logging.getLogger("orchestrator.dispatch")
 
@@ -56,7 +56,7 @@ def _dlq_reason(env: dict | None, headers: dict, original_rk: str) -> str:
 
         jsonschema.validate(
             instance=env.get("payload") or {},
-            schema=validate_stage_contract(env.get("stage") or "", "input"),
+            schema=validate_stage_contract(env.get("stage") or "", "input", env.get("mode")),
         )
     except Exception as exc:
         return f"contract_violation: {str(exc)[:160]}"
@@ -166,6 +166,11 @@ class BusGateway:
                 subject=f"ci.cmd.{stage}.{action}",
                 mode=mode,
             )
+            log_io(
+                log,
+                "io_cmd_out",
+                {"stage": stage, "step_id": step_id, "mode": mode, "input": payload},
+            )
             result = await asyncio.wait_for(fut, timeout=timeout)
         except TimeoutError:
             counters.inc("ci_dispatch_timeouts_total", stage=stage)
@@ -273,6 +278,16 @@ class BusGateway:
             status=status,
             age_ms=age_ms(env),
             redelivered=bool(message.redelivered),
+        )
+        log_io(
+            log,
+            "io_result_in",
+            {
+                "stage": env["stage"],
+                "status": status,
+                "output": env["payload"].get("output"),
+                "error": env["payload"].get("error"),
+            },
         )
         fut = self.pending.get(key)
         if fut is None:

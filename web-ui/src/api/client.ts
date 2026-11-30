@@ -1,0 +1,132 @@
+import type * as T from "./types";
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      headers: { "content-type": "application/json" },
+      ...init,
+    });
+  } catch (e) {
+    throw new ApiError(0, `网络错误：${(e as Error).message}（orchestrator 是否在运行？）`);
+  }
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const body = await res.json();
+      detail = typeof body?.detail === "string" ? body.detail : JSON.stringify(body);
+    } catch {
+      detail = await res.text().catch(() => "");
+    }
+    throw new ApiError(res.status, detail || `HTTP ${res.status}`);
+  }
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) return (await res.json()) as T;
+  return (await res.text()) as unknown as T;
+}
+
+const q = (params: Record<string, string | number | undefined | null>): string => {
+  const usp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") usp.set(k, String(v));
+  }
+  const s = usp.toString();
+  return s ? `?${s}` : "";
+};
+
+export const api = {
+  healthz: () => request<T.HealthStatus>("/healthz"),
+  readyz: () => request<T.HealthStatus>("/readyz"),
+  counters: () => request<string>("/api/counters"),
+
+  scenarios: () => request<T.ScenarioInfo>("/api/scenarios"),
+  totals: () => request<T.Totals>("/api/totals"),
+  stats: () => request<T.Stats>("/api/stats"),
+
+  scans: (limit = 8) => request<{ items: T.Scan[] }>(`/api/scans${q({ limit })}`),
+  runScan: (body: {
+    scenario?: string;
+    lookback?: string;
+    jobs_filter?: string[];
+    wait?: boolean;
+  }) => request<T.ScanResult>("/api/scan", { method: "POST", body: JSON.stringify(body) }),
+  triggerDaily: (day?: string) =>
+    request<T.DailyResult>("/api/report/daily", { method: "POST", body: JSON.stringify({ day }) }),
+
+  cases: (f: {
+    status?: string;
+    signal?: string;
+    plan_source?: string;
+    limit?: number;
+  } = {}) => request<{ items: T.CaseRow[]; count: number }>(`/api/cases${q(f)}`),
+  caseDetail: (id: string) => request<T.CaseDetail>(`/api/cases/${encodeURIComponent(id)}/detail`),
+  replay: (id: string) =>
+    request<{ ok: boolean; gen?: number }>(`/api/cases/${encodeURIComponent(id)}/replay`, {
+      method: "POST",
+    }),
+  planUrl: (id: string) => `/api/cases/${encodeURIComponent(id)}/plan.yaml`,
+
+  plans: (limit = 60) => request<{ items: T.PlanRow[] }>(`/api/plans${q({ limit })}`),
+  workflows: () =>
+    request<{
+      items: T.Workflow[];
+      registry_dir: string;
+      mode_rules: Record<string, string[]>;
+      path_matrix: unknown;
+    }>("/api/workflows"),
+
+  /** 12 个 agent 的契约（GET /api/agents/contracts）：默认字段 + demos 样例 + 定制 */
+  agentContracts: () => request<T.AgentContractsResponse>("/api/agents/contracts"),
+  saveAgentContract: (
+    modeKey: string,
+    direction: "input" | "output",
+    content: Record<string, unknown>,
+    note?: string,
+  ) =>
+    request<T.AgentContractSaveResult>(
+      `/api/agents/contracts/${encodeURIComponent(modeKey)}/${direction}`,
+      { method: "PUT", body: JSON.stringify({ content, note }) },
+    ),
+  validateAgentContract: (body: {
+    mode_key: string;
+    direction: "input" | "output";
+    content: Record<string, unknown>;
+  }) =>
+    request<T.AgentContractValidateResult>("/api/agents/contracts/validate", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /** 编排画布的数据源：12 个 mode + 内置默认流程 */
+  workflowModes: () => request<T.WorkflowModesResponse>("/api/workflows/modes"),
+  /** key 默认 "draft"：PUT 的 `default` 是内置只读流程，会被后端 403 */
+  workflowDraft: (key = "draft") =>
+    request<T.WorkflowDraft>(`/api/workflows/drafts/${encodeURIComponent(key)}`),
+  saveWorkflowDraft: (key: string, body: { nodes: unknown[]; edges: unknown[]; title?: string }) =>
+    request<{ ok: boolean; key: string; sha256: string; draft: T.WorkflowDraft }>(
+      `/api/workflows/drafts/${encodeURIComponent(key)}`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+
+  dlq: (limit = 20) => request<{ items: T.DlqItem[] }>(`/api/dlq${q({ limit })}`),
+
+  /** 只读配置快照（GET /api/config） */
+  config: () => request<T.AppConfig>("/api/config"),
+
+  /** 某天日报（GET /api/daily-report?day=YYYY-MM-DD）；缺该天返回 404 → ApiError */
+  dailyReport: (day?: string) => request<T.DailyReport>(`/api/daily-report${q({ day })}`),
+
+  /** 故障注入演练（POST /api/ops/inject）：真的往总线发命令，用来验证幂等与 DLQ */
+  inject: (body: T.InjectRequest) =>
+    request<T.InjectResult>("/api/ops/inject", { method: "POST", body: JSON.stringify(body) }),
+};

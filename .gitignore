@@ -25,3 +25,6 @@ deploy/secrets.env
 
 # 已知口令黑名单（本机私有）
 deploy/secret_denylist.txt
+
+# 构建产物指针（tag/digest），机器本地状态，不入库
+/deploy/.last_build

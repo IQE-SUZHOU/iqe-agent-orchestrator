@@ -61,9 +61,9 @@ Postgres `10.96.75.0:5432`（`infra-database/postgres`）。可用 `AMQP_HOST_LO
 离线自检（不连 MQ；`graph_smoke` 只要一个 Postgres 存 checkpoint）：
 
 ```bash
-$VENV -m iqe_agents.tools.selfcheck                  # 144 项断言：8 Agent / 13 mode / 19 份 ci_feed / 计划语义
+$VENV -m iqe_agents.tools.selfcheck                  # 145 项断言：8 Agent / 13 mode / 19 份 ci_feed / 计划语义
 $VENV -m iqe_orchestrator.tools.graph_smoke          # 状态机 + 计划层，FakeGateway，13 个场景
-$VENV -m iqe_orchestrator.tools.ui_render_check      # 离线渲染 4 个 Web UI 页面（空库 + 合成数据）
+$VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响应形状（Vue SPA 契约；空库 + 合成数据用 --empty）
 ```
 
 > `ci-selfcheck` 是同一入口的 console script（与 `python -m iqe_agents.tools.selfcheck` 等价）。
@@ -78,13 +78,13 @@ $VENV -m iqe_orchestrator.tools.ui_render_check      # 离线渲染 4 个 Web UI
 | `agents/src/iqe_agents/common/` | 上面这份底座的**字节级副本**（`make sync-common` 同步，`tests/contract/test_common_parity.py` 门禁），Agent 侧禁止手改 |
 | `agents/src/iqe_agents/runtime.py` | Agent 消费循环：mode/形状校验 → 四层幂等 claim → 跑剧本 → 发布 result → ack |
 | `agents/src/iqe_agents/<stage>/` | 8 个 Agent 各自的 `main.py`（入口）与 `playbook.py`（按 `payload.mode` 分派的剧本）；`triage/skills/` 是三份 SKILL 提示卡 |
-| `orchestrator/src/iqe_orchestrator/` | `app.py`（HTTP API + Web UI）、`graph.py`（状态机 + CaseEngine：按 step_id 存输出、按 `on.<verb>` 路由）、`dispatch.py`（下发/等待/DLQ 归档）、`plan.py`（注册表 + LLMPlanner + V0–V9）、`scan.py`、`scheduler.py`、`reporting.py`、`migrate.py`、`migrations/001_init.sql`、`ui/templates/` |
+| `orchestrator/src/iqe_orchestrator/` | `app.py`（HTTP API + SPA 聚合接口）、`web.py`（Vue SPA 静态托管 `/ui/*`）、`graph.py`（状态机 + CaseEngine：按 step_id 存输出、按 `on.<verb>` 路由）、`dispatch.py`（下发/等待/DLQ 归档）、`plan.py`（注册表 + LLMPlanner + V0–V9）、`scan.py`、`scheduler.py`、`reporting.py`、`migrate.py`、`migrations/001_init.sql` |
 | `orchestrator/src/iqe_orchestrator/common/data/workflows/` | 内置计划注册表：`s1_observe_only` / `s2_full` / `s3_test_no_repro` |
 | `orchestrator/src/iqe_orchestrator/common/data/fixtures/` | mock 数据源：`ci_feed/*.json`（19 个 Monitor 场景）、`known_issues.json`、`triage/`、`reviewer/`、`remediation/`、`repro/`、`regression/`、`ticketing/`、`reporting/`、`plans/`（LLM 计划夹具） |
 | `orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json` | **权威契约**：8 个 stage 的 mode 归属与 input/output JSON Schema（两侧副本必须一致） |
 | `tests/integration/test_e2e_monitor_scenarios.py` | 端到端验收（真 MQ + 真 DB + 真 9 进程） |
 | `scripts/` | `run_local.sh`（起 9 个进程）、`sync_common.sh`、`check_secrets.sh` |
-| `tools/`（包内） | `orchestrator/src/iqe_orchestrator/tools/`：`setup_broker.py`、`graph_smoke.py`、`ui_render_check.py`；`agents/src/iqe_agents/tools/selfcheck.py` |
+| `tools/`（包内） | `orchestrator/src/iqe_orchestrator/tools/`：`setup_broker.py`、`graph_smoke.py`、`api_contract_check.py`；`agents/src/iqe_agents/tools/selfcheck.py` |
 | `deploy/` | `k8s/00-infra.yaml`（vhost/库说明）、`k8s/20-orchestrator.yaml`、`k8s/21-agents.yaml`（8 个 Deployment）、`deploy.sh` |
 
 ---
@@ -316,9 +316,12 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
 * asyncpg：`$1::date` 的参数必须是 `datetime.date`（`db.py` 的 `_as_date()`）；
   jsonb 读写要在 `DB.create` 与测试 `_fetch` 都设置 `json/jsonb` 文本 codec；
   **查询 jsonb 列拿到的是 `str`**，写脚本时必须先 `json.loads`。
-* **`TemplateResponse(request, name, context)`**：starlette 1.x 删掉了旧签名
-  （症状：UI 全站 500 `TypeError: unhashable type: 'dict'`，而 JSON API 全绿）。跑 `ui_render_check`。
-* **Jinja 里 `x.items` 不是键 `"items"`**：dict 属性查找先命中 `dict.items` 方法，写 `dlq["items"]`。
+* **SPA 托管：Starlette 1.x 的 `StaticFiles.get_response` 对未命中路径是 `raise HTTPException(404)`，不是返回 404 响应**：
+  深链回退 index.html 必须 `except StarletteHTTPException`（判 `status_code == 404`），只判返回值会全 404。
+  同时服务器前缀（`api` `healthz` `readyz` `metrics` `docs`）要先直接 404，不能被 index.html 接管，
+  否则 `/api/*` 的 404 变 HTML，前端 JSON 解析炸。跑 `api_contract_check` 兜住。
+* **`web-ui` 构建产物查找顺序**：`IQE_WEB_DIST` → `<cwd>/web-ui/dist` → 包内 `web_dist/`（镜像路径）；
+  都没有时 `/ui/*` 不挂载，本地起服务前先 `make web-ui`（或 `cd web-ui && npm run build`）。
 * **日报的“天”必须统一时区**：`created_at::date` 与本机日期（+8）对不上，跨天全 0。
   统一走 `common/dates.py` + `REPORT_TZ`，半开区间 `[day 00:00, day+1 00:00)`。
 * DLQ 里“原始 routing key”要从 x-death 的 **`routing-keys`（数组）** 取，不是 `message.routing_key`
@@ -378,7 +381,7 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
 
 | 项 | 结果 |
 |---|---|
-| 离线自检 `ci-selfcheck` | **144 项断言全通过**（8 Agent / 13 mode / 19 份 ci_feed / 计划语义） |
+| 离线自检 `ci-selfcheck` | **145 项断言全通过**（8 Agent / 13 mode / 19 份 ci_feed / 计划语义） |
 | 状态机 `graph_smoke` | 13 个场景（观察 / 内部分支 / 外部分支 / 三闸门回炉 / reject / blocked / timeout / s3 / LLM） |
 | 端到端 | 18 个 ci_feed 场景逐个 `POST /api/scan`，Case 全部按 §6 的期望收敛 |
 | 集成测试 | `pytest -m integration` **43 passed**（19 场景参数化 + 分支形态 + 三闸门 + 计划层 + 幂等/DLQ/重放 + API/UI） |
@@ -444,14 +447,14 @@ kubectl -n ci-triage rollout status deployment/orchestrator
 
 ```bash
 $VENV -m iqe_agents.tools.selfcheck                  # deploy.sh 的第一步，不过就不部署
-$VENV -m iqe_orchestrator.tools.ui_render_check      # UI 页面渲染（空库 + 真实数据）
+$VENV -m iqe_orchestrator.tools.api_contract_check   # /api/* 契约断言（空库 + 真实数据）
 $VENV -m iqe_orchestrator.tools.graph_smoke          # 状态机与计划层
 ```
 ### 10.4 本轮：口令轮换 + 专属账号 + 镜像迁项目（2026-11-27）
 
 | 项 | 结果 |
 |---|---|
-| 离线 | `pytest -m "unit or contract"` **62 passed**；`ci-selfcheck` 144 项；ruff / black / isort / `check_secrets.sh` 全绿 |
+| 离线 | `pytest -m "unit or contract"` **62 passed**；`ci-selfcheck` 145 项；ruff / black / isort / `check_secrets.sh` 全绿 |
 | 本机 9 进程（新口令） | `pytest -m integration` **43 passed** |
 | 集群（镜像 `20261127-1141-5126ec0-1f0777a47a23`） | `pytest -m integration` **43 passed**（先红后绿：修掉 `MAX_PLAN_STEPS` 漂移，见第 9 节） |
 | 回滚锚点 digest | `sha256:604b6b0643449d6e953bdf421d35d07a4d42962c0db2ae6d49d592b0188afcc5` |

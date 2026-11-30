@@ -1,0 +1,9 @@
+# Vue / Vite
+node_modules/
+dist/
+*.local
+*.tsbuildinfo
+
+# 工具缓存
+.vite/
+.DS_Store

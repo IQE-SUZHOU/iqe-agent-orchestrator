@@ -1,38 +1,37 @@
-"""编排层服务入口：LangGraph 引擎 + 总线网关 + Admin API + Web UI。"""
+"""编排层服务入口：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 托管）。"""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
-from fastapi.templating import Jinja2Templates
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse, PlainTextResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
 from iqe_orchestrator.common import bus as bus_mod
+from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common.config import cfg
-from iqe_orchestrator.common.contracts import MODE_AUTHORITY, path_matrix
+from iqe_orchestrator.common.contracts import mode_authority, path_matrix
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
 from iqe_orchestrator.common.logs import counters, log_with, setup_logging
 from iqe_orchestrator.common.mock import Fixtures
 
+from . import agents_catalog
 from .dispatch import BusGateway
 from .graph import CaseEngine
 from .plan import LLMPlanner, PlanResolver, PlanStore
 from .reporting import trigger_daily
 from .scan import ScanRunner
 from .scheduler import Scheduler
+from .web import mount_web_ui
 
 log = logging.getLogger("orchestrator.app")
-UI_DIR = Path(__file__).resolve().parent / "ui"
 
 #: UI/运维面板展示夹具时用的目录（一个 Agent 一个目录，里面按场景分文件）。
 AGENT_FIXTURES = (
@@ -61,6 +60,25 @@ class DailyRequest(BaseModel):
     day: str | None = None
 
 
+class AgentContractBody(BaseModel):
+    """面板保存的一份契约：``content`` 就是编辑器里的 JSON 对象。"""
+
+    content: dict
+    note: str | None = None
+
+
+class AgentContractValidateBody(BaseModel):
+    mode_key: str
+    direction: str
+    content: dict
+
+
+class WorkflowDraftBody(BaseModel):
+    nodes: list[dict]
+    edges: list[dict]
+    title: str | None = None
+
+
 class InjectRequest(BaseModel):
     kind: str  # bad_command | duplicate_command
     stage: str = "triage"
@@ -85,6 +103,8 @@ class Runtime:
         self.saver: AsyncPostgresSaver | None = None
         self.ckpt_pool: AsyncConnectionPool | None = None
         self.started_at = now_iso()
+        #: hotreload.startup() 的结果：生效的节点配置世代摘要。
+        self.nodes_config: dict[str, object] = {}
 
 
 RT = Runtime()
@@ -93,11 +113,14 @@ RT = Runtime()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
+    from . import hotreload
     from .migrate import ensure_ready
 
     RT.db = await DB.create()
     await RT.db.init_schema()
     await ensure_ready(RT.db)
+    # 节点配置世代：库里 published 的那一版换掉镜像内基线（PG 不可用则退回基线并标 degraded）。
+    RT.nodes_config = await hotreload.startup(RT.db)
     await bus_mod.wait_ready(timeout=90)
     RT.bus = await bus_mod.connect(declare=True, prefetch=cfg.orch_prefetch)
     RT.gw = BusGateway(RT.bus, RT.db)
@@ -153,7 +176,6 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="CI Triage Orchestrator", lifespan=lifespan)
-templates = Jinja2Templates(directory=str(UI_DIR / "templates"))
 
 
 # --------------------------------------------------------------------------- 健康
@@ -188,6 +210,9 @@ async def readyz():
         "svc": "orchestrator",
         "workflows": await RT.db.count_workflows(),
         "plan_mode": cfg.plan_mode,
+        # 生效的节点配置世代（doc 09 §6.1）：degraded_config=true 说明跑的是镜像基线，不是库里的版本。
+        "nodes_version": RT.nodes_config.get("nodes_version"),
+        "degraded_config": bool(RT.nodes_config.get("degraded_config")),
     }
 
 
@@ -322,9 +347,108 @@ async def api_workflows():
     return {
         "items": await RT.db.list_workflows(),
         "registry_dir": cfg.workflows_dir,
-        "mode_rules": {stage: list(modes) for stage, modes in MODE_AUTHORITY.items()},
+        "mode_rules": {stage: list(modes) for stage, modes in mode_authority().items()},
         "path_matrix": path_matrix(),
     }
+
+
+# --------------------------------------------------------------------------- Agent 契约 / 编排草稿
+async def _agent_overrides() -> dict:
+    """面板保存过的定制（没有 PG 或还没存过 → 空，页面照常显示默认字段）。"""
+    if RT.db is None:
+        return {}
+    row = await RT.db.config_published(agents_catalog.AGENT_CONFIG_KIND)
+    return ((row or {}).get("doc") or {}).get("overrides") or {}
+
+
+@app.get("/api/agents/contracts")
+async def api_agent_contracts():
+    """12 个 agent 的默认输入/输出字段：契约字段表 + demos 样例 + 面板定制。
+
+    字段清单来自 stage-contracts.json，字段来源来自 nodes.json 的 input 声明，
+    职责与编号来自 agents_catalog.AGENT_SPECS —— 三处都不在这里手写。
+    """
+    data = agents_catalog.build_contracts(await _agent_overrides())
+    # PG 没起来时默认值照样能看，只是存不住；前端据 storage 把保存按钮降级成只读
+    data["storage"] = "config_revisions" if RT.db else "none"
+    return data
+
+
+@app.put("/api/agents/contracts/{mode_key}/{direction}")
+async def api_agent_contract_put(mode_key: str, direction: str, body: AgentContractBody):
+    """保存某个 mode 某个方向的契约。校验不过返回 422 + 字段级错误。"""
+    errors = agents_catalog.validate_content(mode_key, direction, body.content)
+    if errors:
+        return JSONResponse(status_code=422, content={"ok": False, "errors": errors})
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    at = now_iso()
+    kind = agents_catalog.AGENT_CONFIG_KIND
+    prev = await RT.db.config_published(kind)
+    version = contract_ver.now_version((prev or {}).get("version"))
+    merged = agents_catalog.merge_override(
+        await _agent_overrides(), mode_key, direction, body.content, at
+    )
+    saved = await RT.db.config_patch(
+        kind=kind,
+        version=version,
+        patch=lambda doc: doc.update({"overrides": merged}),
+        note=body.note,
+        actor="web",
+    )
+    return {
+        "ok": True,
+        "mode_key": mode_key,
+        "direction": direction,
+        "updated_at": at,
+        "version": saved["version"],
+        "sha256": saved["sha256"],
+    }
+
+
+@app.post("/api/agents/contracts/validate")
+async def api_agent_contract_validate(body: AgentContractValidateBody):
+    errors = agents_catalog.validate_content(body.mode_key, body.direction, body.content)
+    return {"ok": not errors, "errors": errors}
+
+
+@app.get("/api/workflows/modes")
+async def api_workflow_modes():
+    """编排画布的 palette：12 个 mode、各自输出端口与建议分支 + 内置默认流程。"""
+    return agents_catalog.modes_payload()
+
+
+@app.get("/api/workflows/drafts/{key}")
+async def api_workflow_draft(key: str):
+    """读草稿；``default`` 是内置的图片流程（只读，不在库里）。"""
+    if key == agents_catalog.DEFAULT_DRAFT_KEY:
+        return agents_catalog.default_flow()
+    if RT.db is None:
+        raise HTTPException(404, "draft_not_found")
+    row = await RT.db.config_revision(agents_catalog.DRAFT_CONFIG_KIND, key)
+    if not row:
+        raise HTTPException(404, "draft_not_found")
+    doc = dict(row.get("doc") or {})
+    doc.update({"key": key, "source": "db", "saved_at": row.get("published_at")})
+    return doc
+
+
+@app.put("/api/workflows/drafts/{key}")
+async def api_workflow_draft_put(key: str, body: WorkflowDraftBody):
+    """保存草稿：服务端复核环/引用/分支唯一，不信任前端已校验过的结论。"""
+    if key == agents_catalog.DEFAULT_DRAFT_KEY:
+        raise HTTPException(403, "builtin_draft_readonly")
+    draft = {"title": body.title, "nodes": body.nodes, "edges": body.edges}
+    errors = agents_catalog.validate_draft(draft)
+    if errors:
+        return JSONResponse(status_code=422, content={"ok": False, "errors": errors})
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    doc = agents_catalog.normalize_draft(draft, key=key, source="db")
+    saved = await RT.db.config_put(
+        kind=agents_catalog.DRAFT_CONFIG_KIND, key=key, doc=doc, actor="web"
+    )
+    return {"ok": True, "key": key, "sha256": saved["sha256"], "draft": doc}
 
 
 @app.get("/api/dlq")
@@ -419,46 +543,10 @@ async def api_inject(req: InjectRequest):
     }
 
 
-# --------------------------------------------------------------------------- Web UI
-@app.get("/", response_class=HTMLResponse)
-async def ui_index(request: Request):
-    cases = await RT.db.list_cases(limit=120)
-    scans = await RT.db.list_scans(8)
-    workflows = await RT.db.list_workflows()
-    async with RT.db.pool.acquire() as conn:
-        plans_n = await conn.fetchval("select count(*) from plans")
-        dlq_n = await conn.fetchval("select count(*) from dlq")
-        ev_n = await conn.fetchval("select count(*) from evidence")
-        runs_n = await conn.fetchval("select count(*) from stage_runs")
-    scenarios = sorted(p.stem for p in Fixtures().path("ci_feed").glob("*.json"))
-    return templates.TemplateResponse(
-        request,
-        "index.html",
-        {
-            "request": request,
-            "cases": cases,
-            "scans": scans,
-            "workflows": workflows,
-            "stats": {
-                "plans": plans_n,
-                "dlq": dlq_n,
-                "evidence": ev_n,
-                "stage_runs": runs_n,
-                "cases": len(cases),
-            },
-            "scenarios": scenarios,
-            "cfg": {
-                "plan_mode": cfg.plan_mode,
-                "scan_interval": cfg.monitor_scan_interval_s,
-                "repro_enabled": cfg.repro_enabled,
-                "ticket_autocreate": cfg.ticket_autocreate,
-            },
-        },
-    )
-
-
-@app.get("/ui/cases/{case_id}", response_class=HTMLResponse)
-async def ui_case(request: Request, case_id: str):
+# --------------------------------------------------------------------------- 聚合查询（Vue SPA 专用）
+@app.get("/api/cases/{case_id}/detail")
+async def api_case_detail(case_id: str):
+    """Case 详情页一次取齐的聚合视图（旧 Jinja 详情页的服务端拼装搬进 JSON API）。"""
     case = await RT.db.get_case(case_id)
     if not case:
         raise HTTPException(404, "case_not_found")
@@ -473,76 +561,77 @@ async def ui_case(request: Request, case_id: str):
             dict(r)
             for r in await conn.fetch("select * from reviews where case_id=$1 order by id", case_id)
         ]
-        fixes = [
+        remediations = [
             dict(r)
             for r in await conn.fetch("select * from remediations where case_id=$1", case_id)
         ]
-        vers = [
+        verifications = [
             dict(r)
             for r in await conn.fetch("select * from verifications where case_id=$1", case_id)
         ]
-        regs = [
+        regressions = [
             dict(r) for r in await conn.fetch("select * from regressions where case_id=$1", case_id)
         ]
-        kb = [
+        kb_entries = [
             dict(r)
             for r in await conn.fetch(
                 "select * from kb_entries where case_id=$1 order by id desc", case_id
             )
         ]
     plan_yaml = RT.store.read(case_id, plan["plan_id"]) if plan else None
-    steps = (plan or {}).get("steps") or []
-    step_status = (case.get("progress") or {}).get("step_status") or {}
-    attempts = (case.get("progress") or {}).get("attempts") or {}
-    return templates.TemplateResponse(
-        request,
-        "case.html",
-        {
-            "request": request,
-            "case": case,
-            "plan": plan,
-            "plan_yaml": plan_yaml,
-            "trace": trace,
-            "evidence": ev,
-            "tickets": tickets,
-            "reviews": reviews,
-            "fixes": fixes,
-            "vers": vers,
-            "regs": regs,
-            "kb": kb,
-            "steps": steps,
-            "step_status": step_status,
-            "attempts": attempts,
-            "json": json.dumps,
-        },
-    )
+    return {
+        "case": case,
+        "plan": plan,
+        "plan_yaml": plan_yaml,
+        "trace": trace,
+        "evidence": ev,
+        "tickets": tickets,
+        "reviews": reviews,
+        "remediations": remediations,
+        "verifications": verifications,
+        "regressions": regressions,
+        "kb_entries": kb_entries,
+    }
 
 
-@app.get("/ui/plans", response_class=HTMLResponse)
-async def ui_plans(request: Request):
-    return templates.TemplateResponse(
-        request,
-        "plans.html",
-        {
-            "request": request,
-            "plans": await RT.db.list_plans(60),
-            "workflows": await RT.db.list_workflows(),
-        },
-    )
-
-
-@app.get("/ui/health", response_class=HTMLResponse)
-async def ui_health(request: Request):
+@app.get("/api/totals")
+async def api_totals():
+    """首页 KPI 计数。"""
     async with RT.db.pool.acquire() as conn:
-        rows = [
-            dict(r)
-            for r in await conn.fetch(
-                "select stage, status, count(*) n, round(avg(latency_ms)) avg_ms, max(latency_ms) max_ms"
-                " from stage_runs group by 1,2 order by 1,2"
-            )
-        ]
-    return templates.TemplateResponse(
-        request,
-        "health.html",
-        {"request": request, "rows": rows, "counters": counters.render(), "dlq": await api_dlq(10)},
-    )
+        cases_n = await conn.fetchval("select count(*) from cases")
+        runs_n = await conn.fetchval("select count(*) from stage_runs")
+        plans_n = await conn.fetchval("select count(*) from plans")
+        ev_n = await conn.fetchval("select count(*) from evidence")
+        dlq_n = await conn.fetchval("select count(*) from dlq")
+    return {
+        "cases": cases_n,
+        "stage_runs": runs_n,
+        "plans": plans_n,
+        "evidence": ev_n,
+        "dlq": dlq_n,
+    }
+
+
+@app.get("/api/counters", response_class=PlainTextResponse)
+async def api_counters():
+    """进程内计数器（Prometheus 文本的独立取用口，运行状态页用）。"""
+    return PlainTextResponse(counters.render())
+
+
+@app.get("/api/config")
+async def api_config():
+    """UI 面板只读配置快照。"""
+    from . import hotreload
+
+    return {
+        "plan_mode": cfg.plan_mode,
+        "scan_interval_s": cfg.monitor_scan_interval_s,
+        "repro_enabled": cfg.repro_enabled,
+        "ticket_autocreate": cfg.ticket_autocreate,
+        "nodes": hotreload.status(),
+    }
+
+
+# --------------------------------------------------------------------------- Web UI（Vue SPA 托管）
+# 必须最后注册：/api/* 与探活端点先匹配，其余 /ui/* 由静态文件 + SPA 回落接管。
+mount_web_ui(app)

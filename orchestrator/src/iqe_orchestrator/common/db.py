@@ -2,14 +2,17 @@
 
 写权分工（实现期收敛，避免双写竞态）：
 - 编排层拥有 cases / scans / stage_runs / plans / workflows / daily_reports / reviews /
-  tickets / remediations / verifications / regressions / kb_entries；
+  tickets / remediations / verifications / regressions / kb_entries，以及
+  config_revisions（节点配置的真源，只有发布路径会写，见 doc 09 §6.1）；
 - Agent 只写 evidence 与 msg_dedup（幂等层 1）。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -17,6 +20,7 @@ from typing import Any
 import asyncpg
 
 from .config import cfg
+from .paths import migrations_dir
 
 log = logging.getLogger("ci_triage.common.db")
 
@@ -75,10 +79,21 @@ class DB:
         await self.pool.close()
 
     async def init_schema(self) -> None:
-        sql = SCHEMA_FILE.read_text(encoding="utf-8")
-        async with self.pool.acquire() as conn:
-            await conn.execute(sql)
-        log.info("schema ready")
+        """按文件名顺序执行 migrations/*.sql（都是幂等语句，可以重复跑）。
+
+        001 之外还有 002_nodes_config.sql（节点配置真源）。Agent 侧的 common/ 没有
+        migrations 目录，也没人调本方法；真被调用时退回只跑 001（它自带全部基础表），
+        不该因为找不到目录就把 Agent 起服务卡住。
+        """
+        files = [SCHEMA_FILE]
+        try:
+            files += sorted(p for p in migrations_dir().glob("*.sql") if p != SCHEMA_FILE)
+        except FileNotFoundError:
+            log.debug("没有 migrations 目录（Agent 侧正常），只执行 %s", SCHEMA_FILE.name)
+        for f in files:
+            async with self.pool.acquire() as conn:
+                await conn.execute(f.read_text(encoding="utf-8"))
+            log.info("schema applied: %s", f.name)
 
     # ---------- 幂等层 1 ----------
     async def claim(self, key: str, stage: str) -> bool:
@@ -391,6 +406,186 @@ class DB:
                 source,
                 version,
             )
+
+    # ---------------- 配置世代：nodes.json 的真源（doc 09 §6.1，只有编排层写）----------------
+    async def config_publish(
+        self,
+        *,
+        kind: str,
+        version: str,
+        sha256: str,
+        doc: dict,
+        note: str | None = None,
+        actor: str | None = None,
+    ) -> None:
+        """发布一个世代：新版 published，同 kind 原来的 published 退成 retired。
+
+        两步必须同事务 —— 中途崩掉会留下两个 published，重启时物化哪一版都不对。
+        同 (kind, version) 重复发布按「内容重发」处理：覆盖正文与时间。
+        """
+        payload = json.dumps(doc, ensure_ascii=False)
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "update config_revisions set status='retired'"
+                " where kind=$1 and status='published' and version <> $2",
+                kind,
+                version,
+            )
+            await conn.execute(
+                """insert into config_revisions
+                     (kind, version, sha256, doc, status, note, actor, published_at)
+                   values($1,$2,$3,$4::jsonb,'published',$5,$6,now())
+                   on conflict (kind, version) do update set
+                     sha256=$3, doc=$4::jsonb, status='published',
+                     note=$5, actor=$6, published_at=now()""",
+                kind,
+                version,
+                sha256,
+                payload,
+                note,
+                actor,
+            )
+
+    async def config_seed(
+        self,
+        *,
+        kind: str,
+        version: str,
+        sha256: str,
+        doc: dict,
+        actor: str = "image",
+    ) -> bool:
+        """库里一版都没有时，把镜像内的那版记进去（有历史就绝不覆盖）。返回是否插入。"""
+        async with self.pool.acquire() as conn:
+            res = await conn.execute(
+                """insert into config_revisions(kind, version, sha256, doc, status, note, actor, published_at)
+                   values($1,$2,$3,$4::jsonb,'published',$5,$6,now())
+                   on conflict (kind, version) do nothing""",
+                kind,
+                version,
+                sha256,
+                json.dumps(doc, ensure_ascii=False),
+                "镜像内基线（首次启动登记）",
+                actor,
+            )
+        return res.endswith("1")
+
+    async def config_patch(
+        self,
+        *,
+        kind: str,
+        version: str,
+        patch: Callable[[dict], None],
+        note: str | None = None,
+        actor: str | None = None,
+    ) -> dict:
+        """事务内对当前 published 的 doc 做「读-改-写」（配置面板并发安全的唯一入口）。
+
+        面板一次只改一份 doc 里的一个格子，不能整份覆盖：两人同时改不同 agent 的契约时，
+        先读后整份写会把对方刚存的那格冲掉。这里 ``select … for update`` 锁行后再合并，
+        合并函数由调用方给（纯函数，读起来像在改内存）。
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """select doc from config_revisions
+                   where kind=$1 and status='published'
+                   order by published_at desc limit 1 for update""",
+                kind,
+            )
+            doc: dict = dict(row["doc"] or {}) if row else {}
+            patch(doc)
+            payload = json.dumps(doc, ensure_ascii=False, sort_keys=True)
+            sha = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            await conn.execute(
+                "update config_revisions set status='retired'"
+                " where kind=$1 and status='published' and version <> $2",
+                kind,
+                version,
+            )
+            await conn.execute(
+                """insert into config_revisions
+                     (kind, version, sha256, doc, status, note, actor, published_at)
+                   values($1,$2,$3,$4::jsonb,'published',$5,$6,now())
+                   on conflict (kind, version) do update set
+                     sha256=$3, doc=$4::jsonb, status='published',
+                     note=$5, actor=$6, published_at=now()""",
+                kind,
+                version,
+                sha,
+                json.dumps(doc, ensure_ascii=False),
+                note,
+                actor,
+            )
+            return {"kind": kind, "version": version, "sha256": sha, "doc": doc}
+
+    async def config_put(
+        self,
+        *,
+        kind: str,
+        key: str,
+        doc: dict,
+        note: str | None = None,
+        actor: str | None = None,
+    ) -> dict:
+        """按 key 存一份独立文档（workflow 草稿用）：**不 retire 其它行**。
+
+        草稿是多档并存的，和「配置世代」语义不同——后者一个 kind 只允许一版生效。
+        """
+        payload = json.dumps(doc, ensure_ascii=False, sort_keys=True)
+        sha = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """insert into config_revisions
+                     (kind, version, sha256, doc, status, note, actor, published_at)
+                   values($1,$2,$3,$4::jsonb,'published',$5,$6,now())
+                   on conflict (kind, version) do update set
+                     sha256=$3, doc=$4::jsonb, note=$5, actor=$6, published_at=now()""",
+                kind,
+                key,
+                sha,
+                json.dumps(doc, ensure_ascii=False),
+                note,
+                actor,
+            )
+        return {"kind": kind, "key": key, "sha256": sha}
+
+    async def config_published(self, kind: str = "nodes") -> dict | None:
+        """当前 published 的那一版（含整份 doc）。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """select version, sha256, doc, note, actor, published_at
+                   from config_revisions
+                   where kind=$1 and status='published'
+                   order by published_at desc limit 1""",
+                kind,
+            )
+        return dict(row) if row else None
+
+    async def config_revision(self, kind: str, version: str) -> dict | None:
+        """按版本号取一版（含 doc），回滚用。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select version, sha256, doc, status, note, actor, published_at"
+                " from config_revisions where kind=$1 and version=$2",
+                kind,
+                version,
+            )
+        return dict(row) if row else None
+
+    async def config_history(self, kind: str = "nodes", limit: int = 20) -> list[dict]:
+        """最近 N 版清单（不带 doc 正文，只给大小与时间，列表页够用）。"""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """select version, sha256, status, note, actor, created_at, published_at,
+                          octet_length(doc::text) as bytes
+                   from config_revisions
+                   where kind=$1
+                   order by coalesce(published_at, created_at) desc
+                   limit $2""",
+                kind,
+                limit,
+            )
+        return [dict(r) for r in rows]
 
     async def prune_workflows(self, keep: list[str]) -> int:
         """注册表镜像：删掉 YAML 里已不存在的旧行（工作流改名/下线的清理）。"""

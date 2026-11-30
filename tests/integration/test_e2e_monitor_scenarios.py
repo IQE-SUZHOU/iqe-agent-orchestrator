@@ -641,33 +641,67 @@ def test_api_surface_health_and_stats():
     assert "ci_dispatch_total" in metrics and "ci_cases_finished_total" in metrics, metrics[:300]
 
 
-# --------------------------------------------------------------------------- Web UI 页面
-def test_ui_pages_render_with_real_data():
-    """Web UI 是交付项：任务列表 / 编排计划 / 实时进度三个页面必须真的渲染出数据。
+# --------------------------------------------------------------------------- Web UI（Vue SPA）与其数据契约
+def test_ui_spa_shell_and_aggregate_endpoints():
+    """Web UI 已重构为 Vue SPA（web-ui 子项目，dist 由 FastAPI 挂在 /ui/*）。
 
-    历史坑：starlette 1.x 删掉了 TemplateResponse(name, context) 旧签名，UI 全部 500，
-    而纯 JSON API 测试发现不了 —— 这条用例就是把它钉住。
+    页面本身是静态壳，数据一律走 /api/* 聚合端点——这条用例钉住两件事：
+      1) SPA 壳与深链接可访问，且服务端路径绝不回落到 HTML 壳
+         （历史坑是 TemplateResponse 签名变 500；现在的坑是前端按字段名渲染）；
+      2) 详情页聚合端点 /api/cases/{id}/detail 的键与前端契约一致。
     """
     res = trigger_scan("new_failure")
     rows = wait_cases(res["scan_id"], 3)
     err_case = next(r for r in rows if r["signal"] == "error")
     case_id = err_case["case_id"]
 
-    pages = {
-        "/": ["Case 列表", case_id],
-        "/ui/plans": ["Workflow 注册表", "已封存计划"],
-        "/ui/health": ["Stage 执行情况"],
-        f"/ui/cases/{case_id}": ["编排计划", "执行轨迹", "reproduction"],
-    }
-    for path, markers in pages.items():
+    # SPA 壳：根路径与前端深链接
+    for path in ("/ui/", f"/ui/cases/{case_id}", "/ui/plans", "/ui/health"):
         r = requests.get(f"{BASE}{path}", timeout=60)
         assert r.status_code == 200, (path, r.status_code, r.text[:300])
         assert "text/html" in r.headers.get("content-type", ""), (path, r.headers)
-        for m in markers:
-            assert m in r.text, (path, m, r.text[:400])
+        assert 'id="app"' in r.text, (path, r.text[:400])
+
+    # 服务端路径不得被 SPA 回落接管
+    r = requests.get(f"{BASE}/ui/api/nope", timeout=60)
+    assert r.status_code == 404 and "text/html" not in r.headers.get("content-type", ""), r.text[:200]
+    r = requests.get(f"{BASE}/api/nope", timeout=60)
+    assert r.status_code == 404 and "text/html" not in r.headers.get("content-type", ""), r.text[:200]
+    # 根路径：不再是旧 Jinja 首页，而是 302 到 SPA 入口。
+    # NodePort 上的书签与 deploy.sh 提示都写在根路径，这里给 404 等于把入口砸了。
+    r = requests.get(f"{BASE}/", timeout=60, allow_redirects=False)
+    assert r.status_code in (301, 302, 307, 308), (r.status_code, r.text[:200])
+    assert r.headers.get("location", "").startswith("/ui"), r.headers.get("location")
+    r = requests.get(f"{BASE}/", timeout=60)
+    assert r.status_code == 200 and "text/html" in r.headers.get("content-type", ""), r.text[:200]
+    assert 'id="app"' in r.text, r.text[:200]
+
+    # 聚合端点：首页 KPI、计数器、详情页全量键
+    totals = api("/api/totals")
+    assert {"cases", "stage_runs", "plans", "evidence", "dlq"} <= set(totals), totals
+    assert totals["cases"] >= 3 and totals["stage_runs"] > 0, totals
+    assert "ci_" in api("/api/counters"), api("/api/counters")[:200]
+
+    detail = api(f"/api/cases/{case_id}/detail")
+    assert {
+        "case",
+        "plan",
+        "plan_yaml",
+        "trace",
+        "evidence",
+        "tickets",
+        "reviews",
+        "remediations",
+        "verifications",
+        "regressions",
+        "kb_entries",
+    } <= set(detail), sorted(detail)
+    progress = detail["case"].get("progress") or {}
+    assert progress.get("plan_steps") and "step_status" in progress, progress
 
     # 详情页里的 plan.yaml 原文与 UI 上显示的计划同源（sha256 可核对）
     plan = api(f"/api/cases/{case_id}/plan")
     raw = api(f"/api/cases/{case_id}/plan.yaml")
     assert plan["plan_id"] in raw, raw[:300]
     assert plan["steps"], plan
+    assert "plan_yaml" in detail and detail["plan"], detail["plan"]

@@ -21,7 +21,7 @@ from .common.config import cfg
 from .common.contracts import is_valid_mode, stage_modes, validate_stage_contract
 from .common.db import DB
 from .common.envelope import age_ms, load, make_result
-from .common.logs import counters, log_with, setup_logging
+from .common.logs import counters, log_io, log_with, setup_logging
 from .common.mock import Fixtures, jitter, pick_scenario, should_fail
 
 log = logging.getLogger("iqe_agents.runtime")
@@ -158,6 +158,11 @@ class AgentRuntime:
             scenario=scenario,
             age_ms=age_ms(env),
         )
+        log_io(
+            log,
+            "io_cmd_in",
+            {"mode": mode, "attempt": attempt, "input": (env.get("payload") or {}).get("input")},
+        )
 
         # ttl 过期：直接回 expired（不重跑）
         if age_ms(env) > env.get("ttl_ms", 30000):
@@ -209,7 +214,7 @@ class AgentRuntime:
             output = await self.handler(ctx)
             if output is None:
                 output = {}
-            self._check_output(output, case_id)
+            self._check_output(output, case_id, mode)
             result = make_result(
                 command=env,
                 status="ok",
@@ -249,6 +254,16 @@ class AgentRuntime:
         dur = (asyncio.get_event_loop().time() - t0) * 1000
         counters.observe("ci_stage_duration_seconds", dur / 1000)
         counters.inc("ci_stage_results_total", stage=self.stage, status=result["payload"]["status"])
+        log_io(
+            log,
+            "io_result_out",
+            {
+                "mode": mode,
+                "status": result["payload"]["status"],
+                "output": result["payload"].get("output"),
+                "error": result["payload"].get("error"),
+            },
+        )
         await self._publish(env, result)
         await message.ack()
         log_with(
@@ -266,13 +281,13 @@ class AgentRuntime:
     async def _publish(self, command: dict, result: dict) -> None:
         await self.bus.publish_result(command, result)
 
-    def _check_output(self, output: dict, case_id: str | None) -> None:
+    def _check_output(self, output: dict, case_id: str | None, mode: str | None = None) -> None:
         """出参契约软校验：违反只告警（便于观察 Mock 与契约漂移），不阻断链路。"""
         import jsonschema
 
         try:
             jsonschema.validate(
-                instance=output, schema=validate_stage_contract(self.stage, "output")
+                instance=output, schema=validate_stage_contract(self.stage, "output", mode)
             )
         except jsonschema.ValidationError as exc:
             counters.inc("ci_output_contract_violations_total", stage=self.stage)
@@ -294,7 +309,9 @@ class AgentRuntime:
 
         try:
             jsonschema.validate(
-                instance=dict(env["payload"]), schema=validate_stage_contract(self.stage, "input")
+                instance=dict(env["payload"]),
+                # mode 必须传：不传就只校验 stage 级并集，mode 粒度的收紧完全不生效（doc 10 §1）
+                schema=validate_stage_contract(self.stage, "input", mode),
             )
         except jsonschema.ValidationError as exc:
             raise ValueError(f"stage={self.stage} mode={mode}: {exc.message}") from exc

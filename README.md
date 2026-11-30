@@ -2,6 +2,8 @@
 
 CI Staging 失败分诊的可运行实现：**1 个编排层**（Python + LangGraph）与 **8 个 Mock Agent**。
 
+> **动手前先读 [AGENTS.md](AGENTS.md)**：六条架构不变量、改契约/改接口的流程、已踩过的坑清单、以及协作硬约束。
+
 业务口径来自总体流程图：**12 个阶段、两条分支、三道闸门**。阶段用「8 个 Agent × mode」承载，
 共 13 个执行单元：
 
@@ -27,15 +29,17 @@ CI Staging 失败分诊的可运行实现：**1 个编排层**（Python + LangGr
 Agent 业务是夹具驱动的 mock，但**消息拓扑、计划校验、分支路由、幂等、超时重试、闸门回炉、
 DLQ、记账**都是真的。设计与取舍见 [`docs/architecture/`](docs/architecture/README.md)。
 
-## 两个顶级子项目
+## 三个自包含子项目
 
-仓库按交付边界拆成两个**自包含**子项目：各自有 `pyproject.toml`、`src/`、`tests/`、
-`README.md`，可以单独安装、单独打镜像、单独发版。
+仓库按交付边界拆成三个**自包含**子项目：`orchestrator/` 与 `agents/` 各有 `pyproject.toml`、
+`src/`、`tests/`、`README.md`，可以单独安装、单独打镜像、单独发版；`web-ui/` 是 Node 子项目，
+单独 `npm run build`，构建产物由编排层挂载到 `/ui/*`。
 
 | 子项目 | 包名 | 入口 | 职责 |
 |---|---|---|---|
-| [`orchestrator/`](orchestrator/README.md) | `iqe-orchestrator` | `ci-orchestrator` / `ci-graph-smoke` / `ci-ui-check` / `ci-broker-setup` / `ci-db-migrate` | LangGraph 状态机、计划层（workflow 优先 + LLM 兜底）、按 step_id 的路由与分支跳转、Dispatch-Await 网关、HTTP API 与 Web UI、迁移 |
+| [`orchestrator/`](orchestrator/README.md) | `iqe-orchestrator` | `ci-orchestrator` / `ci-graph-smoke` / `ci-ui-check` / `ci-broker-setup` / `ci-db-migrate` | LangGraph 状态机、计划层（workflow 优先 + LLM 兜底）、按 step_id 的路由与分支跳转、Dispatch-Await 网关、HTTP API、Vue SPA 静态托管、迁移 |
 | [`agents/`](agents/README.md) | `iqe-agents` | `ci-agent-{monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}` / `ci-selfcheck` | 8 个 Agent 的消费循环、契约校验、四层幂等、13 个 mode 的剧本与夹具 |
+| [`web-ui/`](web-ui/README.md) | `iqe-web-ui` | `npm run dev` / `npm run build` | Vue 3 + Naive UI 单页应用：总览 / Case 详情 / 编排计划 / 运行状态；只调 `/api/*` |
 
 ### 共享层：一份源码、两处副本
 
@@ -54,8 +58,8 @@ DLQ、记账**都是真的。设计与取舍见 [`docs/architecture/`](docs/arch
 │   │   │   ├── bus.py db.py envelope.py contracts.py kb.py config.py paths.py health.py logs.py mock.py dates.py
 │   │   │   ├── tools/{fingerprint,logdistiller}.py
 │   │   │   └── data/{schemas,workflows,fixtures}/
-│   │   ├── app.py graph.py plan.py dispatch.py scheduler.py scan.py reporting.py migrate.py main.py
-│   │   ├── migrations/  ui/templates/  tools/
+│   │   ├── app.py graph.py plan.py dispatch.py scheduler.py scan.py reporting.py migrate.py main.py web.py
+│   │   ├── migrations/  tools/  web_dist/（镜像内的前端构建产物）
 │   └── tests/
 ├── agents/                           # 子项目 2
 │   ├── src/iqe_agents/
@@ -64,20 +68,25 @@ DLQ、记账**都是真的。设计与取舍见 [`docs/architecture/`](docs/arch
 │   │   ├── {monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}/
 │   │   ├── migrations/  tools/selfcheck.py
 │   └── tests/
+├── web-ui/                           # 子项目 3：Vue 3 + Naive UI SPA（Vite；dist 由编排层托管到 /ui/*）
+│   ├── src/{main.ts router.ts App.vue api/ components/ pages/}
+│   └── dist/                         # npm run build 产物
 ├── tests/                            # 跨子项目：unit / contract / integration
 ├── docs/                             # 架构文档与运行手册
 ├── deploy/                           # k8s 清单 + 部署脚本
 ├── scripts/                          # run_local / sync_common / check_secrets
 ├── pyproject.toml                    # 工作区：统一 lint/format/test 配置 + dev 依赖
 ├── Makefile
-└── Dockerfile                        # 一个镜像装两个子项目，9 个 Deployment 换 command
+└── Dockerfile                        # node 阶段构建 web-ui/dist + 一个镜像装两个 Python 子项目，9 个 Deployment 换 command
 ```
 
 ## 快速开始
 
 ```bash
-# 0) 安装（editable：两个子项目一起装）
+# 0) 安装（editable：两个 Python 子项目一起装）
 make install-dev
+# 0b) 前端构建（Vue SPA，产物 web-ui/dist 由编排层挂载到 /ui/*）
+make web-ui
 
 # 1) 中间件（复用集群已有 RabbitMQ / Postgres；幂等）
 export PG_DSN='postgresql://postgres:<pass>@10.96.75.0:5432/ci_triage'
@@ -88,7 +97,7 @@ ci-db-migrate
 bash scripts/run_local.sh
 
 # 3) UI / API
-open http://127.0.0.1:8080/          # Case 列表 / 计划 / 实时进度
+open http://127.0.0.1:8080/ui/        # Vue SPA：Case 列表 / 计划 / 实时进度（需先 make web-ui）
 curl -s http://127.0.0.1:8080/api/scenarios | python -m json.tool
 
 # 4) 端到端验收（需要上面的栈在跑）
@@ -101,7 +110,7 @@ ORCH_BASE_URL=http://127.0.0.1:8080 PG_DSN="$PG_DSN" pytest -m integration
 make test                     # 单元 + 契约（共享层一致性 / 计划 schema / 计划语义）
 make selfcheck                # 8 Agent × 13 mode 的行为断言 + 19 份 CI feed + 计划夹具
 PG_DSN=... make smoke         # 编排层状态机（FakeGateway + Postgres checkpointer）
-PG_DSN=... make ui-check      # 4 个 Web UI 页面：真实数据 + 空库边界各渲染一遍
+PG_DSN=... make ui-check      # /api/* 契约断言：真实数据 + 空库合成数据各跑一遍
 ```
 
 ## 12 阶段 demo（给具体实现人员）

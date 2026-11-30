@@ -1,5 +1,16 @@
-# 一份镜像装两个子项目：orchestrator + agents，靠不同 console script 起 9 个进程（1 编排 + 8 Agent）。
+# 一份镜像装三个子项目：orchestrator + agents + web-ui（Vue SPA 静态产物），
+# 靠不同 console script 起 9 个进程（1 编排 + 8 Agent）；编排层在 /ui/* 托管 SPA。
 # 需要真正隔离时，可分别用 orchestrator/ 或 agents/ 单独构建（各自都带一份 common 层）。
+
+# ---------- 前端构建阶段：web-ui（Vue3 + Naive UI） → web_dist 静态产物 ----------
+FROM node:22-alpine AS webui
+WORKDIR /build/web-ui
+COPY web-ui/package.json web-ui/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web-ui/ ./
+RUN npm run build          # vue-tsc 类型检查 + vite build → dist/
+
+# ---------- 运行时镜像 ----------
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -14,6 +25,9 @@ COPY orchestrator/pyproject.toml orchestrator/MANIFEST.in orchestrator/README.md
 COPY orchestrator/src ./orchestrator/src
 COPY agents/pyproject.toml agents/MANIFEST.in agents/README.md ./agents/
 COPY agents/src ./agents/src
+# Vue SPA 产物拷进包内资源目录（pip install 时随包一起装进 site-packages；
+# web.py 的 find_dist 第 3 优先级：包内 web_dist）
+COPY --from=webui /build/web-ui/dist ./orchestrator/src/iqe_orchestrator/web_dist
 RUN python -m pip install --no-cache-dir ./orchestrator ./agents
 
 RUN useradd -r -u 10001 appuser \
