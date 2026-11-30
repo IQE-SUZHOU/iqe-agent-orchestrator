@@ -7,12 +7,33 @@
 | `iqe-agent-orchestrator_build-image` | `docker build` + 镜像内自检 + 推 Harbor | 从 GitHub 取 `feature/jsd_orchestrator`，构建并推送，**不碰集群** |
 | `iqe-agent-orchestrator_deploy-image` | 换镜像、必要时建库/建 Secret、盯 rollout | `MODE=status`：**只读现状**，什么都不改 |
 
+> **部署范围只有一件事：orchestrator。** 8 个 Agent 不在 k8s 部署，见下节。
+
+## 部署范围：只发 orchestrator（8 个 agent 不上 k8s）
+
+已定的口径：
+
+- `deploy/deploy_image.sh` 只 apply `00-infra.yaml` + `20-orchestrator.yaml`；
+- `deploy/k8s/21-agents.yaml` 留在仓库里当参考，**不 apply**；
+- 集群里现存的 8 个 `agent-*` Deployment **原样保留**：不滚动、不删除、也不在 diff 里出现。
+  连带一条：`rollout restart` 已经限定 `deployment/orchestrator`，
+  裸写 `rollout restart deployment` 会把 agent-* 一起重启，那是越界；
+- Secret 里 8 个 `AMQP_<stage>` 键**照旧生成**（阶段名单改从 `setup_broker.STAGES` 取）。
+  别顺手删：现存 agent Deployment 用 `secretKeyRef` 取这些键，键一旦没了，
+  它们下次重建就是 `CreateContainerConfigError`。
+
+代价要认下来：agent 进程是 `q.agent.<stage>` 唯一的消费者。k8s 侧没有 agent 时，
+新提交的 Case 会停在第一个 stage 一直 `running` —— 那是「没人干活」，不是编排层挂了。
+所以部署段的验收只到 orchestrator 的 `rollout` + `/readyz` + `/api/config`，**不验端到端跑单**。
+要端到端：本机 jsd 起 8 个 `ci-agent-*`（`scripts/run_local.sh`，连同一个 broker），
+或临时手动 `kubectl apply -f deploy/k8s/21-agents.yaml`。
+
 ## 设计：逻辑在仓库里，Jenkins 只是遥控器
 
 所有 docker / kubectl 的实际动作都写在仓库脚本里：
 
 - `deploy/build_image.sh` —— 构建 + 镜像内 selfcheck + 推 Harbor（**永不 kubectl**）
-- `deploy/deploy_image.sh` —— 渲染清单 + 建库/建 broker/建 Secret + apply + rollout（**永不 build**）
+- `deploy/deploy_image.sh` —— 渲染清单 + 建库/建 broker/建 Secret + apply + rollout（**永不 build**；只管 orchestrator）
 - `deploy/deploy.sh` —— 二者的串联（等价于老的 `make deploy`）
 
 Jenkinsfile 里**不写**任何构建/部署细节，只做「取码 → 调脚本 → 转述结果」。
@@ -87,8 +108,8 @@ make jenkins-install      # 体检通过后装（幂等：没有就建，有就�
 
 ### 回滚
 
-部署段每次日志开头都会打印当前 9 个 Deployment 的镜像（= 回滚锚点），
-结束时（无论成败）再打印一次命令：
+部署段每次日志开头都会打印当前 namespace 里所有 Deployment 的镜像（含不受管的 `agent-*`，
+它们也在日志里，只是不会被改 = 回滚锚点），结束时（无论成败）再打印一次命令：
 
 ```
 MODE=deploy  CONFIRM=yes  SETUP=false  IMAGE_TAG=<日志开头那个旧 tag>
@@ -123,9 +144,9 @@ MODE=deploy  CONFIRM=yes  SETUP=false  IMAGE_TAG=<日志开头那个旧 tag>
 - Harbor `172.31.0.3:7777`，项目 `iqe-agent-orchestrator`；robot 账号
   `robot$iqe-agent-orchestrator+deploy` 只有 push 权限，它的 core API 会 403，
   所以部署前校验镜像存在用的是 registry v2 的 `HEAD /v2/<repo>/manifests/<tag>`。
-- 集群：namespace `ci-triage`，清单 `deploy/k8s/{00-infra,20-orchestrator,21-agents,30-allinone}.yaml`，
-  UI `http://172.31.0.3:30099`。`30-allinone.yaml` 是本地单容器演示用的，
-  构建脚本会**拒绝**把镜像往 `*-allinone` 仓库推。
+- 集群：namespace `ci-triage`，清单 `deploy/k8s/{00-infra,20-orchestrator}.yaml` 归流水线管，
+  `21-agents.yaml` 只作参考（不在流水线范围内，见「部署范围」），`30-allinone.yaml` 是本地单容器演示用的，
+  构建脚本会**拒绝**把镜像往 `*-allinone` 仓库推。UI `http://172.31.0.3:30099`。
 
 ## 手工等价命令（不经过 Jenkins）
 

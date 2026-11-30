@@ -85,7 +85,7 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
 | `tests/integration/test_e2e_monitor_scenarios.py` | 端到端验收（真 MQ + 真 DB + 真 9 进程） |
 | `scripts/` | `run_local.sh`（起 9 个进程）、`sync_common.sh`、`check_secrets.sh` |
 | `tools/`（包内） | `orchestrator/src/iqe_orchestrator/tools/`：`setup_broker.py`、`graph_smoke.py`、`api_contract_check.py`；`agents/src/iqe_agents/tools/selfcheck.py` |
-| `deploy/` | `k8s/00-infra.yaml`（vhost/库说明）、`k8s/20-orchestrator.yaml`、`k8s/21-agents.yaml`（8 个 Deployment）、`deploy.sh` |
+| `deploy/` | `build_image.sh`（构建+推 Harbor）、`deploy_image.sh`（**只部署 orchestrator**：apply `00-infra` + `20-orchestrator`）、`deploy.sh`（二者串联）、`k8s/00-infra.yaml`、`k8s/20-orchestrator.yaml`、`k8s/21-agents.yaml`（8 个 Agent 的清单，**仅作参考，流水线不 apply**——Agent 在本机跑）、`jenkins/` 两条流水线 |
 
 ---
 

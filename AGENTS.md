@@ -19,7 +19,7 @@ Mock 出来的 CI 失败分诊流水线：**Jenkins 巡检发现失败 → 定�
 |---|---|---|
 | 契约 stage / mode | **8 个 stage 键，展开 13 个 mode** | `python -c "import json;d=json.load(open('orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json'));print(len(d['stages']), sum(len(v['modes']) for v in d['stages'].values()))"` |
 | 流程图节点 | 12 个（两分支三闸门；一个 stage 可对应多个节点：reviewer=gate1/2/3、reproduction=evidence/verify、regression=check/bisect、reporting=case/daily） | `docs/architecture/01-架构总览.md` |
-| Agent / 部署单元 | 8 + 1 编排层 | `grep -c 'command: \["ci-agent-' deploy/k8s/21-agents.yaml` |
+| Agent / 部署单元 | 代码里 8 个 Agent + 1 编排层；**k8s 只部署编排层**（agent 在本机跑，见 §5.6） | `grep -c 'command: \["ci-agent-' deploy/k8s/21-agents.yaml` |
 | 数据表 | 15 张 | `grep -c 'create table if not exists' orchestrator/src/iqe_orchestrator/migrations/001_init.sql` |
 | 北向 HTTP 端点 | 24 个 | `make api-audit` |
 | 编排节点声明 | 13 条（`nodes.json`，**生成物**，P3 起是执行期唯一依据） | `make gen-check` |
@@ -180,8 +180,16 @@ mypy 有存量错误（约 99 处 / 18 文件），**别新增**；不要顺手�
 | 脚本 | 只做 | 绝不做 |
 |---|---|---|
 | `deploy/build_image.sh` | `docker build` + 镜像内 selfcheck + 推 Harbor | 任何 kubectl |
-| `deploy/deploy_image.sh` | 渲染清单 + 建库/建 broker/建 Secret + apply + rollout | 任何 build |
+| `deploy/deploy_image.sh` | 渲染清单 + 建库/建 broker/建 Secret + apply + rollout | 任何 build；**部署 8 个 Agent** |
 | `deploy/deploy.sh` | 二者串联（等价老行为） | — |
+
+**部署范围只有 orchestrator**：8 个 Agent 不在 k8s 部署 —— `deploy_image.sh` 只 apply
+`00-infra.yaml` + `20-orchestrator.yaml`，`k8s/21-agents.yaml` 仅留作参考（不 apply、不滚动、
+也不删除集群里现存的 `agent-*`）。Secret 里 8 个 `AMQP_<stage>` 键照旧生成（名单取自
+`setup_broker.STAGES`），否则现存 agent Deployment 下次重建会 `CreateContainerConfigError`。
+代价：agent 是 `q.agent.<stage>` 唯一的消费者，k8s 里没有 agent 时新 Case 会停在第一个 stage
+`running`，所以部署验收只看 orchestrator 的 rollout + `/readyz` + `/api/config`，不验端到端跑单；
+要端到端就在本机起 agent（`scripts/run_local.sh`）连同一个 broker。
 
 `MODE=status`（只看现状）/ `dry-run`（`kubectl diff`，只读）/ `deploy`（真改）三档；
 tag 规则只在 `build_image.sh` 里（`时间-git短sha[-dirty]-内容哈希12位`）。
@@ -202,7 +210,8 @@ Jenkinsfile **不含任何构建/部署逻辑**，只是取码 + 调上面两个
 |---|---|---|
 | Harbor 同 tag 重推不生效 | 节点缓存按 tag 命中 | tag 里带内容哈希，别复用 tag |
 | `common/` 两份漂移 | parity 测试按字节比 | 改完 `make sync-common` |
-| 阶段名单脚本硬编码 | 曾漂过 `review` vs `reviewer` | `deploy_image.sh` 从 k8s 清单反解，勿写死 |
+| 阶段名单脚本硬编码 | 曾漂过 `review` vs `reviewer` | `deploy_image.sh` 取 `setup_broker.STAGES`（与 broker 账号同源），勿写死 |
+| 说好不部署 agent 却动了它们 | 裸 `kubectl rollout restart deployment` 会连集群里遗留的 `agent-*` 一起重启；Secret 里少了 `AMQP_<stage>`，它们下次重建就 `CreateContainerConfigError` | 滚动只写 `deployment/orchestrator`；agent 的凭证键照旧生成 |
 | Jenkinsfile 里写 `\%`、`#` 注释、少个引号 | Groovy 解析失败，报错只给 `unexpected char`，跑完才看得见 | `make jenkins-check`（含 bash -n）先拦 |
 | Declarative 参数要首跑才注册 | 新任务 `buildWithParameters` 回 400 not parameterized | 安装器把参数定义直接写进 config.xml，并逐个核对参数名 |
 | 编排层多副本 | 回执配对是进程内 Future | 保持 `replicas: 1` + `Recreate` |

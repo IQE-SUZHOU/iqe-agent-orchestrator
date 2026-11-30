@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
-# 把一个**已经在 Harbor 里的镜像**部署到 ci-triage。不构建镜像（那是 build_image.sh 的事）。
+# 把一个**已经在 Harbor 里的镜像**部署到 ci-triage：只管 orchestrator 这一个 Deployment。
+# 不构建镜像（那是 build_image.sh 的事）。
+#
+# 范围（已定）：8 个 Agent 不在 k8s 部署。
+#   * deploy/k8s/21-agents.yaml 仍然留在仓库里当参考，但本脚本**不 apply、不 rollout、也不删**它管的东西；
+#     集群里现存的 agent-* Deployment 原样保留（真要动它们，自己手动 kubectl apply -f 21-agents.yaml）。
+#   * 后果要提前知道：agent 进程是 q.agent.<stage> 唯一的消费者。k8s 侧没有 agent 时，
+#     Case 会停在第一个 stage 一直 running —— 这是"没人干活"，不是部署失败。
+#     所以验收只看 orchestrator 的 rollout + /readyz + /api/config，不看端到端流程。
 #
 # 用法（三种模式，默认最危险的那个都不在默认位上）：
 #   MODE=status  bash deploy/deploy_image.sh                      # 只看现状，只读
@@ -43,10 +51,19 @@ fi
 REGISTRY="${HARBOR_REGISTRY:-172.31.0.3:7777}"
 REPO="${IMAGE_REPO:-$REGISTRY/iqe-agent-orchestrator/iqe-agent-orchestrator}"
 
-# 阶段名单从清单里反解，避免脚本与 Deployment 漂移（曾经就漂过一次：review → reviewer）。
-STAGES="${STAGES:-$(grep -hoE 'command: \["ci-agent-[a-z]+"\]' deploy/k8s/21-agents.yaml |
-                    sed -E 's/.*ci-agent-([a-z]+)".*/\1/' | sort -u | tr '\n' ' ')}"
-[ -n "${STAGES// /}" ] || { echo "无法从 deploy/k8s/21-agents.yaml 解析阶段名单"; exit 1; }
+# 阶段名单现在只剩一处用途：往 Secret 里写 AMQP_<stage> 键。
+# 集群里遗留的 agent-* Deployment 是用 secretKeyRef 取这些键的，键一旦被写没，
+# 那些 Pod 下次重建就会 CreateContainerConfigError —— 所以"不部署 agent"不等于"不发 agent 的凭证"。
+# 来源改成 broker 初始化工具里的 STAGES（与 broker 账号同源），不再拿 21-agents.yaml 当准。
+STAGES="${STAGES:-$("$PY" -c 'from iqe_orchestrator.tools.setup_broker import STAGES; print(" ".join(STAGES))' 2>/dev/null || true)}"
+# 兜底：venv 不干净时退回从清单反解（曾经就漂过一次：review → reviewer）。
+[ -n "${STAGES// /}" ] || STAGES="$(grep -hoE 'command: \["ci-agent-[a-z]+"\]' deploy/k8s/21-agents.yaml 2>/dev/null |
+                     sed -E 's/.*ci-agent-([a-z]+)".*/\1/' | sort -u | tr '\n' ' ')"
+[ -n "${STAGES// /}" ] || {
+  echo "✗ 解析不到阶段名单（$PY 里 import 不到 setup_broker，deploy/k8s/21-agents.yaml 也读不出来）"
+  echo "  宁可停下：名单为空会把 Secret 里遗留 agent Deployment 要用的 AMQP_* 键写没。"
+  exit 1
+}
 
 # 本机直连 Postgres 只能走 ClusterIP 10.96.75.0（172.31.0.3:5432 被 pg_hba 拒绝）
 PG_ADMIN="${PG_ADMIN:-postgresql://postgres:${PG_PASSWORD:-}@10.96.75.0:5432/ci_triage}"
@@ -61,6 +78,7 @@ if [ "$MODE" = status ]; then
   echo "== 现状（$NS）"
   kubectl -n "$NS" get deploy \
     -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,DESIRED:.spec.replicas,IMAGE:.spec.template.spec.containers[0].image
+  echo "   注：本流水线只负责 orchestrator；上面 agent-* 只是现状展示，不会被 apply / 滚动 / 删除。"
   echo "-- Harbor 里可回滚的 tag（按名字序，最新在末尾）："
   # 响应形如 {"name":"…","tags":["a","b"]}：只把 tags 数组里的字符串抠出来，
   # 别整个 JSON 往上糊（早先用 tr -d '[]"' 会把 name/tags 两个键名也吐出来，很难看）。
@@ -138,14 +156,19 @@ for f in deploy/k8s/*.yaml; do sed "s|IMAGE_TAG|$TAG_PART|g" "$f" > "$TMP/$(base
 # ── 只读模式：渲染 + diff，不动集群 ──
 if [ "$MODE" = dry-run ]; then
   echo "== 2) dry-run：kubectl diff（只读；不建 Secret、不 apply、不滚动）"
+  echo "   范围只有 00-infra + 20-orchestrator；21-agents.yaml 不在部署范围内（8 个 agent 不上 k8s）。"
   RC_ALL=0
-  for f in 00-infra 20-orchestrator 21-agents; do
+  for f in 00-infra 20-orchestrator; do
     echo "-- diff $f.yaml"
     set +e; kubectl -n "$NS" diff -f "$TMP/$f.yaml"; RC=$?; set -e
     # kubectl diff 的 1 表示"有差异"，不是错误；≥2 才是真失败
     [ "$RC" -le 1 ] || { echo "   ✗ $f.yaml diff 失败（rc=$RC）"; RC_ALL=$RC; }
     [ "$RC" -eq 1 ] && echo "   （$f.yaml 有差异 → 真部署会改这些）"
   done
+  echo "-- 不受本流水线管辖、但集群里还活着的 agent Deployment（部署后不会有任何变化）："
+  kubectl -n "$NS" get deploy -l app=ci-triage-agent \
+    -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,IMAGE:.spec.template.spec.containers[0].image \
+    2>/dev/null || echo "   （没有，或读不到）"
   [ "$RC_ALL" -eq 0 ] && { echo "##DRYRUN=ok"; echo "##IMAGE=$IMAGE"; } || exit 1
   exit 0
 fi
@@ -153,7 +176,7 @@ fi
 # ── 真部署 ──
 : "${PG_APP_USER:?缺少 PG_APP_USER：cp deploy/secrets.env.example deploy/secrets.env 后填真实值}"
 : "${PG_APP_PASS:?缺少 PG_APP_PASS（本系统专属库角色口令）}"
-: "${CI_APP_PASS:?缺少 CI_APP_PASS（编排层 + 8 个 Agent 共 9 个 MQ 账号共用的口令）}"
+: "${CI_APP_PASS:?缺少 CI_APP_PASS（编排层与 8 个 Agent 共 9 个 MQ 账号共用的口令；agent 不在 k8s 跑也要建，本机跑的 agent 要用）}"
 : "${RABBITMQ_ADMIN_PASS:?缺少 RABBITMQ_ADMIN_PASS}"
 : "${HARBOR_USER:?缺少 HARBOR_USER}"
 : "${HARBOR_PASS:?缺少 HARBOR_PASS}"
@@ -162,6 +185,7 @@ PG_APP_DSN_LOCAL="${PG_APP_DSN_LOCAL:-postgresql://${PG_APP_USER}:${PG_APP_PASS}
 
 if [ "$SETUP" = "1" ]; then
   echo "== 2) 前置：vhost /ci + 1 编排账号 + $(echo $STAGES | wc -w) 个 Agent 账号 + 目标数据库"
+  echo "   （Agent 账号照建：broker 权限和本机跑的 agent 都要用；这里只是不发 agent 的 Deployment）"
   kubectl -n infra-database port-forward svc/rabbitmq 15690:15672 >/dev/null 2>&1 &
   PF=$!; trap 'kill $PF 2>/dev/null || true; rm -rf "$TMP"' EXIT; sleep 2
   $PY -m iqe_orchestrator.tools.setup_broker --mgmt http://127.0.0.1:15690
@@ -189,40 +213,36 @@ else
   echo "== 2/3) SETUP=0 → 跳过 broker / 建库建表 / Secret，只换镜像与清单"
 fi
 
-echo "== 4) 应用清单（镜像 $TAG_PART）"
+echo "== 4) 应用清单（镜像 $TAG_PART，只碰 orchestrator）"
 CMV=$(kubectl -n "$NS" get cm ci-triage-config -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || echo none)
 SECV=$(kubectl -n "$NS" get secret ci-triage-credentials -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || echo none)
 kubectl apply -f "$TMP/00-infra.yaml"
 kubectl apply -f "$TMP/20-orchestrator.yaml"
-kubectl apply -f "$TMP/21-agents.yaml"
-# 先清掉上一代遗留的 Agent Deployment：阶段改名（review → reviewer、ticket → ticketing）后，
-# 旧 Deployment 会拿新镜像跑已经不存在的模块，CrashLoop 之外还会抢旧队列。
-for d in $(kubectl -n "$NS" get deploy -l app=ci-triage-agent -o jsonpath='{.items[*].metadata.name}'); do
-  stage="${d#agent-}"
-  case " $STAGES " in
-    *" $stage "*) ;;
-    *) echo "  删除遗留 Deployment $d"; kubectl -n "$NS" delete deploy "$d" --wait=false ;;
-  esac
-done
+# 21-agents.yaml 故意不 apply：8 个 Agent 已决定不在 k8s 部署，
+# 集群里现存的 agent-* Deployment 保持原镜像原样跑（既不滚动也不删除）。
+# 也不再清理"遗留"Deployment —— 那条逻辑的前提（我们拥有 agent-* 的全部生命周期）已经不成立。
+echo "  不受管的 agent Deployment（本次不做任何改动）："
+kubectl -n "$NS" get deploy -l app=ci-triage-agent \
+  -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,IMAGE:.spec.template.spec.containers[0].image \
+  2>/dev/null || echo "   （没有，或读不到）"
 
 # ConfigMap / Secret 变了不会自动重启 Pod：改了 MAX_PLAN_STEPS 这类上限或轮换口令后，
 # 线上进程还带着旧环境变量继续跑。这里比对 apply 前后的 resourceVersion，变了就滚动一次。
+# 注意只滚动 orchestrator：裸 `rollout restart deployment` 会连 agent-* 一起重启，越界了。
 CMV2=$(kubectl -n "$NS" get cm ci-triage-config -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || echo none)
 SECV2=$(kubectl -n "$NS" get secret ci-triage-credentials -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || echo none)
 if [ "$CMV" != "$CMV2" ] || [ "$SECV" != "$SECV2" ]; then
-  echo "  ConfigMap/Secret 有变更（$CMV→$CMV2 / $SECV→$SECV2）→ 滚动重启，让新环境变量生效"
-  kubectl -n "$NS" rollout restart deployment
+  echo "  ConfigMap/Secret 有变更（$CMV→$CMV2 / $SECV→$SECV2）→ 滚动 orchestrator，让新环境变量生效"
+  kubectl -n "$NS" rollout restart deployment/orchestrator
 fi
 
-echo "== 5) 等滚动完成"
+echo "== 5) 等滚动完成（只有 orchestrator）"
 kubectl -n "$NS" rollout status deployment/orchestrator --timeout=240s
-for s in $STAGES; do
-  kubectl -n "$NS" rollout status deployment/agent-"$s" --timeout=240s
-done
 
 echo "== 6) 当前镜像（回滚锚点，请记下 digest）"
 kubectl -n "$NS" get deploy -o custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image
 echo "##IMAGE=$IMAGE"
+echo "##SCOPE=orchestrator"
 echo "##ROLLOUT=ok"
 echo "UI  $NODE_BASE/ui/ （根路径 / 会 302 跳到这里）"
 echo "API $NODE_BASE/api/cases"
