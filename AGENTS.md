@@ -49,7 +49,7 @@ docs/architecture/      00–09 设计文档（07 是通信契约总表，09 是
 deploy/                 build_image.sh / deploy_image.sh（deploy.sh = 两者串联）+ jenkins/ 两条流水线 + k8s 清单 + secrets.env(gitignored)
 scripts/                sync_common.sh / run_local.sh / check_secrets.sh
 tools/api_doc_audit.py  接口文档四方比对（代码/文档/前端/线上）
-demos/                  12 阶段离线 demo，一目录一阶段
+demos/ 8 个 Agent 单文件 demo（拷走即跑，除 aio_pika 只用标准库）
 .plans/                 运行期落盘的执行计划，已 gitignore，别提交（本地会攒几百个目录）
 ```
 

@@ -395,7 +395,7 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
 | 状态机 `graph_smoke` | 13 个场景（观察 / 内部分支 / 外部分支 / 三闸门回炉 / reject / blocked / timeout / s3 / LLM） |
 | 端到端 | 18 个 ci_feed 场景逐个 `POST /api/scan`，Case 全部按 §6 的期望收敛 |
 | 集成测试 | `pytest -m integration` **43 passed**（19 场景参数化 + 分支形态 + 三闸门 + 计划层 + 幂等/DLQ/重放 + API/UI） |
-| 12 阶段 demo | `python demos/harness.py --all` 两条分支 12 个阶段全绿；`pytest tests/unit/test_demos_*.py` 2 passed |
+| 单文件 Agent demo | 未配 `AMQP_URL` 时 8 个 demo 一律打印配置指引并 rc=2；配上集群沙箱 vhost 后 `make demos-check` 8/8、`make demos` 8/8 全绿；`pytest tests/unit/test_demos_layout.py` 2 passed |
 | 全自包含镜像 | `iqe-agent-orchestrator-allinone` 单容器 9 进程就绪（PG 17 / RabbitMQ 4.0.5）；`new_failure` 走完 triage→gate1→fix→verify→gate2→evidence→check→bisect→create→gate3→reporting |
 
 扫 18 个场景（另含 1 次调度器自动扫描，共 19 次 `scan`）后直接查 Postgres：

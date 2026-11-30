@@ -59,7 +59,7 @@
 - `storage = none` 时仍返回 12 项默认值，只是 PUT 会 503。
 - `fields[].source`：`scheduler` 只有 `monitor.scan`（入参由 ScanRunner 直接构造）；`unused` 表示
   `nodes.json` 没声明该字段（本流程不下发）；`agent` 是输出侧。
-- `contract` 是该 mode 的契约账本版本 + 指纹，和 `demos/` 校验用的是同一份账本。
+- `contract` 是该 mode 的契约账本版本 + 指纹，和 `stage-contracts.json` 里 `modes_detail` 用的是同一份账本。
 
 ## 3. 页面怎么用
 

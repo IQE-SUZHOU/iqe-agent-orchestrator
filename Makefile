@@ -6,7 +6,7 @@ PKGS   = orchestrator agents
 #: 接口审计要比对的运行实例（本机或 NodePort）
 ORCH_BASE ?= http://127.0.0.1:8080
 
-.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check ui-hosting web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
+.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos demos-check smoke ui-check ui-hosting web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -20,7 +20,8 @@ help:
 	@echo "make ui-check         前端契约自检：页面依赖的接口形状（UI_CHECK_ARGS="--empty" 走空库边界）"
 	@echo "make ui-hosting       SPA 托管契约冒烟：302/深链回落/assets 直出/API 不被劫持"
 	@echo "make selfcheck        八个剧本 + 计划契约离线自检（部署前门禁）"
-	@echo "make demos            12 阶段离线 demo（两条分支跑一遍，不需要 broker/DB）"
+	@echo "make demos            8 个单文件 Agent demo 全链路冒烟（需 export AMQP_URL）"
+	@echo "make demos-check      只验 MQ 配置/连通/权限（不消费不发消息）"
 	@echo "make run-local        本机起 9 个进程（连集群 MQ/DB）"
 	@echo "make sync-common      把共享层从 orchestrator 同步到 agents（两份必须字节一致）"
 	@echo "make gen-check        生成物自检：modes_detail 与 nodes.json 是否与代码一致"
@@ -65,7 +66,23 @@ selfcheck:
 	$(PY) -m iqe_agents.tools.selfcheck
 
 demos:
-	$(PY) demos/harness.py --all
+	@test -n "$$AMQP_URL" || { \
+	  echo "demos：未配置 MQ 地址（AMQP_URL），先配置再跑"; \
+	  echo "       export AMQP_URL='amqp://<user>:<pass>@<host>:5672/<vhost>'"; \
+	  echo "       现成 broker / 演示账号见 demos/README.md"; \
+	  exit 2; }
+	@fail=0; for f in demos/*/demo.py; do \
+	  if MOCK_DELAY_MS=0:0 $(PY) "$$f" >/dev/null 2>&1; then echo "  ok   $$f"; \
+	  else echo "  FAIL $$f"; fail=1; fi; \
+	done; exit $$fail
+
+demos-check:
+	@test -n "$$AMQP_URL" || { \
+	  echo "demos-check：未配置 MQ 地址（AMQP_URL），先配置再自检"; \
+	  echo "       export AMQP_URL='amqp://<user>:<pass>@<host>:5672/<vhost>'"; \
+	  echo "       现成 broker / 演示账号见 demos/README.md"; \
+	  exit 2; }
+	@for f in demos/*/demo.py; do $(PY) "$$f" --check || exit 2; done
 
 smoke:
 	$(PY) -m iqe_orchestrator.tools.graph_smoke

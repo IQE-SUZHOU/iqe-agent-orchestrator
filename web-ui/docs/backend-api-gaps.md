@@ -117,7 +117,7 @@
     "output_schema": { /* 同理 */ },
     "required_input": ["case_id", "source", "job", "signal", "rca"],
     "required_output": ["case_id", "gate", "verdict", "decision"],
-    "sample_input": { /* 可选，demos/<stage>/input.json 的 payload */ },
+    "sample_input": { /* 可选，demos/<agent>/demo.py 里 SAMPLE 的 payload */ },
     "sample_output": { /* 可选 */ },
     "source": "default",
     "updated_at": null

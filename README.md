@@ -113,21 +113,27 @@ PG_DSN=... make smoke         # 编排层状态机（FakeGateway + Postgres chec
 PG_DSN=... make ui-check      # /api/* 契约断言：真实数据 + 空库合成数据各跑一遍
 ```
 
-## 12 阶段 demo（给具体实现人员）
+## 单文件 Agent demo（给接入人员）
 
-`demos/` 把 12 个阶段拆成 12 个可独立运行的目录：每个目录一份**真实下发**的 `input.json`、
-一份该阶段的 `output.json`，加一篇「凭什么这么判」的说明。内部链
-（①→②→③→④a→⑤a→⑥a→⑨）与外部分支（①→②→③→④b→⑤b→⑥c→⑦b→⑧b→⑨）各跑一遍。
+`demos/` 按 **Agent** 组织，8 个目录各一个 `demo.py`：
 
 ```bash
-make demos                                   # 或 python demos/harness.py --all，约 2 秒
-python demos/harness.py 03-gate1             # 只跑一个阶段（自动回放上游）
-python demos/harness.py 03-gate1 --chain internal
+export AMQP_URL='amqp://ci_demo:<口令>@10.100.200.12:5672/ci-demo'  # 必配，没配会提示并退出 2
+make demos-check                                            # 8 个 Agent 只验 MQ 配置 / 连通 / 权限
+make demos                                                  # 8 个 Agent 默认场景各跑一遍全链路
+python demos/07-ticketing/demo.py --list                    # 列 mode / step / mock 步骤（唯一不需要 MQ 的入口）
+python demos/07-ticketing/demo.py                           # 全链路：本进程既是消费端也是编排层
+python demos/07-ticketing/demo.py --serve                   # 真订阅 ci.cmd.ticketing.#
+python demos/07-ticketing/demo.py --send --scenario duplicate    # 只发命令，看 result 回来
 ```
 
-harness 直接调用生产 handler（`iqe_agents.<stage>.playbook`）+ 内存 `FakeDB`，输出按
-`schemas/stage-contracts.json` 校验。**跑通 demo 只证明剧本与契约没问题**，
-消息总线 / 重试 / DLQ 仍由集成测试覆盖。索引见 [`demos/README.md`](demos/README.md)。
+MQ 地址只认 `--amqp` / `AMQP_URL`：两个都没配就打印配置指引并退出 2，不会静默去连某个默认 broker（`--list` 不需要 MQ；口令与沙箱 vhost 见下）。
+
+每个文件**自包含**：信封校验、十步流程、收发端、夹具与 mock 算法全在里面，不 import 仓库模块、
+不读 `input.json`，除 `aio_pika` 只用标准库 —— 单独拷走就能跑。契约（入参/出参必填字段）内联在
+文件第 0 段；真源仍是 `agents/src/iqe_agents/common/data/schemas/stage-contracts.json`，
+业务判定仍由 `make selfcheck`（8 Agent × 13 mode / 145 断言）覆盖。
+结构、跑法与坑见 [`demos/README.md`](demos/README.md)。
 
 ## 计划层（编排的核心）
 
@@ -185,4 +191,4 @@ curl -s -XPOST localhost:18080/api/scan -H 'content-type: application/json' \
 | [`docs/architecture/06-边界与待确认.md`](docs/architecture/06-边界与待确认.md) | 不做清单、风险、待定项 |
 | [`docs/architecture/00-代码结构与拆分.md`](docs/architecture/00-代码结构与拆分.md) | 设计条目 ↔ 代码位置、拆分与同步规则 |
 | [`docs/operations.md`](docs/operations.md) | 运行手册：场景表、权限矩阵、验收数据、踩坑 |
-| [`demos/README.md`](demos/README.md) | 12 阶段离线 demo：每阶段的输入/输出样例与判定规则 |
+| [`demos/README.md`](demos/README.md) | 8 个 Agent 的单文件 demo：十步流程、夹具、失败语义与坑 |
