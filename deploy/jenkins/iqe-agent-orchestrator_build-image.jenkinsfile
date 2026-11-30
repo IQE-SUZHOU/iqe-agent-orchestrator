@@ -20,8 +20,8 @@ pipeline {
   agent { label 'built-in' }
 
   parameters {
-    string(name: 'BRANCH', defaultValue: 'feature/jsd_orchestrator',
-           description: '要打包的分支（从 GitHub 克隆时用）')
+    string(name: 'BRANCH', defaultValue: 'develop',
+           description: '要打包的分支（从 GitHub 克隆时用）。默认 develop = 线上交付分支；验其它分支时临时改这里')
     string(name: 'GIT_URL', defaultValue: 'https://github.com/IQE-SUZHOU/iqe-agent-orchestrator.git',
            description: '仓库地址（公开仓库，匿名可克隆；改成私有地址请一并换成带令牌的 URL）')
     string(name: 'LOCAL_REPO', defaultValue: '',

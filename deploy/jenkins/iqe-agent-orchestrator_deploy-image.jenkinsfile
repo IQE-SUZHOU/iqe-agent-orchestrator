@@ -35,8 +35,8 @@ pipeline {
                  description: 'true = 一并做 broker vhost/账号、建库建表、生成 Secret（首次或口令变了要开）；false = 只换镜像与清单，回滚时更保守')
     string(name: 'CONFIRM', defaultValue: '',
            description: 'MODE=deploy 时必须原样填 yes，否则本任务拒绝执行。这是防误触集群的闸门')
-    string(name: 'BRANCH', defaultValue: 'feature/jsd_orchestrator',
-           description: '取哪条分支的 deploy/k8s 清单（清单和镜像要同一代，否则环境变量会跟代码错位）')
+    string(name: 'BRANCH', defaultValue: 'develop',
+           description: '取哪条分支的 deploy/k8s 清单（清单和镜像要同一代，否则环境变量会跟代码错位）。默认 develop = 线上交付分支')
     string(name: 'GIT_URL', defaultValue: 'https://github.com/IQE-SUZHOU/iqe-agent-orchestrator.git',
            description: '仓库地址（公开仓库匿名可克隆）')
     string(name: 'LOCAL_REPO', defaultValue: '',
