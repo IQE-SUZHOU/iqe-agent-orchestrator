@@ -1,38 +1,40 @@
-/** 状态/信号 → Naive UI NTag type 映射（语义与旧版控制台一致）。 */
+/** 状态/信号 → 视觉语义档位（规范 §2.1 状态点四色 + 语义色）。
+ *  返回档位名，由 StatusTag / IconTile 决定具体色值。 */
+export type Tone = "neutral" | "muted" | "success" | "warning" | "danger" | "running";
 
-export type TagType = "default" | "primary" | "info" | "success" | "warning" | "error";
-
-const MAP: Record<string, TagType> = {
+const TONE_MAP: Record<string, Tone> = {
   // case 状态
   closed: "success",
-  triaged: "info",
-  blocked: "error",
   closed_rejected: "warning",
-  in_progress: "warning",
-  created: "default",
+  triaged: "running",
+  in_progress: "running",
+  blocked: "danger",
+  created: "muted",
   // 通用执行状态
   done: "success",
-  running: "warning",
-  timeout: "error",
-  failed: "error",
-  pending: "default",
-  // 信号
-  error: "error",
-  warn: "warning",
-  info: "info",
-  none: "default",
-  // 计划来源
-  workflow: "info",
-  llm: "warning",
-  // 其他
   ok: "success",
   ready: "success",
-  starting: "warning",
+  passed: "success",
+  verified: "success",
+  running: "running",
+  starting: "running",
+  pending: "muted",
+  waiting: "muted",
+  timeout: "danger",
+  failed: "danger",
+  error: "danger",
+  blocked_reason: "danger",
+  skipped: "muted",
+  degraded: "warning",
+  // 信号
+  info: "muted",
+  warn: "warning",
+  none: "muted",
 };
 
-export function tagType(v: string | null | undefined): TagType {
-  if (!v) return "default";
-  return MAP[v] ?? "default";
+export function statusTone(v: string | null | undefined): Tone {
+  if (!v) return "muted";
+  return TONE_MAP[v] ?? "neutral";
 }
 
 /** trace 行「关键输出」摘要：与旧模板 case.html 的取字段逻辑一致。 */
@@ -57,7 +59,10 @@ export function outputSummary(row: {
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-export function fmtTime(iso: string | null | undefined, style: "full" | "md" | "hms" = "full"): string {
+export function fmtTime(
+  iso: string | null | undefined,
+  style: "full" | "md" | "hms" = "full",
+): string {
   if (!iso) return "-";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
@@ -70,4 +75,40 @@ export function fmtTime(iso: string | null | undefined, style: "full" | "md" | "
   if (style === "hms") return `${hh}:${mi}:${ss}`;
   if (style === "md") return `${mo}-${da} ${hh}:${mi}:${ss}`;
   return `${y}-${mo}-${da} ${hh}:${mi}:${ss}`;
+}
+
+/** 相对时间（侧栏会话行、列表时间列；§3.2 时间列 12 灰 tabular-nums）。 */
+export function relTime(iso: string | null | undefined): string {
+  if (!iso) return "-";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return String(iso);
+  const diff = Math.max(0, Date.now() - t);
+  const m = Math.floor(diff / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return `${m}min`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  const d = Math.floor(h / 24);
+  if (d < 8) return `${d}d`;
+  return fmtTime(iso, "md").slice(0, 5);
+}
+
+export function fmtNum(n: number | null | undefined): string {
+  if (n === null || n === undefined || Number.isNaN(n)) return "-";
+  return n.toLocaleString("en-US");
+}
+
+/** 计划步骤链摘要：`stage·mode` 用 `›` 串联（紧凑写法）。 */
+export function stepChainSummary(
+  steps: { stage: string; mode?: string | null }[] | undefined,
+): string {
+  if (!steps || !steps.length) return "-";
+  return steps.map((s) => (s.mode ? `${s.stage}·${s.mode}` : s.stage)).join(" › ");
+}
+
+/** 把 unknown 安全转成一行文本（表格/键值行用）。 */
+export function textOf(v: unknown, max = 160): string {
+  if (v === null || v === undefined) return "-";
+  const s = typeof v === "string" ? v : JSON.stringify(v);
+  return s.length > max ? `${s.slice(0, max)}…` : s;
 }

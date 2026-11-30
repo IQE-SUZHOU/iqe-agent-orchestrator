@@ -245,3 +245,50 @@ export interface HealthStatus {
   scheduler_enabled?: boolean;
   workflows?: number;
 }
+
+/** GET /api/daily-report 的行（daily_reports 表；cases 列存的是 case_id 字符串数组） */
+export interface DailyReport {
+  day: string;
+  report_md: string;
+  metrics: Record<string, unknown>;
+  cases: string[];
+  published_at: string | null;
+}
+
+/** GET /api/config 的只读配置快照 */
+export interface AppConfig {
+  plan_mode: string;
+  scan_interval_s: number;
+  repro_enabled: boolean;
+  ticket_autocreate: boolean;
+}
+
+/** GET /api/dlq 的行 */
+export interface DlqItem {
+  id: number;
+  stage: string | null;
+  idempotency_key: string | null;
+  case_id: string | null;
+  reason: string | null;
+  body: string | null;
+  created_at: string | null;
+}
+
+/** POST /api/ops/inject 请求/响应（故障注入演练） */
+export interface InjectRequest {
+  kind: "bad_command" | "duplicate_command";
+  stage?: string;
+  mode?: string;
+  case_id?: string | null;
+  step_id?: string;
+  attempt?: number;
+  publish_times?: number;
+}
+
+export interface InjectResult {
+  idempotency_key: string;
+  case_id: string;
+  published: number;
+  evidence_rows: number;
+  dlq_rows: number;
+}

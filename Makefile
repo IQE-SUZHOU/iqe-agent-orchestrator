@@ -6,7 +6,7 @@ PKGS   = orchestrator agents
 #: 接口审计要比对的运行实例（本机或 NodePort）
 ORCH_BASE ?= http://127.0.0.1:8080
 
-.PHONY: help install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check web-ui run-local deploy sync-common gen-check clean api-audit api-audit-live api-audit-update
+.PHONY: help install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check ui-hosting web-ui run-local deploy sync-common gen-check clean api-audit api-audit-live api-audit-update
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -17,6 +17,8 @@ help:
 	@echo "make typecheck        mypy（两个子项目）"
 	@echo "make test             单元 + 契约（离线，秒级）"
 	@echo "make test-integration 端到端（需要编排层 + 8 个 Agent 在跑）"
+	@echo "make ui-check         前端契约自检：页面依赖的接口形状（UI_CHECK_ARGS="--empty" 走空库边界）"
+	@echo "make ui-hosting       SPA 托管契约冒烟：302/深链回落/assets 直出/API 不被劫持"
 	@echo "make selfcheck        八个剧本 + 计划契约离线自检（部署前门禁）"
 	@echo "make demos            12 阶段离线 demo（两条分支跑一遍，不需要 broker/DB）"
 	@echo "make run-local        本机起 9 个进程（连集群 MQ/DB）"
@@ -70,6 +72,11 @@ smoke:
 
 ui-check:
 	$(PY) -m iqe_orchestrator.tools.api_contract_check
+
+# SPA 托管契约（不连 DB / 不连 broker）：根 302、/ui/* 深链回落、服务端前缀不接管。
+# 需要先 `make web-ui` 或设置 IQE_WEB_DIST 指向已构建的 dist。
+ui-hosting:
+	$(PY) -m iqe_orchestrator.tools.hosting_smoke
 
 web-ui:
 	cd web-ui && npm install && npm run build

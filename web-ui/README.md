@@ -1,28 +1,40 @@
 # iqe-web-ui —— 编排层 Web 前端（Vue 3 + Naive UI）
 
-`python_langgraph_os_demo/code` 的**第三个自包含子项目**：单页应用（SPA），取代原来编排层里的
+`python_langraph_os_demo/code` 的**第三个自包含子项目**：单页应用（SPA），取代原来编排层里的
 Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排层的 `/api/*` 接口。
 
-* 框架：Vue 3（`<script setup>` + TypeScript strict）+ **Naive UI**（darkTheme + 自定义 themeOverrides）
+* 框架：Vue 3（`<script setup>` + TypeScript strict）+ **Naive UI**（只用 `NConfigProvider` /
+  `NMessageProvider` / `NDialogProvider`，其余视觉全部自建，浅色主题）
 * 构建：Vite 5，`base: "/ui/"`，产物 `dist/` 由编排层挂载到 `/ui/*`
 * 路由：`createWebHistory("/ui/")` —— 深链（如 `/ui/cases/<id>`）由后端回退到 index.html
+* 视觉规范真源：`../架构设计/Web界面布局与色调规划-聊天页-功能页-侧栏.md`（浅色、描边优先；阴影只有焦点环与 §2.7 的四档中性灰抬升令牌）
+* 施工真源：`REDESIGN-PLAN.md`（本目录）；改动前请先读 **`AGENTS.md`**（硬规则与禁用清单）
 
-## 页面
+## 页面（信息架构）
 
-| 路由（SPA 内） | 页面 | 数据来源 |
-|---|---|---|
-| `/` | 任务总览：KPI、手动扫描 / 生成日报、Case 列表（含计划步骤链）、最近扫描、Workflow 注册表 | `/api/totals` `/api/cases` `/api/scans` `/api/workflows` `/api/config` |
-| `/cases/:id` | Case 详情：状态与进度、trace 时间线、三道闸门、修复/验证/回归、工单、证据、计划 YAML（一次请求取齐） | `/api/cases/{id}/detail` |
-| `/plans` | 编排计划：Workflow 定义 + 已封存计划 | `/api/workflows` `/api/plans` |
-| `/health` | 运行状态：Stage 执行情况、DLQ、Prometheus 计数 | `/api/stats` `/api/dlq` `/api/counters` |
+| 路由（SPA 内） | 页面类型 | 页面 | 数据来源 |
+|---|---|---|---|
+| `/` | A 型（680 列 + 输入区） | **助手**：预留聊天页，纯前端 mock 适配器 | 无（契约见 `docs/chat-contract.md`） |
+| `/dashboard` | B 型（1336 列） | 工作台：指标、需要注意、Case 分布、最近扫描 | `/api/totals` `/api/stats` `/api/scans` |
+| `/tasks` | B 型 | 任务：Case 台账 + 筛选 + 手动扫描 | `/api/cases` `/api/totals` `POST /api/scan` |
+| `/plans` | B 型 | 计划：Workflow 注册表 + 已封存计划 + 模式权威 | `/api/workflows` `/api/plans` |
+| `/scans` | B 型 | 巡检：触发一轮扫描 + 扫描台账 + 场景注册表 | `POST /api/scan` `/api/scans` `/api/scenarios` |
+| `/reports` | A 型 | 日报：按 Markdown 渲染正文 + 指标 / Case 列表 | `/api/daily-report` `POST /api/report/daily` |
+| `/ops` | B 型 | 运行状态：Stage 执行、DLQ、探活、计数器、故障注入演练 | `/api/stats` `/api/dlq` `/api/counters` `/healthz` `/readyz` `POST /api/ops/inject` |
+| `/cases/:id` | A 型 | Case 详情：概览 / 步骤 / 证据与结论 / 产物（一次请求取齐） | `/api/cases/{id}/detail` `/api/plans/{id}/yaml` `POST /api/cases/{id}/replay` |
+| `/workflows` | 三栏画布（素材栏 / DAG / 属性） | Workflow 编排：拖 12 个阶段模式组 DAG，分支条件取各模式输出参数；草稿存本机 localStorage | 无（接口清单见 `docs/workflow-api.md`） |
+| `/agents` | 整页容器卡 | Agent 设置：12 个阶段模式的输入 / 输出 JSON 契约 + 前端校验 | 无（模拟数据，接口清单见 `docs/agent-contracts-api.md`） |
+| `/settings` | B 型（贴底） | 设置：只读配置快照、界面偏好、接口直链 | `/api/config` `/readyz` |
+
+旧路径 `/overview` `/health` 保留重定向到新页；未匹配路径进 404 页。
 
 ## 开发与构建
 
 ```bash
 npm install                # 或仓库根：make web-ui（install + build）
 npm run dev                # http://127.0.0.1:5173/ui/ —— 代理 /api /healthz /readyz /metrics → 127.0.0.1:8080
-npm run build              # vue-tsc 类型检查 + vite build → dist/
-npm run typecheck          # 只跑 vue-tsc
+npm run build              # vue-tsc -b 类型检查 + vite build → dist/
+npm run typecheck          # 只跑 vue-tsc --noEmit
 npm run preview            # 预览 dist
 ```
 
@@ -36,25 +48,40 @@ npm run preview            # 预览 dist
   直接 404，不被 SPA 接管。根路径 `/` 只做 302 → `/ui/`（书签与部署提示都写在根上）。
 * dist 缺失时 `/ui/*` 不挂载，编排层只警告不报错 —— 本地先 `make web-ui`。
 * 契约回归：`PG_DSN=... make ui-check`（`iqe_orchestrator.tools.api_contract_check`）断言
-  `/api/*` 响应形状；SPA 托管行为由 `tests/integration/test_e2e_monitor_scenarios.py` 覆盖。
+  `/api/*` 响应形状与 `src/api/types.ts` 一致；SPA 托管行为由 `tests/integration/test_e2e_monitor_scenarios.py` 覆盖。
 
 ## 目录
 
 ```text
 web-ui/
+├── AGENTS.md                       # 架构与规则（改代码前先读）
+├── REDESIGN-PLAN.md                # 本次重排的实施计划与决策表
+├── docs/chat-contract.md           # 聊天后端接线契约（ChatAdapter / SSE / 验收清单）
 ├── index.html                      # <div id="app">
 ├── vite.config.ts                  # base=/ui/、@ → src、dev proxy → :8080
 ├── tsconfig{,.app,.node}.json      # strict + noUnusedLocals；vue-tsc
 └── src/
-    ├── main.ts  router.ts  App.vue # App.vue 内 themeOverrides 统一配色
-    ├── api/{client.ts types.ts}    # ApiError + 全部 /api/* 封装与响应类型
-    ├── utils/format.ts             # tagType / 时间格式化 / 输出摘要
-    ├── components/                 # AppShell（导航 + 探针）/ StatusTag / StepChain
-    └── pages/                      # Overview / CaseDetail / Plans / Health / NotFound
+    ├── main.ts  router.ts  App.vue
+    ├── theme.ts                    # Naive 覆盖（与 tokens.css 同源 hex）
+    ├── styles/tokens.css           # L0 设计令牌 + 全局类（唯一全局样式层）
+    ├── api/{client.ts types.ts chat.ts}
+    ├── stores/{chat.ts runtime.ts} # 模块级单例（无 pinia）
+    ├── utils/{format.ts markdown.ts}
+    ├── components/                 # AppShell / SideNav（双层侧栏）/ ui/*（PageLayout PageHeader
+    │                               #   SectionHeader ListItem IconTile StatusTag TabsBar
+    │                               #   StatRow SpecSwitch EmptyState Icon）
+    └── pages/                      # Chat Dashboard Tasks Plans Scans Reports Ops CaseDetail
+                                    #   Settings NotFound
 ```
 
 ## 新增一个接口的用法
 
-1. `src/api/types.ts` 加响应类型；
+1. `src/api/types.ts` 加响应类型（先核对后端实现，不要照抄旧字段名）；
 2. `src/api/client.ts` 加方法（统一走 `request<T>()`，404 等错误抛 `ApiError`）；
 3. 页面里 `await api.xxx()` 调用；后端聚合接口的形状变化先跑 `make ui-check` 暴露。
+
+## 聊天（本期预留）
+
+首页是**纯前端**聊天壳：`src/api/chat.ts` 定义了 `ChatAdapter` 接口，`mockAdapter` 走本地演练并在
+首行声明「未接入模型与后端」。接真实后端时按 `docs/chat-contract.md` 实现 SSE 端点
+`POST /api/chat`，用 `VITE_CHAT_BACKEND=http` 切换适配器，页面代码不改。

@@ -1,0 +1,646 @@
+/* ============================================================================
+ * L0 设计令牌 —— 唯一真源
+ * 依据：架构设计/Web界面布局与色调规划-聊天页-功能页-侧栏.md §2–§6
+ * 规则：组件不写死颜色/字号，一律取这里的变量；深色主题第二期只覆盖变量。
+ * src/theme.ts 中给 Naive UI 的 hex 必须与本文件保持一致。
+ * ==========================================================================*/
+
+:root {
+  /* ---- 背景层（§2.1）---- */
+  --bg: #ffffff;
+  --surface-rail: #f9fafb;
+  --surface-subtle: #fafafa;
+  --accent-bg: #ecf1fc;
+  --surface-selected: #eceef0;
+  --surface-hover-rail: #eef0f2; /* §3.1 左轨 hover 底 */
+  --surface-round: #f5f6f7; /* §5.8 Round 按钮底 */
+  --surface-skeleton: #f2f3f4; /* §6.1 loading / §5.6 禁用标签底 */
+
+  /* ---- 描边层（§2.1，只有一档；输入框例外）---- */
+  --border-rail: #dbdcdd;
+  --border: #e0e0e0;
+  --border-field: #e6e8eb;
+  --border-subtle: #f0f0f0;
+
+  /* ---- 文本层（三档灰不可混用，§2.1 用途表）---- */
+  --text: #0f1115;
+  --text-secondary: #61666b;
+  --text-muted: #81858c;
+  --text-faint: #adb2b8; /* 仅占位/禁用，禁止承载信息 */
+  --text-inverse: #ffffff; /* 黑底 Primary / 徽标 / 开关 knob 上的前景色 */
+
+  /* ---- 强调与动作（§2.1）---- */
+  --accent: #4176e6;
+  --accent-strong: #2f63d9; /* 文字型链接（≥4.5:1） */
+  --accent-weak: #b3c8f5; /* 发送钮空态，其上只放白色图标 */
+  --action-primary: #0f1115;
+  --action-primary-hover: #2a2f36;
+  --action-disabled: #c9cacc;
+  --focus-ring: 0 0 0 3px rgba(65, 118, 230, 0.15); /* 唯一带颜色的阴影（焦点可见性） */
+
+  /* ---- 抬升（§2.7 改档 2026-11-30）----
+     只允许这四档中性灰阴影：禁止页面里再写 rgba() 阴影字面量、禁止彩色阴影与渐变。
+     card     = 大容器卡（设置页、Agent 契约页）
+     float    = 画布上的悬浮面板（问题 dock）
+     raised   = 小控件与画布节点的基础抬升（zoom 条、选中 tab、FlowNode）
+     selected = 画布节点选中态 */
+  --elev-card: 0 1px 2px rgba(15, 17, 21, 0.04), 0 12px 32px rgba(15, 17, 21, 0.06);
+  --elev-float: 0 8px 24px rgba(15, 17, 21, 0.08);
+  --elev-raised: 0 1px 2px rgba(15, 17, 21, 0.06);
+  --elev-selected: 0 2px 8px rgba(15, 17, 21, 0.08);
+
+  /* ---- 语义色（白底降饱和，§2.1）---- */
+  --success: #2f9e6f;
+  --warning: #b8721f;
+  --danger: #cf4a4a;
+
+  /* ---- 状态点（§2.1，饱和色小圆，与标签是两套语言）---- */
+  --status-orange: #f59e0b;
+  --status-green: #22c55e;
+  --status-blue: #4176e6;
+  --status-danger: #e74c3c;
+
+  /* ---- 字号阶梯（§2.3）----
+     2026-11 参照 DeepSeek Harness 页面观感整体下调一档：
+     正文 14 / 列表行 16 / 区块标题 18 / 页面标题 26。
+     body 与 secondary 同为 14 是刻意的：正文与说明文字同号，
+     靠颜色（--text / --text-secondary）而不是字号分层，与参考页一致。 */
+  --fs-page: 26px;
+  --fs-block: 18px;
+  --fs-section: 16px;
+  --fs-row: 16px;
+  --fs-body: 14px;
+  --fs-secondary: 14px;
+  --fs-aux: 13px;
+  --fs-min: 12px;
+  --fs-brand: 20px;
+  --fs-badge: 9px;
+
+  --font-sans:
+    "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "Noto Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans CJK SC", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* ---- 间距（§2.4，基数 4）---- */
+  --sp-2: 2px;
+  --sp-4: 4px;
+  --sp-6: 6px;
+  --sp-8: 8px;
+  --sp-10: 10px;
+  --sp-12: 12px;
+  --sp-14: 14px;
+  --sp-16: 16px;
+  --sp-20: 20px;
+  --sp-22: 22px;
+  --sp-24: 24px;
+  --sp-26: 26px;
+  --sp-28: 28px;
+  --sp-30: 30px;
+  --sp-32: 32px;
+  --sp-40: 40px;
+  --sp-48: 48px;
+
+  /* ---- 圆角（§2.5）---- */
+  --r-code: 5px;
+  --r-rail-hover: 8px;
+  --r-nav: 10px;
+  --r-btn: 12px;
+  --r-tile: 16px;
+  --r-field: 24px;
+  --r-pill: 999px;
+
+  /* ---- 动效（§2.6）---- */
+  --t-hover: 120ms ease-out;
+  --t-field: 150ms ease-out;
+  --t-tab: 180ms ease-out;
+  --t-expand: 200ms ease-out;
+
+  /* ---- 外壳尺寸（§3.1 §3.2 §4）---- */
+  --rail-w: 72px;
+  --sidebar-w: 390px;
+  --col-session: 680px;
+  --col-feature: 1336px;
+  --rail-icon: 20px;
+  --rail-hit: 40px;
+  --row-h: 68px;
+  --row-gap: 26px;
+  --tile: 68px;
+}
+
+/* ---- 断点（§6.2）---- */
+@media (max-width: 1279px) {
+  :root {
+    --rail-w: 56px;
+  }
+}
+@media (max-width: 767px) {
+  :root {
+    --rail-w: 48px;
+    --col-session: 100%;
+    --col-feature: 100%;
+  }
+}
+
+/* 深色主题：第二期。届时只在此覆盖变量，不复制组件样式（§6.4）。 */
+
+/* ============================ 基础重置 ============================ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+/* Naive UI 的配置容器是普通 div，不继承高度会让 .shell 的 height:100% 失去参照，
+   外壳会塌成内容高度（侧栏和整页都填不满视口）。 */
+.n-config-provider {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol {
+  margin: 0;
+}
+
+a {
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+/* 焦点必须可见且不被遮挡（§6.1 §6.3） */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+
+input,
+textarea {
+  font-family: inherit;
+}
+
+code,
+pre {
+  font-family: var(--font-mono);
+}
+
+/* 数字场景防跳动（§2.3） */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+.mono {
+  font-family: var(--font-mono);
+}
+
+/* ============================ 按钮（§5.8）============================ */
+
+.btn-primary {
+  height: 44px;
+  border: none;
+  border-radius: var(--r-btn);
+  padding: 0 18px;
+  background: var(--action-primary);
+  color: var(--text-inverse);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  transition: background var(--t-hover);
+}
+.btn-primary:hover {
+  background: var(--action-primary-hover);
+}
+.btn-primary:active {
+  transform: translateY(1px);
+}
+.btn-primary:disabled {
+  background: var(--action-disabled);
+  color: var(--text-inverse);
+}
+
+.btn-secondary {
+  height: 38px;
+  border: 1px solid var(--border-field);
+  border-radius: var(--r-btn);
+  padding: 0 14px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  transition: background var(--t-hover), border-color var(--t-hover);
+}
+.btn-secondary:hover {
+  background: var(--surface-subtle);
+}
+.btn-secondary:disabled {
+  color: var(--text-faint);
+  border-color: var(--border-subtle);
+}
+
+.btn-icon {
+  width: var(--rail-hit);
+  height: var(--rail-hit);
+  border: none;
+  border-radius: var(--r-rail-hover);
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color var(--t-hover), background var(--t-hover);
+}
+.btn-icon:hover {
+  color: var(--text);
+  background: var(--surface-hover-rail);
+}
+.btn-icon:disabled {
+  color: var(--text-faint);
+}
+
+.btn-round {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: var(--surface-round);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--t-hover);
+}
+.btn-round:hover {
+  background: var(--surface-selected);
+}
+
+.btn-send {
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: var(--accent-weak);
+  color: var(--text-inverse);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--t-field);
+}
+.btn-send[data-ready="true"] {
+  background: var(--accent);
+}
+
+/* 筛选 chip（Secondary 家族，不用强调色表达选中） */
+.chip {
+  height: 32px;
+  border: 1px solid var(--border-field);
+  border-radius: var(--r-pill);
+  padding: 0 12px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  transition: background var(--t-hover), color var(--t-hover);
+}
+.chip:hover {
+  color: var(--text);
+}
+.chip[aria-pressed="true"] {
+  background: var(--surface-selected);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+/* ============================ 标签 / 状态点（§5.6 §2.1）============================ */
+
+.pill {
+  height: 24px;
+  border-radius: var(--r-pill);
+  padding: 3px 9px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: var(--fs-min);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.pill[data-disabled="true"] {
+  background: var(--surface-skeleton);
+  color: var(--text-faint);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  flex: none;
+  background: var(--text-faint);
+}
+
+/* ============================ 表格（§5.10）============================ */
+
+.spec-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.spec-table th {
+  text-align: left;
+  font-size: var(--fs-aux);
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.spec-table td {
+  font-size: var(--fs-secondary);
+  line-height: 1.6;
+  color: var(--text);
+  padding: 10px 12px 10px 0;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.spec-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* ============================ Markdown 正文（§5.10）============================ */
+
+.md-body {
+  font-size: var(--fs-body);
+  line-height: 24px;
+  color: var(--text);
+}
+.md-body > * + * {
+  margin-top: var(--sp-24);
+}
+.md-body h2 {
+  font-size: var(--fs-block);
+  font-weight: 700;
+  line-height: 1.35;
+  margin-top: var(--sp-32);
+  margin-bottom: var(--sp-20);
+}
+.md-body h3 {
+  font-size: var(--fs-section);
+  font-weight: 600;
+  line-height: 1.3;
+  margin-top: var(--sp-26);
+  margin-bottom: var(--sp-14);
+}
+.md-body ul,
+.md-body ol {
+  padding-left: 24px; /* §8.1 列表悬挂缩进 */
+  list-style: none;
+}
+.md-body li {
+  position: relative;
+  padding-left: 4px;
+}
+.md-body li + li {
+  margin-top: var(--sp-14);
+}
+.md-body ul > li::before {
+  content: "•";
+  position: absolute;
+  left: -14px;
+  color: var(--text);
+}
+.md-body ol {
+  counter-reset: md;
+}
+.md-body ol > li {
+  counter-increment: md;
+}
+.md-body ol > li::before {
+  content: counter(md) ".";
+  position: absolute;
+  left: -24px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.md-body code {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-code);
+  padding: 2px 5px;
+  font-size: 0.9em;
+}
+.md-body pre {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-btn);
+  padding: var(--sp-14) var(--sp-16);
+  overflow-x: auto;
+  font-size: var(--fs-secondary);
+  line-height: 1.6;
+}
+.md-body pre code {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: inherit;
+}
+.md-body blockquote {
+  margin: 0;
+  padding-left: var(--sp-16);
+  border-left: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.md-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.md-body th {
+  text-align: left;
+  font-size: var(--fs-aux);
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.md-body td {
+  font-size: var(--fs-secondary);
+  line-height: 1.6;
+  padding: 10px 12px 10px 0;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.md-body hr {
+  border: none;
+  border-top: 1px solid var(--border);
+}
+
+/* 操作行（§5.11）：无底色、无胶囊 */
+.op-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-16);
+  min-height: 32px;
+  margin-top: var(--sp-20);
+  color: var(--text-muted);
+  font-size: var(--fs-aux);
+  font-variant-numeric: tabular-nums;
+}
+.op-row .op-group {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+
+/* 空态（§6.1） */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-16);
+  padding: var(--sp-48) 0;
+  color: var(--text-muted);
+  font-size: var(--fs-body);
+  text-align: center;
+}
+
+/* 骨架（§6.1 loading） */
+.skeleton {
+  background: var(--surface-skeleton);
+  border-radius: var(--r-nav);
+  min-height: 12px;
+  animation: breathe 1.2s ease-in-out infinite; /* §6.1：1.2s 呼吸；reduce 场景由下方归零 */
+}
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* ============================ 列表容器 / 输入 / 键值行 ============================ */
+
+/* 列表容器（§4.2）：行 68，行间 26（节距 94） */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--row-gap);
+}
+
+.input {
+  height: 38px;
+  border: 1px solid var(--border-field);
+  border-radius: var(--r-btn);
+  padding: 0 12px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-secondary);
+  transition: border-color var(--t-field);
+}
+.input::placeholder {
+  color: var(--text-muted);
+}
+.input:focus-visible {
+  outline-offset: 0;
+  border-color: var(--accent);
+}
+
+/* 折叠块（替代 NCollapse）：原生 details，描边分层、无填充 */
+details.fold {
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  padding: 0;
+}
+details.fold > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 12px 16px;
+  font-size: var(--fs-secondary);
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+details.fold > summary::-webkit-details-marker {
+  display: none;
+}
+details.fold > .fold-body {
+  padding: 0 16px 16px;
+}
+
+/* 键值行（设置页 / 运行状态页）：只有横向 1px 分隔线 */
+.kv {
+  display: flex;
+  flex-direction: column;
+}
+.kv > .kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-16);
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.kv > .kv-row:last-child {
+  border-bottom: none;
+}
+.kv .k {
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+}
+.kv .v {
+  font-size: var(--fs-secondary);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* 无障碍：减少动效（§2.6 §6.3） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

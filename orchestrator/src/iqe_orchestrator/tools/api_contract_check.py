@@ -17,6 +17,8 @@ import asyncio
 import sys
 from datetime import UTC, datetime
 
+from fastapi import HTTPException
+
 from iqe_orchestrator import app as A
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.plan import PlanStore
@@ -178,6 +180,43 @@ async def main() -> int:
 
         dlq = await A.api_dlq(10)
         check("GET /api/dlq items 为列表", isinstance(dlq["items"], list))
+
+        # 以下四个是本期重排后新增/首次被页面消费的端点（设置页、计划页、巡检页、任务页）
+        cfgsnap = await A.api_config()
+        check(
+            "GET /api/config 键齐全（设置页）",
+            {"plan_mode", "scan_interval_s", "repro_enabled", "ticket_autocreate"} <= set(cfgsnap),
+            str(sorted(cfgsnap)),
+        )
+
+        plans = await A.api_plans(5)
+        check("GET /api/plans items 为列表（计划页）", isinstance(plans.get("items"), list), str(sorted(plans)))
+
+        scans = await A.api_scans(5)
+        check("GET /api/scans items 为列表（巡检页）", isinstance(scans.get("items"), list), str(sorted(scans)))
+
+        cases_list = await A.api_cases(limit=5)
+        check(
+            "GET /api/cases items/count（任务页）",
+            isinstance(cases_list.get("items"), list) and isinstance(cases_list.get("count"), int)
+            and all(isinstance(c.get("progress"), dict) for c in cases_list["items"]),
+            str(sorted(cases_list)),
+        )
+
+        try:
+            report = await A.api_daily_get(None)
+            check(
+                "GET /api/daily-report 键齐全（日报页）",
+                {"day", "report_md", "metrics", "cases", "published_at"} <= set(report)
+                and isinstance(report.get("cases"), list),
+                str(sorted(report)),
+            )
+        except HTTPException as exc:
+            check(
+                "GET /api/daily-report 没有当天日报时返回 404（前端走空状态 + 生成按钮）",
+                exc.status_code == 404,
+                f"{exc.status_code} {exc.detail}",
+            )
 
         cases = [] if empty else await db.list_cases(limit=1)
         target = db if cases else _SynthDB(db)
