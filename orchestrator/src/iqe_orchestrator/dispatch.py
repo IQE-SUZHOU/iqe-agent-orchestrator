@@ -249,6 +249,109 @@ class BusGateway:
             headers={"idempotency_key": env["idempotency_key"]},
         )
 
+    # ---------------- 调试投递（「点我试试」页专用，不进编排主链路） ----------------
+    async def send_probe(self, env: dict, *, timeout_s: float = 20.0, poll_s: float = 0.4) -> dict:
+        """投一条命令并就地观察这一次的结果：成功 / 被拒进 DLQ / 超时。
+
+        为什么不复用 :meth:`dispatch`：那个函数是编排主链路的一部分——
+        它的唯一出口是 ``q.orch.results`` 上的结果信封，而 agent 契约校验不过时走的是
+        ``basic.nack`` → 死信，**根本不会有结果信封**，dispatch 会干等满 ``stage_timeout_s``
+        （30s）才回一个 timeout，调试页等不起；而且它会写 ``plans`` 之外的编排语义由图引擎决定。
+        这里只做「一次投递的观察」：照样开/关 ``stage_runs``（台账要看得懂这次点击），
+        但没有任何人因此继续往下走。
+
+        关键手法：每 ``poll_s`` 顺手查一次 ``dlq`` 表。消息一旦被 agent 拒收，
+        ``_on_dlq`` 会在同一个进程里落一行，我们就立刻按「被拒收」回执，并带上原因原文。
+        """
+        key = env["idempotency_key"]
+        stage = env["stage"]
+        mode = (env.get("payload") or {}).get("mode")
+        case_id = env.get("case_id")
+        counters.inc("ci_dispatch_total", stage=stage, mode=mode or "unknown")
+        await self.db.stage_run_open(
+            key=key,
+            case_id=case_id,
+            run_id=env["run_id"],
+            scan_id=None,
+            stage=stage,
+            step_id=env["step_id"],
+            mode=mode,
+            attempt=int(env["attempt"]),
+        )
+        loop = asyncio.get_event_loop()
+        fut: asyncio.Future = loop.create_future()
+        self.pending[key] = fut
+        t0 = loop.time()
+        status = "timeout"
+        out: dict | None = None
+        err: dict | None = None
+        dlq_rows = 0
+        dlq_reason: str | None = None
+        try:
+            await self.publish_command_only(env)
+            log_with(
+                log,
+                "info",
+                "mock_cmd_published",
+                stage=stage,
+                case_id=case_id,
+                key=key,
+                mode=mode,
+            )
+            while True:
+                remain = t0 + timeout_s - loop.time()
+                if remain <= 0:
+                    break
+                done, _ = await asyncio.wait({fut}, timeout=min(remain, poll_s))
+                if done:
+                    break
+                dlq_rows, dlq_reason = await self._peek_dlq(key)
+                if dlq_rows:
+                    status = "rejected"
+                    break
+            if fut.done():
+                payload_res = (fut.result() or {}).get("payload") or {}
+                status = payload_res.get("status", "retryable")
+                out = payload_res.get("output")
+                err = payload_res.get("error")
+        finally:
+            self.pending.pop(key, None)
+        dur = int((loop.time() - t0) * 1000)
+        run_status = RESULT_STATUS_TO_RUN.get(status) or ("rejected" if status == "rejected" else "timeout")
+        await self.db.stage_run_close(
+            key=key,
+            status=run_status,
+            output=out,
+            error=err or ({"code": "dlq", "detail": dlq_reason} if dlq_reason else None),
+        )
+        log_with(
+            log,
+            "info",
+            "mock_step_result",
+            stage=stage,
+            case_id=case_id,
+            key=key,
+            status=status,
+            dur_ms=dur,
+            dlq_rows=dlq_rows,
+        )
+        return {
+            "status": status,
+            "run_status": run_status,
+            "output": out,
+            "error": err,
+            "latency_ms": dur,
+            "dlq_rows": dlq_rows,
+            "dlq_reason": dlq_reason,
+        }
+
+    async def _peek_dlq(self, key: str) -> tuple[int, str | None]:
+        async with self.db.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select count(*) as n, min(reason) as reason from dlq where idempotency_key=$1", key
+            )
+        return (int(row["n"]) if row else 0), (row["reason"] if row else None)
+
     # ---------------- 入站 ----------------
     async def _on_result(self, message: aio_pika.abc.AbstractIncomingMessage) -> None:
         # 任何异常都必须 ack：编排层的 prefetch 有限，未 ack 的消息会把后续投递全部卡住。

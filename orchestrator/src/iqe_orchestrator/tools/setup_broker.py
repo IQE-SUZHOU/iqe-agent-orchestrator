@@ -79,7 +79,13 @@ def main() -> int:
 
     steps = [("vhost", f"/api/vhosts/{v}", {})]
     orch_configure = r"^(ci\.(cmd|result|event|dlx)|q\.(orch|dlq|audit)[.a-z_]*|q\.agent\.[a-z]+)$"
-    steps.append(("user", "/api/users/ci_orch", {"password": a.app_pass, "tags": "policy"}))
+    # tags=management：Event Bus 配置页要读 broker 现值（GET /api/bus/topology 走管理 HTTP API）。
+    # 以前这里写的是 "policy" —— 那**不是**一个合法的用户标签（合法的是 management /
+    # policymaker / monitoring / administrator），效果等于没标签，
+    # 实测 ci_orch 调 /api/* 会拿 401 {"error":"not_authorised","reason":"Not management user"}。
+    # 权限边界没有放松：标签只决定「能不能进管理台」，能看到哪些对象仍由下面的 vhost 权限决定，
+    # ci_orch 只有 vhost ci 的权限，看不到别的 vhost，更没有 administrator。
+    steps.append(("user", "/api/users/ci_orch", {"password": a.app_pass, "tags": "management"}))
     steps.append(
         (
             "perm",
