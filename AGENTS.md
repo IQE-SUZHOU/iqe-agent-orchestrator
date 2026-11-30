@@ -217,6 +217,7 @@ Jenkinsfile **不含任何构建/部署逻辑**，只是取码 + 调上面两个
 | 编排层多副本 | 回执配对是进程内 Future | 保持 `replicas: 1` + `Recreate` |
 | `/` 返回 HTML | 现在 302 → `/ui/`；`dist` 缺失时改 503 | 别 `fetch("/")` 解析 HTML |
 | `/ui/api/*` 404 变 HTML | SPA 回落对服务端前缀**不生效**（`web.py:SERVER_PREFIXES`） | 探活别打 `/ui/...` |
+| 发了新版用户仍看到旧页面 | `/ui/` 只给 ETag/Last-Modified 时浏览器按启发式缓存 index.html（约 `(now-mtime)/10`，镜像里 mtime 是构建时间 → 能到小时级），实测新版浅色上线后用户仍看到旧黑色版且不发请求 | HTML 壳 `no-cache`、只有带哈希的 `/ui/assets/*` 走 immutable（`web.py:cache_control_for`）；排查先比 `curl -sI` 与 `md5` 对比线上资产，再看标签页标题：`CI Triage · 编排控制台`=缓存的旧版 |
 | `limit` 不校验 | `limit=-1` 直接 **500**；`0`→空数组；`abc`→422 | 前端自己夹范围 |
 | 证据没有 `body` | 只有 `excerpt`（`left(body,400)`），且是 JSON 不是下载 | 要全文得改后端 |
 | `progress` 键集会变 | 进行中 15 键含 `updated_at`；完成后换成 `finished_at`，少 `requested_focus` | 前端按可选字段处理 |
