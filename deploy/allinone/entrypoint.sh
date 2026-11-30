@@ -105,11 +105,28 @@ case "${MGMT_CODE:-000}" in
 esac
 log "management API 已就绪（HTTP ${MGMT_CODE}）"
 
-log "创建 vhost ${VHOST} 与 9 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
-runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
-  --mgmt "http://127.0.0.1:${MGMT_PORT}" --admin-user guest --admin-pass guest \
-  --vhost "$VHOST" --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
-  || die "setup_broker 失败（见 $LOG_DIR/setup_broker.log）"
+# 幂等守卫：setup_broker 用 guest/guest 登管理台，而 guest 在下面的 harden_mq
+# 里就被随机掉口令了。容器一旦原地重启（OOM/崩溃，emptyDir 是 pod 级、跨容器
+# 重启保留），guest 已经不是 guest/guest，setup_broker 会 401 → die → 每次重启
+# 都 401 → CrashLoopBackOff 死锁，只能删 pod。实测复现过。
+# 所以先用 rabbitmqctl（走本地 erlang cookie，不受口令影响）判断拓扑是否已配好，
+# 配好了就跳过；harden_mq 仍每次都跑（它本来就幂等，且镜像升级新增的
+# ci_integration 账号要靠它在老卷上补出来）。
+broker_provisioned() {
+  runuser -u rabbitmq -- rabbitmqctl list_vhosts -q 2>/dev/null | grep -qx "$VHOST" \
+    && runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
+       | awk '{print $1}' | grep -qx ci_orch
+}
+
+if broker_provisioned; then
+  log "vhost ${VHOST} 与账号已存在（卷复用），跳过 setup_broker"
+else
+  log "创建 vhost ${VHOST} 与 9 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
+  runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
+    --mgmt "http://127.0.0.1:${MGMT_PORT}" --admin-user guest --admin-pass guest \
+    --vhost "$VHOST" --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
+    || die "setup_broker 失败（见 $LOG_DIR/setup_broker.log）"
+fi
 
 # ── 2b) MQ 加固：拓扑建完立刻处理 guest ─────────────────────────────────
 # guest 带 administrator tag，默认口令 guest/guest。管理台 15672 一旦对外（NodePort /
@@ -133,8 +150,10 @@ harden_mq() {
     runuser -u rabbitmq -- rabbitmqctl set_permissions -p "$VHOST" ci_integration '.*' '.*' '.*' >/dev/null 2>&1 || true
     # 上面三条都挂着 || true，失败会被吞掉，所以这里真查一遍再报喜：
     # 之前 -p /ci（不存在的 vhost）就是这么静默失败，业务登管理台看到一片空白。
+    # list_permissions -q 是制表符分隔的四列，必须先取第一列再比，
+    # 直接对整行 grep -x 永远不匹配，会把"已授权"误报成"没权限"。
     if runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
-       | grep -qx ci_integration; then
+       | awk '{print $1}' | grep -qx ci_integration; then
       log "ci_integration 就绪（management tag，vhost ${VHOST} 已授权）"
     else
       log "警告：ci_integration 在 vhost ${VHOST} 上没拿到权限，业务登管理台会看不到队列"

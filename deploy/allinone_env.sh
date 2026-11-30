@@ -94,11 +94,18 @@ ensure_nfs_dirs() { # $1=env
 ensure_ns_infra() { # $1=env
   local ns=$1
   kubectl get ns "$ns" >/dev/null 2>&1 || kubectl create ns "$ns"
-  # harbor-pull：清单里写死的拉取凭证，新 namespace 要有一份（从 dev 抄）
+  # harbor-pull：清单里写死的拉取凭证，新 namespace 要有一份（从 dev 抄）。
+  # 用 python 重建一个只带 name/namespace/type/data 的最小对象——以前是
+  # grep -v 逐行删服务端字段，删掉 last-applied-configuration 的值之后
+  # 留下个空的 annotations:，kubectl 直接报
+  # "cannot unmarshal object into Go struct field ObjectMeta.metadata.annotations"。
   if ! kubectl -n "$ns" get secret harbor-pull >/dev/null 2>&1; then
-    kubectl -n ci-triage get secret harbor-pull -o yaml \
-      | grep -vE '^ +(namespace|resourceVersion|uid|creationTimestamp):' \
-      | grep -v 'kubectl.kubernetes.io/last-applied-configuration' \
+    kubectl -n ci-triage get secret harbor-pull -o json \
+      | NAMESPACE="$ns" python3 -c 'import json,os,sys
+d = json.load(sys.stdin)
+json.dump({"apiVersion": "v1", "kind": "Secret",
+           "metadata": {"name": d["metadata"]["name"], "namespace": os.environ["NAMESPACE"]},
+           "type": d["type"], "data": d["data"]}, sys.stdout)' \
       | kubectl -n "$ns" apply -f - >/dev/null
     info "  已从 ci-triage 复制 secret/harbor-pull 到 ${ns}"
   fi
@@ -175,8 +182,13 @@ cmd_deploy() {
   info "6) 对外暴露"
   kubectl apply -f "$TMP/np.yaml"
   info "7) 容器内自证"
+  # 用业务账号真查一次队列列表：匿名访问管理台返回 401 是正常加固，但把
+  # "401"打在部署输出末尾会让人以为部署失败，所以直接验业务能不能看到东西。
   kubectl -n "$ns" exec "deploy/${name}" -- sh -c \
-    "curl -fsS -m 5 http://127.0.0.1:8080/readyz && echo && curl -s -o /dev/null -w 'mgmt %{http_code}\n' -m 5 http://127.0.0.1:15672/api/overview" 2>&1 | sed 's/^/  /' || true
+    "curl -fsS -m 5 http://127.0.0.1:8080/readyz && echo" 2>&1 | sed 's/^/  /' || true
+  kubectl -n "$ns" exec "deploy/${name}" -- sh -c \
+    'n=$(curl -s -m 5 -u "ci_integration:${CI_DEMO_PASS}" "http://127.0.0.1:15672/api/queues/${MQ_VHOST:-ci}" | tr "," "\n" | grep -c "\"name\"")
+     echo "管理台 ci_integration 可列队列：${n} 个（HTTP 200 才算通）"' 2>&1 | sed 's/^/  /' || true
   info "完成。外部入口："
   printf '  UI    http://%s:%s/ui/\n  AMQP  amqp://ci_orch:<口令>@%s:%s/ci\n  控制台 http://%s:%s/ （ci_integration / <口令>）\n' \
     "$NFS_HOST" "$(of_np_http "$e")" "$NFS_HOST" "$(of_np_amqp "$e")" "$NFS_HOST" "$(of_np_mgmt "$e")"
