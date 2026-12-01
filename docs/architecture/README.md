@@ -1,6 +1,7 @@
 # CI 失败分诊 Agent 流水线 — 架构设计
 
-> **12 个阶段 / 两条分支 / 三道闸门**，由 **8 个 Agent × 13 个 mode** 承载；编排层用封存计划
+> **12 个阶段 / 两条分支 / 三道闸门**，由 **8 个 Agent × 12 个 mode** 承载（日报不是 agent mode，
+> 由编排层汇总，不再经消息总线派单）；编排层用封存计划
 > （YAML）驱动，Agent 之间只经 RabbitMQ 通信。8 个 Agent 均为 Mock 实现：只做
 > 「订阅命令 → 按 mode 跑剧本 → 回结果」，不实现真实 Jenkins/Jira/复现逻辑。
 
@@ -30,7 +31,7 @@
 | 6c 二分定位 | `regression:bisect` | 定位可疑 commit/PR（检索知识库） |
 | 7b 建单 | `ticketing:create` | 组装段落、定优先级/负责人、查重关联 |
 | 8b **闸门 3** | `reviewer:gate3` | 复核工单，可 needs_info 回 7b |
-| 9 报告与回写 | `reporting:case` / `daily` | 结案报告 / 日报，`kb_writes` 由编排层落库 |
+| 9 报告与回写 | `reporting:case` | 结案报告，`kb_writes` 由编排层落库；日报由编排层汇总，不再经消息总线派单 |
 
 测试类失败（签名族 `test:*`）不占重跑机位：external 分支从 5b 开始（`s3_test_no_repro`）。
 

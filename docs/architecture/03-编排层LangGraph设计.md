@@ -13,7 +13,7 @@
 
 ```
 orchestrator
- ├── Scheduler        : 定时 publish ci.cmd.monitor.scan（扫描）/ ci.cmd.reporting.daily（日报）
+ ├── Scheduler        : 定时 publish ci.cmd.monitor.scan（扫描）/ 触发日报（编排层汇总，不再经总线）
  ├── ScanRunner       : 等 Monitor 结果 → 抑制噪声 → 每个 signal=error 的观测起一张计划图
  ├── PlanResolver     : 触发信息 → 查 workflow registry → 命中则实例化为 plan
  ├── LLMPlanner       : registry 未命中 → 让模型写同构 plan（失败重试 1 次 → 内置安全网）
@@ -213,7 +213,7 @@ verb 未命中且没有 on.done       → None → 判 blocked（"计划没写�
 | `regression:bisect` | `bisected` |
 | `ticketing:create` | `ticketed` |
 | `reviewer:gate3` | `ticket_approved` |
-| `reporting:case\|daily` | `reported` |
+| `reporting:case` | `reported` |
 
 路由里的 `set_status` 优先于上表。`finalize` 做终态收敛：
 `blocked` / `closed_rejected` 原样保留，**其它一切活状态折叠为 `closed`**（最后活状态记在 `terminal_from`），
@@ -350,7 +350,7 @@ Agent 自己只写过 `evidence`。写表失败会抛异常，step 判失败，�
 | 循环 | 周期 | 动作 |
 |---|---|---|
 | 扫描 | `MONITOR_SCAN_INTERVAL_S`（默认 3600s，首次延迟 `SCAN_STARTUP_DELAY_S=30s`） | `dispatch(monitor, scan)` → `ScanRunner` 把观测转 Case |
-| 日报 | 每天 `REPORT_AT`（默认 18:00，`REPORT_TZ=UTC`） | `dispatch(reporting, daily, {case_id: null, day: today})` |
+| 日报 | 每天 `REPORT_AT`（默认 18:00，`REPORT_TZ=UTC`） | `trigger_daily`：编排层读库自汇总写 `daily_reports`，不再经消息总线派单 |
 
 扫描侧的抑制规则在**编排层**生效：`suppressed=true` 的观测不建 Case，只留 Monitor 证据与计数
 （`ci_observations_suppressed_total`）。同一 `signature` 在抑制窗口内重复出现也只记一次。

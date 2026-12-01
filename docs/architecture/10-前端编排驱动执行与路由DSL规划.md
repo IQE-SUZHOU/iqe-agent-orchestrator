@@ -570,7 +570,7 @@ publish(contracts):
 | `reproduction.evidence/verify` | `reproducible`($ref enum)、`fix_verified`(bool\|null)、`attempts`、`failing_tests` |
 | `regression.check/bisect` | `is_regression`(bool\|null)、`bisected`(bool)、`guilty_patch` |
 | `ticketing.create` | `ticket_status`(created/drafted/linked_duplicate/failed)、`priority`(P0–P3) |
-| `reporting.case/daily` | 无业务分支字段 |
+| `reporting.case` | 无业务分支字段 |
 | `monitor.scan` | 触发器，不进 steps |
 
 ## 附录 C：变更分级算法

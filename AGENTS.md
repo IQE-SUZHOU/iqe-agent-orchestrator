@@ -9,7 +9,7 @@
 ## 1. 一句话架构
 
 Mock 出来的 CI 失败分诊流水线：**Jenkins 巡检发现失败 → 定位根因 → 三闸门裁决 → 修复/取证 → 回归 → 建单 → 日报**。
-由 1 个编排层（LangGraph）驱动 8 个 Mock Agent，全部通过 RabbitMQ 广播通信，状态落 Postgres，Web UI 是独立 Vue SPA。
+由 1 个编排层（LangGraph）驱动 12 个 Mock Agent 进程（**一 mode 一进程一队列对**，见 `docs/architecture/12-队列按mode拆分与跨团队强制边界.md`），全部通过 RabbitMQ 通信，状态落 Postgres，Web UI 是独立 Vue SPA。
 
 **这是 Mock 演示系统**：Agent 的"智能"来自夹具与剧本，不是真做 RCA。价值在**编排与契约的正确性**，不在业务真实度。
 
@@ -17,15 +17,15 @@ Mock 出来的 CI 失败分诊流水线：**Jenkins 巡检发现失败 → 定�
 
 | 维度 | 当前 | 自证命令 |
 |---|---|---|
-| 契约 stage / mode | **8 个 stage 键，展开 13 个 mode** | `python -c "import json;d=json.load(open('orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json'));print(len(d['stages']), sum(len(v['modes']) for v in d['stages'].values()))"` |
-| 流程图节点 | 12 个（两分支三闸门；一个 stage 可对应多个节点：reviewer=gate1/2/3、reproduction=evidence/verify、regression=check/bisect、reporting=case/daily） | `docs/architecture/01-架构总览.md` |
-| Agent / 部署单元 | 代码里 8 个 Agent（降级为参考实现）+ 1 编排层；**线上只跑编排层** —— mock agent 已于 2026-11-30 从 k8s 删除，后续由业务自主对接（见 §5.6） | `kubectl -n ci-triage get deploy --no-headers \| grep -c '^agent-'` 期望 `0` |
+| 契约 stage / mode | **8 个 stage 键，展开 12 个 mode**（`reporting.daily` 已下线，日报改编排层进程内汇总） | `python -c "import json;d=json.load(open('orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json'));print(len(d['stages']), sum(len(v['modes']) for v in d['stages'].values()))"` |
+| 流程图节点 | 12 个（两分支三闸门；一个 stage 可对应多个节点：reviewer=gate1/2/3、reproduction=evidence/verify、regression=check/bisect、reporting=case） | `docs/architecture/01-架构总览.md` |
+| Agent / 部署单元 | 代码里 **12 个 mode 进程**（脚本按 8 stage 发、进程按 mode 起，`AGENT_MODE` 认领）+ 1 编排层；**线上只跑编排层** —— mock agent 已于 2026-11-30 从 k8s 删除，后续由业务自主对接（见 §5.6） | `kubectl -n ci-triage get deploy --no-headers \| grep -c '^agent-'` 期望 `0` |
 | 数据表 | 15 张 | `grep -c 'create table if not exists' orchestrator/src/iqe_orchestrator/migrations/001_init.sql` |
 | 北向 HTTP 端点 | 24 个 | `make api-audit` |
-| 编排节点声明 | 13 条（`nodes.json`，**生成物**，P3 起是执行期唯一依据） | `make gen-check` |
+| 编排节点声明 | 12 条（`nodes.json`，**生成物**，P3 起是执行期唯一依据） | `make gen-check` |
 | 节点配置真源与世代 | PG `config_revisions`（迁移 002）；启动物化到 `<PLANS_DIR>/nodes/`，每条 case 钉住一代（`progress.nodes_version`） | `curl :8080/readyz` 看 `nodes_version` / `degraded_config` |
 
-| 离线自检断言 | 145 | `make selfcheck` |
+| 离线自检断言 | 143 | `make selfcheck` |
 
 ---
 
@@ -36,7 +36,7 @@ orchestrator/src/iqe_orchestrator/   编排层（唯一能发命令的人）
   ├── graph.py          5 内核节点元循环：resolve_plan → validate_plan → step ⇄ advance → finalize
   ├── plan.py           计划解析（workflow / LLM / builtin）+ Validator V0–V9
   ├── dispatch.py       发命令 → 等回执（进程内 Future 按 idempotency_key 配对）
-  ├── app.py            FastAPI 24 端点；web.py 托管 Vue SPA
+  ├── app.py            FastAPI HTTP 端点（数量以 `make api-audit` 自证，明细在 docs/api/）；web.py 托管 Vue SPA
   ├── scan.py scheduler.py reporting.py
   └── common/           ← 共享层真源（bus/db/envelope/contracts/config/paths/tools）
 agents/src/iqe_agents/
@@ -45,7 +45,7 @@ agents/src/iqe_agents/
 web-ui/                 Vue 3 + Naive UI SPA（base=/ui/），src/api/client.ts 是唯一出口
 tests/                  unit / contract / integration 三层（markers）
 docs/api/               北向接口文档 + 变更日志 + OpenAPI 快照（前端对接权威）
-docs/architecture/      00–09 设计文档（07 是通信契约总表，09 是节点元数据化方案）
+docs/architecture/      00–12 设计文档（07 是通信契约总表，09 是节点元数据化方案，12 是队列按 mode 拆分的裁决）
 deploy/                 build_image.sh / deploy_image.sh（deploy.sh = 两者串联）+ jenkins/ 两条流水线 + k8s 清单 + secrets.env(gitignored)
 scripts/                sync_common.sh / run_local.sh / check_secrets.sh
 tools/api_doc_audit.py  接口文档四方比对（代码/文档/前端/线上）
@@ -54,7 +54,7 @@ demos/                  12 阶段离线 demo，一目录一阶段
 ```
 
 两个子项目各自独立 `pyproject.toml`，根 `pyproject.toml` 只放开发工具与统一配置，**根不打包**。
-入口命令：`ci-orchestrator`、`ci-agent-{monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}`、`ci-selfcheck`、`ci-db-migrate`、`ci-broker-setup`。
+入口命令：`ci-orchestrator`、`ci-agent-{monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}`（脚本按 8 stage 发，**进程按 mode 起**：`AGENT_MODE` 认领 12 个 mode 之一，见 `scripts/run_local.sh`）、`ci-selfcheck`、`ci-db-migrate`、`ci-broker-setup`。
 
 ---
 
@@ -71,7 +71,7 @@ demos/                  12 阶段离线 demo，一目录一阶段
 
 ## 4. 配置与运行
 
-配置**全部来自环境变量**，同一镜像不同 env 跑 9 个单元。真源 `common/config.py`，**在 import 时读一次成单例**（文件末尾 `cfg = Config()`）：
+配置**全部来自环境变量**，同一镜像不同 env 跑 13 个单元（1 编排 + 12 mode Agent，`AGENT_MODE` 认领）。真源 `common/config.py`，**在 import 时读一次成单例**（文件末尾 `cfg = Config()`）：
 
 > ⚠️ **env 没有热更新**：改环境变量必须重启进程（`cfg` 在 import 时定型）。
 > **契约 JSON 有**：`common/contracts.py` 的缓存 key 含 `mtime_ns` 与 `size`，覆盖
@@ -84,7 +84,7 @@ demos/                  12 阶段离线 demo，一目录一阶段
 | 变量 | 默认 | 备注 |
 |---|---|---|
 | `AMQP_URL` / `PG_DSN` | 本机 127.0.0.1 | 集群里由 ConfigMap/Secret 注入；`cfg.redacted()` 会去敏 |
-| `HTTP_PORT` | **8080** | 所有 9 个单元同端口；对外只有 NodePort **30099** |
+| `HTTP_PORT` | **8080** | 单元在容器内同端口；本机 run_local 一 mode 一端口（编排 8080 + Agent 8101..8112）；对外只有 NodePort **30099** |
 | `MAX_INFLIGHT_CASES` | 4 | 并发 case 的信号量 |
 | `STAGE_TIMEOUT_S` / `STAGE_MAX_ATTEMPTS` | 30 / 2 | 阶段超时与重试 |
 | `MAX_REVIEW_LOOPS` | 2 | 闸门回环上限 |
@@ -94,16 +94,16 @@ demos/                  12 阶段离线 demo，一目录一阶段
 | `MOCK_SCENARIO` / `MOCK_DELAY_MS` / `MOCK_FAILURE_RATE` | default / 150:500 / 0 | 剧本行为 |
 | `IQE_WEB_DIST` | 未设 | SPA 产物目录查找顺序：env → `./web-ui/dist` → 包内 `web_dist` |
 
-本地：`make run-local`（起 9 个进程，默认连集群 MQ/DB）；**开发期不碰集群**：
+本地：`make run-local`（起 13 个进程：1 编排 + 12 mode Agent，默认连集群 MQ/DB）；**开发期不碰集群**：
 `bash scripts/dev_infra.sh start` 用 allinone 镜像只起本机 PG + RabbitMQ（应用代码仍跑本机 venv，
-改完重启进程即生效），然后 `LOCAL_INFRA=1 make run-local`。`dev_infra.sh status|stop|reset` 管理生命周期。集群事实：namespace `ci-triage`，9 个 Deployment 都在 8080，一个 Service `ci-triage-ui` NodePort 30099，镜像仓库 `172.31.0.3:7777/iqe-agent-orchestrator/`。
+改完重启进程即生效），然后 `LOCAL_INFRA=1 make run-local`。`dev_infra.sh status|stop|reset` 管理生命周期。集群事实：namespace `ci-triage`，只剩 1 个 Deployment（`orchestrator`，8080）+ 一个 Service `ci-triage-ui` NodePort 30099，镜像仓库 `172.31.0.3:7777/iqe-agent-orchestrator/`。
 
 ---
 
 ## 5. 改东西的规则
 
 ### 5.1 改契约（阶段 / mode / 输入输出）
-`common/data/schemas/stage-contracts.json` → `../.venv/bin/python tools/gen_modes_detail.py` → `make sync-common` → 同步 Agent 剧本与夹具 → `make selfcheck`（**145** 断言必须全绿）→ `pytest -m contract` → 回填 `docs/architecture/07` → 若影响 HTTP 响应，走 5.3。
+`common/data/schemas/stage-contracts.json` → `../.venv/bin/python tools/gen_modes_detail.py` → `make sync-common` → 同步 Agent 剧本与夹具 → `make selfcheck`（**143** 断言必须全绿）→ `pytest -m contract` → 回填 `docs/architecture/07` → 若影响 HTTP 响应，走 5.3。
 
 * `stages.<stage>.input/output` 是**手写的 stage 级并集**；`modes_detail` 是**生成物**，
   从 `tests/fixtures/golden/` 的真实运行样本派生，**不许手改**（`tests/contract/test_modes_detail.py`
@@ -163,7 +163,7 @@ mypy 有存量错误（约 99 处 / 18 文件），**别新增**；不要顺手�
 | 命令 | 何时 | 期望 |
 |---|---|---|
 | `make test`（= `-m "unit or contract"`） | 每次提交前，离线秒级 | 全绿（当前 200 passed） |
-| `make selfcheck` | 动过契约/剧本 | `断言总数：145 … 全部通过` |
+| `make selfcheck` | 动过契约/剧本 | `断言总数：143 … 全部通过` |
 | `make gen-check` | 动过 `graph.py`/`plan.py`/golden/契约 | `modes_detail 已是最新` + `nodes.json 与代码一致` |
 | `make lint && make typecheck` | 每次 | ruff 干净；mypy 不多于存量（当前 90） |
 | `make api-audit` | 动过 `app.py`/`web.py`/`web-ui/src/api` | 退出 0 |
@@ -180,7 +180,7 @@ mypy 有存量错误（约 99 处 / 18 文件），**别新增**；不要顺手�
 | 脚本 | 只做 | 绝不做 |
 |---|---|---|
 | `deploy/build_image.sh` | `docker build` + 镜像内 selfcheck + 推 Harbor | 任何 kubectl |
-| `deploy/deploy_image.sh` | 渲染清单 + 建库/建 broker/建 Secret + apply + rollout | 任何 build；**部署 8 个 Agent** |
+| `deploy/deploy_image.sh` | 渲染清单 + 建库/建 broker/建 Secret + apply + rollout | 任何 build；**部署 Agent**（12 个 mode 进程不上 k8s，只往 Secret 写账号） |
 | `deploy/deploy.sh` | 二者串联（等价老行为） | — |
 
 **部署范围只有 orchestrator；mock agent 已彻底下线（2026-11-30）**：`deploy_image.sh` 只 apply
@@ -188,9 +188,10 @@ mypy 有存量错误（约 99 处 / 18 文件），**别新增**；不要顺手�
 8 个 `agent-*` Deployment 已 scale 0 → 删除，Namespace `ci-triage` 只剩 `orchestrator` +
 `ci-triage-ui`(30099)（没有 per-agent Service，删它们不动任何服务发现）。
 **Agent 后续由各业务自主对接自己的实现**，`21-agents.yaml` 降级为参考实现（协议 / 队列 / 账号
-划分的样例），别 apply —— 那会把 8 个 mock 消费者拉起来抢同一批 `q.agent.<stage>` 队列。
-Secret 里 8 个 `AMQP_<stage>` 键照旧生成（名单取自 `setup_broker.STAGES`）：业务对接要复用同一批
-队列与账号，删了他们就接不上。
+划分的样例；已按拆分口径重写为 12 个 per-mode Deployment，由 `tools/gen_agents_yaml.py` 生成，别手改），
+别 apply —— 那会把 12 个 mock 消费者拉起来抢同一批 `q.agent.<stage>.<mode>` 队列。
+Secret 里 `AMQP_ORCH` + 12 个 `AMQP_<STAGE>_<MODE>` 键照旧生成（名单取自 bus-queues.json 的 modes 表）：
+业务对接要复用同一批 per-mode 队列与 `ci_agent_<stage>_<mode>` 账号，删了他们就接不上。
 `00-infra.yaml` 的 `SCHEDULER_ENABLED` 已置 `"false"`：没 agent 接活时定时扫描只会产出必然失败的
 case（`STAGE_TIMEOUT_S × STAGE_MAX_ATTEMPTS` 后 error）。业务接入后自行改回 `"true"`，或直接
 `POST /api/scan` 触发。
@@ -216,9 +217,9 @@ Jenkinsfile **不含任何构建/部署逻辑**，只是取码 + 调上面两个
 |---|---|---|
 | Harbor 同 tag 重推不生效 | 节点缓存按 tag 命中 | tag 里带内容哈希，别复用 tag |
 | `common/` 两份漂移 | parity 测试按字节比 | 改完 `make sync-common` |
-| 阶段名单脚本硬编码 | 曾漂过 `review` vs `reviewer` | `deploy_image.sh` 取 `setup_broker.STAGES`（与 broker 账号同源），勿写死 |
-| 手滑把 mock agent 拉回线上 | `21-agents.yaml` 还在仓库里，顺手 `kubectl apply -f` 就把 8 个 mock 消费者重新上线，与业务自己的实现抢同一批 `q.agent.<stage>` 队列（同一队列 = 命令被随机一方吃掉） | 集群只 apply `00-infra.yaml` + `20-orchestrator.yaml`；要试 mock agent 用本机 `scripts/run_local.sh` |
-| 关了 `SCHEDULER_ENABLED` 以为全停 | `scheduler.py:start()` 无条件起 `_daily_loop`，`REPORT_AT`（默认 18:00 UTC）仍会发一条日报命令，只是没人消费（`TTL_MS` 15 分钟后进 DLQ） | 该开关只管 `_scan_loop`（每小时扫描）；日报要停得改代码或把 `REPORT_AT` 指向业务自己的实现 |
+| 阶段 / mode 名单脚本硬编码 | 曾漂过 `review` vs `reviewer` | `deploy_image.sh` 从 bus-queues.json 的 modes 表读名单（与 broker 账号同源），勿写死 |
+| 手滑把 mock agent 拉回线上 | `21-agents.yaml` 还在仓库里，顺手 `kubectl apply -f` 就把 12 个 mock 消费者重新上线，与业务自己的实现抢同一批 `q.agent.<stage>.<mode>` 队列（同一队列 = 命令被随机一方吃掉） | 集群只 apply `00-infra.yaml` + `20-orchestrator.yaml`；要试 mock agent 用本机 `scripts/run_local.sh` |
+| 关了 `SCHEDULER_ENABLED` 以为全停 | `scheduler.py:start()` 无条件起 `_daily_loop`，`REPORT_AT`（默认 18:00 UTC）每天仍会跑一次日报。`reporting.daily` 下线后日报已是编排层进程内自汇总落库、不经总线，不再产生「投出去没人接」的死信，但它**照跑** | 该开关只管 `_scan_loop`（每小时扫描）；日报要停得改代码把 `_daily_loop` 纳入开关 |
 | Jenkinsfile 里写 `\%`、`#` 注释、少个引号 | Groovy 解析失败，报错只给 `unexpected char`，跑完才看得见 | `make jenkins-check`（含 bash -n）先拦 |
 | Declarative 参数要首跑才注册 | 新任务 `buildWithParameters` 回 400 not parameterized | 安装器把参数定义直接写进 config.xml，并逐个核对参数名 |
 | 编排层多副本 | 回执配对是进程内 Future | 保持 `replicas: 1` + `Recreate` |

@@ -1,11 +1,11 @@
 # IQE CI 失败分诊流水线（orchestrator + agents）
 
-CI Staging 失败分诊的可运行实现：**1 个编排层**（Python + LangGraph）与 **8 个 Mock Agent**。
+CI Staging 失败分诊的可运行实现：**1 个编排层**（Python + LangGraph）与 **12 个按 mode 拆分的 Mock Agent**（一 mode 一进程一队列对）。
 
 > **动手前先读 [AGENTS.md](AGENTS.md)**：六条架构不变量、改契约/改接口的流程、已踩过的坑清单、以及协作硬约束。
 
-业务口径来自总体流程图：**12 个阶段、两条分支、三道闸门**。阶段用「8 个 Agent × mode」承载，
-共 13 个执行单元：
+业务口径来自总体流程图：**12 个阶段、两条分支、三道闸门**。阶段用 **12 个 mode** 承载——一 mode 一进程
+（`AGENT_MODE` 认领，独占队列对 `q.agent.<stage>.<mode>` + `q.reply.<stage>.<mode>`），共 **13 个进程**（12 Agent + 1 编排层）：
 
 ```text
 1 Monitor(scan) ─► 2 Triage(classify) ─► 3 Reviewer(gate1) ─┬─ internal ─► 4a Remediation(fix)
@@ -17,7 +17,7 @@ CI Staging 失败分诊的可运行实现：**1 个编排层**（Python + LangGr
                                                                            ─► 7b Ticketing(create)
                                                                            ─► 8b Reviewer(gate3) ─┤
                                                                                                    ▼
-                                                                              9 Reporting(case | daily)
+                                                                              9 Reporting(case)
 ```
 
 * **三道闸门**：闸门 1 决定走 internal 还是 external；闸门 2 复核「修复 + 验证」；闸门 3 复核工单。
@@ -38,7 +38,7 @@ DLQ、记账**都是真的。设计与取舍见 [`docs/architecture/`](docs/arch
 | 子项目 | 包名 | 入口 | 职责 |
 |---|---|---|---|
 | [`orchestrator/`](orchestrator/README.md) | `iqe-orchestrator` | `ci-orchestrator` / `ci-graph-smoke` / `ci-ui-check` / `ci-broker-setup` / `ci-db-migrate` | LangGraph 状态机、计划层（workflow 优先 + LLM 兜底）、按 step_id 的路由与分支跳转、Dispatch-Await 网关、HTTP API、Vue SPA 静态托管、迁移 |
-| [`agents/`](agents/README.md) | `iqe-agents` | `ci-agent-{monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}` / `ci-selfcheck` | 8 个 Agent 的消费循环、契约校验、四层幂等、13 个 mode 的剧本与夹具 |
+| [`agents/`](agents/README.md) | `iqe-agents` | `ci-agent-{monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}` / `ci-selfcheck` | Agent 消费循环、契约校验、四层幂等、12 个 mode 的剧本与夹具（剧本包按 8 stage 分目录，进程按 mode 起：入口脚本 + `AGENT_MODE` 认领，共 12 个进程） |
 | [`web-ui/`](web-ui/README.md) | `iqe-web-ui` | `npm run dev` / `npm run build` | Vue 3 + Naive UI 单页应用：总览 / Case 详情 / 编排计划 / 运行状态；只调 `/api/*` |
 
 ### 共享层：一份源码、两处副本
@@ -77,7 +77,7 @@ DLQ、记账**都是真的。设计与取舍见 [`docs/architecture/`](docs/arch
 ├── scripts/                          # run_local / sync_common / check_secrets
 ├── pyproject.toml                    # 工作区：统一 lint/format/test 配置 + dev 依赖
 ├── Makefile
-└── Dockerfile                        # node 阶段构建 web-ui/dist + 一个镜像装两个 Python 子项目，9 个 Deployment 换 command
+└── Dockerfile                        # node 阶段构建 web-ui/dist + 一个镜像装两个 Python 子项目（k8s 默认只跑编排层，Agent 进程默认在本地起）
 ```
 
 ## 快速开始
@@ -93,7 +93,7 @@ export PG_DSN='postgresql://postgres:<pass>@10.96.75.0:5432/ci_triage'
 ci-broker-setup --mgmt http://127.0.0.1:15672
 ci-db-migrate
 
-# 2) 起 9 个进程（1 编排 + 8 Agent），连集群中间件
+# 2) 起 13 个进程（1 编排 + 12 个 mode Agent），连集群中间件
 bash scripts/run_local.sh
 
 # 3) UI / API
@@ -108,7 +108,7 @@ ORCH_BASE_URL=http://127.0.0.1:8080 PG_DSN="$PG_DSN" pytest -m integration
 
 ```bash
 make test                     # 单元 + 契约（共享层一致性 / 计划 schema / 计划语义）
-make selfcheck                # 8 Agent × 13 mode 的行为断言 + 19 份 CI feed + 计划夹具
+make selfcheck                # 8 stage / 12 mode 的行为断言（143 项）+ 19 份 CI feed + 计划夹具
 PG_DSN=... make smoke         # 编排层状态机（FakeGateway + Postgres checkpointer）
 PG_DSN=... make ui-check      # /api/* 契约断言：真实数据 + 空库合成数据各跑一遍
 ```
@@ -156,15 +156,17 @@ harness 直接调用生产 handler（`iqe_agents.<stage>.playbook`）+ 内存 `F
 bash deploy/deploy.sh     # selfcheck → 打镜像 → 推 Harbor → 建 Secret → apply → 等 rollout
 ```
 
-9 个 Deployment（1 编排 + 8 Agent）共用一个镜像，靠不同 console script 起进程；只复用集群现有
-`infra-database/{rabbitmq,postgres}`。细节与踩坑记录见 [`docs/operations.md`](docs/operations.md)。
+k8s 默认只部署 **1 个 `orchestrator` Deployment**（`00-infra` + `20-orchestrator`）；**Agent 的 12 个
+mode 进程不上 k8s**，本地用 `run_local.sh` 起——`k8s/21-agents.yaml`（`tools/gen_agents_yaml.py` 按
+bus-queues.json 生成的 per-mode 参考清单）只留档、勿 apply，否则 mock 消费者会和业务实现抢同一批队列。
+只复用集群现有 `infra-database/{rabbitmq,postgres}`。细节与踩坑记录见 [`docs/operations.md`](docs/operations.md)。
 
-另有**全自包含演示镜像**（Postgres + RabbitMQ + 编排层 + 8 Agent 装进一个容器），
+另有**全自包含演示镜像**（Postgres + RabbitMQ + 编排层 + 12 个 mode Agent 共 13 个进程装进一个容器），
 用于没有中间件的机器上「一条命令看完整流水线」：
 
 ```bash
 bash deploy/build_allinone.sh                    # 构建并推 Harbor：iqe-agent-orchestrator/iqe-agent-orchestrator-allinone
-docker run -d -p 18080:8080 <image>              # 起 PG/MQ/9 进程，等 /readyz
+docker run -d -p 18080:8080 <image>              # 起 PG/MQ/13 进程，等 /readyz
 curl -s -XPOST localhost:18080/api/scan -H 'content-type: application/json' \
   -d '{"scenario":"new_failure","wait":true}'
 ```
@@ -172,15 +174,18 @@ curl -s -XPOST localhost:18080/api/scan -H 'content-type: application/json' \
 配套清单 `deploy/k8s/30-allinone.yaml` 是参考件（**未 apply**：集群已有 `infra-database`，
 两套 broker 会抢 `q.agent.*`）。说明见 [`deploy/allinone/README.md`](deploy/allinone/README.md)。
 
+> 注意：队列按 mode 拆分后 allinone 入口脚本已改为 13 进程口径，Harbor 上的镜像需要重新
+> `build_allinone.sh` 构建并重跑验收（旧的「9 进程 /healthz 全绿」实测记录属于拆分前）。
+
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
 | [`docs/architecture/README.md`](docs/architecture/README.md) | 架构文档索引 |
 | [`docs/architecture/01-架构总览.md`](docs/architecture/01-架构总览.md) | 12 阶段两分支三闸门、拓扑、状态机、设计原则 |
-| [`docs/architecture/02-消息总线与消息契约.md`](docs/architecture/02-消息总线与消息契约.md) | exchange/queue/routing key（8 个 Agent 队列）、信封、幂等、DLQ |
+| [`docs/architecture/02-消息总线与消息契约.md`](docs/architecture/02-消息总线与消息契约.md) | exchange/queue/routing key（一 mode 一队列对，对外合同 25 条）、信封、幂等、DLQ |
 | [`docs/architecture/03-编排层LangGraph设计.md`](docs/architecture/03-编排层LangGraph设计.md) | 计划层、Validator V0–V9、分支/回炉、恢复重放 |
-| [`docs/architecture/04-Mock-Agent设计.md`](docs/architecture/04-Mock-Agent设计.md) | 8 个 Agent × 13 个 mode 的剧本、夹具、契约 |
+| [`docs/architecture/04-Mock-Agent设计.md`](docs/architecture/04-Mock-Agent设计.md) | 12 个 mode（8 stage 剧本包）的剧本、夹具、契约 |
 | [`docs/architecture/05-数据模型与部署演示.md`](docs/architecture/05-数据模型与部署演示.md) | 表的写权分工、演示流程、部署 |
 | [`docs/architecture/06-边界与待确认.md`](docs/architecture/06-边界与待确认.md) | 不做清单、风险、待定项 |
 | [`docs/architecture/00-代码结构与拆分.md`](docs/architecture/00-代码结构与拆分.md) | 设计条目 ↔ 代码位置、拆分与同步规则 |
