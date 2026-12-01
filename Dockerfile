@@ -1,5 +1,6 @@
 # 一份镜像装三个子项目：orchestrator + agents + web-ui（Vue SPA 静态产物），
-# 靠不同 console script 起 9 个进程（1 编排 + 8 Agent）；编排层在 /ui/* 托管 SPA。
+# 靠不同 console script 起 13 个进程（1 编排 + 12 个 Agent，一个 mode 一个进程）；
+# 编排层在 /ui/* 托管 Vue SPA，在 /bigscreen3d/* 托管 3D 大屏静态页。
 # 需要真正隔离时，可分别用 orchestrator/ 或 agents/ 单独构建（各自都带一份 common 层）。
 
 # ---------- 前端构建阶段：web-ui（Vue3 + Naive UI） → web_dist 静态产物 ----------
@@ -28,6 +29,11 @@ COPY agents/src ./agents/src
 # Vue SPA 产物拷进包内资源目录（pip install 时随包一起装进 site-packages；
 # web.py 的 find_dist 第 3 优先级：包内 web_dist）
 COPY --from=webui /build/web-ui/dist ./orchestrator/src/iqe_orchestrator/web_dist
+# 3D 大屏静态页（/bigscreen3d/）。仓库根目录不进镜像，所以 web.py 的第 2 优先级
+# （cwd/bigscreen3d，本机跑 scripts/run_local.sh 时用的就是它）在线上命中不了，
+# 必须按第 3 优先级装成包内 bigscreen_dist；漏掉这一行的现象是
+# 启动日志一句 "bigscreen3d 目录不存在，/bigscreen3d 不挂载" + 访问 404。
+COPY bigscreen3d ./orchestrator/src/iqe_orchestrator/bigscreen_dist
 RUN python -m pip install --no-cache-dir ./orchestrator ./agents
 
 RUN useradd -r -u 10001 appuser \
@@ -38,5 +44,5 @@ RUN useradd -r -u 10001 appuser \
 USER 10001
 
 EXPOSE 8080
-# 默认是编排层；8 个 Agent 由 Deployment 覆盖 command（ci-agent-monitor / ci-agent-triage / …）
+# 默认是编排层；12 个 Agent 由 Deployment 覆盖 command（AGENT_MODE=<mode> + ci-agent-<stage>）
 CMD ["ci-orchestrator"]

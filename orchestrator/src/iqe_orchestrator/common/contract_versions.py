@@ -106,7 +106,9 @@ def _spec(node: dict, defs: dict) -> dict:
     return out
 
 
-def field_map(stage: str, mode: str | None = None, which: str = "output", doc: dict | None = None) -> dict:
+def field_map(
+    stage: str, mode: str | None = None, which: str = "output", doc: dict | None = None
+) -> dict:
     """某 mode 某个方向的**有效字段契约**：``{fields: {名: 定义}, required: [...]}``。
 
     口径与执行期校验一致（``validate_stage_contract``）：input 的业务字段在
@@ -117,7 +119,9 @@ def field_map(stage: str, mode: str | None = None, which: str = "output", doc: d
     body = (schema.get("properties") or {}).get("input") if which == "input" else schema
     body = body or {}
     props = body.get("properties") or {}
-    fields = {name: _spec(sch, defs) for name, sch in sorted(props.items()) if isinstance(sch, dict)}
+    fields = {
+        name: _spec(sch, defs) for name, sch in sorted(props.items()) if isinstance(sch, dict)
+    }
     required = [r for r in (body.get("required") or []) if r in fields]
     return {"fields": fields, "required": required}
 
@@ -143,20 +147,32 @@ def _classify_fields(prev: dict, cur: dict, which: str) -> list[dict]:
     for name in sorted(pf):
         if name not in cf:
             changes.append(
-                {"field": f"{which}.{name}", "kind": "field_removed", "level": LEVEL_BREAKING,
-                 "detail": "字段被删除：引用它的路由条件会永远不命中"}
+                {
+                    "field": f"{which}.{name}",
+                    "kind": "field_removed",
+                    "level": LEVEL_BREAKING,
+                    "detail": "字段被删除：引用它的路由条件会永远不命中",
+                }
             )
             continue
         a, b = pf[name], cf[name]
         if a.get("type") != b.get("type"):
             changes.append(
-                {"field": f"{which}.{name}", "kind": "type_changed", "level": LEVEL_BREAKING,
-                 "detail": f"类型 {a.get('type')} -> {b.get('type')}"}
+                {
+                    "field": f"{which}.{name}",
+                    "kind": "type_changed",
+                    "level": LEVEL_BREAKING,
+                    "detail": f"类型 {a.get('type')} -> {b.get('type')}",
+                }
             )
         if a.get("nullable") and not b.get("nullable"):
             changes.append(
-                {"field": f"{which}.{name}", "kind": "nullable_tightened", "level": LEVEL_BREAKING,
-                 "detail": "可空 -> 不可空"}
+                {
+                    "field": f"{which}.{name}",
+                    "kind": "nullable_tightened",
+                    "level": LEVEL_BREAKING,
+                    "detail": "可空 -> 不可空",
+                }
             )
         old_enum, new_enum = a.get("enum"), b.get("enum")
         if old_enum is not None:
@@ -164,25 +180,43 @@ def _classify_fields(prev: dict, cur: dict, which: str) -> list[dict]:
             gained = [v for v in (new_enum or []) if v not in old_enum]
             if lost:
                 changes.append(
-                    {"field": f"{which}.{name}", "kind": "enum_narrowed", "level": LEVEL_BREAKING,
-                     "detail": f"枚举收窄，丢失 {lost}"}
+                    {
+                        "field": f"{which}.{name}",
+                        "kind": "enum_narrowed",
+                        "level": LEVEL_BREAKING,
+                        "detail": f"枚举收窄，丢失 {lost}",
+                    }
                 )
             elif gained:
                 changes.append(
-                    {"field": f"{which}.{name}", "kind": "enum_widened", "level": LEVEL_COMPATIBLE,
-                     "detail": f"枚举新增 {gained}"}
+                    {
+                        "field": f"{which}.{name}",
+                        "kind": "enum_widened",
+                        "level": LEVEL_COMPATIBLE,
+                        "detail": f"枚举新增 {gained}",
+                    }
                 )
 
     for name in sorted(set(cf) - set(pf)):
         level = LEVEL_BREAKING if name in creq else LEVEL_COMPATIBLE
         changes.append(
-            {"field": f"{which}.{name}", "kind": "field_added", "level": level,
-             "detail": "新增必填字段（老调用方会缺）" if level == LEVEL_BREAKING else "新增可选字段"}
+            {
+                "field": f"{which}.{name}",
+                "kind": "field_added",
+                "level": level,
+                "detail": (
+                    "新增必填字段（老调用方会缺）" if level == LEVEL_BREAKING else "新增可选字段"
+                ),
+            }
         )
     for name in sorted(preq - creq):
         changes.append(
-            {"field": f"{which}.{name}", "kind": "required_relaxed", "level": LEVEL_COMPATIBLE,
-             "detail": "必填放宽为可选"}
+            {
+                "field": f"{which}.{name}",
+                "kind": "required_relaxed",
+                "level": LEVEL_COMPATIBLE,
+                "detail": "必填放宽为可选",
+            }
         )
     return changes
 
@@ -192,7 +226,9 @@ def classify(prev: dict, cur: dict) -> tuple[str, list[dict]]:
     changes: list[dict] = []
     for which in ("input", "output"):
         changes += _classify_fields(prev.get(which) or {}, cur.get(which) or {}, which)
-    level = LEVEL_BREAKING if any(c["level"] == LEVEL_BREAKING for c in changes) else LEVEL_COMPATIBLE
+    level = (
+        LEVEL_BREAKING if any(c["level"] == LEVEL_BREAKING for c in changes) else LEVEL_COMPATIBLE
+    )
     return level, changes
 
 
@@ -281,7 +317,9 @@ def plan_stamp(
             if old:
                 entry["history"] = [_strip_history(old), *entry["history"]]
             modes[key] = entry
-            report.append({"mode": key, "version": entry["version"], "level": level, "changes": changes})
+            report.append(
+                {"mode": key, "version": entry["version"], "level": level, "changes": changes}
+            )
 
     ledger = {
         "schema": LEDGER_SCHEMA,
@@ -379,7 +417,9 @@ def check_output(
     for name, fspec in fields.items():
         if name not in output:
             if name in required:
-                bad.append({"field": name, "kind": "missing", "detail": "pin 时是必填字段，本次出参没有"})
+                bad.append(
+                    {"field": name, "kind": "missing", "detail": "pin 时是必填字段，本次出参没有"}
+                )
             continue
         value = output[name]
         if value is None:
@@ -388,15 +428,17 @@ def check_output(
             continue
         if not _type_ok(fspec, value):
             bad.append(
-                {"field": name, "kind": "type",
-                 "detail": f"pin 时类型 {fspec.get('type')}，实际 {type(value).__name__}"}
+                {
+                    "field": name,
+                    "kind": "type",
+                    "detail": f"pin 时类型 {fspec.get('type')}，实际 {type(value).__name__}",
+                }
             )
             continue
         enum = fspec.get("enum")
         if enum is not None and value not in enum:
             bad.append(
-                {"field": name, "kind": "enum",
-                 "detail": f"{value!r} 不在 pin 时的枚举 {enum}"}
+                {"field": name, "kind": "enum", "detail": f"{value!r} 不在 pin 时的枚举 {enum}"}
             )
     return bad
 
@@ -420,7 +462,9 @@ def check_pin(
 
     pinned_version = str(pin.get("version") or "")
     pinned_digest = str(pin.get("digest") or "")
-    if pinned_version == current.get("version") or (pinned_digest and pinned_digest == current.get("digest")):
+    if pinned_version == current.get("version") or (
+        pinned_digest and pinned_digest == current.get("digest")
+    ):
         return {"status": PIN_OK, "mode": key, "version": current.get("version")}
 
     snap = _snapshot(current, pinned_version)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 全自包含演示镜像的入口：Postgres → RabbitMQ（vhost/账号）→ 编排层 → 8 个 Agent。
+# 全自包含演示镜像的入口：Postgres → RabbitMQ（vhost/账号）→ 编排层 → 12 个 Agent 进程。
 #
 # 设计取舍：
 # - PG / RabbitMQ 用系统包自带的守护方式起（pg_ctlcluster / rabbitmq-server -detached），

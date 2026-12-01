@@ -122,12 +122,53 @@
               "jobs_filter": {
                 "type": "array",
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 128
                 },
-                "maxItems": 20
+                "maxItems": 20,
+                "description": "要巡检哪些 pipeline（Jenkins job 全名，可含文件夹路径）。巡检计划到点下发时，这里就是计划选中的 pipeline 列表。"
               },
               "dry_run": {
                 "type": "boolean"
+              },
+              "inspection": {
+                "type": "object",
+                "required": [
+                  "plan_id",
+                  "strategy"
+                ],
+                "properties": {
+                  "plan_id": {
+                    "type": "string"
+                  },
+                  "plan_name": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "strategy": {
+                    "enum": [
+                      "once",
+                      "at",
+                      "interval",
+                      "daily",
+                      "cron"
+                    ],
+                    "description": "这条计划为什么现在跑：一次 / 定时一次 / 循环 / 每天 / cron。Monitor 不照它做决策，只照它判断「这轮要真去 Jenkins 取数」。"
+                  },
+                  "params": {
+                    "type": "object"
+                  },
+                  "exec_id": {
+                    "type": "string"
+                  },
+                  "fire_reason": {
+                    "enum": [
+                      "schedule",
+                      "manual"
+                    ]
+                  }
+                },
+                "description": "巡检计划的上下文。出现这个键 = 这轮是计划驱动的巡检，jobs_filter 里的 pipeline 必须真去 Jenkins 读；读不到就 Blocked，不回落夹具。缺这个键 = 手工扫描/场景演示，走夹具并标 source=mock-jenkins。"
               }
             }
           }
@@ -1338,12 +1379,53 @@
             "jobs_filter": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
-              "maxItems": 20
+              "maxItems": 20,
+              "description": "要巡检哪些 pipeline（Jenkins job 全名，可含文件夹路径）。巡检计划到点下发时，这里就是计划选中的 pipeline 列表。"
             },
             "dry_run": {
               "type": "boolean"
+            },
+            "inspection": {
+              "type": "object",
+              "required": [
+                "plan_id",
+                "strategy"
+              ],
+              "properties": {
+                "plan_id": {
+                  "type": "string"
+                },
+                "plan_name": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "strategy": {
+                  "enum": [
+                    "once",
+                    "at",
+                    "interval",
+                    "daily",
+                    "cron"
+                  ],
+                  "description": "这条计划为什么现在跑：一次 / 定时一次 / 循环 / 每天 / cron。Monitor 不照它做决策，只照它判断「这轮要真去 Jenkins 取数」。"
+                },
+                "params": {
+                  "type": "object"
+                },
+                "exec_id": {
+                  "type": "string"
+                },
+                "fire_reason": {
+                  "enum": [
+                    "schedule",
+                    "manual"
+                  ]
+                }
+              },
+              "description": "巡检计划的上下文。出现这个键 = 这轮是计划驱动的巡检，jobs_filter 里的 pipeline 必须真去 Jenkins 读；读不到就 Blocked，不回落夹具。缺这个键 = 手工扫描/场景演示，走夹具并标 source=mock-jenkins。"
             }
           }
         },

@@ -201,7 +201,9 @@ async def store_artifacts(
         else:
             # 阶段 9 把结论回写共享知识库（写权仍在编排层）
             for raw in output.get("kb_writes") or []:
-                await db.kb_write(normalize_write({**raw, "case_id": raw.get("case_id") or case_id}))
+                await db.kb_write(
+                    normalize_write({**raw, "case_id": raw.get("case_id") or case_id})
+                )
             await db.set_case_status(
                 case_id,
                 status,

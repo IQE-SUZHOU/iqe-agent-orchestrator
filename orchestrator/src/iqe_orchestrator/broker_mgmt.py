@@ -123,7 +123,10 @@ class MgmtClient:
         return await self._acall("GET", f"/api/queues/{self.vq}") or []
 
     async def queue(self, name: str) -> dict:
-        return await self._acall("GET", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}") or {}
+        return (
+            await self._acall("GET", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}")
+            or {}
+        )
 
     async def exchanges(self) -> list[dict]:
         return await self._acall("GET", f"/api/exchanges/{self.vq}") or []
@@ -141,7 +144,9 @@ class MgmtClient:
 
     async def queue_bindings(self, name: str) -> list[dict]:
         return (
-            await self._acall("GET", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}/bindings")
+            await self._acall(
+                "GET", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}/bindings"
+            )
             or []
         )
 
@@ -169,9 +174,7 @@ class MgmtClient:
 
     async def delete_queue(self, name: str, *, if_empty: bool = False) -> None:
         q = "?if-empty=true" if if_empty else ""
-        await self._acall(
-            "DELETE", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}{q}"
-        )
+        await self._acall("DELETE", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}{q}")
 
     async def declare_queue(self, name: str, arguments: dict) -> None:
         await self._acall(
@@ -183,6 +186,7 @@ class MgmtClient:
     # ---------------- 便捷读 ----------------
     async def basic_auth_ok(self) -> bool:
         """只管「能不能登录」，供 /readyz 之类的探活使用（不抛异常）。"""
+
         def _head() -> bool:
             try:
                 res = requests.get(f"{self.base}/api/whoami", auth=self._auth, timeout=TIMEOUT_S)

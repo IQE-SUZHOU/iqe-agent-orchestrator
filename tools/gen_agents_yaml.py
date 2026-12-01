@@ -167,7 +167,7 @@ def render() -> str:
     for mode_key in bus_config.mode_keys():
         stage, _, mode = mode_key.partition(".")
         extra = "".join(
-            f"            - name: {name}\n              value: \"{value}\"\n"
+            f'            - name: {name}\n              value: "{value}"\n'
             for name, value in STAGE_EXTRA_ENV.get(stage, [])
         )
         parts.append(
@@ -191,13 +191,17 @@ def main() -> int:
     have = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
     if check:
         if want != have:
-            print(f"[agents-yaml] {OUT.relative_to(REPO)} 与 bus-queues.json 的 modes 表不一致"
-                  "，跑 `python tools/gen_agents_yaml.py` 重生成")
+            print(
+                f"[agents-yaml] {OUT.relative_to(REPO)} 与 bus-queues.json 的 modes 表不一致"
+                "，跑 `python tools/gen_agents_yaml.py` 重生成"
+            )
             return 1
         print(f"[agents-yaml] ok：{len(bus_config.mode_keys())} 个 mode Deployment")
         return 0
     OUT.write_text(want, encoding="utf-8")
-    print(f"[agents-yaml] 已生成 {OUT.relative_to(REPO)}（{len(bus_config.mode_keys())} 个 mode Deployment）")
+    print(
+        f"[agents-yaml] 已生成 {OUT.relative_to(REPO)}（{len(bus_config.mode_keys())} 个 mode Deployment）"
+    )
     return 0
 
 

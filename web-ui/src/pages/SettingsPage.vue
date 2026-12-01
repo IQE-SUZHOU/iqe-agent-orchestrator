@@ -15,12 +15,19 @@ import { fmtTime } from "../utils/format";
 /** 设置（参考原生设置面板）：左侧分区，右侧「标签 / 说明 / 控件」行，行间 1px 分隔。
  *  运行配置由环境变量决定，本页只呈现快照，不改后端行为。 */
 type SectionKey = "general" | "runtime" | "models" | "endpoints" | "about";
+/** 「大屏」不是分区，是和「接口入口」同级的一项跳转，所以 key 单独允许。 */
+type NavKey = SectionKey | "bigscreen";
 
-const SECTIONS: { key: SectionKey; label: string; icon: IconName }[] = [
+/** 大屏 = 同源子路径 `/bigscreen3d/`（dev 由 vite 中间件直出，生产由 orchestrator 挂载），
+ *  根路径与默认入口始终是 IQE；只有点这里才会跳过去。需要指向别处用 `VITE_BIGSCREEN_URL` 覆盖。 */
+const BIGSCREEN_URL = String(import.meta.env.VITE_BIGSCREEN_URL ?? "").trim() || "/bigscreen3d/";
+
+const SECTIONS: { key: NavKey; label: string; icon: IconName; href?: string }[] = [
   { key: "general", label: "常规", icon: "settings" },
   { key: "runtime", label: "编排运行态", icon: "gauge" },
   { key: "models", label: "模型", icon: "sparkles" },
   { key: "endpoints", label: "接口入口", icon: "link" },
+  { key: "bigscreen", label: "大屏", icon: "external", href: BIGSCREEN_URL },
   { key: "about", label: "关于", icon: "info" },
 ];
 
@@ -59,6 +66,12 @@ const router = useRouter();
 const message = useMessage();
 
 const section = ref<SectionKey>("general");
+
+/** 「大屏」是跳转项，不进分区；其余按分区切换。 */
+function pickSection(key: NavKey): void {
+  if (key === "bigscreen") return;
+  section.value = key;
+}
 const config = ref<AppConfig | null>(null);
 const sidebarOpen = ref(readSidebarPref());
 
@@ -99,8 +112,23 @@ const runtimeRows = computed(() => [
   },
   {
     k: "scan_interval_s",
-    v: runtime.scanIntervalS.value === null ? "-" : `${runtime.scanIntervalS.value}s`,
-    note: "Monitor 定周期扫描间隔",
+    v:
+      runtime.scanIntervalS.value === null
+        ? "-"
+        : runtime.scanIntervalS.value > 0
+          ? `${runtime.scanIntervalS.value}s`
+          : "已停用",
+    note: "旧的「全局定时扫描」间隔；0 表示停用，巡检改由计划驱动（巡检页）。>0 时那条扫描走演示夹具，不是 Jenkins 真值",
+  },
+  {
+    k: "inspection_tick_s",
+    v: runtime.inspectionTickS.value === null ? "-" : `${runtime.inspectionTickS.value}s`,
+    note: "巡检计划到期检查间隔：到点后最多晚这么久下发，具体时刻仍由计划策略决定",
+  },
+  {
+    k: "jenkins_configured",
+    v: boolText(runtime.jenkinsConfigured.value),
+    note: "是否配了 JENKINS_URL。没配的话巡检到点会明确 blocked，不会拿夹具冒充真值（能不能连上见巡检页）",
   },
   { k: "repro_enabled", v: boolText(runtime.reproEnabled.value), note: "是否允许复现阶段" },
   { k: "ticket_autocreate", v: boolText(runtime.ticketAutocreate.value), note: "是否自动建工单" },
@@ -158,18 +186,31 @@ onMounted(async () => {
 
       <div class="card-body">
         <nav class="nav" aria-label="设置分区">
-          <button
-            v-for="s in SECTIONS"
-            :key="s.key"
-            type="button"
-            class="nav-item"
-            :data-active="section === s.key"
-            :aria-current="section === s.key ? 'true' : undefined"
-            @click="section = s.key"
-          >
-            <Icon :name="s.icon" :size="18" />
-            <span>{{ s.label }}</span>
-          </button>
+          <template v-for="s in SECTIONS" :key="s.key">
+            <a
+              v-if="s.href"
+              class="nav-item"
+              :href="s.href"
+              target="_blank"
+              rel="noreferrer"
+              :title="`新标签打开大屏：${s.href}`"
+            >
+              <Icon :name="s.icon" :size="18" />
+              <span>{{ s.label }}</span>
+              <span class="nav-ext" aria-hidden="true">↗</span>
+            </a>
+            <button
+              v-else
+              type="button"
+              class="nav-item"
+              :data-active="section === s.key"
+              :aria-current="section === s.key ? 'true' : undefined"
+              @click="pickSection(s.key)"
+            >
+              <Icon :name="s.icon" :size="18" />
+              <span>{{ s.label }}</span>
+            </button>
+          </template>
         </nav>
 
         <div class="panel">
@@ -371,6 +412,7 @@ onMounted(async () => {
   color: var(--text-secondary);
   font-size: var(--fs-body);
   text-align: left;
+  text-decoration: none;
   transition: background var(--t-hover), color var(--t-hover);
 }
 .nav-item:hover {
@@ -382,6 +424,12 @@ onMounted(async () => {
 }
 .nav-item[data-active="true"] .icon {
   color: var(--text);
+}
+/* 跳转项（大屏）：文字与分区一致，用强调色图标 + ↗ 表示「离开本页到新标签」 */
+.nav-ext {
+  margin-left: auto;
+  font-size: var(--fs-aux);
+  color: var(--text-secondary);
 }
 
 .panel {
@@ -468,6 +516,9 @@ onMounted(async () => {
   .nav-item {
     height: 36px;
     flex: none;
+  }
+  .nav-ext {
+    margin-left: 0;
   }
   .panel {
     padding: var(--sp-4) var(--sp-20) var(--sp-20);

@@ -62,9 +62,7 @@ def test_fields_match_execution_contract():
     for spec in cat.AGENT_SPECS:
         for direction in ("input", "output"):
             api_names = {f["name"] for f in cat.fields_of(spec["key"], direction)}
-            exec_names = set(
-                field_map(spec["agent"], spec["mode"], direction)["fields"]
-            )
+            exec_names = set(field_map(spec["agent"], spec["mode"], direction)["fields"])
             assert api_names >= exec_names, f"{spec['key']}:{direction} 少了契约字段"
             assert api_names - exec_names == set(), f"{spec['key']}:{direction} 多了字段"
 
@@ -92,10 +90,22 @@ def test_validate_rejects_unknown_type_enum_and_missing():
 def test_validate_endpoint_and_put_guard():
     ok = client.post(
         "/api/agents/contracts/validate",
-        json={"mode_key": "regression.check", "direction": "output",
-              "content": {"case_id": "c1", "mode": "check", "is_regression": True,
-                          "baseline": None, "change_window": None, "bisected": False,
-                          "guilty_patch": None, "candidates": [], "evidence": [], "notes": []}},
+        json={
+            "mode_key": "regression.check",
+            "direction": "output",
+            "content": {
+                "case_id": "c1",
+                "mode": "check",
+                "is_regression": True,
+                "baseline": None,
+                "change_window": None,
+                "bisected": False,
+                "guilty_patch": None,
+                "candidates": [],
+                "evidence": [],
+                "notes": [],
+            },
+        },
     )
     assert ok.status_code == 200 and ok.json()["ok"] is True
 
@@ -108,9 +118,20 @@ def test_validate_endpoint_and_put_guard():
     # 校验通过后才会走到「没库」这一步 → 503 而不是 422
     put = client.put(
         "/api/agents/contracts/regression.check/output",
-        json={"content": {"case_id": "c1", "mode": "check", "is_regression": True,
-                          "baseline": None, "change_window": None, "bisected": False,
-                          "guilty_patch": None, "candidates": [], "evidence": [], "notes": []}},
+        json={
+            "content": {
+                "case_id": "c1",
+                "mode": "check",
+                "is_regression": True,
+                "baseline": None,
+                "change_window": None,
+                "bisected": False,
+                "guilty_patch": None,
+                "candidates": [],
+                "evidence": [],
+                "notes": [],
+            }
+        },
     )
     assert put.status_code == 503
 
@@ -148,24 +169,36 @@ def test_default_flow_is_the_image_dag():
 
 def test_draft_validation_rejects_cycle_and_unknown_mode():
     flow = cat.default_flow()
-    cyclic = {**flow, "edges": [*flow["edges"], {"id": "e99", "from": "a9", "branch": "ba9", "to": "a1"}]}
+    cyclic = {
+        **flow,
+        "edges": [*flow["edges"], {"id": "e99", "from": "a9", "branch": "ba9", "to": "a1"}],
+    }
     assert any("有向环" in e["message"] for e in cat.validate_draft(cyclic))
 
-    unknown = {**flow, "nodes": [*flow["nodes"], {"id": "ax", "mode": "nope.nope",
-                                                  "x": 0, "y": 0, "branches": []}]}
+    unknown = {
+        **flow,
+        "nodes": [
+            *flow["nodes"],
+            {"id": "ax", "mode": "nope.nope", "x": 0, "y": 0, "branches": []},
+        ],
+    }
     assert any("未知 mode" in e["message"] for e in cat.validate_draft(unknown))
 
 
 def test_draft_put_is_read_only_for_builtin_and_validates_before_db():
     flow = cat.default_flow()
-    res = client.put("/api/workflows/drafts/default", json={"nodes": flow["nodes"], "edges": flow["edges"]})
+    res = client.put(
+        "/api/workflows/drafts/default", json={"nodes": flow["nodes"], "edges": flow["edges"]}
+    )
     assert res.status_code == 403
 
     # 非法草稿：即使没有库也应先报 422（校验不依赖存储）
     bad = client.put("/api/workflows/drafts/my-draft", json={"nodes": [], "edges": []})
     assert bad.status_code == 422
 
-    ok = client.put("/api/workflows/drafts/my-draft", json={"nodes": flow["nodes"], "edges": flow["edges"]})
+    ok = client.put(
+        "/api/workflows/drafts/my-draft", json={"nodes": flow["nodes"], "edges": flow["edges"]}
+    )
     assert ok.status_code == 503
 
 

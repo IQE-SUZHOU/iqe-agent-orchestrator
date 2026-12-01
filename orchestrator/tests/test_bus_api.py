@@ -82,13 +82,17 @@ class FakeMgmt:
 
     async def delete_queue(self, name, *, if_empty=False):
         if FakeMgmt.fail_on == "delete_queue_not_found":
-            raise BrokerError("not_found", "HTTP 404 DELETE /api/queues/ci/<name>（队列本来就不存在）")
+            raise BrokerError(
+                "not_found", "HTTP 404 DELETE /api/queues/ci/<name>（队列本来就不存在）"
+            )
         FakeMgmt.writes.append(("drop", name))
 
     async def declare_queue(self, name, arguments):
         if FakeMgmt.fail_on == "declare_queue":
             raise BrokerError(
-                "conflict", "HTTP 406 PUT /api/queues/ci/<name> PRECONDITION_FAILED（模拟队列参数冲突）", status=406
+                "conflict",
+                "HTTP 406 PUT /api/queues/ci/<name> PRECONDITION_FAILED（模拟队列参数冲突）",
+                status=406,
             )
         FakeMgmt.writes.append(("declare", name, arguments))
 
@@ -139,15 +143,35 @@ def fake_broker(monkeypatch):
     queues: list[dict] = []
     for mode_key in bus_config.mode_keys():
         cfg = bus_config.mode(mode_key)
-        queues.append(_mode_queue(cfg["cmd_queue"], consumers=1 if mode_key == "monitor.scan" else 0))
+        queues.append(
+            _mode_queue(cfg["cmd_queue"], consumers=1 if mode_key == "monitor.scan" else 0)
+        )
         queues.append(_mode_queue(cfg["reply_queue"]))
     queues += [
-        {"name": "q.dlq", "vhost": "ci", "state": "running", "messages": 0, "consumers": 1,
-         "arguments": {"x-message-ttl": 3_600_000}},
-        {"name": "q.audit.results", "vhost": "ci", "state": "running", "messages": 0, "consumers": 0,
-         "arguments": {"x-message-ttl": 604_800_000, "x-max-length": 50000}},
-        {"name": "q.audit.events", "vhost": "ci", "state": "running", "messages": 0, "consumers": 0,
-         "arguments": {"x-message-ttl": 2_592_000_000, "x-max-length": 50000}},
+        {
+            "name": "q.dlq",
+            "vhost": "ci",
+            "state": "running",
+            "messages": 0,
+            "consumers": 1,
+            "arguments": {"x-message-ttl": 3_600_000},
+        },
+        {
+            "name": "q.audit.results",
+            "vhost": "ci",
+            "state": "running",
+            "messages": 0,
+            "consumers": 0,
+            "arguments": {"x-message-ttl": 604_800_000, "x-max-length": 50000},
+        },
+        {
+            "name": "q.audit.events",
+            "vhost": "ci",
+            "state": "running",
+            "messages": 0,
+            "consumers": 0,
+            "arguments": {"x-message-ttl": 2_592_000_000, "x-max-length": 50000},
+        },
     ]
     FakeMgmt.queues_payload = queues
     FakeMgmt.exchanges_payload = [
@@ -256,7 +280,11 @@ def test_topology_backfills_consumer_details(fake_broker, tmp_config):
             ],
         }
     }
-    monitor = next(a for a in client.get("/api/bus/topology").json()["agents"] if a["mode_key"] == "monitor.scan")
+    monitor = next(
+        a
+        for a in client.get("/api/bus/topology").json()["agents"]
+        if a["mode_key"] == "monitor.scan"
+    )
     assert monitor["consumers"] == 1
     assert monitor["prefetch"] == 7, "要读运行值，不能退成配置里的 1"
     assert monitor["account"] == "ci_agent_monitor_scan"
@@ -305,20 +333,28 @@ def test_topology_shape_matches_frontend_contract(fake_broker, tmp_config):
         ):
             assert key in a, f"{a.get('mode_key')} 缺字段 {key}"
         assert a["modes"] == [a["mode_key"]], "拆分后一行就是一个 mode"
-        assert sorted(a["all_modes"]) == sorted(bus_config.stage_modes(a["stage"])), "all_modes 要回该 stage 全部 mode"
+        assert sorted(a["all_modes"]) == sorted(
+            bus_config.stage_modes(a["stage"])
+        ), "all_modes 要回该 stage 全部 mode"
         assert a["dlq_binding_key"] == f"ci.dlq.{a['mode_key']}"
         assert "#" not in " ".join(a["binding_keys"]), "命令队列上不该再有通配绑定（D3）"
     for e in body["exchanges"]:
         assert {"name", "type", "writers", "consumed_by"} <= set(e)
     for q in body["shared_queues"]:
         assert {"name", "bound_to", "binding_key", "ttl_ms", "max_length"} <= set(q)
-    assert {q["name"] for q in body["shared_queues"]} == {"q.dlq", "q.audit.results", "q.audit.events"}
+    assert {q["name"] for q in body["shared_queues"]} == {
+        "q.dlq",
+        "q.audit.results",
+        "q.audit.events",
+    }
     assert "rabbitmq-mgmt" in body["source"]
     assert body["envelope_ttl_ms"] == 900_000
 
 
 def test_topology_503_when_broker_unreachable(monkeypatch, tmp_config):
-    monkeypatch.setattr(bus_api, "MgmtClient", _raising(BrokerError("unreachable", "Connection refused")))
+    monkeypatch.setattr(
+        bus_api, "MgmtClient", _raising(BrokerError("unreachable", "Connection refused"))
+    )
     res = client.get("/api/bus/topology")
     # 「读不到 broker」必须是 503，不能伪装成 200 的空配置
     assert res.status_code == 503
@@ -327,7 +363,9 @@ def test_topology_503_when_broker_unreachable(monkeypatch, tmp_config):
 
 def test_topology_503_names_management_tag(monkeypatch, tmp_config):
     monkeypatch.setattr(
-        bus_api, "MgmtClient", _raising(BrokerError("unauthorized", 'HTTP 401 {"reason":"Not management user"}'))
+        bus_api,
+        "MgmtClient",
+        _raising(BrokerError("unauthorized", 'HTTP 401 {"reason":"Not management user"}')),
     )
     res = client.get("/api/bus/topology")
     assert res.status_code == 503
@@ -433,7 +471,10 @@ def test_put_frozen_fields_name_the_contract_in_error(fake_broker, tmp_config):
     旧用例「改 binding_key → 先加新绑定再删旧绑定」随拆分作废：
     命令队列只绑自己那一个精确键是 L1 强制层，页面上能改就等于把它变回软约束。
     """
-    res = client.put("/api/bus/agents/reviewer.gate2", json=_body("reviewer.gate2", binding_key="ci.cmd.reviewer.#"))
+    res = client.put(
+        "/api/bus/agents/reviewer.gate2",
+        json=_body("reviewer.gate2", binding_key="ci.cmd.reviewer.#"),
+    )
     assert res.status_code == 422, res.text
     errs = {e["path"]: e["message"] for e in res.json()["contract_errors"]}
     assert "binding_key" in errs
@@ -470,7 +511,9 @@ def test_put_rejects_frozen_value_borrowed_from_another_stage(fake_broker, tmp_c
     "行搞错了"是真实故障模式：发对了 URL、值来自另一行。它在 12 条现值里"存在"，
     但不属于这条 key —— 静默收下就等于告诉操作者"改好了"，而什么都没发生。
     """
-    res = client.put("/api/bus/agents/monitor.scan", json=_body("monitor.scan", queue="q.agent.reviewer.gate2"))
+    res = client.put(
+        "/api/bus/agents/monitor.scan", json=_body("monitor.scan", queue="q.agent.reviewer.gate2")
+    )
     assert res.status_code == 422, res.text
     errs = {e["path"]: e["message"] for e in res.json()["contract_errors"]}
     assert "queue" in errs
@@ -534,7 +577,8 @@ def test_put_stage_key_updates_every_mode_of_stage(fake_broker, tmp_config):
 def test_put_stage_key_skips_modes_already_at_target(fake_broker, tmp_config):
     """整族下发时值已经对的 mode 不进 targets（回执要诚实：它没被动过）。"""
     tmp_config.write_text(
-        json.dumps({"modes": {"reviewer.gate2": {"prefetch": 6}}}, ensure_ascii=False), encoding="utf-8"
+        json.dumps({"modes": {"reviewer.gate2": {"prefetch": 6}}}, ensure_ascii=False),
+        encoding="utf-8",
     )
     res = client.put("/api/bus/agents/reviewer", json=_stage_body("reviewer", prefetch=6))
     assert res.status_code == 200, res.text
@@ -550,7 +594,9 @@ def test_put_queue_arg_change_writes_nothing(fake_broker, tmp_config):
     先把 bus-queues.json 改了、broker 上的队列没变，下一次编排层启动 declare_topology
     就会 406 PRECONDITION_FAILED —— 页面保存成功、系统起不来，是最坏的组合。
     """
-    res = client.put("/api/bus/agents/monitor.scan", json=_body("monitor.scan", message_ttl_ms=7_200_000))
+    res = client.put(
+        "/api/bus/agents/monitor.scan", json=_body("monitor.scan", message_ttl_ms=7_200_000)
+    )
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["requires_queue_recreate"] is True
@@ -567,14 +613,18 @@ def test_direct_call_default_is_real_bool(fake_broker, tmp_config):
     ``requires_queue_recreate = needs_recreate and not recreate`` 于是被算成 False。
     接口本身没错、TestClient 的测试也全绿，只有「不用重建队列」这句答复是假的。
     """
-    res = asyncio.run(bus_api.bus_agent_update("monitor.scan", bus_api.BusAgentPatch(message_ttl_ms=7_200_000)))
+    res = asyncio.run(
+        bus_api.bus_agent_update("monitor.scan", bus_api.BusAgentPatch(message_ttl_ms=7_200_000))
+    )
     assert res["requires_queue_recreate"] is True
     assert res["applied"] == "pending_recreate"
     assert res["targets"] == ["monitor.scan"]
 
 
 def test_put_dry_run_is_inert(fake_broker, tmp_config):
-    res = client.put("/api/bus/agents/monitor.scan?dry_run=true", json=_body("monitor.scan", prefetch=4))
+    res = client.put(
+        "/api/bus/agents/monitor.scan?dry_run=true", json=_body("monitor.scan", prefetch=4)
+    )
     assert res.status_code == 200
     body = res.json()
     assert body["dry_run"] is True
@@ -585,7 +635,10 @@ def test_put_dry_run_is_inert(fake_broker, tmp_config):
     assert FakeMgmt.writes == []
 
     # 队列声明参数的 dry_run 要提前报出「要重建收+回两条、会丢几条」
-    res = client.put("/api/bus/agents/monitor.scan?dry_run=true", json=_body("monitor.scan", message_ttl_ms=600_000))
+    res = client.put(
+        "/api/bus/agents/monitor.scan?dry_run=true",
+        json=_body("monitor.scan", message_ttl_ms=600_000),
+    )
     body = res.json()
     assert body["applied"] == "dry_run"
     notes = "；".join(body["notes"])
@@ -602,7 +655,10 @@ def test_put_recreate_declares_with_the_new_ttl(fake_broker, tmp_config):
             q["messages"] = 12
         if q["name"] == "q.reply.monitor.scan":
             q["messages"] = 3
-    res = client.put("/api/bus/agents/monitor.scan?recreate=true", json=_body("monitor.scan", message_ttl_ms=7_200_000))
+    res = client.put(
+        "/api/bus/agents/monitor.scan?recreate=true",
+        json=_body("monitor.scan", message_ttl_ms=7_200_000),
+    )
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["applied"] == "recreated"
@@ -619,7 +675,9 @@ def test_put_recreate_declares_with_the_new_ttl(fake_broker, tmp_config):
     }, "声明必须用即将生效的新 TTL，而不是文件里那份旧的"
     assert calls[i + 2] == ("add", "q.agent.monitor.scan", "ci.cmd", "ci.cmd.monitor.scan")
     j = calls.index(("drop", "q.reply.monitor.scan"))
-    assert calls[j + 1][0] == "declare" and calls[j + 1][2]["x-message-ttl"] == 7_200_000, "回程队列参数与命令队列同源"
+    assert (
+        calls[j + 1][0] == "declare" and calls[j + 1][2]["x-message-ttl"] == 7_200_000
+    ), "回程队列参数与命令队列同源"
     assert calls[j + 2] == ("add", "q.reply.monitor.scan", "ci.result", "ci.result.monitor.scan")
     # 别的 mode 的队列一条都不能被动
     assert {c[1] for c in calls} == {"q.agent.monitor.scan", "q.reply.monitor.scan"}
@@ -630,7 +688,10 @@ def test_put_recreate_declares_with_the_new_ttl(fake_broker, tmp_config):
 def test_put_recreate_tolerates_missing_queue(fake_broker, tmp_config):
     """``_delete_queue_quiet``：队列本来就不存在（手工删过 / 第一次建）不算失败。"""
     FakeMgmt.fail_on = "delete_queue_not_found"
-    res = client.put("/api/bus/agents/monitor.scan?recreate=true", json=_body("monitor.scan", message_ttl_ms=600_000))
+    res = client.put(
+        "/api/bus/agents/monitor.scan?recreate=true",
+        json=_body("monitor.scan", message_ttl_ms=600_000),
+    )
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["applied"] == "recreated"
@@ -650,7 +711,10 @@ def test_put_recreate_partial_failure_returns_broker_error_200(fake_broker, tmp_
     并在 notes 里点名要人工补绑定。
     """
     FakeMgmt.fail_on = "add_binding"
-    res = client.put("/api/bus/agents/monitor.scan?recreate=true", json=_body("monitor.scan", message_ttl_ms=7_200_000))
+    res = client.put(
+        "/api/bus/agents/monitor.scan?recreate=true",
+        json=_body("monitor.scan", message_ttl_ms=7_200_000),
+    )
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["applied"] == "broker_error"
@@ -667,7 +731,10 @@ def test_put_recreate_partial_failure_returns_broker_error_200(fake_broker, tmp_
 def test_put_recreate_declare_conflict_returns_409(fake_broker, tmp_config):
     """声明撞 406 PRECONDITION_FAILED（kind=conflict）→ 409，配置同样不落盘。"""
     FakeMgmt.fail_on = "declare_queue"
-    res = client.put("/api/bus/agents/monitor.scan?recreate=true", json=_body("monitor.scan", message_ttl_ms=7_200_000))
+    res = client.put(
+        "/api/bus/agents/monitor.scan?recreate=true",
+        json=_body("monitor.scan", message_ttl_ms=7_200_000),
+    )
     assert res.status_code == 409, res.text
     detail = res.json()["detail"]
     assert "冲突" in detail and "406" in detail

@@ -256,7 +256,7 @@ onBeforeUnmount(stopTimer);
         </template>
       </ListItem>
     </div>
-    <EmptyState v-else :title="emptyTitle" hint="放宽筛选条件，或先去巡检页触发一轮扫描。">
+    <EmptyState v-else :title="emptyTitle" hint="放宽筛选条件，或去巡检页建一条巡检计划（到点自动下发），也可以直接「立即跑一轮」。">
       <template #action>
         <button type="button" class="btn-secondary" @click="clearFilters">清除筛选</button>
       </template>

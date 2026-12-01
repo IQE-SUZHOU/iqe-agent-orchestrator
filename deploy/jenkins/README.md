@@ -7,7 +7,7 @@
 | `iqe-agent-orchestrator_build-image` | `docker build` + 镜像内自检 + 推 Harbor | 从 GitHub 取 `feature/jsd_orchestrator`，构建并推送，**不碰集群** |
 | `iqe-agent-orchestrator_deploy-image` | 换镜像、必要时建库/建 Secret、盯 rollout | `MODE=status`：**只读现状**，什么都不改 |
 
-> **部署范围只有一件事：orchestrator。** 8 个 Agent 不在 k8s 部署，见下节。
+> **部署范围只有一件事：orchestrator。** 12 个 Agent 进程不在 k8s 部署，见下节。
 
 ## 部署范围：只发 orchestrator（8 个 agent 不上 k8s）
 

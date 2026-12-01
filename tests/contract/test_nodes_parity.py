@@ -67,7 +67,9 @@ def snap() -> nr.Snapshot:
 def test_nodes_json_exists_and_is_valid():
     assert NODES_FILE.exists(), "nodes.json 缺失，先跑 tools/gen_nodes_v1.py"
     snap = nr.load()
-    assert len(snap.nodes) == 12, f"应有 12 个节点（reporting.daily 已下线），实为 {len(snap.nodes)}"
+    assert (
+        len(snap.nodes) == 12
+    ), f"应有 12 个节点（reporting.daily 已下线），实为 {len(snap.nodes)}"
     assert snap.sha, "meta.sha 缺失（自哈希是回滚与审计的锚点）"
 
 
@@ -115,9 +117,7 @@ def test_status_on_success_matches_status_after(snap: nr.Snapshot):
             diffs.append(f"{key}: JSON {got!r} != STATUS_AFTER {want!r}")
     assert not diffs, "\n".join(diffs)
     # 旧表里不能有 nodes.json 覆盖不到的 stage/mode（多一条就是漏了节点）
-    leftovers = [
-        f"{st}.{md}" for (st, md) in legacy.STATUS_AFTER if f"{st}.{md}" not in snap.nodes
-    ]
+    leftovers = [f"{st}.{md}" for (st, md) in legacy.STATUS_AFTER if f"{st}.{md}" not in snap.nodes]
     assert not leftovers, f"legacy.STATUS_AFTER 里有节点表外的条目：{leftovers}"
 
 
@@ -136,7 +136,9 @@ def test_golden_status_after_matches_declared(snap: nr.Snapshot):
             by_route += 1
             route_set = (st.get("route") or {}).get("set_status")
             if route_set != st["status_after"]:
-                bad.append(f"{fname} {key}: 路由 set_status {route_set!r} != status_after {st['status_after']!r}")
+                bad.append(
+                    f"{fname} {key}: 路由 set_status {route_set!r} != status_after {st['status_after']!r}"
+                )
         elif snap.nodes[key]["status_on_success"] != st["status_after"]:
             bad.append(
                 f"{fname} {key}: 声明 {snap.nodes[key]['status_on_success']!r} "
@@ -154,9 +156,9 @@ def test_state_section_matches_case_state(snap: nr.Snapshot):
     assert hints <= declared, f"state 段缺键：{sorted(hints - declared)}"
     # P4 之前 state 段多一个「计划中的键」nodes_version；现在 CaseState 已有它，
     # 两边必须严格一一对应——provider 想读没声明的键会在装载期就被拦住。
-    assert declared == hints, (
-        f"state 段与 CaseState 不一致：多 {sorted(declared - hints)} 缺 {sorted(hints - declared)}"
-    )
+    assert (
+        declared == hints
+    ), f"state 段与 CaseState 不一致：多 {sorted(declared - hints)} 缺 {sorted(hints - declared)}"
     for key in snap.invalidate_on_jump:
         assert snap.doc["state"][key].get("invalidate_on_jump") is True
 
@@ -280,7 +282,8 @@ def _variants() -> dict[str, dict[str, Any]]:
         "falsy-upstream": _state(outputs=copy.deepcopy(FALSY_OUTPUTS)),
         # 出参存在但缺字段：latest_output 的 key 缺失路径
         "sparse-upstream": _state(
-            completed=["t1"], outputs={"t1": {"rca": "infra"}},
+            completed=["t1"],
+            outputs={"t1": {"rca": "infra"}},
         ),
         # 观测缺键 vs 观测 null：default（缺键）与 or_default（falsy）必须区分
         "obs-missing-source": _state(payload={"job": "os-staging-test"}),

@@ -21,7 +21,10 @@ from iqe_orchestrator.plan import builtin_plan, plan_from_dict, validate_plan
 
 pytestmark = pytest.mark.unit
 
-SRC = Path(__file__).resolve().parents[1] / "src/iqe_orchestrator/common/data/schemas/stage-contracts.json"
+SRC = (
+    Path(__file__).resolve().parents[1]
+    / "src/iqe_orchestrator/common/data/schemas/stage-contracts.json"
+)
 
 
 # ------------------------------------------------------------------ 夹具
@@ -29,7 +32,10 @@ def _spec(*, output: dict | None = None, required: list[str] | None = None) -> d
     fields = output or {}
     return {
         "input": {"fields": {}, "required": []},
-        "output": {"fields": fields, "required": required if required is not None else sorted(fields)},
+        "output": {
+            "fields": fields,
+            "required": required if required is not None else sorted(fields),
+        },
     }
 
 
@@ -51,7 +57,9 @@ def _doc_with(prop: dict) -> dict:
     return {
         "$defs": {},
         "stages": {"reviewer": {"input": body, "output": body}},
-        "modes_detail": {"reviewer": {"gate1": {"input": {"properties": {}}, "output": {"properties": prop}}}},
+        "modes_detail": {
+            "reviewer": {"gate1": {"input": {"properties": {}}, "output": {"properties": prop}}}
+        },
     }
 
 
@@ -167,9 +175,7 @@ def test_stamp_initial_then_compatible_then_breaking(schemas: Path):
     assert "decision" in drift["detail"]
 
     # 3) pin 的版本已查不到 → fail-closed
-    ghost = cv.check_pin(
-        {"version": "2000.01.01.000000", "digest": "0" * 12}, "triage", "classify"
-    )
+    ghost = cv.check_pin({"version": "2000.01.01.000000", "digest": "0" * 12}, "triage", "classify")
     assert ghost["status"] == cv.PIN_DRIFT and ghost["reason"] == "pinned_version_unknown"
 
 
@@ -178,7 +184,10 @@ def test_stamp_is_idempotent_when_nothing_changed(schemas: Path):
     ledger, _ = cv.plan_stamp(doc, None, note="初始基线")
     again, report = cv.plan_stamp(doc, ledger, note="只改了说明")
     assert report == []
-    assert again["modes"]["triage.classify"]["version"] == ledger["modes"]["triage.classify"]["version"]
+    assert (
+        again["modes"]["triage.classify"]["version"]
+        == ledger["modes"]["triage.classify"]["version"]
+    )
 
 
 # ------------------------------------------------------------------ pin 与计划
@@ -222,15 +231,22 @@ def test_step_roundtrip_keeps_pin(schemas: Path):
     # 没有 pin 的步骤不写出空对象（保持内置 YAML 原样）
     assert "contract_pin" not in plan.to_dict()["steps"][0].get("on", {})
 
+
 # ------------------------------------------------------------------ 出参漂移（agent 侧实现漂了）
 def test_check_output_catches_agent_drift(schemas: Path):
     ledger, _ = cv.plan_stamp(_doc(schemas), None, note="初始基线")
     cv.write_ledger(ledger, schemas)
     pin = cv.pin_for("reviewer", "gate1")
     good = {
-        "case_id": "c1", "gate": "gate1", "verdict": "approve", "checks": [],
-        "decision": "internal", "notes": "n", "quality_scores": {},
-        "reason_code": "ok", "requested_info": [],
+        "case_id": "c1",
+        "gate": "gate1",
+        "verdict": "approve",
+        "checks": [],
+        "decision": "internal",
+        "notes": "n",
+        "quality_scores": {},
+        "reason_code": "ok",
+        "requested_info": [],
     }
     assert cv.check_output(pin, "reviewer", "gate1", good) == []
 

@@ -361,7 +361,9 @@ def fields_of(mode_key: str, direction: str) -> list[dict]:
     fm = field_map(spec["agent"], spec["mode"], direction)
     props = fm.get("fields") or {}
     required = set(fm.get("required") or [])
-    declared = ((_node(mode_key).get("input") or {}).get("fields") or {}) if direction == "input" else {}
+    declared = (
+        ((_node(mode_key).get("input") or {}).get("fields") or {}) if direction == "input" else {}
+    )
 
     out: list[dict] = []
     for name, sch in props.items():
@@ -535,7 +537,9 @@ def validate_content(mode_key: str, direction: str, content: Any) -> list[dict]:
     return errors
 
 
-def merge_override(overrides: dict | None, mode_key: str, direction: str, content: dict, at: str) -> dict:
+def merge_override(
+    overrides: dict | None, mode_key: str, direction: str, content: dict, at: str
+) -> dict:
     """把一次保存合并进 overrides（纯函数，落库由调用方做）。"""
     merged = json.loads(json.dumps(overrides or {}))
     cell = merged.setdefault(mode_key, {})
@@ -545,8 +549,9 @@ def merge_override(overrides: dict | None, mode_key: str, direction: str, conten
 
 
 # ------------------------------------------------------------------ 默认编排流程（图片 v1）
-def _branch(bid: str, field: str = "", op: str = "exists", value: str = "", *,
-            fallback: bool = False) -> dict:
+def _branch(
+    bid: str, field: str = "", op: str = "exists", value: str = "", *, fallback: bool = False
+) -> dict:
     return {"id": bid, "field": field, "op": op, "value": value, "fallback": fallback}
 
 
@@ -572,7 +577,13 @@ def default_flow() -> dict:
             ],
         },
         {"id": "a4a", "mode": "remediation.fix", "x": 820, "y": 60, "branches": [_branch("ba4a")]},
-        {"id": "a5a", "mode": "reproduction.verify", "x": 1080, "y": 60, "branches": [_branch("ba5a")]},
+        {
+            "id": "a5a",
+            "mode": "reproduction.verify",
+            "x": 1080,
+            "y": 60,
+            "branches": [_branch("ba5a")],
+        },
         {
             "id": "a6a",
             "mode": "reviewer.gate2",
@@ -583,7 +594,13 @@ def default_flow() -> dict:
                 _branch("ba6f", fallback=True),
             ],
         },
-        {"id": "a4b", "mode": "reproduction.evidence", "x": 820, "y": 480, "branches": [_branch("ba4b")]},
+        {
+            "id": "a4b",
+            "mode": "reproduction.evidence",
+            "x": 820,
+            "y": 480,
+            "branches": [_branch("ba4b")],
+        },
         {
             "id": "a5b",
             "mode": "regression.check",
@@ -594,8 +611,20 @@ def default_flow() -> dict:
                 _branch("ba5n", fallback=True),
             ],
         },
-        {"id": "a6c", "mode": "regression.bisect", "x": 1340, "y": 480, "branches": [_branch("ba6c")]},
-        {"id": "a7b", "mode": "ticketing.create", "x": 1600, "y": 480, "branches": [_branch("ba7b")]},
+        {
+            "id": "a6c",
+            "mode": "regression.bisect",
+            "x": 1340,
+            "y": 480,
+            "branches": [_branch("ba6c")],
+        },
+        {
+            "id": "a7b",
+            "mode": "ticketing.create",
+            "x": 1600,
+            "y": 480,
+            "branches": [_branch("ba7b")],
+        },
         {
             "id": "a8b",
             "mode": "reviewer.gate3",
@@ -629,7 +658,10 @@ def default_flow() -> dict:
         "version": 1,
         "source": "builtin",
         "nodes": nodes,
-        "edges": [{"id": f"e{i + 1}", "from": f, "branch": b, "to": t} for i, (f, b, t) in enumerate(edges)],
+        "edges": [
+            {"id": f"e{i + 1}", "from": f, "branch": b, "to": t}
+            for i, (f, b, t) in enumerate(edges)
+        ],
         "notes": [
             "闸门 1 按 decision=internal/external 分叉；decision=none 留空端口等人工判定",
             "6a（闸门 2）只在上行：批准后直接到 9；rework 回 4a 不在 DAG 里画环",
@@ -694,7 +726,12 @@ def modes_payload() -> dict:
                 "required_input": [f["name"] for f in fields_of(key, "input") if f["required"]],
             }
         )
-    return {"version": _ledger_version(), "count": len(items), "items": items, "default_flow": default_flow()}
+    return {
+        "version": _ledger_version(),
+        "count": len(items),
+        "items": items,
+        "default_flow": default_flow(),
+    }
 
 
 # ------------------------------------------------------------------ 草稿校验
@@ -767,7 +804,9 @@ def validate_draft(draft: Any) -> list[dict]:
                 )
                 continue
             if (nid, bid) in branch_owner:
-                errors.append({"path": f"$.nodes[{idx}].branches[{bidx}]", "message": "分支 id 重复"})
+                errors.append(
+                    {"path": f"$.nodes[{idx}].branches[{bidx}]", "message": "分支 id 重复"}
+                )
                 continue
             branch_owner[(nid, bid)] = nid
             field = branch.get("field")
@@ -796,7 +835,10 @@ def validate_draft(draft: Any) -> list[dict]:
             continue
         if (src, branch) in used:
             errors.append(
-                {"path": f"$.edges[{idx}]", "message": f"{src}:{branch} 已有出线（一个分支只能接一条）"}
+                {
+                    "path": f"$.edges[{idx}]",
+                    "message": f"{src}:{branch} 已有出线（一个分支只能接一条）",
+                }
             )
             continue
         used[(src, branch)] = dst
@@ -804,7 +846,9 @@ def validate_draft(draft: Any) -> list[dict]:
 
     cycle = _has_cycle(order)
     if cycle:
-        errors.append({"path": "$.edges", "message": f"存在有向环：{' → '.join([*cycle, cycle[0]])}"})
+        errors.append(
+            {"path": "$.edges", "message": f"存在有向环：{' → '.join([*cycle, cycle[0]])}"}
+        )
     return errors
 
 

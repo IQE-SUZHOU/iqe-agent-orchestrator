@@ -30,6 +30,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP_PY = ROOT / "orchestrator/src/iqe_orchestrator/app.py"
 WEB_PY = ROOT / "orchestrator/src/iqe_orchestrator/web.py"
+#: 挂在 APIRouter 上的路由（`app.include_router(...)` 不带额外 prefix，模块内 prefix 为准）
+BUS_API_PY = ROOT / "orchestrator/src/iqe_orchestrator/bus_api.py"
+BIGSCREEN_PY = ROOT / "orchestrator/src/iqe_orchestrator/bigscreen.py"
 DOC = ROOT / "docs/api/README.md"
 CHANGELOG = ROOT / "docs/api/CHANGELOG.md"
 SNAPSHOT = ROOT / "docs/api/openapi.snapshot.json"
@@ -39,8 +42,8 @@ METHODS = ("get", "post", "put", "patch", "delete", "head", "options")
 
 #: 非 @app.<method> 产生的路由：mount、SPA 回落、FastAPI 内建。文档里有、代码扫不到。
 PAGE_EXEMPT_PREFIX = ("/ui",)
-#: `/` 有两条互斥实现（dist 在→302 且不入 OpenAPI；dist 缺→503），属页面入口而非数据契约
-PAGE_EXEMPT = {"/", "/docs", "/openapi.json", "/redoc"}
+#: `/` 与 `/bigscreen3d` 有两条互斥实现（dist 在→302 且不入 OpenAPI；dist 缺→503/404），属页面入口而非数据契约
+PAGE_EXEMPT = {"/", "/docs", "/openapi.json", "/redoc", "/bigscreen3d"}
 
 #: 前端契约已定、后端尚未实现（前端默认走 mock）：UI-CALL / GONE 都放行，只做提示。
 #: 前端只当外链入口展示（SettingsPage 的地址速查清单），不走 fetch：不算数据依赖。
@@ -62,9 +65,16 @@ TMPL = re.compile(r"\$\{(?:[^{}]|\{[^{}]*\})*\}")
 
 
 def _interp(m: re.Match) -> str:
-    """`${encodeURIComponent(id)}` 是路径参数 → {}；`${q(f)}` 是 query 串 → ? 后被丢弃。"""
+    """`${encodeURIComponent(id)}` 是路径参数 → {}；`${q(f)}` 是 query 串 → ? 后被丢弃。
+
+    第三种写法也是 query：三元拼查询串，如 `/run${wait ? "?wait=true" : ""}`。
+    引号里出现 `?` 或 `&` 就说明这段插值拼的是查询串而不是路径段，
+    当成 {} 会造出一个代码里根本不存在的 `/api/.../{}` 幽灵端点。
+    """
     inner = m.group(0)[2:-1].strip()
     if inner.startswith("?") or re.match(r"^(?:q|qs|query)\s*[(.]", inner):
+        return "?"
+    if re.search(r"""['"][^'"]*[?&]""", inner):
         return "?"
     return "{}"
 
@@ -82,32 +92,56 @@ def norm(path: str) -> str:
 
 
 # --------------------------------------------------------------------------- 代码侧
-def routes_from_code() -> list[tuple[str, str, bool]]:
-    """ast 扫 `@app.get("/x", …)`（含函数内定义的），返回 (METHOD, path, in_schema)。"""
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+#: 模块级 `router = APIRouter(prefix="/api/bus", ...)`：路由装饰器里只写后半段。
+_ROUTER_PREFIX = re.compile(r"""APIRouter\([^)]*?prefix\s*=\s*["']([^"']*)["']""", re.S)
+
+
+def _router_prefix(src: str) -> str:
+    m = _ROUTER_PREFIX.search(src)
+    return m.group(1).rstrip("/") if m else ""
+
+
+def _routes_in(
+    src_file: Path, obj_names: set[str], prefix: str = ""
+) -> list[tuple[str, str, bool]]:
+    """扫一个文件里 `<obj>.<method>("/x", …)` 形式的装饰器（含函数内定义的）。"""
     out: list[tuple[str, str, bool]] = []
-    for src_file in (APP_PY, WEB_PY):
-        if not src_file.is_file():
+    if not src_file.is_file():
+        return out
+    tree = ast.parse(src_file.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        tree = ast.parse(src_file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for dec in node.decorator_list:
+            if not (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)):
                 continue
-            for dec in node.decorator_list:
-                if not (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)):
-                    continue
-                if dec.func.attr.lower() not in METHODS:
-                    continue
-                if not (isinstance(dec.func.value, ast.Name) and dec.func.value.id == "app"):
-                    continue
-                if not (dec.args and isinstance(dec.args[0], ast.Constant)):
-                    continue
-                in_schema = not any(
-                    kw.arg == "include_in_schema"
-                    and isinstance(kw.value, ast.Constant)
-                    and kw.value.value is False
-                    for kw in dec.keywords
-                )
-                out.append((dec.func.attr.upper(), norm(str(dec.args[0].value)), in_schema))
+            if dec.func.attr.lower() not in METHODS:
+                continue
+            if not (isinstance(dec.func.value, ast.Name) and dec.func.value.id in obj_names):
+                continue
+            if not (dec.args and isinstance(dec.args[0], ast.Constant)):
+                continue
+            in_schema = not any(
+                kw.arg == "include_in_schema"
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value is False
+                for kw in dec.keywords
+            )
+            out.append((dec.func.attr.upper(), norm(prefix + str(dec.args[0].value)), in_schema))
+    return out
+
+
+def routes_from_code() -> list[tuple[str, str, bool]]:
+    """ast 扫 `@app.get("/x", …)` 与 router 上的 `@router.get("/y", …)`，返回 (METHOD, path, in_schema)。"""
+    out: list[tuple[str, str, bool]] = []
+    out += _routes_in(APP_PY, {"app"})
+    out += _routes_in(WEB_PY, {"app"})
+    for src_file in (BUS_API_PY, BIGSCREEN_PY):
+        out += _routes_in(src_file, {"router"}, _router_prefix(_read(src_file)))
     return out
 
 
@@ -200,7 +234,7 @@ def check_ui_refs(refs: dict[str, dict], ui: dict[str, list[str]]) -> list[str]:
         if not ref["used"] or path not in real:
             continue  # 未用的端点没有行号可校验；标了在用却搜不到由 UI-DEAD 报
         for n in ref["lines"]:
-            window = src_lines[max(0, n - 1): n + 1]  # ±1 行：模板字符串常跨两行
+            window = src_lines[max(0, n - 1) : n + 1]  # ±1 行：模板字符串常跨两行
             if any(path in _ui_paths_in(ln) for ln in window):
                 break
         else:
@@ -259,7 +293,9 @@ def flatten(spec: dict) -> dict[str, dict]:
                 .get("$ref", "")
             )
             if ref:
-                sch = (spec.get("components", {}).get("schemas", {}) or {}).get(ref.rsplit("/", 1)[-1], {})
+                sch = (spec.get("components", {}).get("schemas", {}) or {}).get(
+                    ref.rsplit("/", 1)[-1], {}
+                )
                 req = set(sch.get("required", []))
                 body = ",".join(
                     f"{k}{'!' if k in req else ''}:{v.get('type', 'any')}"
@@ -295,10 +331,13 @@ class Report:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="接口文档 vs 代码 vs 前端 vs 线上 一致性审计", formatter_class=argparse.RawDescriptionHelpFormatter
+        description="接口文档 vs 代码 vs 前端 vs 线上 一致性审计",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--live", metavar="BASE_URL", help="顺带比对线上 /openapi.json")
-    ap.add_argument("--update-snapshot", action="store_true", help="用现状刷新 docs/api/openapi.snapshot.json")
+    ap.add_argument(
+        "--update-snapshot", action="store_true", help="用现状刷新 docs/api/openapi.snapshot.json"
+    )
     ap.add_argument("--quiet", action="store_true", help="只输出问题")
     args = ap.parse_args()
 
@@ -357,9 +396,13 @@ def main() -> int:
     old = json.loads(SNAPSHOT.read_text(encoding="utf-8")) if SNAPSHOT.is_file() else None
     if old and not spec and not args.update_snapshot and old.get("paths"):
         # 快照带参数信息而本次没有时，参数级比对只会产出假 BREAKING
-        rich = any(v.get("params") or v.get("body") for ops in old["paths"].values() for v in ops.values())
+        rich = any(
+            v.get("params") or v.get("body") for ops in old["paths"].values() for v in ops.values()
+        )
         if rich:
-            rep.note.append("OFFLINE  未带 --live：本次只做路径级 diff，参数级结论需 `--live <url>` 重跑")
+            rep.note.append(
+                "OFFLINE  未带 --live：本次只做路径级 diff，参数级结论需 `--live <url>` 重跑"
+            )
 
     if args.update_snapshot:
         snap = {
@@ -402,7 +445,9 @@ def main() -> int:
     if v_doc and v_log and v_doc != v_log:
         rep.todo.append(f"VERSION  README={v_doc} 与 CHANGELOG={v_log} 不一致")
     if v_doc and v_snap and v_snap != v_doc:
-        rep.todo.append(f"VERSION  快照={v_snap} 与 README={v_doc} 不一致（变更被认可后跑 --update-snapshot）")
+        rep.todo.append(
+            f"VERSION  快照={v_snap} 与 README={v_doc} 不一致（变更被认可后跑 --update-snapshot）"
+        )
 
     # 7 线上 vs 代码
     if spec:

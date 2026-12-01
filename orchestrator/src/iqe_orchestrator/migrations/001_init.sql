@@ -203,3 +203,39 @@ create table if not exists kb_entries (
   created_at   timestamptz not null default now()
 );
 create index if not exists idx_kb_entries_lookup on kb_entries(component, signature);
+
+-- ── 巡检计划（2026-12 重新实现）────────────────────────────────────────────
+-- 「巡检」= 一条计划：选定的 Jenkins pipeline 列表 + 一种触发策略 + 参数。
+-- 什么时候该跑（next_run_at）落库，编排层重启也不用重新猜；每轮执行另记台账。
+create table if not exists inspection_plans (
+  plan_id      text primary key,
+  name         text not null,
+  pipelines    jsonb not null default '[]'::jsonb,   -- Jenkins job 全名，可含文件夹路径（"team/job-a"）
+  strategy     text not null,                        -- once | at | interval | daily | cron
+  params       jsonb not null default '{}'::jsonb,   -- {at, interval_s, daily_at, cron}
+  lookback     text not null default '24h',          -- 每轮往回看多长时间
+  scenario     text,                                 -- Agent 侧数据源夹具名（Mock 口径）
+  enabled      boolean not null default true,
+  next_run_at  timestamptz,                          -- 策略算出的下次时刻；null = 不会再自动跑
+  last_run_at  timestamptz,
+  last_scan_id text,
+  last_error   jsonb,
+  run_count    integer not null default 0,
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now()
+);
+create index if not exists idx_inspection_plans_due on inspection_plans(enabled, next_run_at);
+
+create table if not exists inspection_execs (
+  exec_id     text primary key,
+  plan_id     text not null,
+  scan_id     text,                                  -- 关联 scans.scan_id（那轮 Monitor 的实际记录）
+  fire_reason text not null,                         -- schedule | manual
+  pipelines   jsonb not null default '[]'::jsonb,    -- 本轮实际下发的 pipeline（留痕，计划后来被改也不影响历史）
+  status      text not null default 'running',       -- running | done | blocked
+  counts      jsonb not null default '{}'::jsonb,
+  error       jsonb,
+  started_at  timestamptz not null default now(),
+  finished_at timestamptz
+);
+create index if not exists idx_inspection_execs_plan on inspection_execs(plan_id, started_at desc);

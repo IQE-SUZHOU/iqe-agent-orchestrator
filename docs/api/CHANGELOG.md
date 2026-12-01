@@ -7,6 +7,54 @@
 
 ---
 
+## 未发布（合并 `jsd_web_ui_3d`：巡检 + 消息总线 + 大屏）— 目标 `v1.2.0`
+
+> **全是新增端点**，一个既有字段都没动、一个既有参数都没改。合并进来的前端（`/ui/inspections`、`/ui/bus`、`/ui/debug`、`/bigscreen3d`）
+> 等的就是这批接口；正文与实测响应见 [README.md §10](README.md#10-巡检计划与-jenkinsv120) / [§11](README.md#11-消息总线调试投递与大屏v120)。
+> 下面的示例都来自本地实跑（PG + RabbitMQ 27 队列 + 12 个 agent 进程 + 真 Jenkins `172.31.0.3:30080`，45 条 pipeline）。
+
+### 🆕 ADDED
+
+| # | 端点 | 用途 | 前端接入点 |
+|---|---|---|---|
+| A11 | `GET /api/inspections` | 巡检计划列表 + `strategies` + `inspection_tick_s` + `scheduler_enabled` | `client.ts:65` → InspectionsPage |
+| A12 | `POST /api/inspections` | 建计划，成功 **201** | `client.ts:67` → InspectionsPage |
+| A13 | `PUT /api/inspections/{plan_id}` | 改计划 / 启停（只改传上来的字段；改了策略会重新排期） | `client.ts:69` → InspectionsPage |
+| A14 | `DELETE /api/inspections/{plan_id}` | 删计划（历史 case 与执行台账保留） | `client.ts:74` → InspectionsPage |
+| A15 | `POST /api/inspections/{plan_id}/run` | 人工立刻跑一轮，`?wait=true` 等案件跑完；**不挪** `next_run_at` | `client.ts:78` → InspectionsPage |
+| A16 | `GET /api/inspections/{plan_id}/execs` | 某计划的执行台账 | `client.ts:83` → InspectionsPage |
+| A17 | `GET /api/inspection-executions` | 跨计划的执行台账（页面下方"最近执行"） | `client.ts:86` → InspectionsPage |
+| A18 | `GET /api/jenkins/status` | Jenkins 配了没 / 连得上没（`configured` / `reachable` / `jobs`） | `client.ts:87` → InspectionsPage、SettingsPage |
+| A19 | `GET /api/jenkins/pipelines` | 建计划时选的 pipeline（**失败也 200**，按 `ok` 分支） | `client.ts:89` → InspectionsPage |
+| A20 | `POST /api/dev/agents/{stage}/send` | 「点我试试」：投一条调用方指定的数据并把产出读回来 | `client.ts:167` → DebugPage |
+| A21 | `GET /api/bus/topology` | 交换机 + 12 条 mode 边界 + 共享队列现值 | `client.ts:176` → BusPage |
+| A22 | `PUT /api/bus/agents/{key}` | 下发一条边界的队列配置（`?dry_run=true` / `?recreate=true`） | `client.ts:184` → BusPage |
+| A23 | `GET /api/bus/queues` | broker 队列堆积现值（`?prefix=q.agent.`） | — 排障 / 大屏 |
+| A24 | `GET /api/bus/queues/{queue}/peek` | 队列里最近几条命令（**编排层内存摘要**，`source:"orchestrator-memory"`） | — 大屏"收件室" |
+| A25 | `GET /api/bus/changes` | 总线配置变更审计流水 | — 审计 / 排障 |
+| A26 | `GET /api/bigscreen/snapshot` | 大屏一帧全量（与 `WS /ws/bigscreen` 的 `snapshot` 帧同字段） | — `bigscreen3d/js/live.js` |
+
+**前端只需要记住的四件事**：
+
+1. **计划类接口全部 201 / 200，错误看 `detail`**：422 的 `detail` 是一句中文（不是 FastAPI 的 `loc/msg/type` 数组），可以直接显示。
+   每种策略只认自己那几个 `params` 键，给 `once` 传 `cron` 会被挡下来而不是静默忽略。
+2. **`POST …/run` 与 `/api/jenkins/pipelines` 失败也返回 200**：前者判 `body.status`（`done` / `blocked` + `error.code ∈ jenkins_*`），
+   后者判 `body.ok`。巡检拿不到 Jenkins 时**不会**拿夹具冒充，会把原因原样带回来。
+3. **`PUT /api/bus/agents/{key}` 能改的只有 4 个字段**（`prefetch` / `message_ttl_ms` / `dlq_exchange` / `dlq_binding_key`）：
+   队列名、交换机、绑定键、账号是跨团队合同，改成别的值直接 422；改了后三个还要 `?recreate=true` 才生效
+   （否则 `applied:"pending_recreate"`，页面上要写清"尚未生效"）。`applied` 六取值见 README §11。
+4. **`peek` 与 `topology` 的数据源要显示出来**：`peek` 只有编排层自己发出去的消息、进程重启即清空；
+   `topology` 的 `source` 字符串说明这次读的是 broker 实时值还是仓库默认配置。
+
+### 📝 DOCS（同批）
+
+- 接口审计工具 `tools/api_doc_audit.py` 现在会连 `bus_api.py`（`APIRouter(prefix="/api/bus")`）与 `bigscreen.py` 上的路由一起扫，
+  并把 `${wait ? "?wait=true" : ""}` 这类**拼查询串的三元**归一化成 query，不再造成 `/api/…/{}` 幽灵端点。
+- README §2 索引表 30 → 46 行，`client.ts` 行号全部按当前文件重标（审计会核对，UI-LINE）。
+- `/bigscreen3d` 属页面入口（302 + 静态挂载，`include_in_schema=False`），与 `/`、`/ui/*` 一样不进索引表，写在 README §7。
+
+---
+
 ## 未发布（编排节点配置世代，doc 09 P4）— 目标 `v1.1.0`
 
 > 与 P5 的 `/api/admin/*` 一并定版；下面 3 条**只加字段、不动既有字段**，前端现在就能读。
@@ -28,12 +76,12 @@
 
 | # | 端点 | 用途 | 前端接入点 |
 |---|---|---|---|
-| A5 | `GET /api/agents/contracts` | 12 个 agent 的默认输入/输出字段 + demos 样例 + 已定制内容 | `client.ts:89` → AgentSettingsPage |
-| A6 | `PUT /api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向契约（字段级 422 校验） | `client.ts:97` → AgentSettingsPage |
-| A7 | `POST /api/agents/contracts/validate` | 只校验不落库，口径与 PUT 一致 | `client.ts:105` → AgentSettingsPage |
-| A8 | `GET /api/workflows/modes` | 画布 palette（12 mode 输出端口 + 建议分支）+ 内置默认流程 | `client.ts:111` → WorkflowPage |
-| A9 | `GET /api/workflows/drafts/{key}` | 读编排草稿（`default` 是内置只读流程） | `client.ts:114` → WorkflowPage |
-| A10 | `PUT /api/workflows/drafts/{key}` | 保存编排草稿（服务端复核环/引用/分支） | `client.ts:117` → WorkflowPage |
+| A5 | `GET /api/agents/contracts` | 12 个 agent 的默认输入/输出字段 + demos 样例 + 已定制内容 | `client.ts:117` → AgentSettingsPage |
+| A6 | `PUT /api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向契约（字段级 422 校验） | `client.ts:125` → AgentSettingsPage |
+| A7 | `POST /api/agents/contracts/validate` | 只校验不落库，口径与 PUT 一致 | `client.ts:133` → AgentSettingsPage |
+| A8 | `GET /api/workflows/modes` | 画布 palette（12 mode 输出端口 + 建议分支）+ 内置默认流程 | `client.ts:139` → WorkflowPage |
+| A9 | `GET /api/workflows/drafts/{key}` | 读编排草稿（`default` 是内置只读流程） | `client.ts:142` → WorkflowPage |
+| A10 | `PUT /api/workflows/drafts/{key}` | 保存编排草稿（服务端复核环/引用/分支） | `client.ts:145` → WorkflowPage |
 
 **字段来源（不是手写）**：字段名/类型/必填/枚举取 `stage-contracts.json`（与执行期 `_check_output` 同口径），
 输入字段来源取 `nodes.json` 的 `input.fields`，编号与职责取 `AGENTS_CATALOG`。

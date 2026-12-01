@@ -6,7 +6,7 @@ PKGS   = orchestrator agents
 #: 接口审计要比对的运行实例（本机或 NodePort）
 ORCH_BASE ?= http://127.0.0.1:8080
 
-.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check bigscreen-probe ui-hosting web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
+.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check bigscreen-probe ui-hosting bs3d-live web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -16,13 +16,14 @@ help:
 	@echo "make format           isort + black"
 	@echo "make typecheck        mypy（两个子项目）"
 	@echo "make test             单元 + 契约（离线，秒级）"
-	@echo "make test-integration 端到端（需要编排层 + 8 个 Agent 在跑）"
+	@echo "make test-integration 端到端（需要编排层 + 12 个 mode Agent 进程在跑）"
 	@echo "make ui-check         前端契约自检：页面依赖的接口形状（UI_CHECK_ARGS="--empty" 走空库边界）"
 	@echo "make bigscreen-probe  大屏 WS 现场探针：首帧 snapshot / flow 节奏 / 死信帧（需运行中的编排层）"
+	@echo "make bs3d-live        3D 大屏收帧自证：live.js 的帧形状与降级判定（node，不需要后端）"
 	@echo "make ui-hosting       SPA 托管契约冒烟：302/深链回落/assets 直出/API 不被劫持"
 	@echo "make selfcheck        八个剧本 + 计划契约离线自检（部署前门禁）"
 	@echo "make demos            12 阶段离线 demo（两条分支跑一遍，不需要 broker/DB）"
-	@echo "make run-local        本机起 9 个进程（连集群 MQ/DB）"
+	@echo "make run-local        本机起 13 个进程（1 编排层 + 12 个 mode）"
 	@echo "make sync-common      把共享层从 orchestrator 同步到 agents（两份必须字节一致）"
 	@echo "make gen-check        生成物自检：modes_detail 与 nodes.json 是否与代码一致"
 	@echo "make deploy           构建镜像 → 推 Harbor → 部署 → rollout"
@@ -83,6 +84,10 @@ bigscreen-probe:
 # 需要先 `make web-ui` 或设置 IQE_WEB_DIST 指向已构建的 dist。
 ui-hosting:
 	$(PY) -m iqe_orchestrator.tools.hosting_smoke
+
+# 大屏实时层（live.js）的离线契约自测：不连后端、不碰 broker，只验帧解析与「无真值不编造」。
+bs3d-live:
+	node bigscreen3d/tests/live_frames.test.mjs
 
 web-ui:
 	cd web-ui && npm install && npm run build

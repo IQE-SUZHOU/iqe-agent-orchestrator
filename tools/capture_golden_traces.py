@@ -93,7 +93,9 @@ class _RecordingDB:
         self.calls.append(("save_ticket", {"backend": kw.get("backend")}))
 
     async def save_daily_report(self, **kw: Any) -> None:
-        self.calls.append(("save_daily_report", {"day": "<TODAY>" if not kw.get("day") else kw["day"]}))
+        self.calls.append(
+            ("save_daily_report", {"day": "<TODAY>" if not kw.get("day") else kw["day"]})
+        )
 
     async def kb_write(self, item: dict) -> None:
         self.calls.append(("kb_write", {"kind": item.get("kind")}))
@@ -149,14 +151,16 @@ async def run_legacy_step(
         return evidence_count
 
     built = await legacy.build_input(
-        state, {"id": step_id, "stage": stage, "mode": mode}, latest=latest, evidence_count=count, today=_today
+        state,
+        {"id": step_id, "stage": stage, "mode": mode},
+        latest=latest,
+        evidence_count=count,
+        today=_today,
     )
     verb = legacy.verb_for(stage, mode, output)
     route = CaseEngine._route_for(state["plan"]["steps"][state["cursor"]], verb)
     status_after = (
-        (route or {}).get("set_status")
-        or legacy.STATUS_AFTER.get((stage, mode))
-        or state["status"]
+        (route or {}).get("set_status") or legacy.STATUS_AFTER.get((stage, mode)) or state["status"]
     )
     await legacy.store_artifacts(
         db,
@@ -201,7 +205,7 @@ async def freeze(base: str, case_id: str, label: str) -> dict:
         if replayed:
             # jump 的作废语义：目标及其之后的产出全部丢弃（graph.py advance 分支）
             jumps += 1
-            for st in steps[plan_idx[step_id]:]:
+            for st in steps[plan_idx[step_id] :]:
                 outputs.pop(st["id"], None)
                 if st["id"] in completed:
                     completed.remove(st["id"])
@@ -219,9 +223,7 @@ async def freeze(base: str, case_id: str, label: str) -> dict:
             "cursor": plan_idx[step_id],
             "completed": list(completed),
             "outputs": dict(outputs),
-            "review_loop_seq": len(
-                [c for c in completed if steps_lookup(steps, c)[1] == "gate1"]
-            ),
+            "review_loop_seq": len([c for c in completed if steps_lookup(steps, c)[1] == "gate1"]),
             "status": case.get("status") or "created",
             "gen": 1,
         }
@@ -276,7 +278,6 @@ def steps_lookup(steps: list[dict], step_id: str) -> tuple[str, str]:
         if st["id"] == step_id:
             return st["stage"], st["mode"]
     return "", ""
-
 
 
 def _jtype(v: object) -> str:

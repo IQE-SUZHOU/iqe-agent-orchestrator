@@ -213,7 +213,9 @@ class AgentRuntime:
         # 就必须和这个进程认领的一致。不一致说明配置或投递方错了，跑下去只会产出一条
         # 没人等的 result（编排层等 timeout），所以直接进死信让双方都看得见。
         if env["stage"] != self.stage or mode != self.mode:
-            counters.inc("ci_stage_results_total", stage=self.stage, mode=self.mode, status="rejected")
+            counters.inc(
+                "ci_stage_results_total", stage=self.stage, mode=self.mode, status="rejected"
+            )
             log_with(
                 log,
                 "error",
@@ -343,7 +345,51 @@ class AgentRuntime:
         )
 
     async def _publish(self, command: dict, result: dict) -> None:
-        await self.bus.publish_result(command, result)
+        """把 result 发回编排层；**发不出去也必须给个交代**。
+
+        ``publish_result`` 里会做信封校验。原先这里不加保护：一旦结果本身不合格
+        （真实故障：新增的 blocked 码 ``jenkins_no_pipeline_readable`` 忘了进
+        ``envelope.schema.json`` 的枚举），异常直接冲出消费回调 —— 结果没发出去、
+        消息也不 ack，编排层只能干等到 ``stage_timeout_s`` 超时，把一轮巡检降级成
+        ``timeout``；更糟的是幂等位已经占了，redeliver 会被去重层吞掉，等于
+        「这条命令永远没有回音」。
+        现在降级成一条一定合格的 ``blocked / schema_invalid``，把原始 code 与
+        detail 留在里面，编排层和人都还能看出真正的原因。
+        """
+        if self.bus is None:
+            raise RuntimeError("AgentRuntime 还没 connect() 就想着发结果")
+        try:
+            await self.bus.publish_result(command, result)
+            return
+        except Exception as exc:  # 校验失败 / broker 拒绝，都不能让回调裸奔
+            payload = result.get("payload", {}) if isinstance(result, dict) else {}
+            err = payload.get("error") or {}
+            raw_code = str(err.get("code") or "")
+            raw_detail = str(err.get("detail") or payload.get("output") or "")
+            log_with(
+                log,
+                "error",
+                "result_envelope_rejected",
+                stage=self.stage,
+                mode=payload.get("mode") or command.get("payload", {}).get("mode"),
+                code=raw_code,
+                err=repr(exc)[:300],
+            )
+            counters.inc("ci_stage_results_total", stage=self.stage, status="envelope_rejected")
+            fallback = make_result(
+                command=command,
+                status="blocked",
+                error={
+                    "code": "schema_invalid",
+                    "detail": (
+                        f"结果信封不合格，原始 code={raw_code or '未知'}："
+                        f"{raw_detail[:200] or repr(exc)[:200]}"
+                    ),
+                },
+                evidence_refs=payload.get("evidence_refs") or None,
+                produced_by=self.stage,
+            )
+            await self.bus.publish_result(command, fallback)
 
     def _check_output(self, output: dict, case_id: str | None, mode: str | None = None) -> None:
         """出参契约软校验：违反只告警（便于观察 Mock 与契约漂移），不阻断链路。"""

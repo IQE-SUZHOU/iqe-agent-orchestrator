@@ -195,7 +195,7 @@ fi
 # ── 真部署 ──
 : "${PG_APP_USER:?缺少 PG_APP_USER：cp deploy/secrets.env.example deploy/secrets.env 后填真实值}"
 : "${PG_APP_PASS:?缺少 PG_APP_PASS（本系统专属库角色口令）}"
-: "${CI_APP_PASS:?缺少 CI_APP_PASS（编排层与 8 个 Agent 共 13 个 MQ 账号共用的口令；agent 不在 k8s 跑也要建，本机跑的 agent 要用）}"
+: "${CI_APP_PASS:?缺少 CI_APP_PASS（编排层与 12 个 Agent 进程共 13 个 MQ 账号共用的口令；agent 不在 k8s 跑也要建，本机跑的 agent 要用）}"
 : "${RABBITMQ_ADMIN_PASS:?缺少 RABBITMQ_ADMIN_PASS}"
 : "${HARBOR_USER:?缺少 HARBOR_USER}"
 : "${HARBOR_PASS:?缺少 HARBOR_PASS}"

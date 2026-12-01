@@ -55,7 +55,14 @@ class FakeDB:
         return True
 
     async def config_publish(
-        self, *, kind: str, version: str, sha256: str, doc: dict, note: str | None, actor: str | None
+        self,
+        *,
+        kind: str,
+        version: str,
+        sha256: str,
+        doc: dict,
+        note: str | None,
+        actor: str | None,
     ) -> None:
         if self.fail_publish:
             raise RuntimeError("pg: connection refused")
@@ -141,7 +148,12 @@ def test_startup_prefers_pg_revision(iso):
     doc = _tweak(1234)
     asyncio.run(
         db.config_publish(
-            kind="nodes", version="2026-01-01.7", sha256=nr.doc_sha(doc), doc=doc, note=None, actor="t"
+            kind="nodes",
+            version="2026-01-01.7",
+            sha256=nr.doc_sha(doc),
+            doc=doc,
+            note=None,
+            actor="t",
         )
     )
     st = asyncio.run(hotreload.startup(db))
@@ -266,7 +278,12 @@ def test_publish_adopts_pg_published_content(iso):
     doc = _tweak(606)
     asyncio.run(
         db.config_publish(
-            kind="nodes", version="2026-02-02.1", sha256=nr.doc_sha(doc), doc=doc, note="对端发布", actor="peer"
+            kind="nodes",
+            version="2026-02-02.1",
+            sha256=nr.doc_sha(doc),
+            doc=doc,
+            note="对端发布",
+            actor="peer",
         )
     )
     snap = asyncio.run(hotreload.publish(db, doc, note="本进程发同一份", actor="amd"))

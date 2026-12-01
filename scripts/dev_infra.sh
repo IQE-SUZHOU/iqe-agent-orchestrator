@@ -28,7 +28,7 @@ MGMT_PORT="${DEV_MGMT_PORT:-15673}"
 SECRETS_ENV="${SECRETS_ENV:-$HERE/deploy/secrets.env}"
 [ -f "$SECRETS_ENV" ] && { set -a; . "$SECRETS_ENV"; set +a; }
 : "${PG_APP_PASS:?缺少 PG_APP_PASS：cp deploy/secrets.env.example deploy/secrets.env 后填值}"
-: "${CI_APP_PASS:?缺少 CI_APP_PASS（RabbitMQ 9 个账号的统一口令）}"
+: "${CI_APP_PASS:?缺少 CI_APP_PASS（RabbitMQ 13 个账号的统一口令）}"
 
 PG_ROOT_PASS="${DEV_PG_ROOT_PASS:-ci-dev-pass}"
 PG_APP_USER="${PG_APP_USER:-ci_triage_app}"

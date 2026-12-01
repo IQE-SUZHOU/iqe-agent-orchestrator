@@ -7,3 +7,6 @@ dist/
 # 工具缓存
 .vite/
 .DS_Store
+
+# 大屏独立产物（后端挂载方式见 docs/bigscreen-api.md §6）
+dist-bigscreen/

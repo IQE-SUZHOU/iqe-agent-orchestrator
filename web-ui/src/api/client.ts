@@ -60,6 +60,34 @@ export const api = {
     jobs_filter?: string[];
     wait?: boolean;
   }) => request<T.ScanResult>("/api/scan", { method: "POST", body: JSON.stringify(body) }),
+
+  /* 巡检计划：到点由编排层把 JSON 任务推到 Monitor 订阅的队列（ci.cmd.monitor.scan）。 */
+  inspections: (limit = 50) => request<T.InspectionPlanList>(`/api/inspections${q({ limit })}`),
+  createInspection: (body: T.InspectionPlanBody) =>
+    request<T.InspectionPlan>("/api/inspections", { method: "POST", body: JSON.stringify(body) }),
+  updateInspection: (planId: string, body: Partial<T.InspectionPlanBody>) =>
+    request<T.InspectionPlan>(`/api/inspections/${encodeURIComponent(planId)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteInspection: (planId: string) =>
+    request<{ deleted: string }>(`/api/inspections/${encodeURIComponent(planId)}`, { method: "DELETE" }),
+  /** 人工立刻跑一轮：不挪计划自己的下次时刻。wait=true 会等案件跑完，慢。 */
+  runInspection: (planId: string, wait = false) =>
+    request<T.ScanResult>(
+      `/api/inspections/${encodeURIComponent(planId)}/run${wait ? "?wait=true" : ""}`,
+      { method: "POST" },
+    ),
+  inspectionExecs: (planId: string, limit = 10) =>
+    request<{ items: T.InspectionExec[] }>(
+      `/api/inspections/${encodeURIComponent(planId)}/execs${q({ limit })}`,
+    ),
+  inspectionExecutions: (limit = 20) =>
+    request<{ items: T.InspectionExec[] }>(`/api/inspection-executions${q({ limit })}`),
+  jenkinsStatus: () => request<T.JenkinsStatus>("/api/jenkins/status"),
+  jenkinsPipelines: (limit = 300) =>
+    request<T.JenkinsPipelines>(`/api/jenkins/pipelines${q({ limit })}`),
+
   triggerDaily: (day?: string) =>
     request<T.DailyResult>("/api/report/daily", { method: "POST", body: JSON.stringify({ day }) }),
 
@@ -129,4 +157,32 @@ export const api = {
   /** 故障注入演练（POST /api/ops/inject）：真的往总线发命令，用来验证幂等与 DLQ */
   inject: (body: T.InjectRequest) =>
     request<T.InjectResult>("/api/ops/inject", { method: "POST", body: JSON.stringify(body) }),
+
+  /**
+   * 「点我试试」发送通道（POST /api/dev/agents/{stage}/send）。
+   * 后端已实现：先按该 mode 的 input 契约校验，不过就 422 + contract_errors，一条都不投。
+   * 语义与错误形状见 web-ui/docs/debug-send-api.md 与 docs/api/README.md §11。
+   */
+  mockSend: (stage: string, body: T.MockSendRequest) =>
+    request<T.MockSendResult>(`/api/dev/agents/${encodeURIComponent(stage)}/send`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /**
+   * Event Bus 现值（GET /api/bus/topology）。
+   * 后端已实现：broker 实时值 + 配置源合并；连不上 broker 时 queues_missing 非空，仍回 200。
+   */
+  busTopology: () => request<T.BusTopologyResponse>("/api/bus/topology"),
+
+  /**
+   * 下发某个 agent 的队列配置（PUT /api/bus/agents/{stage}）。
+   * 后端已实现：服务端复核后写 .plans/bus-queues.json，422 带 contract_errors；可改的只有 4 个字段。
+   * 校验语义、生效条件见 web-ui/docs/event-bus-api.md 与 docs/api/README.md §11。
+   */
+  busUpdate: (stage: string, body: T.BusUpdateRequest) =>
+    request<T.BusUpdateResult>(`/api/bus/agents/${encodeURIComponent(stage)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
 };

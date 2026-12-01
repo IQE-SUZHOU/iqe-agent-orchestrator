@@ -81,7 +81,9 @@ async def check_case(case_id: str) -> tuple[int, list[str]]:
             "cursor": plan_idx[step_id],
             "completed": list(completed),
             "outputs": dict(outputs),
-            "review_loop_seq": len([c for c in completed if cap.steps_lookup(steps, c)[1] == "gate1"]),
+            "review_loop_seq": len(
+                [c for c in completed if cap.steps_lookup(steps, c)[1] == "gate1"]
+            ),
             "status": case.get("status") or "created",
             "gen": 1,
         }
@@ -118,7 +120,9 @@ async def check_case(case_id: str) -> tuple[int, list[str]]:
         if status_a != status_b:
             diffs.append(f"{tag} 状态: 旧 {status_a!r} 新 {status_b!r}")
         if db_a.calls != db_b.calls:
-            diffs.append(f"{tag} 落库: 旧 {[c[0] for c in db_a.calls]} 新 {[c[0] for c in db_b.calls]}")
+            diffs.append(
+                f"{tag} 落库: 旧 {[c[0] for c in db_a.calls]} 新 {[c[0] for c in db_b.calls]}"
+            )
 
         outputs[step_id] = output
         completed.append(step_id)
@@ -129,7 +133,9 @@ def main() -> int:
     global BASE
     ap = argparse.ArgumentParser(description="对着运行中的实例做新旧解释器等价比对")
     ap.add_argument("--live", default=BASE, help="编排层地址，如 http://127.0.0.1:8080")
-    ap.add_argument("--limit", type=int, default=80, help="取样 case 数（按走到的阶段数排序取前 N）")
+    ap.add_argument(
+        "--limit", type=int, default=80, help="取样 case 数（按走到的阶段数排序取前 N）"
+    )
     ap.add_argument("--cases", default="", help="逗号分隔的 case_id，指定后忽略 --limit")
     args = ap.parse_args()
     BASE = args.live

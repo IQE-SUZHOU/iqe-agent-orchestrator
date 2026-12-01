@@ -32,9 +32,11 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from iqe_orchestrator import app as A
+from iqe_orchestrator.common import jenkins as jenkins_mod
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.contracts import STAGES
 from iqe_orchestrator.common.db import DB
+from iqe_orchestrator.inspection import InspectionRunner
 from iqe_orchestrator.plan import PlanStore
 
 FAILS: list[str] = []
@@ -66,34 +68,40 @@ BUS_QUEUE_NAMES = {
     "q.dlq",
     "q.audit.results",
     "q.audit.events",
-    *(f"q.agent.{m}" for m in (
-        "monitor.scan",
-        "triage.classify",
-        "reviewer.gate1",
-        "reviewer.gate2",
-        "reviewer.gate3",
-        "remediation.fix",
-        "reproduction.evidence",
-        "reproduction.verify",
-        "regression.check",
-        "regression.bisect",
-        "ticketing.create",
-        "reporting.case",
-    )),
-    *(f"q.reply.{m}" for m in (
-        "monitor.scan",
-        "triage.classify",
-        "reviewer.gate1",
-        "reviewer.gate2",
-        "reviewer.gate3",
-        "remediation.fix",
-        "reproduction.evidence",
-        "reproduction.verify",
-        "regression.check",
-        "regression.bisect",
-        "ticketing.create",
-        "reporting.case",
-    )),
+    *(
+        f"q.agent.{m}"
+        for m in (
+            "monitor.scan",
+            "triage.classify",
+            "reviewer.gate1",
+            "reviewer.gate2",
+            "reviewer.gate3",
+            "remediation.fix",
+            "reproduction.evidence",
+            "reproduction.verify",
+            "regression.check",
+            "regression.bisect",
+            "ticketing.create",
+            "reporting.case",
+        )
+    ),
+    *(
+        f"q.reply.{m}"
+        for m in (
+            "monitor.scan",
+            "triage.classify",
+            "reviewer.gate1",
+            "reviewer.gate2",
+            "reviewer.gate3",
+            "remediation.fix",
+            "reproduction.evidence",
+            "reproduction.verify",
+            "regression.check",
+            "regression.bisect",
+            "ticketing.create",
+            "reporting.case",
+        )
+    ),
 }
 #: ``snapshot`` 帧 = ``GET /api/bigscreen/snapshot`` 的顶层键（§4.1）
 BS_SNAPSHOT_KEYS = {
@@ -340,7 +348,9 @@ async def _bus_checks() -> None:
         except HTTPException as exc:
             check(
                 "PUT 未知 stage / mode → 404 且 detail 把 stage 和 mode 都列出来",
-                exc.status_code == 404 and "monitor" in str(exc.detail) and "monitor.scan" in str(exc.detail),
+                exc.status_code == 404
+                and "monitor" in str(exc.detail)
+                and "monitor.scan" in str(exc.detail),
                 f"{exc.status_code} {exc.detail}",
             )
         try:
@@ -387,7 +397,12 @@ async def _bus_checks() -> None:
         check(
             "收 / 回两条队列都在 broker 上（缺一条就是拓扑没重建）",
             all(a.get("queue_exists") and a.get("reply_queue_exists") for a in agents),
-            str([(a.get("mode_key"), a.get("queue_exists"), a.get("reply_queue_exists")) for a in agents][:4]),
+            str(
+                [
+                    (a.get("mode_key"), a.get("queue_exists"), a.get("reply_queue_exists"))
+                    for a in agents
+                ][:4]
+            ),
         )
         check(
             "agents[] 字段齐全（BusAgentDto）",
@@ -401,12 +416,17 @@ async def _bus_checks() -> None:
         )
         check(
             "all_modes 给出这个 stage 名下全部 mode（页面提示「改这一格属于哪一族」）",
-            all(str(m).startswith(f"{a['stage']}.") for a in agents for m in a.get("all_modes") or []),
+            all(
+                str(m).startswith(f"{a['stage']}.")
+                for a in agents
+                for m in a.get("all_modes") or []
+            ),
             str(agents[0].get("all_modes")) if agents else "空",
         )
         check(
             "exchanges 四件套都在（ci.cmd/result/event/dlx）",
-            {"ci.cmd", "ci.result", "ci.event", "ci.dlx"} <= {e["name"] for e in topo.get("exchanges") or []},
+            {"ci.cmd", "ci.result", "ci.event", "ci.dlx"}
+            <= {e["name"] for e in topo.get("exchanges") or []},
             str([e.get("name") for e in topo.get("exchanges") or []]),
         )
         check(
@@ -416,10 +436,16 @@ async def _bus_checks() -> None:
         )
         check(
             "prefetch / message_ttl_ms 是数字（前端 Number() 渲染）",
-            all(isinstance(a.get("prefetch"), int) and isinstance(a.get("message_ttl_ms"), int) for a in agents),
+            all(
+                isinstance(a.get("prefetch"), int) and isinstance(a.get("message_ttl_ms"), int)
+                for a in agents
+            ),
             str([(a.get("stage"), a.get("prefetch")) for a in agents][:3]),
         )
-        check("shared_queues 含 q.dlq（死信可见性）", any(q["name"] == "q.dlq" for q in topo.get("shared_queues") or []))
+        check(
+            "shared_queues 含 q.dlq（死信可见性）",
+            any(q["name"] == "q.dlq" for q in topo.get("shared_queues") or []),
+        )
 
         # ---- 大屏的队列面板：同一份 /api/bus/queues，Event Bus 页和大屏共用（§3）
         queues = await bus_api.bus_queues(prefix=None)
@@ -454,7 +480,9 @@ async def _bus_checks() -> None:
         )
         check(
             "queue 是 name 的别名、unacked 是数字（大屏两条线都读，缺一个就显示空白）",
-            all(i.get("queue") == i.get("name") and isinstance(i.get("unacked"), int) for i in items),
+            all(
+                i.get("queue") == i.get("name") and isinstance(i.get("unacked"), int) for i in items
+            ),
             str([(i.get("queue"), i.get("unacked")) for i in items][:3]),
         )
         check(
@@ -467,7 +495,8 @@ async def _bus_checks() -> None:
         )
         check(
             "顶层 collected_at 是毫秒时间戳（前端算「几秒前」）",
-            isinstance(queues.get("collected_at"), int) and queues["collected_at"] > 1_000_000_000_000,
+            isinstance(queues.get("collected_at"), int)
+            and queues["collected_at"] > 1_000_000_000_000,
             str(queues.get("collected_at")),
         )
         cut = await bus_api.bus_queues(prefix="q.agent.")
@@ -486,17 +515,22 @@ async def _bus_checks() -> None:
         )
         check(
             "dry_run 按 mode 改 prefetch → 200、只点这一格、不需要重建队列",
-            _status(dry) == 200 and _body(dry).get("dry_run") is True
+            _status(dry) == 200
+            and _body(dry).get("dry_run") is True
             and _body(dry).get("requires_queue_recreate") is False
             and _body(dry).get("targets") == ["monitor.scan"],
             str(_body(dry))[:200],
         )
         ttl = await bus_api.bus_agent_update(
-            "reviewer", bus_api.BusAgentPatch(message_ttl_ms=1_800_000), dry_run=True, recreate=False
+            "reviewer",
+            bus_api.BusAgentPatch(message_ttl_ms=1_800_000),
+            dry_run=True,
+            recreate=False,
         )
         check(
             "dry_run 整族改 TTL → requires_queue_recreate=True 且点名 3 条 mode",
-            _status(ttl) == 200 and _body(ttl).get("requires_queue_recreate") is True
+            _status(ttl) == 200
+            and _body(ttl).get("requires_queue_recreate") is True
             and len(_body(ttl).get("targets") or []) == 3,
             str(_body(ttl))[:200],
         )
@@ -515,7 +549,8 @@ async def _bus_checks() -> None:
         changes = await bus_api.bus_changes(limit=1)
         check(
             "GET /api/bus/changes 可用（需要 migrations/003_bus_config.sql）",
-            isinstance(changes.get("items"), list) and changes.get("storage") == "bus_config_changes",
+            isinstance(changes.get("items"), list)
+            and changes.get("storage") == "bus_config_changes",
             str(changes)[:200],
         )
 
@@ -526,17 +561,26 @@ async def _bus_checks() -> None:
             _status(bad_mode) == 422 and bool(_body(bad_mode).get("contract_errors")),
             f"({_status(bad_mode)}) {str(_body(bad_mode))[:160]}",
         )
-        miss = await A.api_mock_send("monitor", MockSendRequest(mode="scan", input={"lookback": "24h"}))
+        miss = await A.api_mock_send(
+            "monitor", MockSendRequest(mode="scan", input={"lookback": "24h"})
+        )
         check(
             "send 缺必填 input → 422 且点名缺哪个字段",
             _status(miss) == 422
-            and any("scan_id" in e.get("message", "") for e in _body(miss).get("contract_errors") or []),
+            and any(
+                "scan_id" in e.get("message", "") for e in _body(miss).get("contract_errors") or []
+            ),
             str(_body(miss))[:200],
         )
         if A.RT.bus is None or A.RT.gw is None:
-            skip("send 200 回执含 case_id/evidence_rows/dlq_rows", "本工具不连总线；见 tests/test_debug_send.py 与页面冒烟")
+            skip(
+                "send 200 回执含 case_id/evidence_rows/dlq_rows",
+                "本工具不连总线；见 tests/test_debug_send.py 与页面冒烟",
+            )
         else:
-            sent = await A.api_mock_send("monitor", MockSendRequest(mode="scan", input={"scan_id": "ui-check-1"}))
+            sent = await A.api_mock_send(
+                "monitor", MockSendRequest(mode="scan", input={"scan_id": "ui-check-1"})
+            )
             check(
                 "send 200 回执键齐全",
                 _status(sent) == 200 and set(_body(sent)) >= MOCK_SEND_KEYS,
@@ -575,7 +619,11 @@ async def _bigscreen_checks() -> None:
         f"{snap.get('type')} {snap.get('ts')}",
     )
     agents = snap.get("agents") or []
-    check("snapshot.agents 是 12 个 mode（8 agent 拆出的 mode，不是 8 个）", len(agents) == 12, str(len(agents)))
+    check(
+        "snapshot.agents 是 12 个 mode（8 agent 拆出的 mode，不是 8 个）",
+        len(agents) == 12,
+        str(len(agents)),
+    )
     check(
         "agents[] 键齐全（3D 新读的 status/progress 也在里面）",
         bool(agents) and all(set(a) >= BS_AGENT_KEYS for a in agents),
@@ -601,10 +649,7 @@ async def _bigscreen_checks() -> None:
     )
     check(
         "队列积压拿不到时给 null 不是 0（0 在屏幕上等于「通畅」，是假消息）",
-        all(
-            a.get("queue_depth") is None or isinstance(a.get("queue_depth"), int)
-            for a in agents
-        ),
+        all(a.get("queue_depth") is None or isinstance(a.get("queue_depth"), int) for a in agents),
         str([(a.get("mode_key"), a.get("queue_depth")) for a in agents][:3]),
     )
     check(
@@ -632,7 +677,7 @@ async def _bigscreen_checks() -> None:
         key="ui-bs-1",
         case_id=case,
         routing_key="ci.cmd.monitor.scan",
-        queue="q.agent.monitor",
+        queue="q.agent.monitor.scan",
         signal="none",
         scenario_hint="ui-check",
     )
@@ -654,7 +699,9 @@ async def _bigscreen_checks() -> None:
     res = list(hub._flow)[-1] if len(list(hub._flow)) > len(frames) else {}
     check(
         "结果帧带 outcome=ok + latency_ms（2D 只在有 from/to 时才画，3D 按 outcome 上色）",
-        res.get("outcome") == "ok" and res.get("latency_ms") == 42 and res.get("to_mode") == "orchestrator",
+        res.get("outcome") == "ok"
+        and res.get("latency_ms") == 42
+        and res.get("to_mode") == "orchestrator",
         str({k: res.get(k) for k in ("from_mode", "to_mode", "outcome", "latency_ms")}),
     )
     hub.on_dlq(
@@ -684,7 +731,7 @@ async def _bigscreen_checks() -> None:
     )
 
     # ---- peek：编排进程内存里最近投过的命令（§6.1 明确禁止 mgmt /get，会抢消费）
-    peeked = await bus_api.bus_queue_peek("q.agent.monitor", 10)
+    peeked = await bus_api.bus_queue_peek("q.agent.monitor.scan", 10)
     check(
         "GET /api/bus/queues/{q}/peek 键齐全且声明来源是编排内存",
         set(peeked) >= BS_PEEK_KEYS and peeked.get("source") == "orchestrator-memory",
@@ -714,6 +761,9 @@ async def _bigscreen_checks() -> None:
 async def main() -> int:
     empty = "--empty" in sys.argv
     db = await DB.create()
+    # 契约检查对着「已经迁移过的库」跑：001_init.sql 全是 create/alter ... if not exists，
+    # 在这里执行一次，新加的表（inspection_plans / inspection_execs）才不会查不到。
+    await db.init_schema()
     A.RT.db = db
     A.RT.store = PlanStore()
 
@@ -767,20 +817,161 @@ async def main() -> int:
         cfgsnap = await A.api_config()
         check(
             "GET /api/config 键齐全（设置页）",
-            {"plan_mode", "scan_interval_s", "repro_enabled", "ticket_autocreate"} <= set(cfgsnap),
+            {
+                "plan_mode",
+                "scan_interval_s",
+                "inspection_tick_s",
+                "jenkins_configured",
+                "repro_enabled",
+                "ticket_autocreate",
+            }
+            <= set(cfgsnap),
             str(sorted(cfgsnap)),
         )
 
         plans = await A.api_plans(5)
-        check("GET /api/plans items 为列表（计划页）", isinstance(plans.get("items"), list), str(sorted(plans)))
+        check(
+            "GET /api/plans items 为列表（计划页）",
+            isinstance(plans.get("items"), list),
+            str(sorted(plans)),
+        )
 
         scans = await A.api_scans(5)
-        check("GET /api/scans items 为列表（巡检页）", isinstance(scans.get("items"), list), str(sorted(scans)))
+        check(
+            "GET /api/scans items 为列表（巡检页）",
+            isinstance(scans.get("items"), list),
+            str(sorted(scans)),
+        )
+
+        # ── 巡检计划（本期重做：计划驱动 + 到点把 JSON 推给 Monitor）──
+        # 这里只验形状，绝不点「立即执行」：编排层是总线上唯一的写方，
+        # 在别人的共享库里往 q.agent.monitor.scan 塞命令会污染别人的集成测试。
+        A.RT.inspections = InspectionRunner(db, None)  # type: ignore[arg-type]
+        try:
+            ins = await A.api_inspections(5)
+            check(
+                "GET /api/inspections items/strategies/inspection_tick_s（巡检页）",
+                isinstance(ins.get("items"), list)
+                and set(ins.get("strategies") or []) == {"once", "at", "interval", "daily", "cron"}
+                and isinstance(ins.get("inspection_tick_s"), int),
+                str(sorted(ins)),
+            )
+
+            draft = await A.api_inspection_create(
+                A.InspectionPlanRequest(
+                    name="契约自检（不会自动跑）",
+                    pipelines=["ci-infra", "team/folder/job-a"],
+                    strategy="interval",
+                    params={"interval_s": 3600},
+                    lookback="6h",
+                    enabled=False,  # 关着：库里有条计划，但它不会被 tick 触发
+                )
+            )
+            check(
+                "POST /api/inspections 返回 plan_id/pipelines/strategy_text（巡检页卡片）",
+                {"plan_id", "pipelines", "strategy", "strategy_text", "enabled", "run_count"}
+                <= set(draft)
+                and draft["pipelines"] == ["ci-infra", "team/folder/job-a"]
+                and draft["enabled"] is False
+                and draft["next_run_at"] is None,
+                str(sorted(draft)),
+            )
+            check(
+                "strategy_text 是人话（前端不再自己拼策略）",
+                "每" in (draft.get("strategy_text") or "")
+                and "一轮" in (draft.get("strategy_text") or ""),
+                draft.get("strategy_text", ""),
+            )
+
+            renamed = await A.api_inspection_update(
+                draft["plan_id"], A.InspectionPlanPatch(name="契约自检（改名）")
+            )
+            check(
+                "PUT /api/inspections/{id} 只改传上来的字段",
+                renamed["name"] == "契约自检（改名）"
+                and renamed["pipelines"] == draft["pipelines"],
+                str(sorted(renamed)),
+            )
+
+            execs = await A.api_inspection_execs(draft["plan_id"], 5)
+            check(
+                "GET /api/inspections/{id}/execs items 为列表（执行台账）",
+                isinstance(execs.get("items"), list),
+            )
+            all_execs = await A.api_inspection_execs_all(5)
+            check(
+                "GET /api/inspection-executions items 为列表",
+                isinstance(all_execs.get("items"), list),
+            )
+
+            try:
+                await A.api_inspection_create(
+                    A.InspectionPlanRequest(
+                        name="非法策略",
+                        pipelines=["ci-infra"],
+                        strategy="weekly",
+                        params={},
+                        lookback="24h",
+                        enabled=False,
+                    )
+                )
+                check("非法策略应 422", False, "居然建出来了")
+            except HTTPException as exc:
+                check(
+                    "非法策略 / 没选 pipeline 返回 422（表单能显示原因，不是 500）",
+                    exc.status_code == 422,
+                    f"{exc.status_code} {exc.detail}",
+                )
+
+            try:
+                await A.api_inspection_update("NO-SUCH-PLAN", A.InspectionPlanPatch(name="x"))
+                check("不存在的计划应 404", False, "居然改成功了")
+            except HTTPException as exc:
+                check(
+                    "PUT 不存在的计划返回 404",
+                    exc.status_code == 404,
+                    f"{exc.status_code} {exc.detail}",
+                )
+
+            check(
+                "DELETE /api/inspections/{id} 可用",
+                (await A.api_inspection_delete(draft["plan_id"]))["deleted"] == draft["plan_id"],
+            )
+        finally:
+            A.RT.inspections = None  # type: ignore[assignment]
+
+        jk = await A.api_jenkins_status()
+        check(
+            "GET /api/jenkins/status 键齐全（configured/reachable/jobs/detail）",
+            {"configured", "reachable", "jobs", "detail"} <= set(jk)
+            and isinstance(jk["jobs"], int),
+            str(sorted(jk)),
+        )
+        check(
+            "Jenkins 不可达时 status 说清原因（不假装 0 条 pipeline 是真的）",
+            jk["configured"] is False or (jk["reachable"] is False and bool(jk.get("error"))),
+            str(jk)[:200],
+        )
+        pipes = await A.api_jenkins_pipelines(50)
+        check(
+            "GET /api/jenkins/pipelines 失败也回 200 + ok:false + 原因（pipeline 选择器）",
+            isinstance(pipes.get("items"), list)
+            and isinstance(pipes.get("ok"), bool)
+            and (pipes["ok"] or bool(pipes.get("detail"))),
+            str(sorted(pipes))[:200],
+        )
+        check(
+            "Jenkins 地址出到前端时不带凭据",
+            "://" not in str(pipes.get("server", ""))
+            or jenkins_mod.cfg.jenkins_user not in str(pipes.get("server", "")),
+            str(pipes.get("server")),
+        )
 
         cases_list = await A.api_cases(limit=5)
         check(
             "GET /api/cases items/count（任务页）",
-            isinstance(cases_list.get("items"), list) and isinstance(cases_list.get("count"), int)
+            isinstance(cases_list.get("items"), list)
+            and isinstance(cases_list.get("count"), int)
             and all(isinstance(c.get("progress"), dict) for c in cases_list["items"]),
             str(sorted(cases_list)),
         )

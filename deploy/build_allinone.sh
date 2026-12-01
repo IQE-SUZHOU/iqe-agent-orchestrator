@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建并推送「全自包含演示镜像」（Postgres + RabbitMQ + 编排层 + 8 Agent）。
+# 构建并推送「全自包含演示镜像」（Postgres + RabbitMQ + 编排层 + 12 个 Agent 进程）。
 #
 # 用法：
 #   bash deploy/build_allinone.sh              # 构建 + 推送

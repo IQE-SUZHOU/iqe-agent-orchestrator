@@ -42,9 +42,12 @@ COPY agents/pyproject.toml agents/MANIFEST.in agents/README.md ./agents/
 COPY agents/src ./agents/src
 # Vue SPA 产物随包安装（web.py find_dist：包内 web_dist）
 COPY --from=webui /build/web-ui/dist ./orchestrator/src/iqe_orchestrator/web_dist
+# 3D 大屏静态页（/bigscreen3d/）：容器里没有仓库根目录，只能按第 3 优先级装成包内
+# bigscreen_dist。漏掉这行的现象：启动日志一句「bigscreen3d 目录不存在」+ 访问 404。
+COPY bigscreen3d ./orchestrator/src/iqe_orchestrator/bigscreen_dist
 RUN python -m pip install --no-cache-dir ./orchestrator ./agents && rm -rf /build
 
-# 运行用户：9 个 python 进程用 10001（与根 Dockerfile 的 UID 保持一致）；
+# 运行用户：13 个 python 进程用 10001（与根 Dockerfile 的 UID 保持一致）；
 # postgres / rabbitmq 由各自的系统用户跑（entrypoint 里用 runuser 切）
 RUN useradd -r -u 10001 appuser \
     && mkdir -p /var/lib/ci-triage/plans /var/log/ci-triage \

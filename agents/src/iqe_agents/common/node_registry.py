@@ -152,9 +152,7 @@ def validate(doc: dict[str, Any]) -> list[str]:
     ):
         got = set(doc.get(name) or [])
         if got != allowed:
-            problems.append(
-                f"{name} 与实现不一致：文件 {sorted(got)}，实现 {sorted(allowed)}"
-            )
+            problems.append(f"{name} 与实现不一致：文件 {sorted(got)}，实现 {sorted(allowed)}")
 
     verbs = set(doc.get("verbs") or [])
     if not verbs:
@@ -225,9 +223,7 @@ def _check_node(
             out.append(f"{key}: contract.{which} 指向不存在的位置 {ref}")
 
     out.extend(f"{key}: {p}" for p in _check_input(node.get("input") or {}, state_keys))
-    out.extend(
-        f"{key}: {p}" for p in _check_verb(node.get("verb") or {}, verbs, is_override=False)
-    )
+    out.extend(f"{key}: {p}" for p in _check_verb(node.get("verb") or {}, verbs, is_override=False))
     for art in node.get("artifacts") or []:
         writer = art.get("writer")
         if writer not in ARTIFACT_WRITERS:
@@ -538,11 +534,7 @@ def resolve_value(ref: dict[str, Any], ctx: ResolveContext) -> Any:
         return ctx.today()
     if src == "state":
         key = ref["key"]
-        value = (
-            ctx.state[key]
-            if ref.get("required")
-            else ctx.state.get(key, ref.get("default"))
-        )
+        value = ctx.state[key] if ref.get("required") else ctx.state.get(key, ref.get("default"))
         op = ref.get("op")
         if op in ("add", "add_clamp"):
             value = int(value or 0) + int(ref.get("add", 0))

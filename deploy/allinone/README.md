@@ -1,4 +1,4 @@
-# ci-triage 全自包含演示镜像（编排层 + RabbitMQ + Postgres + 8 Agent）
+# ci-triage 全自包含演示镜像（编排层 + RabbitMQ + Postgres + 12 个 Agent）
 
 一个镜像里装齐整条流水线所需的全部中间件与进程，`docker run` 一条命令即可演示
 「12 阶段 / 两条分支 / 三道闸门」。**这是演示件，不是生产部署件**：
@@ -36,7 +36,7 @@ docker run -d --name ci-allinone \
   -p 18080:8080 -p 15672:15672 \
   172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator-allinone:latest
 
-# 就绪（9 个进程 + 迁移全部完成）
+# 就绪（编排层 + 12 个 Agent 共 13 个进程 + 迁移全部完成）
 curl -s localhost:18080/readyz
 
 # 跑一次完整外部分支（网关 1 → 4b → 5b → 6c → 7b → 8b → 9）
@@ -61,13 +61,14 @@ docker run -d --name ci-allinone -e CI_DEMO_PASS='my-demo-pass' -p 18080:8080 <i
 
 ```bash
 docker exec ci-allinone tail -n 80 /var/log/ci-triage/orchestrator.log
-docker exec ci-allinone ls /var/log/ci-triage          # setup_broker.log / agent-<stage>.log
+docker exec ci-allinone ls /var/log/ci-triage          # setup_broker.log / agent-<stage>_<mode>.log（12 份）
 docker exec ci-allinone rabbitmqctl list_queues -p ci name messages consumers
 docker exec ci-allinone psql -U postgres -d ci_triage -c 'select status,count(*) from cases group by 1'
 ```
 
 启动顺序由 `entrypoint.sh` 保证：PG → RabbitMQ → vhost/账号 → 编排层 `/readyz`
-→ 8 个 Agent。任何一步失败会打印相关日志尾部并以非 0 退出（容器不会「假活」）。
+→ 12 个 Agent 进程（mode 清单与端口 8101..8112 都取自镜像里的 `bus-queues.json`，
+与 `scripts/run_local.sh` 同源，不再各写一份）。任何一步失败会打印相关日志尾部并以非 0 退出（容器不会「假活」）。
 
 ## 5. 已知取舍
 
@@ -75,11 +76,34 @@ docker exec ci-allinone psql -U postgres -d ci_triage -c 'select status,count(*)
   python 进程降权到 UID 10001。**不要**把这个镜像塞进 `runAsNonRoot: true` 的生产命名空间。
 * 数据在容器内（无 volume），`docker rm` 即清空；需要留存请挂 `/var/lib/postgresql` 与
   `/var/lib/rabbitmq`。
-* 演示口令是明文默认值，只用于本地/评审环境。
+* 演示口令是明文默认值，只用于本地/评审环境。k8s 里口令走 Secret
+  `allinone-credentials`（`allinone_env.sh` 部署时若不存在会自动生成随机值，不回显）。
 * 镜像体积约 700MB–1GB（erlang + postgres + python 依赖）。
+* 巡检：`30-allinone.yaml` 已配 `JENKINS_URL`（pod 内实测可读，只读不触发构建），
+  同时把旧的整轮夹具扫描关掉（`MONITOR_SCAN_INTERVAL_S=0`）。所以真巡检要在
+  `/ui/scans`（或 `POST /api/inspections`）建计划才会跑；没计划时扫描页是空的，
+  这是刻意的——不用夹具轮次冒充真实 Jenkins 结果。
 
 ## 6. k8s 清单
 
-`deploy/k8s/30-allinone.yaml` 是配套的 Deployment/Service 参考清单，
-**本轮未 apply**：集群里已有 `infra-database` 的 RabbitMQ，两套 broker 同时存在会让
-`q.agent.*` 出现两个消费者（旧栈抢消息）。要演练时先缩掉现有 Deployment，再单独 apply。
+* `30-allinone.yaml`：Deployment + Service（ClusterIP）。
+* `31-allinone-nodeport.yaml`：NodePort **30680**(http) / 30672(amqp) / 30673(管理台)，
+  线上 UI/API 入口 `http://172.31.0.3:30680/ui/`。
+* `32-allinone-pv.yaml`：PG 与编排层 plans 走 172.31.0.3 的 NFS，容器重启数据不丢。
+
+三环境（dev / dev_red / dev_blue）的渲染与部署统一走 `deploy/allinone_env.sh`：
+
+```bash
+bash deploy/allinone_env.sh status              # 只读看三套现状
+TAG=… bash deploy/build_allinone.sh             # 构建 + 推 Harbor，结尾打印 tag
+bash deploy/allinone_env.sh deploy dev "$TAG"   # dev=ci-triage:30680，red=30681，blue=30684
+```
+
+**现状（2026-12-01）**：集群 `ci-triage` 里跑的就是这份 allinone（1/1 Ready，入口 30680），
+`deployment/orchestrator` 已缩到 0 副本。两套 broker 不能同时消费同一批
+`q.agent.*` 队列——allinone 自带 RabbitMQ，`orchestrator` 用 `infra-database` 那套，
+所以两者只能活一个；要切回 orchestrator 形态，先 `kubectl scale deploy/allinone --replicas=0`
+再滚 `orchestrator`，否则同一个队列会出现两个消费者互相抢消息。
+另有一条 5 天前的遗留 `svc/ci-triage-ui`（NodePort 30099），selector 指向
+`app=ci-triage-orchestrator`，orchestrator 缩到 0 之后它就没有后端了（实测连不上）——
+**别再用 30099 验收**，用 30680。

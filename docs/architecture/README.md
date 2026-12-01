@@ -77,6 +77,10 @@
 | [08-后端请求与编排逻辑.md](08-后端请求与编排逻辑.md) | **面向读代码的人**：进程装配、HTTP 层规则、触发链、Dispatch–Await 全链路与幂等分层、计划三级来源与 V0–V9、五节点图语义与状态机、持久化与并发、已知缺陷清单 |
 | [09-编排层节点元数据化与热更新方案.md](09-编排层节点元数据化与热更新方案.md) | **规划稿（未执行）**：节点全自定义的 `nodes.json` 规格、契约补到 mode 粒度、三层热更新与在飞 case 版本 pin、编辑/校验/发布接口、P0–P6 实施与验收 |
 | [10-前端编排驱动执行与路由DSL规划.md](10-前端编排驱动执行与路由DSL规划.md) | **v4（P1 已落地）**：前端 DAG 即执行依据——契约按 mode 版本化（版本号系统生成的 UTC 时间戳 + sha256 指纹，账本 `contract-versions.json`，改契约必须带变更说明，`make gen-check` 拦），workflow 用 `contract_pin` 钉完整版本，运行期两层硬校验（契约漂移 `drift` 阻断、`compatible` 落后只告警、出参缺字段/类型/枚举越界即 `output_contract_drift`）；余下：`routes` 字段路由 DSL + `shape: free`、DAG→steps 编译器、N8 反向门禁（批次 1b–5，聊天域不做） |
+| [11-3D大屏后端接口实现与差异裁决.md](11-3D大屏后端接口实现与差异裁决.md) | 大屏分支要的全部后端接口（快照 / WS 实时通道 / 队列速率 / peek / e2e）落地记录，两份接口文档的冲突裁决 D1–D10，以及「集成测试与现场探针互抢」这类实测坑 |
+| [12-队列按mode拆分与跨团队强制边界.md](12-队列按mode拆分与跨团队强制边界.md) | 把「合同」从消息字段搬到 broker 边界：12+12 队列 + 12 个 agent 进程（8101–8112）+ 星型账号权限，L1 不可路由 / L2 越权 403 / L3 回程独占，三层强制的现网自证 |
+| [13-合并jsd_web_ui_3d与巡检深度验收.md](13-合并jsd_web_ui_3d与巡检深度验收.md) | 合并 `feature/jsd_web_ui_3d`（巡检重做 + 大屏同源 + Event Bus 页）：6 处冲突怎么判、巡检五种策略的真语义、深度测试矩阵与实测数（429/43/待办 0/mypy 96）、抓出的 4 类真缺陷（含信封枚举缺码、**镜像漏装大屏**）、线上形态与配置真相（30680 才是入口、30099 已失效） |
+
 | [schemas/stage-contracts.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json) | mode 归属与出入参形状（唯一权威） |
 | [schemas/plan.schema.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/plan.schema.json) | 计划契约：steps / on 路由 / validator 版本 |
 | [schemas/envelope.schema.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/envelope.schema.json) | 消息信封 |

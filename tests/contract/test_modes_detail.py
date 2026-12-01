@@ -42,17 +42,26 @@ def _files() -> list[Path]:
 
 
 def _steps() -> list[tuple[str, dict]]:
-    return [(p.name, st) for p in _files() for st in (json.loads(p.read_text(encoding="utf-8")).get("steps") or [])]
+    return [
+        (p.name, st)
+        for p in _files()
+        for st in (json.loads(p.read_text(encoding="utf-8")).get("steps") or [])
+    ]
 
 
 # ------------------------------------------------------------------ 结构与来源
 def test_every_mode_has_a_detail_entry():
     authority = mode_authority()
     missing = [
-        f"{stage}.{mode}" for stage, modes in authority.items() for mode in modes if mode_detail(stage, mode) is None
+        f"{stage}.{mode}"
+        for stage, modes in authority.items()
+        for mode in modes
+        if mode_detail(stage, mode) is None
     ]
     assert not missing, f"这些 mode 没有 modes_detail 条目：{missing}"
-    assert sum(len(m) for m in authority.values()) == 12, "mode 总数应为 12（reporting.daily 已下线），多了/少了都要先看契约"
+    assert (
+        sum(len(m) for m in authority.values()) == 12
+    ), "mode 总数应为 12（reporting.daily 已下线），多了/少了都要先看契约"
 
 
 def test_modes_detail_is_the_generated_one():
@@ -65,7 +74,11 @@ def test_modes_detail_is_the_generated_one():
 
 def test_modes_detail_does_not_lose_stage_level_fields():
     """mode 级字段是 stage 级的子集来源，不能凭空造出 stage 级没有的键。"""
-    doc = json.loads((ROOT / "orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json").read_text(encoding="utf-8"))
+    doc = json.loads(
+        (
+            ROOT / "orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json"
+        ).read_text(encoding="utf-8")
+    )
     problems: list[str] = []
     for stage, modes in (doc.get("modes_detail") or {}).items():
         stage_props = set((doc["stages"][stage].get("output") or {}).get("properties") or {})
@@ -115,7 +128,9 @@ def test_golden_output_matches_mode_schema(fixture_name: str, step: dict):
             continue
         allowed = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
         if observed == "number":
-            assert "number" in allowed or "integer" in allowed, f"{stage}.{mode}.{key} 类型 {observed} 不在 {allowed}"
+            assert (
+                "number" in allowed or "integer" in allowed
+            ), f"{stage}.{mode}.{key} 类型 {observed} 不在 {allowed}"
         else:
             assert observed in allowed, f"{stage}.{mode}.{key} 类型 {observed} 不在 {allowed}"
 
@@ -136,7 +151,9 @@ def test_golden_output_matches_mode_schema(fixture_name: str, step: dict):
 def test_upstream_dependency_is_declared(stage: str, mode: str, field: str):
     """这些字段是单 mode 的真实依赖，顶层并集里看不出来，必须在 modes_detail 里是 required。"""
     detail = mode_detail(stage, mode) or {}
-    assert field in ((detail.get("input") or {}).get("required") or []), f"{stage}.{mode} 应把 {field} 列为 required 入参"
+    assert field in (
+        (detail.get("input") or {}).get("required") or []
+    ), f"{stage}.{mode} 应把 {field} 列为 required 入参"
 
 
 @pytest.mark.parametrize(
@@ -152,14 +169,19 @@ def test_dependency_not_claimed_where_absent(stage: str, mode: str, field: str):
 def test_missing_dependency_is_rejected():
     """负例：verify 少了 remediation，按 mode 校验必须拒；按 stage 并集则放过（这正是要修的洞）。"""
     step = next(
-        st for p in _files() for st in json.loads(p.read_text(encoding="utf-8"))["steps"] if st["mode"] == "verify"
+        st
+        for p in _files()
+        for st in json.loads(p.read_text(encoding="utf-8"))["steps"]
+        if st["mode"] == "verify"
     )
     payload = dict(step["input"])
     payload.pop("remediation", None)
     envelope = {"mode": "verify", "input": payload}
 
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(instance=envelope, schema=validate_stage_contract("reproduction", "input", "verify"))
+        jsonschema.validate(
+            instance=envelope, schema=validate_stage_contract("reproduction", "input", "verify")
+        )
     # 不带 mode 时仍是历史行为（放行），说明两种口径的差异真实存在
     jsonschema.validate(instance=envelope, schema=validate_stage_contract("reproduction", "input"))
 
@@ -168,4 +190,6 @@ def test_mode_none_keeps_legacy_behaviour():
     """不传 mode 的行为必须与改造前一致，否则老调用方会被莫名收紧。"""
     for stage in mode_authority():
         for which in ("input", "output"):
-            assert validate_stage_contract(stage, which) == validate_stage_contract(stage, which, None)
+            assert validate_stage_contract(stage, which) == validate_stage_contract(
+                stage, which, None
+            )

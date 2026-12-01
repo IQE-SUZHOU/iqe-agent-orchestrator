@@ -5,7 +5,11 @@
 > 变更历史单独看 [CHANGELOG.md](CHANGELOG.md)。
 >
 > **本版本前端待办**：4 条 ⚠️ BREAKING（B1–B4，`f0004df` Web 重构遗留，都是「服务端页面改 SPA」)，
-> 其余 20 个端点与重构前一致。之后每次改动都会在本行更新。
+> 其余端点与重构前一致。之后每次改动都会在本行更新。
+>
+> **未发布批次（目标 `v1.2.0`，合并 `jsd_web_ui_3d` 之后重抓）**：巡检计划 CRUD + 手动触发（§10）、
+> Jenkins 只读探活（§10）、消息总线路由与堆积只读/改写（§11）、大屏快照（§11）、`/bigscreen3d` 页面（§7）。
+> 这批**全是新增**，不动任何既有字段；`/api/bus/*` 与大屏的写路径没有 HTTP 接口。
 
 本文所有响应示例都是**从线上实抓**（`http://172.31.1.15:30099`），不是手写虚构。
 
@@ -106,10 +110,11 @@
 
 ---
 
-## 2. 端点索引（30 个）
+## 2. 端点索引（46 个）
 
 图例：**UI** = 前端在用（`web-ui/src/api/client.ts`）；— = 前端未调用（测试/手工/排障用）。
 定位正文条目：直接页内搜索路径，条目标题格式固定为 ``GET /路径`` 反引号包裹（一端点一节）。
+行号是 `client.ts` 的真实行，**改了前端调用要顺手改这里**，`make api-audit` 会核对（UI-LINE）。
 
 | # | 方法 | 路径 | 用途 | UI | 标记 |
 |---|---|---|---|---|---|
@@ -117,34 +122,51 @@
 | 2 | GET | `/readyz` | 依赖就绪（探针用） | ✅ :49 | `v1.0.0` |
 | 3 | GET | `/metrics` | Prometheus 文本 | — | `v1.0.0` |
 | 4 | GET | `/api/counters` | 同上，给页面用 | ✅ :50 | `v1.0.0` |
-| 5 | GET | `/api/config` | 4 个开关快照 | ✅ :123 | `v1.0.0` |
+| 5 | GET | `/api/config` | 4 个开关快照 | ✅ :152 | `v1.0.0` |
 | 6 | POST | `/api/scan` | 触发一轮扫描并建 case | ✅ :62 | `v1.0.0` |
 | 7 | GET | `/api/scans` | 扫描历史 | ✅ :56 | `v1.0.0` |
 | 8 | GET | `/api/scenarios` | 可用 mock 场景清单 | ✅ :52 | `v1.0.0` |
-| 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :64 | `v1.0.0` |
-| 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :126 | `v1.0.0` |
-| 11 | GET | `/api/cases` | Case 列表（过滤） | ✅ :71 | `v1.0.0` |
+| 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :92 | `v1.0.0` |
+| 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :155 | `v1.0.0` |
+| 11 | GET | `/api/cases` | Case 列表（过滤） | ✅ :99 | `v1.0.0` |
 | 12 | GET | `/api/cases/{id}` | Case 详情（4 段） | — | `v1.0.0` |
-| 13 | GET | `/api/cases/{id}/detail` | 详情页一次取齐（11 段） | ✅ :72 | `v1.0.0` |
+| 13 | GET | `/api/cases/{id}/detail` | 详情页一次取齐（11 段） | ✅ :100 | `v1.0.0` |
 | 14 | GET | `/api/cases/{id}/trace` | 只要执行轨迹 | — | `v1.0.0` |
 | 15 | GET | `/api/cases/{id}/plan` | 只要封存计划 | — | `v1.0.0` |
-| 16 | GET | `/api/cases/{id}/plan.yaml` | 计划原文 YAML | ✅ :77 | `v1.0.0` |
+| 16 | GET | `/api/cases/{id}/plan.yaml` | 计划原文 YAML | ✅ :105 | `v1.0.0` |
 | 17 | GET | `/api/cases/{id}/evidence` | 只要证据 | — | `v1.0.0` |
-| 18 | POST | `/api/cases/{id}/replay` | 重跑一代（gen+1） | ✅ :74 | `v1.0.0` |
-| 19 | GET | `/api/plans` | 计划列表 | ✅ :79 | `v1.0.0` |
-| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :86 | `v1.0.0` |
+| 18 | POST | `/api/cases/{id}/replay` | 重跑一代（gen+1） | ✅ :102 | `v1.0.0` |
+| 19 | GET | `/api/plans` | 计划列表 | ✅ :107 | `v1.0.0` |
+| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :114 | `v1.0.0` |
 | 21 | GET | `/api/stats` | 8 组分组统计 | ✅ :54 | `v1.0.0` |
 | 22 | GET | `/api/totals` | 首页 5 个 KPI | ✅ :53 | `v1.0.0` |
-| 23 | GET | `/api/dlq` | 死信队列 | ✅ :120 | `v1.0.0` |
-| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | ✅ :130 | `v1.0.0` |
-| 25 | GET | `/api/agents/contracts` | 12 个 agent 默认字段 + demos 样例 | ✅ :89 | `v1.1.0` |
-| 26 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向的契约 | ✅ :97 | `v1.1.0` |
-| 27 | POST | `/api/agents/contracts/validate` | 契约字段校验（不落库） | ✅ :105 | `v1.1.0` |
-| 28 | GET | `/api/workflows/modes` | 画布 palette + 内置默认流程 | ✅ :111 | `v1.1.0` |
-| 29 | GET | `/api/workflows/drafts/{key}` | 读编排草稿（`default` 只读） | ✅ :113 | `v1.1.0` |
-| 30 | PUT | `/api/workflows/drafts/{key}` | 保存编排草稿 | ✅ :113 | `v1.1.0` |
+| 23 | GET | `/api/dlq` | 死信队列 | ✅ :149 | `v1.0.0` |
+| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | ✅ :159 | `v1.0.0` |
+| 25 | GET | `/api/agents/contracts` | 12 个 agent 默认字段 + demos 样例 | ✅ :117 | `v1.1.0` |
+| 26 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向的契约 | ✅ :125 | `v1.1.0` |
+| 27 | POST | `/api/agents/contracts/validate` | 契约字段校验（不落库） | ✅ :133 | `v1.1.0` |
+| 28 | GET | `/api/workflows/modes` | 画布 palette + 内置默认流程 | ✅ :139 | `v1.1.0` |
+| 29 | GET | `/api/workflows/drafts/{key}` | 读编排草稿（`default` 只读） | ✅ :142 | `v1.1.0` |
+| 30 | PUT | `/api/workflows/drafts/{key}` | 保存编排草稿 | ✅ :145 | `v1.1.0` |
+| 31 | GET | `/api/inspections` | 巡检计划列表 + 策略清单 | ✅ :65 | `v1.2.0` |
+| 32 | POST | `/api/inspections` | 建巡检计划（201） | ✅ :67 | `v1.2.0` |
+| 33 | PUT | `/api/inspections/{plan_id}` | 改计划 / 启停 | ✅ :69 | `v1.2.0` |
+| 34 | DELETE | `/api/inspections/{plan_id}` | 删计划 | ✅ :74 | `v1.2.0` |
+| 35 | POST | `/api/inspections/{plan_id}/run` | 人工立刻跑一轮 | ✅ :78 | `v1.2.0` |
+| 36 | GET | `/api/inspections/{plan_id}/execs` | 某计划的执行台账 | ✅ :83 | `v1.2.0` |
+| 37 | GET | `/api/inspection-executions` | 跨计划的执行台账 | ✅ :86 | `v1.2.0` |
+| 38 | GET | `/api/jenkins/status` | Jenkins 配了没 / 连得上没 | ✅ :87 | `v1.2.0` |
+| 39 | GET | `/api/jenkins/pipelines` | 建计划时选的 pipeline | ✅ :89 | `v1.2.0` |
+| 40 | POST | `/api/dev/agents/{stage}/send` | 「点我试试」投一条自定义数据 | ✅ :167 | `v1.2.0` |
+| 41 | GET | `/api/bus/topology` | 交换机 / 12 条边界 / 死信现值 | ✅ :176 | `v1.2.0` |
+| 42 | PUT | `/api/bus/agents/{key}` | 下发某条边界的队列配置 | ✅ :184 | `v1.2.0` |
+| 43 | GET | `/api/bus/queues` | broker 队列堆积现值 | — | `v1.2.0` |
+| 44 | GET | `/api/bus/queues/{queue}/peek` | 队列里最近几条命令（内存摘要） | — | `v1.2.0` |
+| 45 | GET | `/api/bus/changes` | 总线配置变更审计 | — | `v1.2.0` |
+| 46 | GET | `/api/bigscreen/snapshot` | 大屏一帧全量快照 | — | `v1.2.0` |
 
-外加非 API 路由：`/` 302、`/ui/*` SPA、`/docs`、`/openapi.json`。
+外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
+以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
 
 ---
 
@@ -702,8 +724,10 @@ body `{"title":"…","nodes":[…],"edges":[…]}`
 | `GET /` | **302** → `/ui/`（无 body）。书签/外部链接都靠它。镜像内 `web-ui/dist` 缺失时，这条被换成 **503** 纯文本「web-ui 未构建」（`web.py:77-82`）——两者互斥、代码里各注册一次 `GET /`，所以 `grep` 会看到两条 |
 | `GET /ui/` | Vue SPA `index.html`（`<div id="app">` + `/ui/assets/index-*.js`） |
 | `GET /ui/cases/{id}`、`/ui/plans`、`/ui/health` | 深链可用，回落到 `index.html` |
-| `GET /docs` | Swagger UI（FastAPI 默认，`/openapi.json` 11 KB，24 个 path） |
-| `GET /openapi.json` | 机器可读 schema，`components.schemas` = `ScanRequest` `DailyRequest` `InjectRequest` `HTTPValidationError` `ValidationError` |
+| `GET /bigscreen3d` | **302** → `/bigscreen3d/`（`include_in_schema=False`，纯页面入口，所以不在 §2 索引表里） |
+| `GET /bigscreen3d/`、`/bigscreen3d/js/*.js` | 3D 大屏静态资源（仓库根 `bigscreen3d/`，与 IQE 同源，无需再配一个域）。查找顺序 `IQE_BIGSCREEN_DIR` → `<cwd>/bigscreen3d` → 包内 `iqe_orchestrator/bigscreen_dist`；目录不存在时**整条不挂载**，打不开就是 404，不会拿 SPA 兜底 |
+| `GET /docs` | Swagger UI（FastAPI 默认；`/openapi.json` 现在 43 个 path） |
+| `GET /openapi.json` | 机器可读 schema，`components.schemas` = `ScanRequest` `DailyRequest` `InjectRequest` `InspectionPlanRequest` `InspectionPlanPatch` `MockSendRequest` `AgentContractBody` `AgentContractValidateBody` `WorkflowDraftBody` `BusAgentPatch` `HTTPValidationError` `ValidationError` |
 | `GET /redoc` | ReDoc |
 
 > 📌 OpenAPI 里**只有请求模型，响应全是 `200` 无 schema**（后端没写 `response_model`）。所以 `/openapi.json` **不足以**生成前端类型，`web-ui/src/api/types.ts` 仍需手写或由本文档驱动。
@@ -775,6 +799,398 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | 6 | `evidence` 只有 `excerpt`（≤400 字符），无 `body` | [db.py:128](../../orchestrator/src/iqe_orchestrator/common/db.py#L128) | 文案写"节选" |
 | 7 | `plan_file_missing` 是预期内的（emptyDir 重建） | [20-orchestrator.yaml](../../deploy/k8s/20-orchestrator.yaml) | 兜底文案 |
 | 8 | `detail` 有 string / array 两种，且有一个中文 | §1.3 | 保留 `typeof` 判断 |
+
+---
+
+## 10. 巡检计划与 Jenkins（v1.2.0）
+
+**巡检是什么**：到点由编排层把一条 `monitor.scan` 命令投进 `q.agent.monitor.scan`，Monitor 去 Jenkins **只读**地拉构建结果，
+把失败变成观察项、够格的开成 case。整条链路没有任何触发构建、改 Jenkins 配置的接口。
+
+| 事实 | 出处 / 取值 |
+|---|---|
+| 计划表 / 执行台账 | PG `inspection_plans`（软删：DELETE 直接删行）+ `inspection_execs`（每轮一行，open → close） |
+| 到期判定 | `enabled = true` **且** `next_run_at <= now()`；`enabled=false` 时 `next_run_at` 恒为 `null` |
+| 调度循环 | `INSPECTION_TICK_S` 秒一轮（实测环境 15），一轮最多 `INSPECTION_MAX_PER_TICK` 条（实测 5） |
+| 上一轮还没回来 | 该计划本 tick 跳过，`next_run_at` 往后推 120 秒（`inspection_skipped_overlap`），不堆命令 |
+| Jenkins 地址 | 环境变量 `JENKINS_URL`；没配就跑夹具（mock），且**计划类巡检会明确 blocked**，不会拿夹具冒充真实结果 |
+
+### 10.1 计划对象（下面所有计划接口的返回体都是它）
+
+```jsonc
+{"plan_id":"01M8RY9MM9PYK5SHCCST8S95BV","name":"文档示例-临时",
+ "pipelines":["iqe-agent-orchestrator_build-image"],
+ "strategy":"interval","params":{"interval_s":3600},"strategy_text":"每 1 小时一轮",
+ "lookback":"168h","scenario":null,"enabled":false,
+ "next_run_at":null,"last_run_at":null,"last_scan_id":null,"last_error":null,
+ "run_count":0,"created_at":"2026-12-01T13:56:49.417626+00:00"}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `strategy_text` | 后端算好的人话（"每天 08:30（Asia/Shanghai）"），列表页直接用，别自己拼 |
+| `params` | 已补默认：`daily`/`cron`/`at` 一定带 `tz`（缺省取 `REPORT_TZ`） |
+| `next_run_at` | `null` = 不会自动跑（未启用 / `once`·`at` 已跑完 / 还没排上） |
+| `last_error` | 上一轮的失败原因（`{"code":…,"detail":…}`），正常为 `null` |
+| `run_count` | 含人工触发的累计轮次 |
+
+### 10.2 五种策略与 `params`（每种只认自己那几个键）
+
+| `strategy` | `params` | 语义 | 自动跑完之后的 `next_run_at` |
+|---|---|---|---|
+| `once` | 不接受任何键 | 一创建就到期（`next_run_at` = 当下） | `null`（不会再自动跑） |
+| `at` | `{"at":"2026-12-02T09:00","tz"?}` | 指定时刻跑一次；**时刻已过 → 422** | `null` |
+| `interval` | `{"interval_s":3600}` | 30 秒 ≤ N ≤ 30 天 | 本轮完成时刻 + N |
+| `daily` | `{"daily_at":"08:30","tz"?}` | 每天本地时刻；已过就顺延一天 | +1 天 |
+| `cron` | `{"cron":"30 8 * * 1-5","tz"?}` | 自研 5 段 cron（`*` `*/n` `a-b` `a,b`，**不支持** `@daily` 这类别名；日与周都限定时按标准 cron「满足其一」） | 往后 400 天内下一个匹配 |
+
+- `params` 传了策略不认的键 → **422**（`策略 once 不接受 params 里的 ['cron']（可用：无）`）。
+  这条是故意的：静默忽略等于"存下来了但不生效"，是最难查的一类坑。
+- `lookback` 形如 `15m` / `1h` / `24h` / `168h`（`^(\d{1,4})([smhd])$`），上限 **168 小时**——按秒换算后比较，所以 `8d` 也挡得住。
+- `pipelines` 1~20 条、单条 ≤128 字且不含换行；空白项会被去掉，去完为空照样 422。
+
+422 的 `detail` 是**中文句子**（不是 FastAPI 默认的 `loc/msg/type` 数组），实测样本：
+
+| 触发 | `detail` |
+|---|---|
+| `strategy:"nope"` | `不认识的策略 'nope'（可用：once / at / interval / daily / cron）` |
+| `interval` 少给 `interval_s` | `策略 interval 必须给 params.interval_s` |
+| `interval_s: 5` | `interval_s 要在 30 到 2592000 秒之间` |
+| `at` 给了过去的时刻 | `指定时刻 2020-01-01T08:00 已经过去或无法解析，请选一个未来时刻（要立刻巡检就用策略 once）` |
+| `cron` 段数不对 | `cron 需要 5 段（分 时 日 月 周），收到 4 段：'30 8 * *'` |
+| 选 21 条 pipeline | `一条计划最多 20 个 pipeline（Monitor 契约上限）` |
+| `lookback:"200h"` | `lookback 最多 168h（一周），收到 200h，再长请先改成按天巡检` |
+| `params.tz` 乱填 | `params.tz 不是可用的时区名：Mars/City（…）` |
+
+### `GET /api/inspections`
+
+`since v1.2.0` · 前端在用：[client.ts:65](../../web-ui/src/api/client.ts#L65) → InspectionsPage
+
+- 查询参数 `limit`（默认 50）。这里**不查 Jenkins 可达性**（列表要便宜），可达性看 `/api/jenkins/status`。
+
+```jsonc
+{"items":[/* 计划对象，见 10.1 */],
+ "strategies":["once","at","interval","daily","cron"],   // 前端渲染下拉，别自己写死
+ "inspection_tick_s":15,                                  // 调度粒度，用于「多久之内会看到第一次」文案
+ "scheduler_enabled":true}                                // false = 只存不跑，页面要显式告警
+```
+
+### `POST /api/inspections`
+
+`since v1.2.0` · 前端在用：[client.ts:67](../../web-ui/src/api/client.ts#L67) → InspectionsPage
+
+- body 就是 10.1 里除 `plan_id`/`strategy_text`/时间戳外的字段：
+  `{"name","pipelines","strategy","params"?,"lookback"="24h","scenario"?,"enabled"=true}`
+- 成功 **201** + 计划对象；`StrategyError` → **422**（中文 `detail`，见 10.2）。
+- `enabled:false` 创建出来的计划 `next_run_at` 是 `null` —— 想「先存着不跑」就这么用，别用 `once` + 手动停。
+
+### `PUT /api/inspections/{plan_id}`
+
+`since v1.2.0` · 前端在用：[client.ts:69](../../web-ui/src/api/client.ts#L69) → InspectionsPage
+
+- **只改传上来的字段**（后端按 `model_fields_set` 判断，不是「null 就不改」）；启停就是 `{"enabled":true}`。
+- 空 body / 全是未声明字段 → **422** `{"detail":"没有任何要改的字段"}`；不存在 → **404** `{"detail":"没有这条巡检计划：…"}`。
+- `strategy` / `params` / `enabled` 任一变了 → **重新排期**（否则"每 1 小时"改成"每天 09:30"之后旧时刻还会照老策略触发一次）；
+  只改 `name` / `pipelines` / `lookback` 不动 `next_run_at`。
+
+```jsonc
+// PUT {"enabled":true,"strategy":"interval","params":{"interval_s":7200}} 之后
+{"plan_id":"01M8RY9MM9PYK5SHCCST8S95BV","strategy_text":"每 2 小时一轮","enabled":true,
+ "next_run_at":"2026-12-01T15:56:52.631863+00:00","last_run_at":"2026-12-01T13:56:52.628204+00:00",
+ "last_scan_id":"01M8RY9MMCGK8A2G85HV31CQCV","run_count":1, "…":"…"}
+```
+
+### `DELETE /api/inspections/{plan_id}`
+
+`since v1.2.0` · 前端在用：[client.ts:74](../../web-ui/src/api/client.ts#L74) → InspectionsPage
+
+- 成功 `{"deleted":"01M8RY9MM…"}`；再删一次 **404** `{"detail":"没有这条巡检计划：…"}`。
+- 删计划**不会**删已产生的 case 与执行台账（台账是按 `plan_id` 记的历史）。
+
+### `POST /api/inspections/{plan_id}/run`
+
+`since v1.2.0` · 前端在用：[client.ts:78](../../web-ui/src/api/client.ts#L78) → InspectionsPage
+
+- 查询参数 `wait`：`false`（默认）等这一**轮扫描**回来就返回；`true` 等这一轮开出来的**案件全部跑完**，慢但拿到的 `counts` 是终值。
+- **不挪**计划自己的 `next_run_at`（按点跑的是策略，不是这个按钮）；`run_count` 照加。
+- 真实 Jenkins 一轮实测 **3.2 秒**（`lookback=168h`、1 条 pipeline）；`wait=true` 且案件多时会到几十秒，按钮要 disable。
+
+```jsonc
+// 200 —— 本轮台账 + Monitor 的计数（真实 Jenkins，plan 选了 1 条 pipeline，lookback=168h）
+{"exec_id":"01M8RY9MMCGK8A2G85HV31CQCT","scan_id":"01M8RY9MMCGK8A2G85HV31CQCV","status":"done",
+ "counts":{"observed":9,"promoted":2,"suppressed":2,"cases_created":7,
+           "errors_promoted":2,"observed_only":5,"plan_id":"01M8RY9MM9PYK5SHCCST8S95BV"},
+ "error":null}
+```
+
+| `counts` 键 | 含义 |
+|---|---|
+| `observed` | Monitor 在这一轮里看到的构建数 |
+| `promoted` / `suppressed` | 升级为观察项 / 判为噪声压掉的 |
+| `cases_created` | 真的开出来的 case 数（同一失败签名在窗口内只开一代，所以会小于 `promoted`） |
+| `errors_promoted` / `observed_only` | 其中 error 信号数 / 只记录不开案的 |
+
+- 拿不到 Jenkins 时 `status:"blocked"` + `error.code ∈ jenkins_not_configured / jenkins_auth / jenkins_not_found / jenkins_unreachable / jenkins_bad_response / jenkins_no_pipeline_readable`，
+  HTTP **仍是 200**：前端必须判 `body.status`（呼应 §9 第 1 条）。blocked 不会打断调度循环。
+
+### `GET /api/inspections/{plan_id}/execs`
+
+`since v1.2.0` · 前端在用：[client.ts:83](../../web-ui/src/api/client.ts#L83) → InspectionsPage
+
+- `limit` 默认 20。`{"items":[…执行行…]}`，行形状见下面 `GET /api/inspection-executions`。
+
+### `GET /api/inspection-executions`
+
+`since v1.2.0` · 前端在用：[client.ts:86](../../web-ui/src/api/client.ts#L86) → InspectionsPage（页面下方"最近执行"）
+
+- `limit` 默认 30，跨计划。倒序，最新在前。
+
+```jsonc
+{"items":[{"exec_id":"01M8RY9MM…","plan_id":"01M8RY9MM…","scan_id":"01M8RY9MM…",
+  "fire_reason":"manual",                     // schedule=到点自动 / manual=点了「立即执行」
+  "pipelines":["iqe-agent-orchestrator_build-image"],
+  "status":"done",                            // done / blocked / running（open 未 close）
+  "counts":{"observed":9,"promoted":2,"suppressed":2,"cases_created":7,
+            "observed_only":5,"errors_promoted":2,"plan_id":"01M8RY9MM…"},
+  "error":null,
+  "started_at":"2026-12-01T13:56:49.421008+00:00",
+  "finished_at":"2026-12-01T13:56:52.627397+00:00"}]}
+```
+
+### `GET /api/jenkins/status`
+
+`since v1.2.0` · 前端在用：[client.ts:87](../../web-ui/src/api/client.ts#L87) → InspectionsPage / SettingsPage
+
+- 无参数。**读不到就说读不到**，不拿夹具冒充：`configured=false` 表示没配 `JENKINS_URL`，`reachable=false` 表示配了但连不上。
+- `server` 是 `redacted_url()` 的结果，**永不含** `user:token`。
+
+```jsonc
+{"configured":true,"reachable":true,"jobs":45,"jenkins_version":null,
+ "server":"http://172.31.0.3:30080","detail":"45 条 pipeline 可读"}
+```
+
+### `GET /api/jenkins/pipelines`
+
+`since v1.2.0` · 前端在用：[client.ts:89](../../web-ui/src/api/client.ts#L89) → InspectionsPage（建计划选 pipeline）
+
+- `limit` 默认 300，服务端夹到 `1..300`。
+- **失败也回 200**，把原因原样交给页面显示：`{"ok":false,"code":"unreachable","detail":"…","items":[],"server":"…"}`。
+  前端按 `ok` 分支，不要按 HTTP 码。
+
+```jsonc
+{"ok":true,"items":[{"name":"Agent_Infra/ai-on-local-gpu-tests","color":"yellow",
+  "url":"http://172.31.0.3:30080/job/Agent_Infra/job/ai-on-local-gpu-tests/","kind":"job"}],
+ "server":"http://172.31.0.3:30080","configured":true}
+```
+
+| `color` | 含义（Jenkins 原值，别只判 `red`/`blue`） |
+|---|---|
+| `blue` / `blue_anime` | 最近一次成功 / 正在跑 |
+| `red` / `red_anime` | 最近一次失败 / 正在跑 |
+| `notbuilt` / `disabled` / `aborted` / `yellow` | 没构建过 / 已禁用 / 中止 / 不稳定（unstable） |
+
+---
+
+## 11. 消息总线、调试投递与大屏（v1.2.0）
+
+拆分之后 **12 个 mode 各自一收一发两条队列**：收 `q.agent.<stage>.<mode>`（绑 `ci.cmd` + `ci.cmd.<stage>.<mode>`），
+发 `q.reply.<stage>.<mode>`（绑 `ci.result`）。所以这里的"一个 agent"指的是**一条边界**，`key` 就是 `stage.mode`。
+权威配置源 `orchestrator/src/iqe_orchestrator/common/data/bus-queues.json`，页面改出来的覆盖层写在 `.plans/bus-queues.json`。
+
+### `GET /api/bus/topology`
+
+`since v1.2.0` · 前端在用：[client.ts:176](../../web-ui/src/api/client.ts#L176) → BusPage
+
+- 无参数。交换机 + 12 条边界 + 共享队列的**现值**（broker 实时 + 配置源合并）。
+
+```jsonc
+{"vhost":"ci",
+ "exchanges":[{"name":"ci.cmd","type":"topic","writers":"ci-orch","consumed_by":"…","exists":true}],  // 4 个
+ "agents":[                                    // 12 条边界，一条 mode 一行
+   {"stage":"monitor","mode":"scan","mode_key":"monitor.scan",
+    "queue":"q.agent.monitor.scan","cmd_queue":"q.agent.monitor.scan",
+    "reply_queue":"q.reply.monitor.scan","exchange":"ci.cmd","reply_exchange":"ci.result",
+    "binding_key":"ci.cmd.monitor.scan","reply_binding_key":"ci.result.monitor.scan",
+    "prefetch":1,"message_ttl_ms":3600000,"dlq_exchange":"ci.dlx","dlq_binding_key":"ci.dlq.monitor.scan",
+    "account":"ci_agent_monitor_scan","queue_exists":true,"consumers":1,"messages":0,"unacked":0}],
+ "shared_queues":[{"name":"q.dlq","bound_to":"ci.dlx","binding_key":"ci.dlq.#",
+                   "ttl_ms":3600000,"max_length":null,"queue_exists":true,"messages":0,"consumers":1}],
+ "queues_missing":[],                          // 非空 = broker 少了队列，跑 setup_broker
+ "envelope_ttl_ms":900000,
+ "source":"rabbitmq-mgmt:实时（http://127.0.0.1:15673 vhost=ci）；配置源：仓库默认值 …bus-queues.json（覆盖文件 …）"}
+```
+
+- `source` 是给人看的来源说明字符串：**页面上要显示它**，否则"配置是仓库默认值还是页面改出来的"就分不清了。
+- 连不上 broker 时 `exchanges`/`shared_queues` 会退回配置源、`queues_missing` 非空，HTTP 仍 200 —— 判 `queues_missing`，别只判 200。
+
+### `PUT /api/bus/agents/{key}`
+
+`since v1.2.0` · 前端在用：[client.ts:184](../../web-ui/src/api/client.ts#L184) → BusPage
+
+- `key` 两种写法：`reviewer`（该 stage 名下**全部** mode，现在是 3 条）或 `reviewer.gate2`（只动这一条边界）。
+  未知 key → **404**，`detail` 里列出全部可用 stage 与 mode。
+- 查询参数：`dry_run=true` 只校验并说明会发生什么（不写 broker、不写配置文件）；
+  `recreate=true` 才允许"删旧队列再声明"（**会丢弃队列里的消息**）。
+- **能改的只有 4 个字段**：`prefetch`、`message_ttl_ms`、`dlq_exchange`、`dlq_binding_key`。
+  `queue` / `exchange` / `binding_key` / `account` 是跨团队的合同本身，页面改不了：
+  原样回填现值 → 收下但不写；改成别的值（含拆分前的老名字 `q.agent.reviewer`、别的 stage 的队列名）→ **422**。
+  要动它们走代码评审 + `setup_broker` 重建。
+- 后三个可改字段是队列声明参数：改了必须重建队列才生效，没带 `recreate=true` 时返回 `applied:"pending_recreate"`。
+- 校验失败 **422** + `contract_errors`（前端按这个形状显示，FastAPI 默认的 422 被刻意避开了）：
+
+```jsonc
+{"detail":"配置不合法","contract_errors":[{"path":"prefetch","message":"prefetch 至少 1；0 或不合法等于不消费。"}]}
+```
+
+- 成功响应（三种 `applied`，实测）：
+
+```jsonc
+// 没有字段变化：applied=noop，什么都没写
+{"stage":"monitor","key":"monitor.scan","mode":"scan","targets":[],"changed":[],
+ "restart_required":false,"requires_queue_recreate":false,"broker_error":null,
+ "applied":"noop","dry_run":false,"notes":["没有字段变化，未写入任何内容。"],
+ "config_path":"/…/.plans/bus-queues.json"}
+
+// dry_run=true 改 prefetch：applied=dry_run
+{"key":"monitor.scan","targets":["monitor.scan"],"changed":["prefetch"],
+ "restart_required":true,"requires_queue_recreate":false,"applied":"dry_run","dry_run":true,
+ "notes":["将改动字段：prefetch（影响 monitor.scan）。",
+          "prefetch 是消费者侧参数，broker 上不用动队列。",
+          "改完要重启这些 mode 对应的 agent 进程（一个 mode 一个进程）。"]}
+```
+
+| `applied` | 含义 |
+|---|---|
+| `noop` | 没有字段变化，什么都没写 |
+| `dry_run` | 只校验，未落地 |
+| `config` | 已写配置文件，队列本身不用重建 |
+| `pending_recreate` | 改了声明参数但没带 `recreate=true`，**尚未生效** |
+| `recreated` | 已删旧队列重建（队列里的消息已丢弃） |
+| `broker_error` | 配置写不下去，`broker_error` 里是原因 |
+
+> 📌 `restart_required=true` 的意思是**要重启对应 agent 进程**（`prefetch` 在消费者侧），不是重启编排层。
+> 每次成功变更都会进 `bus_config_changes` 审计表（见 `GET /api/bus/changes`）。
+
+### `GET /api/bus/queues`
+
+`since v1.2.0` · 前端未调用（排障 / 大屏用）
+
+- 查询参数 `prefix`（如 `q.agent.`），不传 = 全部。直接读 rabbitmgmt，字段是 broker 原语：
+
+```jsonc
+{"vhost":"ci","collected_at":1796133412687,
+ "items":[{"name":"q.agent.monitor.scan","state":"running","durable":true,
+   "messages":0,"messages_ready":0,"messages_unacknowledged":0,"unacked":0,
+   "consumers":1,"consumer_users":["ci_agent_monitor_scan"],"prefetch":1,
+   "arguments":{"x-dead-letter-exchange":"ci.dlx","x-dead-letter-routing-key":"ci.dlq.monitor.scan",
+                "x-message-ttl":3600000,"x-queue-type":"classic"},
+   "bindings":[{"exchange":"ci.cmd","routing_key":"ci.cmd.monitor.scan"},
+               {"exchange":"","routing_key":"q.agent.monitor.scan"}],
+   "memory_bytes":22192,"deliver":96,"ack":96,"redeliver":0,
+   "publish_rate":0.0,"deliver_rate":0.2}]}
+```
+
+- ⚠️ 未确认消息的键叫 `messages_unacknowledged`（`unacked` 是后端顺手加的别名），别按 `messages` 判堆积——`messages` 不含已投递未 ack 的部分。
+
+### `GET /api/bus/queues/{queue}/peek`
+
+`since v1.2.0` · 前端未调用（大屏点"收件室"）
+
+- `limit` 1..50。队列不存在 → **404** `{"detail":"没有这条队列：…"}`。
+- **诚实性约定（前端必须照 `source` 显示）**：数据来自**编排层内存里投递时登记的信封摘要**，
+  不是 broker 里的真实队列内容 —— 只有编排层自己发出的命令在里面，每队列最多留最近 50 条，进程重启即清空。
+  之所以不从 mgmt 的 `get` 接口读：那个调用会**真的把消息取走**，等于为了看一眼仪表盘把生产线拨了一下。
+
+```jsonc
+{"queue":"q.agent.monitor.scan","source":"orchestrator-memory","collected_at":1796133412688,
+ "broker_reachable":true,"total":1,
+ "items":[{"ts":1796133409432,"case_id":null,"mode":"monitor.scan",
+           "routing_key":"ci.cmd.monitor.scan","kind":"command"}]}
+```
+
+### `GET /api/bus/changes`
+
+`since v1.2.0` · 前端未调用（审计页 / 排障）
+
+- 查询参数 `limit`（默认 20）。总线配置的变更流水，`before`/`after` 是整份边界配置，`changed` 只列动过的键。
+
+```jsonc
+{"items":[{"id":14,"stage":"monitor","changed":["prefetch"],
+  "before":{"queue":"q.agent.monitor","account":"ci_agent_monitor","prefetch":5,"…":"…"},
+  "after":{"queue":"q.agent.monitor","account":"ci_agent_monitor","prefetch":1,"…":"…"},
+  "note":null,"actor":"web","applied":"config",
+  "detail":"配置已写入 /…/.plans/bus-queues.json（version 2026.12.01.030952）。",
+  "created_at":"2026-12-01T03:09:51.684935Z"}]}
+```
+
+### `GET /api/bigscreen/snapshot`
+
+`since v1.2.0` · 前端未调用（3D 大屏 `bigscreen3d/js/live.js` 首帧 + WS 断线兜底）
+
+- 无参数，一帧全量：12 条边界的现值 + 队列深度 + 统计。字段名与 `WS /ws/bigscreen` 的 `snapshot` 帧**完全一致**。
+
+```jsonc
+{"type":"snapshot","ts":1796133412690,"topology_version":"2026.12.01.124225",
+ "agents":[{"mode_key":"monitor.scan","agent":"monitor","mode":"scan","label":"扫描监视",
+   "order":"1","lane":"entry",
+   "queue":"q.agent.monitor.scan","queue_depth":0,"unacked":0,"consumers":1,
+   "reply_queue":"q.reply.monitor.scan","reply_depth":0,"reply_consumers":1,
+   "dispatch_total":48,"rate_per_min":1.0,"avg_ms":374.6,
+   "done_n":867,"late_n":1,"blocked_n":38,"dlq_total":0,
+   "status":"idle","progress":null,"started_at":null,"case_id":null,"last_decision":null}]}
+```
+
+| 字段 | 注意 |
+|---|---|
+| `status` | `idle` / `working` / `blocked` / `stale`；`working` 时 `progress`/`case_id`/`started_at` 才有值 |
+| `avg_ms` | 该 mode 的历史均值，**没有样本时为 `null` 语义**（首批请求前后别拿它画曲线） |
+| `blocked_n` | 累计 blocked 结果数，不是当前告警 |
+| `queue_depth` / `reply_depth` | broker 现值（含未 ack 之外的新消息），与 `GET /api/bus/queues` 的 `messages` 同口径 |
+
+### WebSocket /ws/bigscreen（不是 REST）
+
+- 同源 WebSocket：`ws://<host>/ws/bigscreen`，无鉴权（要出内网再加 `?token=`，见 `web-ui/docs/bigscreen-api.md`）。
+- 连上立刻推一帧 `snapshot`，之后按 `delta` 增量推；心跳与断线重连由前端负责，断了就回 `GET /api/bigscreen/snapshot` 兜底。
+- 因为它不是 REST 路由，§2 索引表与本仓的接口审计都**不覆盖**它，改帧格式必须手写在 `docs/api/CHANGELOG.md`。
+
+### `POST /api/dev/agents/{stage}/send`
+
+`since v1.2.0` · 前端在用：[client.ts:167](../../web-ui/src/api/client.ts#L167) → DebugPage（「点我试试」）
+
+契约细节在 `web-ui/docs/debug-send-api.md`，这里是服务端实测口径：
+
+- body：`{"mode","input"?,"case_id"?,"scenario"?,"skip_validation"=false,"timeout_s"?}`；
+  `mode` 用**短名**（`scan`），写全名 `monitor.scan` 会被契约拒收；`timeout_s` 夹到 `1..120`。
+- **先校验后投递**：`mode` 不属于该 stage、或 `input` 不符合该 mode 的 input 契约 → **422**，一条都不发
+  （避免往 DLQ 灌垃圾，那是运维最烦的噪声来源）：
+
+```jsonc
+{"detail":"契约校验未通过，未投递",
+ "contract_errors":[{"path":"input","message":"'scan_id' is a required property"},
+                    {"path":"input","message":"'lookback' is a required property"}]}
+// mode 不属于该 stage：
+{"detail":"契约校验未通过，未投递",
+ "contract_errors":[{"path":"mode","message":"monitor 没有 classify 这个模式，可用：scan"}]}
+```
+
+- `skip_validation=true` 才真的投坏数据（用来演练 DLQ），此时响应里 `contract_errors` 会把服务端本会拦下的问题回显，页面能解释"为什么进 DLQ"。
+- 成功 **200**（实测 `monitor.scan`，走夹具：`payload` 没给非空 `jobs_filter`）：
+
+```jsonc
+{"case_id":"mock-01M8RYBG3X2G","idempotency_key":"mock-01M8RYBG3X2G:s1:1",
+ "stage":"monitor","mode":"scan","published":1,"status":"ok","latency_ms":410,
+ "evidence_rows":1,"evidence":[{"id":16257,"stage":"monitor","kind":"log_excerpt","excerpt":"Started by upstream project …"}],
+ "dlq_rows":0,"dlq_reason":null,"contract_errors":[],
+ "stage_runs":[{"stage":"monitor","mode":"scan","status":"done","detail":null}],
+ "output":{"scan_id":"scan-doc-demo","observations":[{"obs_id":"obs-scan-doc-demo-1201","source":"mock-jenkins",
+             "job":"os-staging-image","build":1201,"result":"SUCCESS","signal":"none","…":"…"}]}}
+```
+
+- `status` ∈ `ok` / `rejected` / `timeout`；落库的 case 状态相应为 `mock_done` / `mock_rejected` / `mock_timeout`，
+  `case_id` 统一 `mock-` 前缀（`source="mock"`、`signal="error"`），台账里按前缀就能过滤、批量清。
+- 与 `POST /api/ops/inject` 的分工：**别混用**。inject 是"故意发坏消息演练幂等与 DLQ"，payload 后端写死；
+  本接口是"发一条**你给的**合法数据，看 agent 接不接、接了产出什么"。两者互不影响。
+- 只由页面点击触发，不进 PlanResolver / 调度器 —— 它不是编排的一部分。
 
 ---
 

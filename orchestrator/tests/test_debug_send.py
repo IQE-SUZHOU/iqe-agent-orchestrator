@@ -95,12 +95,22 @@ def test_happy_path_returns_counts_and_case(rt):
     res = client.post("/api/dev/agents/monitor/send", json=OK_SCAN)
     assert res.status_code == 200, res.text
     body = res.json()
-    for key in ("case_id", "idempotency_key", "stage", "mode", "published", "evidence_rows", "dlq_rows"):
+    for key in (
+        "case_id",
+        "idempotency_key",
+        "stage",
+        "mode",
+        "published",
+        "evidence_rows",
+        "dlq_rows",
+    ):
         assert key in body, f"前端契约缺 {key}"
     assert body["evidence_rows"] == 1
     assert body["dlq_rows"] == 0 and body["dlq_reason"] is None
     assert body["contract_errors"] == []
-    assert body["stage_runs"] == [{"stage": "monitor", "mode": "scan", "status": "done", "detail": None}]
+    assert body["stage_runs"] == [
+        {"stage": "monitor", "mode": "scan", "status": "done", "detail": None}
+    ]
     # 台账里好认：case_id 统一 mock- 前缀，idempotency_key 与之同源
     assert body["case_id"].startswith("mock-")
     assert body["idempotency_key"] == f"{body['case_id']}:s1:1"
@@ -111,7 +121,9 @@ def test_happy_path_returns_counts_and_case(rt):
 def test_foreign_trace_rows_are_not_echoed(rt):
     """同一个 case 上别的老流水不能混进这次的结果（页面只显示「刚刚这一次」）。"""
     db, _gw = rt
-    db.trace_rows = [{"stage": "monitor", "mode": "scan", "status": "done", "idempotency_key": "other:1"}]
+    db.trace_rows = [
+        {"stage": "monitor", "mode": "scan", "status": "done", "idempotency_key": "other:1"}
+    ]
     res = client.post("/api/dev/agents/monitor/send", json=OK_SCAN)
     assert res.json()["stage_runs"] == []
 

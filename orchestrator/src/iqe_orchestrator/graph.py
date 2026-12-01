@@ -471,7 +471,12 @@ class CaseEngine:
         # max_attempts 只限制“本次访问”内的重试次数（回炉后会再次进入同一步）。
         attempt_prev = int(s.get("attempts", {}).get(step_id, 0))
         max_attempts = int(
-            self._dispatch_param(raw, "max_attempts", (node["dispatch"] or {}).get("max_attempts"), cfg.stage_max_attempts)
+            self._dispatch_param(
+                raw,
+                "max_attempts",
+                (node["dispatch"] or {}).get("max_attempts"),
+                cfg.stage_max_attempts,
+            )
         )
         outputs = dict(s.get("outputs", {}))
         attempts = dict(s.get("attempts", {}))
@@ -529,9 +534,7 @@ class CaseEngine:
                 verb = node_reg.resolve_verb(node, res.output)
                 step_status[step_id] = "done"
                 route = self._route_for(raw, verb)
-                status = (
-                    (route or {}).get("set_status") or node["status_on_success"] or s["status"]
-                )
+                status = (route or {}).get("set_status") or node["status_on_success"] or s["status"]
                 break
             if res.status in ("retryable", "timeout") and attempt < max_attempts:
                 log_with(
@@ -784,9 +787,7 @@ class CaseEngine:
         }
 
     # ------------------------------------------------------------- 落库
-    async def _store_artifacts(
-        self, s: CaseState, node: dict, output: dict, status: str
-    ) -> None:
+    async def _store_artifacts(self, s: CaseState, node: dict, output: dict, status: str) -> None:
         """按节点声明落库：Agent 只写 evidence，业务表归编排层。
 
         声明只说「这一步要落哪张表、参数从哪来」（nodes.json 的 artifacts）；
@@ -844,7 +845,9 @@ class CaseEngine:
                     },
                 )
             else:  # 装载期已按白名单拦过，这里只防运行期换入脏世代
-                counters.inc("ci_artifact_writer_unknown_total", stage=node["stage"], mode=node["mode"])
+                counters.inc(
+                    "ci_artifact_writer_unknown_total", stage=node["stage"], mode=node["mode"]
+                )
 
     @staticmethod
     def _check_output(stage: str, mode: str, output: dict, case_id: str) -> None:

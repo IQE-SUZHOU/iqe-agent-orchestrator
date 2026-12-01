@@ -68,6 +68,7 @@ NODE_ORDER = [
     "monitor.scan",
 ]
 
+
 # ---------------------------------------------------------------- provider 速记
 def state(key: str, *, required: bool = False, **kw: Any) -> dict:
     out: dict[str, Any] = {"from": "state", "key": key}
@@ -294,9 +295,7 @@ ARTIFACT_BINDINGS: dict[str, list[dict[str, Any]]] = {
     "reproduction.verify": [{"writer": "verification"}],
     "regression.check": [{"writer": "regression"}],
     "regression.bisect": [{"writer": "regression"}],
-    "ticketing.create": [
-        {"writer": "ticket", "when": {"field": "ticket_status", "present": True}}
-    ],
+    "ticketing.create": [{"writer": "ticket", "when": {"field": "ticket_status", "present": True}}],
     "reporting.case": [
         {"writer": "kb_write"},
         {"writer": "case_report", "args": {"truncate": 4000, "also_set_case_status": True}},
@@ -408,9 +407,7 @@ def build_doc(old: dict[str, Any] | None) -> dict[str, Any]:
     missing = known - set(NODE_ORDER)
     extra = set(NODE_ORDER) - known
     if missing or extra:
-        raise SystemExit(
-            f"节点表与契约 mode 名单不一致：缺 {sorted(missing)}，多 {sorted(extra)}"
-        )
+        raise SystemExit(f"节点表与契约 mode 名单不一致：缺 {sorted(missing)}，多 {sorted(extra)}")
 
     doc: dict[str, Any] = {
         "$schema": "./nodes.schema.json",

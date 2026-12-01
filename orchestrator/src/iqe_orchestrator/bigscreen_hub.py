@@ -48,7 +48,13 @@ RESULT_TO_OUTCOME = {
     "rejected": "dlq",
 }
 # flow.outcome → 办公室状态灯（node_status.status）：两套枚举刻意不合并，见文档 D5
-OUTCOME_TO_NODE = {"ok": "idle", "blocked": "blocked", "retryable": "idle", "expired": "error", "dlq": "error"}
+OUTCOME_TO_NODE = {
+    "ok": "idle",
+    "blocked": "blocked",
+    "retryable": "idle",
+    "expired": "error",
+    "dlq": "error",
+}
 
 MAX_FLOW_BUFFER = 200  # 攒批上限：积压超过 4 帧（50×4）就丢最老的，宁缺不迟
 FLOW_BATCH = 50
@@ -322,10 +328,18 @@ class BigscreenHub:
     def _node(self, mode_key: str) -> dict:
         return self._nodes.setdefault(
             mode_key,
-            {"status": "idle", "progress": None, "started_at": None, "case_id": None, "last_decision": None},
+            {
+                "status": "idle",
+                "progress": None,
+                "started_at": None,
+                "case_id": None,
+                "last_decision": None,
+            },
         )
 
-    def _remember_case(self, case_id: str | None, mode_key: str, signal: str | None, hint: str | None) -> None:
+    def _remember_case(
+        self, case_id: str | None, mode_key: str, signal: str | None, hint: str | None
+    ) -> None:
         if not case_id:
             return
         if signal or hint:
@@ -401,12 +415,12 @@ class BigscreenHub:
         for e in flow.get("edges") or []:
             f, t = by_id.get(e.get("from")), by_id.get(e.get("to"))
             if f and t:
-                edges[(str(f), str(t))] = {"id": e.get("id"), "branch": branches.get(str(e.get("branch"))) or {}}
+                edges[(str(f), str(t))] = {
+                    "id": e.get("id"),
+                    "branch": branches.get(str(e.get("branch"))) or {},
+                }
         items = [
-            {
-                k: it.get(k)
-                for k in ("mode_key", "agent", "mode", "label", "order", "lane")
-            }
+            {k: it.get(k) for k in ("mode_key", "agent", "mode", "label", "order", "lane")}
             for it in doc.get("items") or []
         ]
         self._topo = {"version": doc.get("version"), "items": items, "edges": edges}
@@ -461,12 +475,15 @@ class BigscreenHub:
                     stages: dict[str, dict] = {}
                     for r in rows:
                         acc = stages.setdefault(
-                            str(r["stage"]), {"done_n": 0, "late_n": 0, "blocked_n": 0, "avg_ms": None}
+                            str(r["stage"]),
+                            {"done_n": 0, "late_n": 0, "blocked_n": 0, "avg_ms": None},
                         )
                         status, n = str(r["status"]), int(r["n"])
                         if status == "done":
                             acc["done_n"] = n
-                            acc["avg_ms"] = round(float(r["avg_ms"]), 2) if r["avg_ms"] is not None else None
+                            acc["avg_ms"] = (
+                                round(float(r["avg_ms"]), 2) if r["avg_ms"] is not None else None
+                            )
                         elif status == "late":
                             acc["late_n"] = n
                         elif status == "blocked":
@@ -671,7 +688,11 @@ class BigscreenHub:
                     error_reported = True
                     self._broadcast(
                         "agent_metrics",
-                        {"type": "error", "code": "broker_unreachable", "detail": "读不到 RabbitMQ 管理口"},
+                        {
+                            "type": "error",
+                            "code": "broker_unreachable",
+                            "detail": "读不到 RabbitMQ 管理口",
+                        },
                     )
                 elif ok and error_reported:
                     error_reported = False
@@ -683,7 +704,8 @@ class BigscreenHub:
                     frame = {"type": "agent_metrics", "ts": _now_ms(), "agents": self.agent_rows()}
                     self._broadcast("agent_metrics", frame)
                     self._broadcast(
-                        "node_status", {"type": "node_status", "ts": _now_ms(), "items": self.node_status_rows()}
+                        "node_status",
+                        {"type": "node_status", "ts": _now_ms(), "items": self.node_status_rows()},
                     )
 
                 if time.monotonic() - self._last_ping >= PING_EVERY_S:
