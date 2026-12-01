@@ -20,7 +20,9 @@ from datetime import UTC, datetime
 from fastapi import HTTPException
 
 from iqe_orchestrator import app as A
+from iqe_orchestrator.common import jenkins as jenkins_mod
 from iqe_orchestrator.common.db import DB
+from iqe_orchestrator.inspection import InspectionRunner
 from iqe_orchestrator.plan import PlanStore
 
 FAILS: list[str] = []
@@ -132,6 +134,9 @@ class _SynthDB:
 async def main() -> int:
     empty = "--empty" in sys.argv
     db = await DB.create()
+    # 契约检查对着「已经迁移过的库」跑：001_init.sql 全是 create/alter ... if not exists，
+    # 在这里执行一次，新加的表（inspection_plans / inspection_execs）才不会查不到。
+    await db.init_schema()
     A.RT.db = db
     A.RT.store = PlanStore()
 
@@ -185,7 +190,7 @@ async def main() -> int:
         cfgsnap = await A.api_config()
         check(
             "GET /api/config 键齐全（设置页）",
-            {"plan_mode", "scan_interval_s", "repro_enabled", "ticket_autocreate"} <= set(cfgsnap),
+            {"plan_mode", "scan_interval_s", "inspection_tick_s", "jenkins_configured", "repro_enabled", "ticket_autocreate"} <= set(cfgsnap),
             str(sorted(cfgsnap)),
         )
 
@@ -194,6 +199,106 @@ async def main() -> int:
 
         scans = await A.api_scans(5)
         check("GET /api/scans items 为列表（巡检页）", isinstance(scans.get("items"), list), str(sorted(scans)))
+
+        # ── 巡检计划（本期重做：计划驱动 + 到点把 JSON 推给 Monitor）──
+        # 这里只验形状，绝不点「立即执行」：编排层是总线上唯一的写方，
+        # 在别人的共享库里往 q.agent.monitor 塞命令会污染别人的集成测试。
+        A.RT.inspections = InspectionRunner(db, None)  # type: ignore[arg-type]
+        try:
+            ins = await A.api_inspections(5)
+            check(
+                "GET /api/inspections items/strategies/inspection_tick_s（巡检页）",
+                isinstance(ins.get("items"), list)
+                and set(ins.get("strategies") or []) == {"once", "at", "interval", "daily", "cron"}
+                and isinstance(ins.get("inspection_tick_s"), int),
+                str(sorted(ins)),
+            )
+
+            draft = await A.api_inspection_create(
+                A.InspectionPlanRequest(
+                    name="契约自检（不会自动跑）",
+                    pipelines=["ci-infra", "team/folder/job-a"],
+                    strategy="interval",
+                    params={"interval_s": 3600},
+                    lookback="6h",
+                    enabled=False,  # 关着：库里有条计划，但它不会被 tick 触发
+                )
+            )
+            check(
+                "POST /api/inspections 返回 plan_id/pipelines/strategy_text（巡检页卡片）",
+                {"plan_id", "pipelines", "strategy", "strategy_text", "enabled", "run_count"} <= set(draft)
+                and draft["pipelines"] == ["ci-infra", "team/folder/job-a"]
+                and draft["enabled"] is False and draft["next_run_at"] is None,
+                str(sorted(draft)),
+            )
+            check(
+                "strategy_text 是人话（前端不再自己拼策略）",
+                "每" in (draft.get("strategy_text") or "") and "一轮" in (draft.get("strategy_text") or ""),
+                draft.get("strategy_text", ""),
+            )
+
+            renamed = await A.api_inspection_update(
+                draft["plan_id"], A.InspectionPlanPatch(name="契约自检（改名）")
+            )
+            check(
+                "PUT /api/inspections/{id} 只改传上来的字段",
+                renamed["name"] == "契约自检（改名）" and renamed["pipelines"] == draft["pipelines"],
+                str(sorted(renamed)),
+            )
+
+            execs = await A.api_inspection_execs(draft["plan_id"], 5)
+            check("GET /api/inspections/{id}/execs items 为列表（执行台账）", isinstance(execs.get("items"), list))
+            all_execs = await A.api_inspection_execs_all(5)
+            check("GET /api/inspection-executions items 为列表", isinstance(all_execs.get("items"), list))
+
+            try:
+                await A.api_inspection_create(
+                    A.InspectionPlanRequest(
+                        name="非法策略", pipelines=["ci-infra"], strategy="weekly", params={},
+                        lookback="24h", enabled=False,
+                    )
+                )
+                check("非法策略应 422", False, "居然建出来了")
+            except HTTPException as exc:
+                check(
+                    "非法策略 / 没选 pipeline 返回 422（表单能显示原因，不是 500）",
+                    exc.status_code == 422,
+                    f"{exc.status_code} {exc.detail}",
+                )
+
+            try:
+                await A.api_inspection_update("NO-SUCH-PLAN", A.InspectionPlanPatch(name="x"))
+                check("不存在的计划应 404", False, "居然改成功了")
+            except HTTPException as exc:
+                check("PUT 不存在的计划返回 404", exc.status_code == 404, f"{exc.status_code} {exc.detail}")
+
+            check("DELETE /api/inspections/{id} 可用", (await A.api_inspection_delete(draft["plan_id"]))["deleted"] == draft["plan_id"])
+        finally:
+            A.RT.inspections = None  # type: ignore[assignment]
+
+        jk = await A.api_jenkins_status()
+        check(
+            "GET /api/jenkins/status 键齐全（configured/reachable/jobs/detail）",
+            {"configured", "reachable", "jobs", "detail"} <= set(jk) and isinstance(jk["jobs"], int),
+            str(sorted(jk)),
+        )
+        check(
+            "Jenkins 不可达时 status 说清原因（不假装 0 条 pipeline 是真的）",
+            jk["configured"] is False or (jk["reachable"] is False and bool(jk.get("error"))),
+            str(jk)[:200],
+        )
+        pipes = await A.api_jenkins_pipelines(50)
+        check(
+            "GET /api/jenkins/pipelines 失败也回 200 + ok:false + 原因（pipeline 选择器）",
+            isinstance(pipes.get("items"), list) and isinstance(pipes.get("ok"), bool)
+            and (pipes["ok"] or bool(pipes.get("detail"))),
+            str(sorted(pipes))[:200],
+        )
+        check(
+            "Jenkins 地址出到前端时不带凭据",
+            "://" not in str(pipes.get("server", "")) or jenkins_mod.cfg.jenkins_user not in str(pipes.get("server", "")),
+            str(pipes.get("server")),
+        )
 
         cases_list = await A.api_cases(limit=5)
         check(

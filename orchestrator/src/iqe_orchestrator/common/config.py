@@ -83,14 +83,26 @@ class Config:
     # 编排层启动后到第一次定时扫描之间的宽限期：Agent Pod / 进程通常比编排层晚几十秒就绪，
     # 宽限期内下命令会让 Monitor 命令在队列里等着，直接把第一次扫描判成 timeout。
     scan_startup_delay_s: int = field(default_factory=lambda: _i("SCAN_STARTUP_DELAY_S", 30))
-    monitor_scan_interval_s: int = field(
-        default_factory=lambda: _i("MONITOR_SCAN_INTERVAL_S", 3600)
-    )
+    # 巡检已改为「计划驱动」：跑不跑、跑哪些 pipeline、多久跑一轮，全部由 inspection_plans 决定。
+    # 下面这个旧的「全局定时扫描」保留成开关（0 = 关）。想回到旧行为：设成 3600，
+    # 或者建一条 pipelines=["*"] 的 interval 计划（效果一样，而且在巡检页看得见）。
+    monitor_scan_interval_s: int = field(default_factory=lambda: _i("MONITOR_SCAN_INTERVAL_S", 0))
     scheduler_enabled: bool = field(default_factory=lambda: _b("SCHEDULER_ENABLED", True))
+    # 巡检计划轮询周期：到点判定用库里的 now()，所以 tick 只决定「最多晚多少秒」。
+    inspection_tick_s: int = field(default_factory=lambda: _i("INSPECTION_TICK_S", 15))
+    inspection_max_per_tick: int = field(default_factory=lambda: _i("INSPECTION_MAX_PER_TICK", 5))
     report_at: str = field(default_factory=lambda: _s("REPORT_AT", "18:00"))
     # 日报的「一天」按这个时区划分（统计窗口与 day 计算都走 common.dates）。
     # Postgres now() 是 UTC、k8s Pod 默认也是 UTC，因此默认 UTC；本机演示可设 Asia/Shanghai。
     report_tz: str = field(default_factory=lambda: _s("REPORT_TZ", "UTC"))
+
+    # --- Jenkins（巡检真取数 / 巡检页选 pipeline）──
+    # 留空 = 不接 Jenkins：巡检页的 pipeline 列表读不到就明说，Monitor 回落到夹具（来源标 mock）。
+    jenkins_url: str = field(default_factory=lambda: _s("JENKINS_URL", ""))
+    jenkins_user: str = field(default_factory=lambda: _s("JENKINS_USER", ""))
+    jenkins_token: str = field(default_factory=lambda: _s("JENKINS_TOKEN", ""))
+    jenkins_timeout_s: float = field(default_factory=lambda: _f("JENKINS_TIMEOUT_S", 8.0))
+    jenkins_builds_limit: int = field(default_factory=lambda: _i("JENKINS_BUILDS_LIMIT", 20))
 
     # --- Mock 行为 ---
     mock_scenario: str = field(default_factory=lambda: _s("MOCK_SCENARIO", "default"))

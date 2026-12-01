@@ -46,6 +46,9 @@ spec:
               value: ci-demo-pass
             - name: SCHEDULER_ENABLED
               value: "true"
+            # 演示专用：这台 all-in-one 没有真 Jenkins，靠旧的整轮夹具扫描开箱产出演示数据。
+            # 这些轮次的观测标 mock-jenkins（不是真值），与 /ui/scans 的巡检计划无关。
+            # 真环境（20-orchestrator.yaml + 00-infra.yaml）里这项是 0，巡检改由计划驱动。
             - name: MONITOR_SCAN_INTERVAL_S
               value: "3600"
             - name: SCAN_STARTUP_DELAY_S

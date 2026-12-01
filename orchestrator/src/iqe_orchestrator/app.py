@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.contracts import MODE_AUTHORITY, path_matrix
+from iqe_orchestrator.common import jenkins
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
 from iqe_orchestrator.common.logs import counters, log_with, setup_logging
@@ -23,6 +24,7 @@ from iqe_orchestrator.common.mock import Fixtures
 
 from .dispatch import BusGateway
 from .graph import CaseEngine
+from .inspection import InspectionRunner, StrategyError, STRATEGIES
 from .plan import LLMPlanner, PlanResolver, PlanStore
 from .reporting import trigger_daily
 from .scan import ScanRunner
@@ -54,6 +56,30 @@ class ScanRequest(BaseModel):
     wait: bool = True
 
 
+class InspectionPlanRequest(BaseModel):
+    """建一条巡检计划：选哪些 pipeline + 用什么策略跑。"""
+
+    name: str
+    pipelines: list[str]
+    strategy: str
+    params: dict | None = None
+    lookback: str = "24h"
+    scenario: str | None = None
+    enabled: bool = True
+
+
+class InspectionPlanPatch(BaseModel):
+    """改计划：只改传上来的字段（启停就是把 enabled 传进来）。"""
+
+    name: str | None = None
+    pipelines: list[str] | None = None
+    strategy: str | None = None
+    params: dict | None = None
+    lookback: str | None = None
+    scenario: str | None = None
+    enabled: bool | None = None
+
+
 class DailyRequest(BaseModel):
     day: str | None = None
 
@@ -78,6 +104,7 @@ class Runtime:
         self.store: PlanStore | None = None
         self.engine: CaseEngine | None = None
         self.runner: ScanRunner | None = None
+        self.inspections: InspectionRunner | None = None
         self.scheduler: Scheduler | None = None
         self.saver: AsyncPostgresSaver | None = None
         self.ckpt_pool: AsyncConnectionPool | None = None
@@ -128,7 +155,8 @@ async def lifespan(app: FastAPI):
     await RT.saver.setup()
     RT.engine = CaseEngine(RT.db, RT.gw, RT.resolver, RT.planner, RT.store, RT.saver)
     RT.runner = ScanRunner(RT.db, RT.gw, RT.engine)
-    RT.scheduler = Scheduler(RT.runner, RT.db)
+    RT.inspections = InspectionRunner(RT.db, RT.runner)
+    RT.scheduler = Scheduler(RT.runner, RT.db, RT.inspections)
     await RT.scheduler.start()
     RT.ready = True  # /readyz 的门闩：k8s readinessProbe 打的就是 /readyz
     log_with(
@@ -207,6 +235,154 @@ async def api_scan(req: ScanRequest):
 @app.get("/api/scans")
 async def api_scans(limit: int = 30):
     return {"items": await RT.db.list_scans(limit)}
+
+
+# --------------------------------------------------------------------------- 巡检计划（到点把 JSON 任务推给 Monitor）
+def _plan_public(plan: dict) -> dict:
+    """计划出到 UI 的形状，外加一句人话说明「按这个策略下一次什么时候跑」。"""
+    strategy = plan.get("strategy") or ""
+    params = plan.get("params") or {}
+    tzname = params.get("tz") or cfg.report_tz
+    if strategy == "once":
+        text = "跑一轮就停（不会自动再跑）"
+    elif strategy == "at":
+        text = f"只在 {params.get('at')} 跑一轮（{tzname}）"
+    elif strategy == "interval":
+        secs = int(params.get("interval_s") or 0)
+        mins, hrs = secs // 60, secs // 3600
+        unit = f"{hrs} 小时" if hrs >= 1 and secs % 3600 == 0 else (f"{mins} 分钟" if mins >= 1 else f"{secs} 秒")
+        text = f"每 {unit}一轮"
+    elif strategy == "daily":
+        text = f"每天 {params.get('daily_at')}（{tzname}）"
+    elif strategy == "cron":
+        text = f"cron {params.get('cron')}（{tzname}）"
+    else:
+        text = strategy
+    return {
+        "plan_id": plan["plan_id"],
+        "name": plan["name"],
+        "pipelines": plan.get("pipelines") or [],
+        "strategy": strategy,
+        "params": params,
+        "strategy_text": text,
+        "lookback": plan["lookback"],
+        "scenario": plan.get("scenario"),
+        "enabled": bool(plan["enabled"]),
+        "next_run_at": plan.get("next_run_at"),
+        "last_run_at": plan.get("last_run_at"),
+        "last_scan_id": plan.get("last_scan_id"),
+        "last_error": plan.get("last_error"),
+        "run_count": int(plan.get("run_count") or 0),
+        "created_at": plan.get("created_at"),
+    }
+
+
+@app.get("/api/inspections")
+async def api_inspections(limit: int = 50):
+    """巡检计划列表。Jenkins 的可达性走 /api/jenkins/status，这里不顺手查（列表要便宜）。"""
+    plans = await RT.inspections.list_plans(limit)
+    return {
+        "items": [_plan_public(p) for p in plans],
+        "strategies": list(STRATEGIES),
+        "inspection_tick_s": cfg.inspection_tick_s,
+        "scheduler_enabled": cfg.scheduler_enabled,
+    }
+
+
+@app.post("/api/inspections", status_code=201)
+async def api_inspection_create(req: InspectionPlanRequest):
+    try:
+        plan = await RT.inspections.create_plan(
+            name=req.name,
+            pipelines=req.pipelines,
+            strategy=req.strategy,
+            params=req.params,
+            lookback=req.lookback,
+            scenario=req.scenario,
+            enabled=req.enabled,
+        )
+    except StrategyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    log_with(
+        log,
+        "info",
+        "inspection_plan_created",
+        plan_id=plan["plan_id"],
+        plan_name=plan["name"],
+        strategy=plan["strategy"],
+        pipelines=len(plan.get("pipelines") or []),
+    )
+    return _plan_public(plan)
+
+
+@app.put("/api/inspections/{plan_id}")
+async def api_inspection_update(plan_id: str, req: InspectionPlanPatch):
+    fields = {k: v for k, v in req.model_dump().items() if k in req.model_fields_set}
+    if not fields:
+        raise HTTPException(status_code=422, detail="没有任何要改的字段")
+    try:
+        plan = await RT.inspections.update_plan(plan_id, **fields)
+    except StrategyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if plan is None:
+        raise HTTPException(status_code=404, detail=f"没有这条巡检计划：{plan_id}")
+    return _plan_public(plan)
+
+
+@app.delete("/api/inspections/{plan_id}")
+async def api_inspection_delete(plan_id: str):
+    if not await RT.inspections.delete_plan(plan_id):
+        raise HTTPException(status_code=404, detail=f"没有这条巡检计划：{plan_id}")
+    log_with(log, "info", "inspection_plan_deleted", plan_id=plan_id)
+    return {"deleted": plan_id}
+
+
+@app.post("/api/inspections/{plan_id}/run")
+async def api_inspection_run(plan_id: str, wait: bool = False):
+    """立即执行一条计划（人工触发）。它不挪计划自己的下次时刻——按点跑的是策略，不是这个按钮。"""
+    plan = await RT.inspections.get_plan(plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail=f"没有这条巡检计划：{plan_id}")
+    try:
+        res = await RT.inspections.run_plan(plan, fire_reason="manual", reschedule=False, wait=wait)
+    except StrategyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return res
+
+
+@app.get("/api/inspections/{plan_id}/execs")
+async def api_inspection_execs(plan_id: str, limit: int = 20):
+    return {"items": await RT.db.list_inspection_execs(plan_id, limit)}
+
+
+@app.get("/api/inspection-executions")
+async def api_inspection_execs_all(limit: int = 30):
+    """跨计划的巡检执行台账（巡检页下面的「最近执行」用）。"""
+    return {"items": await RT.db.list_inspection_execs(None, limit)}
+
+
+# --------------------------------------------------------------------------- Jenkins（巡检的对象）
+@app.get("/api/jenkins/status")
+async def api_jenkins_status():
+    """Jenkins 到底配了没、连得上没。读不到就说读不到，不拿夹具冒充。"""
+    return await jenkins.status()
+
+
+@app.get("/api/jenkins/pipelines")
+async def api_jenkins_pipelines(limit: int = 300):
+    """建计划时选的 pipeline 列表。失败也回 200 + ok:false + 原因：UI 要能原样把原因显示出来。"""
+    try:
+        items = await jenkins.list_pipelines(limit=max(1, min(int(limit), 300)))
+    except jenkins.JenkinsError as exc:
+        log_with(log, "warn", "jenkins_pipelines_unavailable", code=exc.code, detail=exc.detail[:200])
+        return {
+            "ok": False,
+            "code": exc.code,
+            "detail": exc.detail,
+            "items": [],
+            "server": jenkins.redacted_url(),
+        }
+    return {"ok": True, "items": items, "server": jenkins.redacted_url(), "configured": True}
 
 
 @app.get("/api/scenarios")
@@ -496,6 +672,8 @@ async def api_config():
     return {
         "plan_mode": cfg.plan_mode,
         "scan_interval_s": cfg.monitor_scan_interval_s,
+        "inspection_tick_s": cfg.inspection_tick_s,
+        "jenkins_configured": bool(cfg.jenkins_url),
         "repro_enabled": cfg.repro_enabled,
         "ticket_autocreate": cfg.ticket_autocreate,
     }

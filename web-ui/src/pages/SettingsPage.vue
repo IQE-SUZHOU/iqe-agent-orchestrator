@@ -112,8 +112,23 @@ const runtimeRows = computed(() => [
   },
   {
     k: "scan_interval_s",
-    v: runtime.scanIntervalS.value === null ? "-" : `${runtime.scanIntervalS.value}s`,
-    note: "Monitor 定周期扫描间隔",
+    v:
+      runtime.scanIntervalS.value === null
+        ? "-"
+        : runtime.scanIntervalS.value > 0
+          ? `${runtime.scanIntervalS.value}s`
+          : "已停用",
+    note: "旧的「全局定时扫描」间隔；0 表示停用，巡检改由计划驱动（巡检页）。>0 时那条扫描走演示夹具，不是 Jenkins 真值",
+  },
+  {
+    k: "inspection_tick_s",
+    v: runtime.inspectionTickS.value === null ? "-" : `${runtime.inspectionTickS.value}s`,
+    note: "巡检计划到期检查间隔：到点后最多晚这么久下发，具体时刻仍由计划策略决定",
+  },
+  {
+    k: "jenkins_configured",
+    v: boolText(runtime.jenkinsConfigured.value),
+    note: "是否配了 JENKINS_URL。没配的话巡检到点会明确 blocked，不会拿夹具冒充真值（能不能连上见巡检页）",
   },
   { k: "repro_enabled", v: boolText(runtime.reproEnabled.value), note: "是否允许复现阶段" },
   { k: "ticket_autocreate", v: boolText(runtime.ticketAutocreate.value), note: "是否自动建工单" },

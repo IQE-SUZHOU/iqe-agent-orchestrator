@@ -60,6 +60,34 @@ export const api = {
     jobs_filter?: string[];
     wait?: boolean;
   }) => request<T.ScanResult>("/api/scan", { method: "POST", body: JSON.stringify(body) }),
+
+  /* 巡检计划：到点由编排层把 JSON 任务推到 Monitor 订阅的队列（ci.cmd.monitor.scan）。 */
+  inspections: (limit = 50) => request<T.InspectionPlanList>(`/api/inspections${q({ limit })}`),
+  createInspection: (body: T.InspectionPlanBody) =>
+    request<T.InspectionPlan>("/api/inspections", { method: "POST", body: JSON.stringify(body) }),
+  updateInspection: (planId: string, body: Partial<T.InspectionPlanBody>) =>
+    request<T.InspectionPlan>(`/api/inspections/${encodeURIComponent(planId)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteInspection: (planId: string) =>
+    request<{ deleted: string }>(`/api/inspections/${encodeURIComponent(planId)}`, { method: "DELETE" }),
+  /** 人工立刻跑一轮：不挪计划自己的下次时刻。wait=true 会等案件跑完，慢。 */
+  runInspection: (planId: string, wait = false) =>
+    request<T.ScanResult>(
+      `/api/inspections/${encodeURIComponent(planId)}/run${wait ? "?wait=true" : ""}`,
+      { method: "POST" },
+    ),
+  inspectionExecs: (planId: string, limit = 10) =>
+    request<{ items: T.InspectionExec[] }>(
+      `/api/inspections/${encodeURIComponent(planId)}/execs${q({ limit })}`,
+    ),
+  inspectionExecutions: (limit = 20) =>
+    request<{ items: T.InspectionExec[] }>(`/api/inspection-executions${q({ limit })}`),
+  jenkinsStatus: () => request<T.JenkinsStatus>("/api/jenkins/status"),
+  jenkinsPipelines: (limit = 300) =>
+    request<T.JenkinsPipelines>(`/api/jenkins/pipelines${q({ limit })}`),
+
   triggerDaily: (day?: string) =>
     request<T.DailyResult>("/api/report/daily", { method: "POST", body: JSON.stringify({ day }) }),
 

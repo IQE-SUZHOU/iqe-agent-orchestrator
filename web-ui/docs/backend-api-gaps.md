@@ -1,5 +1,13 @@
 # 前端所需、后端未实现的接口清单
 
+> **更新（2026-12-01）：巡检改成"计划驱动"，本分支新增 9 个端点并已实现**——
+> `GET/POST /api/inspections`、`PUT/DELETE /api/inspections/{plan_id}`、`POST /api/inspections/{plan_id}/run`、
+> `GET /api/inspections/{plan_id}/execs`、`GET /api/inspection-executions`、`GET /api/jenkins/status`、
+> `GET /api/jenkins/pipelines`（契约与语义见 [inspection-api.md](inspection-api.md)）。
+> `/ui/scans` 页面已换成巡检计划页；`POST /api/scan` / `GET /api/scans` 保留，但契约上它等于
+> "没有 `inspection` 块"→ Monitor 走夹具并标 `source: mock-jenkins`，页面上单独放在
+> 「一次性巡检（不建计划）」里并写明不是 Jenkins 真值。下面的盘点数字**不含这批新增端点**。
+
 > **更新（2026-11-30）：Agent 契约与 Workflow 编排两块已联调，本文 §3 / §4 中的 P0/P1
 > 变成"已实现"，保留原始盘点作为历史依据。**
 > 已实现：`GET /api/agents/contracts`、`PUT /api/agents/contracts/{mode_key}/{direction}`、

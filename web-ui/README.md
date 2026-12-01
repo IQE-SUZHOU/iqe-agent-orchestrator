@@ -18,7 +18,7 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
 | `/dashboard` | B 型（1336 列） | 工作台：指标、需要注意、Case 分布、最近扫描 | `/api/totals` `/api/stats` `/api/scans` |
 | `/tasks` | B 型 | 任务：Case 台账 + 筛选 + 手动扫描 | `/api/cases` `/api/totals` `POST /api/scan` |
 | `/plans` | B 型 | 计划：Workflow 注册表 + 已封存计划 + 模式权威 | `/api/workflows` `/api/plans` |
-| `/scans` | B 型 | 巡检：触发一轮扫描 + 扫描台账 + 场景注册表 | `POST /api/scan` `/api/scans` `/api/scenarios` |
+| `/scans` | B 型 | **巡检计划**：计划卡片（pipeline + 策略 + 下次执行 + 立即跑一轮）+ 新建/编辑表单（pipeline 从 Jenkins 读，策略五种）+ 执行台账 + 扫描台账 + 「一次性巡检」（明确标注走夹具 `mock-jenkins`） | `GET/POST /api/inspections` `PUT/DELETE /api/inspections/{id}` `POST /api/inspections/{id}/run` `/api/inspection-executions` `/api/jenkins/status` `/api/jenkins/pipelines` `POST /api/scan` `/api/scans`；契约见 `docs/inspection-api.md` |
 | `/reports` | A 型 | 日报：按 Markdown 渲染正文 + 指标 / Case 列表 | `/api/daily-report` `POST /api/report/daily` |
 | `/ops` | B 型 | 运行状态：Stage 执行、DLQ、探活、计数器、故障注入演练 | `/api/stats` `/api/dlq` `/api/counters` `/healthz` `/readyz` `POST /api/ops/inject` |
 | `/cases/:id` | A 型 | Case 详情：概览 / 步骤 / 证据与结论 / 产物（一次请求取齐） | `/api/cases/{id}/detail` `/api/plans/{id}/yaml` `POST /api/cases/{id}/replay` |
