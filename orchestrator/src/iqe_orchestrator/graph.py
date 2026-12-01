@@ -493,6 +493,9 @@ class CaseEngine:
                 case_id=s["case_id"],
                 scan_id=s.get("scan_id"),
                 scenario_hint=s.get("scenario_hint"),
+                # signal 不进命令信封（schema 没这个字段），只给大屏埋点染色用：
+                # 驿使的包裹按案件信号上色，值域与 cases.signal 一致（none|error）。
+                signal=s.get("signal"),
                 timeout_s=self._dispatch_param(
                     raw, "timeout_s", (node["dispatch"] or {}).get("timeout_s"), cfg.stage_timeout_s
                 ),

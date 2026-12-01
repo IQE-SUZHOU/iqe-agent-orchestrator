@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -31,6 +32,7 @@ from iqe_orchestrator.common import bus_config
 from iqe_orchestrator.common.contracts import STAGES, stage_modes
 from iqe_orchestrator.common.logs import log_with
 
+from .bigscreen_hub import HUB
 from .broker_mgmt import BrokerError, MgmtClient
 
 log = logging.getLogger("orchestrator.bus_api")
@@ -387,10 +389,30 @@ async def bus_topology() -> dict:
     }
 
 
+def _rate(stats: dict, *keys: str) -> float | None:
+    """从 ``message_stats`` 里取每秒速率（``publish_details.rate`` / ``deliver_get_details.rate``）。
+
+    取不到就给 ``None``，不给 0：速率是 mgmt 的滑动窗口统计，队列刚建、采样点没到齐时
+    它就是没有值，写成 0 会让大屏画出一条「完全没有流量」的假线。
+    """
+    for k in keys:
+        d = stats.get(k)
+        if isinstance(d, dict) and isinstance(d.get("rate"), (int, float)):
+            return round(float(d["rate"]), 3)
+    return None
+
+
 # --------------------------------------------------------------------------- GET /api/bus/queues
 @router.get("/queues")
-async def bus_queues() -> dict:
-    """每条队列的运行状况：积压、未 ack、消费者、绑定（「运行状态」页用它看积压）。"""
+async def bus_queues(
+    prefix: Annotated[str | None, Query(description="只回名字以此为前缀的队列，例如 q.agent.")] = None,
+) -> dict:
+    """每条队列的运行状况：积压、未 ack、消费者、绑定（「运行状态」页用它看积压）。
+
+    ``queue`` / ``unacked`` / ``publish_rate`` / ``deliver_rate`` / ``collected_at`` 是给大屏的
+    别名与增量（契约 ``bigscreen3d/docs/backend-api.md`` §3）：**老字段一个都不改名**，
+    Event Bus 页与 2D 大屏同时在读这份响应，改名等于把两个页面一起弄坏。
+    """
     client = MgmtClient()
     try:
         snap = await _snapshot(client)
@@ -398,6 +420,8 @@ async def bus_queues() -> dict:
         raise _broker_http(exc) from exc
     items = []
     for name, q in snap["queues"].items():
+        if prefix and not str(name).startswith(prefix):
+            continue
         cons = snap["consumers"].get(name) or []
         binds = [
             {"exchange": src, "routing_key": rk}
@@ -406,14 +430,17 @@ async def bus_queues() -> dict:
             for rk in rks
         ]
         stats = q.get("message_stats") or {}
+        unacked = _int_or_none(q.get("messages_unacknowledged"))
         items.append(
             {
                 "name": name,
+                "queue": name,
                 "state": q.get("state"),
                 "durable": bool(q.get("durable")),
                 "messages": _int_or_none(q.get("messages")) or 0,
                 "messages_ready": _int_or_none(q.get("messages_ready")) or 0,
-                "messages_unacknowledged": _int_or_none(q.get("messages_unacknowledged")) or 0,
+                "messages_unacknowledged": unacked or 0,
+                "unacked": unacked,
                 "consumers": max(len(cons), _int_or_none(q.get("consumers")) or 0),
                 "consumer_users": sorted({str((c.get("channel_details") or {}).get("user") or "") for c in cons}),
                 "prefetch": _int_or_none(cons[0].get("prefetch_count")) if cons else None,
@@ -423,10 +450,45 @@ async def bus_queues() -> dict:
                 "deliver": _int_or_none(stats.get("deliver_get") or stats.get("deliver")) or 0,
                 "ack": _int_or_none(stats.get("ack")) or 0,
                 "redeliver": _int_or_none(stats.get("redeliver")) or 0,
+                "publish_rate": _rate(stats, "publish_details", "publish"),
+                "deliver_rate": _rate(stats, "deliver_get_details", "deliver_details", "deliver_get"),
             }
         )
     items.sort(key=lambda r: (not r["name"].startswith("q.agent."), r["name"]))
-    return {"vhost": client.vhost, "items": items}
+    return {"vhost": client.vhost, "collected_at": int(time.time() * 1000), "items": items}
+
+
+# --------------------------------------------------------------------------- GET /api/bus/queues/{queue}/peek
+@router.get("/queues/{queue}/peek")
+async def bus_queue_peek(
+    queue: str,
+    limit: Annotated[int, Query(ge=1, le=50, description="最多回几条")] = 10,
+) -> dict:
+    """队列里最近几条消息的**摘要**（大屏点「收件室」用）。
+
+    ⚠️ 数据源是**编排层内存里投递时登记的信封摘要**，不是 broker 里的真实队列内容：
+    想从 mgmt 的 ``/api/queues/<vhost>/<name>/get`` 实现这个功能是禁止的——那个调用会
+    真的把消息取走（即便 requeue 也打乱顺序、还会打上 redelivered 标记），
+    等于为了看一眼仪表盘把生产线拨了一下。
+
+    因此三条诚实性约定：
+
+    * 只登记**编排层自己发出去**的命令（agent 之间或第三方投的消息不在这里）；
+    * 每队列只留最近 50 条，进程重启即清空；
+    * ``source`` 字段明说 ``orchestrator-memory``，别让前端把它当成 broker 现值展示。
+    """
+    exists = await HUB.queue_exists(queue)
+    if exists is False:
+        raise HTTPException(404, f"没有这条队列：{queue}")
+    items = HUB.peek(queue, limit)
+    return {
+        "queue": queue,
+        "source": "orchestrator-memory",
+        "collected_at": int(time.time() * 1000),
+        "broker_reachable": HUB.broker_reachable(),
+        "total": len(items),
+        "items": items,
+    }
 
 
 # --------------------------------------------------------------------------- PUT /api/bus/agents/{stage}

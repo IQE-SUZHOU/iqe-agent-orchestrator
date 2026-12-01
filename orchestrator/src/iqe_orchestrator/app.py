@@ -31,6 +31,8 @@ from iqe_orchestrator.common.logs import counters, log_with, setup_logging
 from iqe_orchestrator.common.mock import Fixtures
 
 from . import agents_catalog
+from . import bigscreen
+from . import bigscreen_hub
 from . import bus_api
 from .dispatch import BusGateway
 from .graph import CaseEngine
@@ -165,6 +167,16 @@ async def lifespan(app: FastAPI):
     RT.runner = ScanRunner(RT.db, RT.gw, RT.engine)
     RT.scheduler = Scheduler(RT.runner, RT.db)
     await RT.scheduler.start()
+    # 大屏冷启动：库里还挂在 ``dispatched`` 的 step 就是「此刻正在跑」的活。不灌这一份，
+    # 重启后办公室要等到下一个事件才亮灯，而画面上一秒前还亮着——看起来像丢了数据。
+    try:
+        async with RT.db.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "select stage, mode, case_id, started_at from stage_runs where status = 'dispatched'"
+            )
+        bigscreen_hub.HUB.prime_processing([dict(r) for r in rows])
+    except Exception:
+        log.warning("bigscreen_prime_failed", exc_info=True)
     RT.ready = True  # /readyz 的门闩：k8s readinessProbe 打的就是 /readyz
     log_with(
         log,
@@ -177,6 +189,7 @@ async def lifespan(app: FastAPI):
     )
     yield
     await RT.scheduler.stop_all()
+    await bigscreen_hub.HUB.stop()
     await RT.engine.drain()
     await RT.gw.stop()
     await RT.bus.close()
@@ -189,6 +202,9 @@ app = FastAPI(title="CI Triage Orchestrator", lifespan=lifespan)
 # Event Bus 配置页（GET /api/bus/topology · PUT /api/bus/agents/{stage} …）单独一个模块，
 # 它要读 RabbitMQ 管理 API，与主编排链路互不相干。见 bus_api.py 头部说明。
 app.include_router(bus_api.router)
+# 大屏实时通道 ``WS /ws/bigscreen`` + 一次性快照 ``GET /api/bigscreen/snapshot``（2D/3D 共用）。
+# 同样必须排在 ``mount_web_ui`` 之前：静态托管带 SPA 回落，会把没注册的路径当前端路由回 HTML。
+app.include_router(bigscreen.router)
 
 
 # --------------------------------------------------------------------------- 健康
@@ -759,19 +775,34 @@ async def api_case_detail(case_id: str):
 
 @app.get("/api/totals")
 async def api_totals():
-    """首页 KPI 计数。"""
+    """首页 KPI 计数。
+
+    ``e2e_avg_ms`` / ``e2e_n`` 是给大屏顶栏的端到端平均时延：案件从建行（``created_at``）到
+    最后一次状态更新（``updated_at``，关单那次就是它）的毫秒均值。口径两条：
+
+    * 只统计 ``closed`` 与 ``closed_rejected``——``blocked`` 的案件是**停在人工/等资源门口**，
+      挂几个小时甚至几天，算进平均值会把「系统跑多久」变成「人多久回来」。
+    * 没有关单案件时给 ``null``，不给 0：大屏要把「还没数据」和「快到 0 毫秒」分开显示。
+    """
     async with RT.db.pool.acquire() as conn:
         cases_n = await conn.fetchval("select count(*) from cases")
         runs_n = await conn.fetchval("select count(*) from stage_runs")
         plans_n = await conn.fetchval("select count(*) from plans")
         ev_n = await conn.fetchval("select count(*) from evidence")
         dlq_n = await conn.fetchval("select count(*) from dlq")
+        e2e = await conn.fetchrow(
+            "select round(avg(extract(epoch from (updated_at - created_at)) * 1000)) as avg_ms,"
+            " count(*) as n from cases where status in ('closed','closed_rejected')"
+        )
+    avg_ms = e2e["avg_ms"] if e2e else None
     return {
         "cases": cases_n,
         "stage_runs": runs_n,
         "plans": plans_n,
         "evidence": ev_n,
         "dlq": dlq_n,
+        "e2e_avg_ms": int(avg_ms) if avg_ms is not None else None,
+        "e2e_n": int(e2e["n"]) if e2e else 0,
     }
 
 

@@ -18,6 +18,11 @@ from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import age_ms, load, make_command, now_iso
 from iqe_orchestrator.common.logs import counters, log_io, log_with
 
+# 大屏实时中枢的三个埋点（命令投递 / 结果回传 / 死信归档）。三个 ``on_*`` 都是同步、
+# 纯内存、内部整体吞异常的方法（见 bigscreen_hub.py 头部约定）：大屏少一帧是显示问题，
+# 投递被埋点带崩是事故。
+from .bigscreen_hub import HUB
+
 log = logging.getLogger("orchestrator.dispatch")
 
 RESULT_STATUS_TO_RUN = {
@@ -108,6 +113,7 @@ class BusGateway:
         case_id: str | None = None,
         scan_id: str | None = None,
         scenario_hint: str | None = None,
+        signal: str | None = None,
         timeout_s: float | None = None,
     ) -> StepResult:
         # 8 个 Agent 一个部署单元、多个 mode：routing key 的第三段就是 mode，
@@ -171,6 +177,17 @@ class BusGateway:
                 "io_cmd_out",
                 {"stage": stage, "step_id": step_id, "mode": mode, "input": payload},
             )
+            # publish 已返回（publisher confirm），这一帧才敢说「命令真的发出去了」
+            HUB.on_command(
+                stage=stage,
+                mode=mode,
+                key=key,
+                case_id=case_id,
+                routing_key=f"ci.cmd.{stage}.{action}",
+                queue=f"q.agent.{stage}",
+                signal=signal,
+                scenario_hint=scenario_hint,
+            )
             result = await asyncio.wait_for(fut, timeout=timeout)
         except TimeoutError:
             counters.inc("ci_dispatch_timeouts_total", stage=stage)
@@ -211,6 +228,10 @@ class BusGateway:
                 error=payload_res.get("error"),
             )
         counters.observe("ci_dispatch_wait_seconds", dur / 1000)
+        # 埋在这里而不是 ``_handle_result``：这里是这一跳的**唯一收尾**（正常回传、超时、
+        # 投递异常都会走到），``latency_ms`` 也刚算好；``_handle_result`` 只负责唤醒 Future，
+        # 迟到/重复的结果不该再把办公室的灯拨一遍。
+        HUB.on_result(stage=stage, status=status, key=key, case_id=case_id, latency_ms=dur)
         log_with(
             log,
             "info",
@@ -247,6 +268,17 @@ class BusGateway:
             message_id=env["msg_id"],
             correlation_id=env["correlation_id"],
             headers={"idempotency_key": env["idempotency_key"]},
+        )
+        # 「点我试试」和故障注入都走这里，所以大屏也要看得见：调试投递同样是真命令，
+        # 落了同一个队列、点了同一盏灯，画面里不该假装它没发生。
+        HUB.on_command(
+            stage=env["stage"],
+            mode=mode,
+            key=env["idempotency_key"],
+            case_id=env.get("case_id"),
+            routing_key=f"ci.cmd.{env['stage']}.{mode}",
+            queue=f"q.agent.{env['stage']}",
+            scenario_hint=env.get("scenario_hint"),
         )
 
     # ---------------- 调试投递（「点我试试」页专用，不进编排主链路） ----------------
@@ -318,6 +350,8 @@ class BusGateway:
             self.pending.pop(key, None)
         dur = int((loop.time() - t0) * 1000)
         run_status = RESULT_STATUS_TO_RUN.get(status) or ("rejected" if status == "rejected" else "timeout")
+        # 被拒收（rejected）在大屏上是 outcome=dlq：消息确实已经躺在 q.dlq 里了。
+        HUB.on_result(stage=stage, status=status, key=key, case_id=case_id, latency_ms=dur)
         await self.db.stage_run_close(
             key=key,
             status=run_status,
@@ -450,6 +484,8 @@ class BusGateway:
                 raw[:4000],
             )
         counters.inc("ci_dlq_total", stage=stage)
+        # 死信也要上大屏：死信井的计数 + 那盏灯变红 + 驿使改道的动画（原始 rk 里带着 mode）。
+        HUB.on_dlq(stage=stage, reason=str(reason), case_id=case_id, original_routing_key=str(original_rk))
         log_with(
             log,
             "warn",
