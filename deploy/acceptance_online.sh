@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 线上验收（docs/architecture/14 §7 的可执行版）：20 项判定，全程只读——
+# 线上验收（docs/architecture/14 §7 的可执行版）：22 项判定，全程只读——
 # 巡检只读 Jenkins，**绝不触发构建**；对集群也只读，唯一写入是建/改一条巡检计划。
 #
 # 用法：bash deploy/acceptance_online.sh [BASE]

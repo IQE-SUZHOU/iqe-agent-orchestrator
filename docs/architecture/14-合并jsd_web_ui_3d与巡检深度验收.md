@@ -108,7 +108,7 @@ DELETE /api/inspections/{id}               → {"deleted":"…"}；再删 404「
 
 | 层 | 命令 | 结果 |
 | --- | --- | --- |
-| 离线全量 | `make test`（`-m "unit or contract"`，testpaths = tests + orchestrator/tests + agents/tests） | **429 passed**（合并后复跑，见 §3.1） |
+| 离线全量 | `make test`（`-m "unit or contract"`，testpaths = tests + orchestrator/tests + agents/tests） | **466 passed / 43 deselected**（合并后复跑 429，加 §5.5 的 36 条部署脚本静态守卫 = 466；最终数在 `dbf8f2d` 上复测，见 §3.1） |
 | 集成 | `make test-integration`（真 broker + 真 PG） | **43 passed** |
 | 巡检专项 | `.run/acc_inspection.py`（87 项断言：五种策略、422 文案、台账字段、run 不动排期、重叠跳过） | 全通过 |
 | API 文档门禁 | `make api-audit` | **待办 0 / 提示 2**（PLANNED `/api/chat`、未带 `--live` 的降级说明） |
@@ -123,10 +123,12 @@ DELETE /api/inspections/{id}               → {"deleted":"…"}；再删 404「
 
 ### 3.1 两个数为什么可信
 
-429 / 43 是 marker 选择的结果，不是"我跑了 tests/ 目录"。中途我图快跑过一次
+466 / 43 是 marker 选择的结果，不是"我跑了 tests/ 目录"。中途我图快跑过一次
 `pytest tests/unit tests/contract`，那是 206 条的子集——**子集绿不等于全量绿**，
 所以最终数取 `make test` / `make test-integration`（口径与 CI 一致）。
 `pytest -q` 在本机经常不打 "N passed" 汇总行，所以判定看退出码 + 进度点总数，别只看有没有那行字。
+在 `/tmp` 这类非仓库默认位置跑，还要显式给 `make test PY=<venv>`——Makefile 里默认是
+`../.venv/bin/python`，找不到解释器会报 `Error 127`，那**不是测试失败**，别当成回归。
 
 ### 3.2 mypy 94 → 96 的差额说明
 
@@ -190,15 +192,15 @@ DELETE /api/inspections/{id}               → {"deleted":"…"}；再删 404「
 
 ## 5. 线上形态与配置的真相（部署口径）
 
-### 5.1 集群现状（2026-12-01，实测，不是 README 里的说法）
+### 5.1 集群现状（2026-12-01 深夜，`dbf8f2d` 部署完成后的实测；括号里是部署前的样子）
 
 | 对象 | 现状 |
 | --- | --- |
-| `ns ci-triage` `deploy/allinone` | 1/1 Running，镜像 `…-allinone:20261201-1919-bd22c07`，**线上入口 `http://172.31.0.3:30680/ui/`** |
+| `ns ci-triage` `deploy/allinone` | 1/1 Running、0 重启，镜像 `…-allinone:20261201-2348-dbf8f2d`（部署前 `20261201-1919-bd22c07`），**线上入口 `http://172.31.0.3:30680/ui/`** |
 | `svc/ci-triage-ui`（NodePort **30099**） | selector 指 `app=ci-triage-orchestrator`；orchestrator 已 0 副本 ⇒ **30099 已无后端，实测连不上**。别再拿它验收 |
 | `deploy/orchestrator` | **0/0**，镜像还是 `20261130-1449-b4d1c72-…` |
 | `ns ci-triage-red` / `-blue` | 各自的 allinone，1/1，入口 30681 / 30684 |
-| 线上代码滞后 | 线上 `nodes_version=2026-11-27.4`，仓库 `2026-12-01.2` —— 落后 4 天，正是本轮要部署的东西 |
+| 线上代码版本 | `nodes_version=2026-12-01.2`，与仓库一致（部署前线上是 `2026-11-27.4`，落后 4 天，正是本轮要部署的东西） |
 
 **结论：这一版"部署到 k8s"落到的是 allinone 形态**（形态 B）。`deployment/orchestrator`
 是 0 副本，只滚它等于没服务任何流量。两套 broker 不能同时活（`q.agent.*` 会出现两个消费者抢消息），
@@ -290,7 +292,7 @@ Jenkins `_allinone-deploy #4` 在「等就绪」5 分钟超时处失败（`3. �
 只有一种——让镜像在集群里滚动一次并等 `/readyz`。这条链路的价值在本次体现出来了：
 `deploy_allinone.sh` 的等就绪阶段就是失败点，失败信息直接给了三条排障命令，没有让人猜。
 
-复跑：`bash deploy/acceptance_online.sh`（§7，20 项）。
+复跑：`bash deploy/acceptance_online.sh`（§7，22 项）。
 
 ---
 
@@ -321,7 +323,7 @@ Jenkins `_allinone-deploy #4` 在「等就绪」5 分钟超时处失败（`3. �
 入口用 **30680**（30099 已失效）。**别手搓 curl，跑脚本**：
 
 ```bash
-bash deploy/acceptance_online.sh            # 默认打 30680；20 项判定，退出码 0 = 全过
+bash deploy/acceptance_online.sh            # 默认打 30680；22 项判定，退出码 0 = 全过
 bash deploy/acceptance_online.sh http://127.0.0.1:8080   # 本地栈同一套口径
 ```
 
@@ -361,3 +363,57 @@ Jenkins，只有 `scan_id/lookback` 走夹具）。实测一轮：`observed:19`�
 案件 `source:"jenkins"`、`job:"report-boot"`。
 任何一步回 `blocked` 都要看 `payload.error.code` 是不是 `jenkins_*`，不要靠"页面有数据"下结论。
 
+
+---
+
+## 8. 部署实况（2026-12-01 深夜，无人值守跑完的那一串）
+
+合并 → 推 `develop` → cron 自动打镜像 → 自动部署，全程没有手工 `kubectl`。Jenkins 上的账（时间为本机）：
+
+| 镜像 job | 部署 job | 结果 |
+| --- | --- | --- |
+| `#30` `c264536 → 20261201-2311-c264536`（385s） | `#4` `deploy @ c264536`（309s） | **两个都 FAILURE**：等 Ready 5 分钟超时，pod `exitCode 127`。原因见 §5.5（合并残留裸单词 `D`） |
+| `#33` `00a7b92 → 20261201-2338-00a7b92`（102s） | `#5`（71s） | SUCCESS，容器起来了；但线上验收第 7 节回 `blocked` ⇒ 暴露 `RUN_MOCK_AGENTS` 的问题（§5.4） |
+| `#34` `dbf8f2d → 20261201-2348-dbf8f2d`（103s） | `#6`（71s） | **SUCCESS**，当前线上就是这个 |
+
+`#35` 之后 cron 例检都是「develop 无新提交，跳过」——链路自己在守着自己的 SHA。
+
+### 8.1 部署后的线上验收（`bash deploy/acceptance_online.sh`，22 项全过）
+
+```
+通过 22 项 / 失败 0 项
+巡检台账：{"status":"done","error":null,"observed":29}
+```
+
+关键几项实测值，留作下次的比对基准：`nodes_version=2026-12-01.2`；`/ui/`、`/bigscreen3d/`、
+`/bigscreen3d/js/live.js` 均 200；Jenkins `configured=true reachable=true`，45 条 pipeline；
+`/api/bus/topology` 的 `queues_missing: []` + 12 个 `mode_key`；`/api/agents/contracts`
+`count:12` 且每条 `sample_input` 非空；巡检计划 `enabled=true`、`run_count` 会随 tick 自己涨、
+`next_run_at` 有值、`last_error=null`。
+
+### 8.2 容器内 Agent 的真凭据（不是看日志说起了）
+
+* `:8101..8112` 十二个 `/healthz` 全 200，`svc` 名逐个是 `agent-monitor.scan`、`agent-triage.classify` 这种带 mode 的；
+* `rabbitmqctl -p ci list_queues name consumers`：12 条 `q.agent.*` **每条恰好 1 个消费者**
+  （多于 1 说明外部还有人在抢，0 就是 §5.4 那种 `blocked`）；
+* `/api/bigscreen/snapshot` 里每个 agent 带 `queue_depth` / `unacked` / `consumers` / `reply_consumers`，
+  扫完一轮之后 depth 全回 0，`e2e_avg_ms≈2300`。
+
+> Pod 里查 `/proc/<pid>/environ` 是 Permission denied（进程属 uid 10001），别在这上面绕；
+> 用"每条队列恰好 1 个消费者"证 `AGENT_MODE` 真的透传了，比读环境变量硬。
+
+### 8.3 全链路自证（巡检之外的主链路）
+
+`POST /api/scan {"scenario":"new_failure","wait":true}` → `status:"done"`、
+`counts {observed:3, promoted:1, cases_created:3, errors_promoted:1, observed_only:2}`、`error:null`；
+随后 `GET /api/cases` 里这些案件全部走到 `closed`（12 个 mode 接力走完，没有停在 `blocked`）。
+案件 `source` 同时能看到 `jenkins`（巡检来的）和 `mock-jenkins`（演示扫描来的），这是预期的两套入口，不是脏数据。
+
+`/api/dlq` 里现存 55 条，最后一条落在 `14:21`（`expired`），再往上是 11-30 的
+`contract_violation: 'classify' was expected` —— 那是 mode 拆分之前旧信封的存量，
+NFS 上持久化带过来的。新一轮部署之后 DLQ 没有新增，不用清。
+
+### 8.4 要退回去怎么退
+
+`MODE=restore CONFIRM=yes BRANCH=develop bash deploy/deploy_allinone.sh`
+（按 `deploy/.allinone_prev` 恢复形态 A 的副本数）。**别去动 30099**，它从形态 B 上线起就没有后端。

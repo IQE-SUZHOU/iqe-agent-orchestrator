@@ -80,7 +80,7 @@
 | [11-前后端部署与交付链路.md](11-前后端部署与交付链路.md) | 前端到底部署在哪、生产镜像怎么打怎么上、all-in-one 是什么口径、三种部署形态怎么选，以及 Jenkins 全自动链路的触发与回滚 |
 | [12-队列按mode拆分与跨团队强制边界.md](12-队列按mode拆分与跨团队强制边界.md) | 把「合同」从消息字段搬到 broker 边界：12+12 队列 + 12 个 agent 进程（8101–8112）+ 星型账号权限，L1 不可路由 / L2 越权 403 / L3 回程独占，三层强制的现网自证 |
 | [13-3D大屏后端接口实现与差异裁决.md](13-3D大屏后端接口实现与差异裁决.md) | 大屏分支要的全部后端接口（快照 / WS 实时通道 / 队列速率 / peek / e2e）落地记录，两份接口文档的冲突裁决 D1–D10，以及「集成测试与现场探针互抢」这类实测坑 |
-| [14-合并jsd_web_ui_3d与巡检深度验收.md](14-合并jsd_web_ui_3d与巡检深度验收.md) | 合并 `feature/jsd_web_ui_3d`（巡检重做 + 大屏同源 + Event Bus 页）：6 处冲突怎么判、巡检五种策略的真语义、深度测试矩阵与实测数（429/43/待办 0/mypy 96）、抓出的 4 类真缺陷（含信封枚举缺码、**镜像漏装大屏**）、线上形态与配置真相（30680 才是入口、30099 已失效） |
+| [14-合并jsd_web_ui_3d与巡检深度验收.md](14-合并jsd_web_ui_3d与巡检深度验收.md) | 合并 `feature/jsd_web_ui_3d`（巡检重做 + 大屏同源 + Event Bus 页）：6 处冲突怎么判、巡检五种策略的真语义、深度测试矩阵与实测数（466/43/待办 0/mypy 96）、无人值守部署实况（6 次部署里 1 次崩、最后 22 项线上验收全过）、抓出的 4 类真缺陷（含信封枚举缺码、**镜像漏装大屏**）、线上形态与配置真相（30680 才是入口、30099 已失效） |
 | [schemas/stage-contracts.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json) | mode 归属与出入参形状（唯一权威） |
 | [schemas/plan.schema.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/plan.schema.json) | 计划契约：steps / on 路由 / validator 版本 |
 | [schemas/envelope.schema.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/envelope.schema.json) | 消息信封 |
