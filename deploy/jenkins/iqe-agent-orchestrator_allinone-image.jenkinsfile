@@ -226,13 +226,16 @@ BODY
         echo "镜像：$(cat .built_image)"
         # 已构建 marker：只有真推了 Harbor 才记录，cron 例检据此判断「远端分支有没有新提交」。
         # marker 必须放在 clone 目录之外——取码每次 git clean -qfdx，仓库内的文件会被清掉。
-        if [ "${PUSHED:-0}" = "1" ]; then
+        # PUSHED 的值在 .pushed 文件里——写成 ${PUSHED} 读到的是（不存在的）环境变量，
+        # 恒为空：#3 构建推送成功却永远走不写 marker 分支（cron 会重复构建），就是这么漏的。
+        PUSHED_V=$(cat .pushed 2>/dev/null || echo 0)
+        if [ "$PUSHED_V" = "1" ]; then
           FULL=$(${SSH} ${JSD} "cd $(cat .src) && git rev-parse HEAD" | tr -d '\\r')
           SAFE=$(printf '%s' "${BRANCH}" | tr -c 'A-Za-z0-9._' '_')
           ${SSH} ${JSD} "echo ${FULL} > /home/amd/jenkins_ws/.allinone_last_built_${SAFE}"
           echo "marker：${BRANCH} 已构建到 ${FULL}"
         else
-          echo "! PUSH=false：不写 marker（cron 例检仍会视为未构建）"
+          echo "! 未推 Harbor（PUSHED=${PUSHED_V}）→ 不写 marker，cron 例检仍会视为未构建"
         fi
         '''
         archiveArtifacts artifacts: 'build.log, .src, .built_tag, .pushed', allowEmptyArchive: true, fingerprint: true
