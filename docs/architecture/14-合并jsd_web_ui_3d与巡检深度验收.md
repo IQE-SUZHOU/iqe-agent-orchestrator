@@ -196,7 +196,7 @@ DELETE /api/inspections/{id}               → {"deleted":"…"}；再删 404「
 
 | 对象 | 现状 |
 | --- | --- |
-| `ns ci-triage` `deploy/allinone` | 1/1 Running、0 重启，镜像 `…-allinone:20261201-2348-dbf8f2d`（部署前 `20261201-1919-bd22c07`），**线上入口 `http://172.31.0.3:30680/ui/`** |
+| `ns ci-triage` `deploy/allinone` | 1/1 Running、0 重启；容器内 12 个 agent 全就绪（`:8101..8112` 各 200，12 条 `q.agent.*` 每条恰好 1 消费者）。镜像 tag 随每次 develop 构建变化，现网值用 `kubectl -n ci-triage get deploy allinone -o jsonpath='{.spec.template.spec.containers[0].image}'` 查（本轮记录 `20261202-0008-765b158`；部署前那一版是 `20261201-1919-bd22c07`），**线上入口 `http://172.31.0.3:30680/ui/`** |
 | `svc/ci-triage-ui`（NodePort **30099**） | selector 指 `app=ci-triage-orchestrator`；orchestrator 已 0 副本 ⇒ **30099 已无后端，实测连不上**。别再拿它验收 |
 | `deploy/orchestrator` | **0/0**，镜像还是 `20261130-1449-b4d1c72-…` |
 | `ns ci-triage-red` / `-blue` | 各自的 allinone，1/1，入口 30681 / 30684 |
@@ -374,7 +374,8 @@ Jenkins，只有 `scan_id/lookback` 走夹具）。实测一轮：`observed:19`�
 | --- | --- | --- |
 | `#30` `c264536 → 20261201-2311-c264536`（385s） | `#4` `deploy @ c264536`（309s） | **两个都 FAILURE**：等 Ready 5 分钟超时，pod `exitCode 127`。原因见 §5.5（合并残留裸单词 `D`） |
 | `#33` `00a7b92 → 20261201-2338-00a7b92`（102s） | `#5`（71s） | SUCCESS，容器起来了；但线上验收第 7 节回 `blocked` ⇒ 暴露 `RUN_MOCK_AGENTS` 的问题（§5.4） |
-| `#34` `dbf8f2d → 20261201-2348-dbf8f2d`（103s） | `#6`（71s） | **SUCCESS**，当前线上就是这个 |
+| `#34` `dbf8f2d → 20261201-2348-dbf8f2d`（103s） | `#6`（71s） | SUCCESS：功能代码到齐，验收 22/0 |
+| `#36` `765b158 → 20261202-0008-765b158` | `#7` | SUCCESS：文档同步后 cron 自己又滚了一次，`acceptance_online.sh` 在新 pod 上再跑仍 **22/0**（12/12 agent healthz、12 队列各 1 消费者）。**这就是常态**：每次推 develop 都会滚版，所以现网 tag 用 §5.1 那条命令查，不要相信任何文档里写的样本值（含本行）。 |
 
 `#35` 之后 cron 例检都是「develop 无新提交，跳过」——链路自己在守着自己的 SHA。
 
