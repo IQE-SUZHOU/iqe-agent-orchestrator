@@ -367,6 +367,7 @@ curl -s localhost:8080/api/bus/queues/q.agent.triage/peek | head -c 200
 # WS：仓库自带 make bigscreen-probe；或 .venv/bin/python + websockets 连 ws://127.0.0.1:8080/ws/bigscreen
 #   首帧 snapshot → 发 {"type":"subscribe","topics":["flow","agent_metrics","node_status"]} → 收 subscribed
 #   我实测 10 秒：snapshot 1 / subscribed 1 / agent_metrics 5 / node_status 5 / ping 1 / flow 0（空闲，无流量）
+#   同一套帧经 dev 代理也通：ws://127.0.0.1:5173/ws/bigscreen（vite 的 /ws 代理带 ws:true）
 ```
 
 前端载体已换成 `bigscreen3d/`（分支 `feature/jsd_bigscreen_3d`，Three.js + 纯静态托管，挂在 IQE 同源子路径 `/bigscreen3d/`），

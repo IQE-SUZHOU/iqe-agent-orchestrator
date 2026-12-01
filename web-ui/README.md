@@ -47,6 +47,10 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
 | `npm run preview`（:4173） | 同上 | 同上（`vite.config.ts` 里 `serveBigscreen()` 同时挂了 dev 与 preview） |
 | 生产（orchestrator :8080） | `/` → 302 → `/ui/` | `/bigscreen3d/`（`web.py::mount_bigscreen3d`，目录找不到就不挂，IQE 不受影响） |
 
+**dev 的 `/ws` 已代理到后端**（`vite.config.ts` 里 `PROXY` 带 `ws: true`，dev 与 preview 共用同一份）：
+前端可以连同源 `ws://127.0.0.1:5173/ws/bigscreen`，不必硬编码 `:8080`。实测（2026-12-01）经代理订阅后 10 秒收到
+`snapshot 1 / subscribed 1 / agent_metrics 5 / node_status 5 / ping 1`。换后端地址：`BACKEND_ORIGIN=http://127.0.0.1:8081 npm run dev`。
+
 入口只有一处：**设置页左侧分区里，「接口入口」下面多了一个同级项「大屏」**（`src/pages/SettingsPage.vue`），
 点击在**新标签**打开 `/bigscreen3d/`，不离开 SPA、不切换分区；SPA 其它页面与侧栏都没有大屏入口，
 根路径 `/` 也不会落到大屏。要指向别处用 `VITE_BIGSCREEN_URL` 覆盖（构建期变量，改了要重新 `npm run build`）。

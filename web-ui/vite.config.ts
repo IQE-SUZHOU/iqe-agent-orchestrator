@@ -78,6 +78,23 @@ function serveBigscreen(): Plugin {
   };
 }
 
+// 后端（orchestrator，本机 :8080）的代理前缀。dev 与 preview 共用同一份，
+// 免得出现「dev 能连、preview 连不上」这种只在一边存在的问题。
+// 换后端地址：BACKEND_ORIGIN=http://127.0.0.1:8081 npm run dev
+const BACKEND = process.env.BACKEND_ORIGIN ?? "http://127.0.0.1:8080";
+
+type ProxyEntry = { target: string; changeOrigin: boolean; ws?: boolean };
+
+const PROXY: Record<string, ProxyEntry> = {
+  "/api": { target: BACKEND, changeOrigin: true },
+  "/healthz": { target: BACKEND, changeOrigin: true },
+  "/readyz": { target: BACKEND, changeOrigin: true },
+  "/metrics": { target: BACKEND, changeOrigin: true },
+  // 大屏实时通道 WS /ws/bigscreen。**ws: true 才会真的做协议升级**，
+  // 有了它前端才能连同源 ws://127.0.0.1:5173/ws/bigscreen，不必硬编码 :8080。
+  "/ws": { target: BACKEND, changeOrigin: true, ws: true },
+};
+
 // 开发模式：SPA 跑在 :5173，/api 与 /healthz 等代理到本机 orchestrator（:8080）。
 // 生产模式：`npm run build` 产出 dist/，由 orchestrator FastAPI 直接托管（同源，无需代理）。
 export default defineConfig({
@@ -90,12 +107,11 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    proxy: {
-      "/api": { target: "http://127.0.0.1:8080", changeOrigin: true },
-      "/healthz": { target: "http://127.0.0.1:8080", changeOrigin: true },
-      "/readyz": { target: "http://127.0.0.1:8080", changeOrigin: true },
-      "/metrics": { target: "http://127.0.0.1:8080", changeOrigin: true },
-    },
+    proxy: PROXY,
+  },
+  // 大屏挂在 preview 上也得有同样的代理，否则 /ws 只在 dev 通
+  preview: {
+    proxy: PROXY,
   },
   build: {
     outDir: "dist",
