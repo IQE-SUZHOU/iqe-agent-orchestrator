@@ -9,7 +9,8 @@
     "build": "vue-tsc -b && vite build",
     "build-only": "vite build",
     "preview": "vite preview",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc --noEmit",
+    "dev:bigscreen3d": "python3 -m http.server 8092 --bind 127.0.0.1 --directory ../bigscreen3d"
   },
   "dependencies": {
     "dompurify": "^3.5.0",

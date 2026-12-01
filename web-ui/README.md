@@ -39,6 +39,11 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
 （它自己的 `bigscreen3d/docs/backend-api.md` 明确写了复用关系）。两个实时接口**后端仍未实现**（实测 404 / 握手失败），
 所以大屏上的「等待处理数据量」与「逐条流转」目前只能是演示值或「未接入」。
 
+入口只有一处：**设置页左侧分区里，「接口入口」下面多了一个同级项「大屏」**（`src/pages/SettingsPage.vue`），
+点击在**新标签**打开大屏，不离开 SPA、不切换分区，SPA 其它页面与侧栏都没有大屏入口。
+目标地址由 `VITE_BIGSCREEN_URL` 决定，默认 `http://127.0.0.1:8092/`；起大屏静态服务用 `npm run dev:bigscreen3d`
+（等价于 `python3 -m http.server 8092 --bind 127.0.0.1 --directory ../bigscreen3d`）。
+
 ## 开发与构建
 
 ```bash
@@ -46,6 +51,7 @@ npm install                # 或仓库根：make web-ui（install + build）
 npm run dev                # http://127.0.0.1:5173/ui/ —— 代理 /api /healthz /readyz /metrics → 127.0.0.1:8080
 npm run build              # vue-tsc -b 类型检查 + vite build → dist/
 npm run typecheck          # 只跑 vue-tsc --noEmit
+npm run dev:bigscreen3d    # 起大屏静态服务 → http://127.0.0.1:8092/（设置页「大屏」入口默认指向它）
 npm run preview            # 预览 dist
 
 ```
