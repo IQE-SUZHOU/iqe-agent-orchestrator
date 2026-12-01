@@ -32,7 +32,11 @@ class FakeMgmt:
     exchanges_payload: ClassVar[list[dict]] = []
     bindings_payload: ClassVar[list[dict]] = []
     consumers_payload: ClassVar[list[dict]] = []
+    #: 单队列 GET 的返回：列表接口不给 ``consumer_details``，只有单队列给
+    queue_details: ClassVar[dict[str, dict]] = {}
     raise_on_read: ClassVar[BrokerError | None] = None
+    #: 让某个写动作失败，用来验「做到一半失败」时配置与 broker 会不会长期不一致
+    fail_on: ClassVar[str | None] = None
     #: 类级记账：TestClient 处理一次请求会新建客户端实例，写操作要记在类上才取得到
     writes: ClassVar[list[tuple]] = []
 
@@ -57,6 +61,8 @@ class FakeMgmt:
         return FakeMgmt.consumers_payload
 
     async def queue(self, name):
+        if name in FakeMgmt.queue_details:
+            return FakeMgmt.queue_details[name]
         for q in FakeMgmt.queues_payload:
             if q.get("name") == name:
                 return q
@@ -66,6 +72,8 @@ class FakeMgmt:
         return [b for b in FakeMgmt.bindings_payload if b.get("destination") == name]
 
     async def add_binding(self, queue, exchange, routing_key):
+        if FakeMgmt.fail_on == "add_binding":
+            raise BrokerError("other", "HTTP 405 POST /api/bindings（模拟 mgmt 路由不认）")
         FakeMgmt.writes.append(("add", queue, exchange, routing_key))
 
     async def delete_binding(self, queue, exchange, properties_key):
@@ -108,6 +116,8 @@ def fake_broker(monkeypatch):
     """装好 8 个 agent 队列 + monitor 的一个消费者，返回假客户端的实例工厂。"""
     FakeMgmt.raise_on_read = None
     FakeMgmt.writes = []
+    FakeMgmt.queue_details = {}
+    FakeMgmt.fail_on = None
     FakeMgmt.queues_payload = [_monitor_queue()] + [
         {
             "name": f"q.agent.{s}",
@@ -189,6 +199,29 @@ def test_topology_reads_live_prefetch_and_account(fake_broker, tmp_config):
     triage = next(a for a in body["agents"] if a["stage"] == "triage")
     assert triage["consumers"] == 0
     assert triage["prefetch"] == 4
+
+
+def test_topology_backfills_consumer_details(fake_broker, tmp_config):
+    """``/api/consumers`` 漏报时（本机实测：空闲通道不上报），仍要读得出谁在消费。
+
+    这是真实联调踩到的：8 个 agent 都在消费，统计接口只返回编排层自己的 3 条，
+    页面于是显示「消费者 0 / prefetch=配置值」，看起来就像 PUT 改了没生效。
+    队列对象上的 ``consumers`` 计数是准的 → 有计数没明细就补一次单队列 GET。
+    """
+    FakeMgmt.consumers_payload = []  # 统计口径漏报
+    FakeMgmt.queue_details = {
+        "q.agent.monitor": {
+            "name": "q.agent.monitor",
+            "consumers": 1,
+            "consumer_details": [
+                {"prefetch_count": 7, "channel_details": {"user": "ci_agent_monitor"}},
+            ],
+        }
+    }
+    monitor = next(a for a in client.get("/api/bus/topology").json()["agents"] if a["stage"] == "monitor")
+    assert monitor["consumers"] == 1
+    assert monitor["prefetch"] == 7, "要读运行值，不能退成配置里的 1"
+    assert monitor["account"] == "ci_agent_monitor"
 
 
 def test_topology_shape_matches_frontend_contract(fake_broker, tmp_config):
@@ -389,6 +422,25 @@ def test_put_recreate_declares_with_the_new_ttl(fake_broker, tmp_config):
     assert declare[2]["x-message-ttl"] == 7_200_000
     doc = json.loads(tmp_config.read_text(encoding="utf-8"))
     assert doc["agents"]["monitor"]["message_ttl_ms"] == 7_200_000
+
+
+def test_put_recreate_partial_failure_still_writes_config(fake_broker, tmp_config):
+    """重建做到一半失败（补绑定挂了）：配置**必须**跟着 broker 落盘。
+
+    真实联调踩到的顺序：删队列 → 按新参数声明成功 → 补绑定失败（mgmt 405）。
+    这时若不写配置文件，「文件里的旧值」与「broker 上的新队列」会长期不一致，
+    下一次 ``declare_topology`` 直接撞 406，编排层根本起不来 —— 比少一条绑定严重得多。
+    """
+    FakeMgmt.fail_on = "add_binding"
+    res = client.put("/api/bus/agents/monitor?recreate=true", json=_body(message_ttl_ms=7_200_000))
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["applied"] == "broker_error"
+    assert "405" in body["broker_error"]
+    doc = json.loads(tmp_config.read_text(encoding="utf-8"))
+    assert doc["agents"]["monitor"]["message_ttl_ms"] == 7_200_000, "队列已重建，配置就得跟着走"
+    notes = "；".join(body["notes"])
+    assert "已按新参数重建" in notes and "把绑定补上" in notes, "要直接说清怎么收尾"
 
 
 def test_put_no_change_is_a_noop(fake_broker, tmp_config):

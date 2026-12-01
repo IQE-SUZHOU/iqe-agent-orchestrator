@@ -189,7 +189,20 @@ def _norm(v: Any) -> Any:
 
 # --------------------------------------------------------------------------- broker 快照
 async def _snapshot(client: MgmtClient) -> dict:
-    """四次 GET 拼出现值：队列 / 交换机 / 绑定 / 消费者。"""
+    """四次 GET 拼出现值：队列 / 交换机 / 绑定 / 消费者。
+
+    消费者有两个来源，两个都不能单独信：
+
+    * ``/api/consumers`` 是唯一能给 ``prefetch_count`` 和「哪个账号在消费」的地方，
+      但它是**统计口径**：通道空闲时不及时上报。本机实测编排层重启后 agent 明明都在
+      消费，这个接口只返回编排层自己的 3 条 —— 只靠它，页面会显示「消费者 0」，
+      prefetch 也就跟着退成配置值，看起来就像「改了没生效」。
+    * 队列对象上的 ``consumers`` 是即时计数，但没有 prefetch / 账号，且列表接口不返回
+      ``consumer_details``。
+
+    所以：先按 ``/api/consumers`` 归组，再对「队列说有消费者、却没拿到明细」的那些
+    补一次单队列 GET（那里的 ``consumer_details`` 是准的）。补查失败只降级不报错。
+    """
     queues, exchanges, bindings, consumers = await asyncio.gather(
         client.queues(), client.exchanges(), client.bindings(), client.consumers()
     )
@@ -197,6 +210,18 @@ async def _snapshot(client: MgmtClient) -> dict:
     for c in consumers:
         qname = ((c.get("queue") or {}).get("name")) or ""
         by_queue.setdefault(qname, []).append(c)
+    no_detail: list[str] = []
+    for q in queues:
+        qname = str(q.get("name") or "")
+        if qname and qname not in by_queue and (_int_or_none(q.get("consumers")) or 0) > 0:
+            no_detail.append(qname)
+    if no_detail:
+        details = await asyncio.gather(*(client.queue(n) for n in no_detail), return_exceptions=True)
+        for name, detail in zip(no_detail, details, strict=True):
+            if isinstance(detail, BaseException):
+                continue
+            for c in detail.get("consumer_details") or []:
+                by_queue.setdefault(name, []).append(c)
     routes: dict[tuple[str, str], list[str]] = {}
     for b in bindings:
         if b.get("destination_type") != "queue":
@@ -291,7 +316,7 @@ async def bus_topology() -> dict:
                 "state": (q or {}).get("state") or "missing",
                 "messages": _int_or_none((q or {}).get("messages")) or 0,
                 "messages_unacknowledged": _int_or_none((q or {}).get("messages_unacknowledged")) or 0,
-                "consumers": len(cons),
+                "consumers": max(len(cons), _int_or_none((q or {}).get("consumers")) or 0),
                 "binding_keys": bound,
             }
         )
@@ -389,7 +414,7 @@ async def bus_queues() -> dict:
                 "messages": _int_or_none(q.get("messages")) or 0,
                 "messages_ready": _int_or_none(q.get("messages_ready")) or 0,
                 "messages_unacknowledged": _int_or_none(q.get("messages_unacknowledged")) or 0,
-                "consumers": len(cons) or _int_or_none(q.get("consumers")) or 0,
+                "consumers": max(len(cons), _int_or_none(q.get("consumers")) or 0),
                 "consumer_users": sorted({str((c.get("channel_details") or {}).get("user") or "") for c in cons}),
                 "prefetch": _int_or_none(cons[0].get("prefetch_count")) if cons else None,
                 "arguments": q.get("arguments") or {},
@@ -502,11 +527,13 @@ async def bus_agent_update(
         await _audit(stage, changed, current, merged, body.note, "pending_recreate", "；".join(notes))
         return result
 
+    queue_recreated = False
     try:
         if needs_recreate and recreate:
             lost = await _queue_depth(client, queue) or 0
             await client.delete_queue(queue)
             await client.declare_queue(queue, bus_config.queue_arguments_for(merged))
+            queue_recreated = True
             await client.add_binding(queue, exchange, new_rk)
             result["applied"] = "recreated"
             result["discarded_messages"] = lost
@@ -523,10 +550,24 @@ async def bus_agent_update(
     except BrokerError as exc:
         result["applied"] = "broker_error"
         result["broker_error"] = str(exc)[:300]
-        notes.append("broker 操作未完成，配置文件也未写入（保持与 broker 一致）。")
+        if queue_recreated:
+            # 队列已经按新参数重建了，配置文件必须跟着落盘：不写就等于让「配置文件」和
+            # 「broker 现值」长期不一致，下一次 declare_topology 直接撞 406，编排层根本起不来
+            # —— 比少一条绑定严重得多（实测踩过：补绑定的请求 405 失败后编排层重启失败）。
+            saved = bus_config.apply_agent_patch(stage, patch)
+            path = bus_config.save_doc(saved)
+            result["config_version"] = saved.get("version")
+            result["config_path"] = str(path)
+            notes.append(
+                f"注意：{queue} 已按新参数重建，配置文件已同步写入 {path}"
+                "（否则下次启动声明队列会撞 406）。但收尾动作没做完："
+                f"{str(exc)[:200]}。请把绑定补上 {exchange} → {queue}（{new_rk}），再重启该 agent。"
+            )
+        else:
+            notes.append("broker 操作未完成，配置文件也未写入（保持与 broker 一致）。")
         if exc.kind == "conflict":
             raise HTTPException(409, f"队列参数与 broker 现值冲突：{exc}") from exc
-        await _audit(stage, changed, current, merged, body.note, "broker_error", str(exc)[:300])
+        await _audit(stage, changed, current, merged, body.note, "broker_error", "；".join(notes))
         return result
 
     saved = bus_config.apply_agent_patch(stage, patch)
