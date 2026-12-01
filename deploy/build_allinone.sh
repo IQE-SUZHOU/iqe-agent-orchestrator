@@ -24,6 +24,11 @@ SECRETS_ENV="${SECRETS_ENV:-deploy/secrets.env}"
 if [ -f "$SECRETS_ENV" ]; then
   set -a; . "$SECRETS_ENV"; set +a
 fi
+# 回退：deploy/secrets.env 被 gitignore，自动链路的全新 clone 里永远没有它；
+# jsd 这台构建机的常驻凭据在 ~/.secrets/iqe-agent-orchestrator.env（机器级，不受 git clean 影响）。
+if [ -z "${HARBOR_USER:-}" ] && [ -f "$HOME/.secrets/iqe-agent-orchestrator.env" ]; then
+  set -a; . "$HOME/.secrets/iqe-agent-orchestrator.env"; set +a
+fi
 REGISTRY="${HARBOR_REGISTRY:-172.31.0.3:7777}"
 REGISTRY="${REGISTRY#http://}"; REGISTRY="${REGISTRY#https://}"
 REPO="${ALLINONE_REPO:-$REGISTRY/iqe-agent-orchestrator/iqe-agent-orchestrator-allinone}"
