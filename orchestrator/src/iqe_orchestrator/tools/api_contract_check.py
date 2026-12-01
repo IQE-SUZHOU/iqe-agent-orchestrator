@@ -700,7 +700,12 @@ async def main() -> int:
                 f"{exc.status_code} {exc.detail}",
             )
 
-        cases = [] if empty else await db.list_cases(limit=1)
+        # 样本必须挑**走过编排图**的案件。「点我试试」造的 mock 案件（``status=mock_done``）
+        # 天生没有计划进度键，而它按时间排序总是排在最前面——早期版本取 ``limit=1`` 当样本，
+        # 于是这条断言变成随机失败（点一次「点我试试」就红）。
+        recent = [] if empty else await db.list_cases(limit=20)
+        cases = [c for c in recent if c.get("status") != "mock_done"][:1]
+        mock_case = next((c for c in recent if c.get("status") == "mock_done"), None)
         target = db if cases else _SynthDB(db)
         A.RT.db = target  # type: ignore[assignment]
         try:
@@ -711,15 +716,30 @@ async def main() -> int:
                 set(detail) >= DETAIL_KEYS,
                 str(sorted(detail)),
             )
+            progress = detail["case"].get("progress") or {}
             check(
-                "detail.case.progress 含前端需要的计划进度键",
-                {"plan_steps", "step_status", "attempts"}
-                <= set(detail["case"].get("progress") or {"plan_steps", "step_status", "attempts"}),
+                "detail.case.progress 含前端需要的计划进度键（任务页进度条靠它）",
+                {"plan_steps", "step_status", "attempts"} <= set(progress),
+                f"缺 {sorted({'plan_steps', 'step_status', 'attempts'} - set(progress))}；实际 {sorted(progress)}",
             )
         except Exception as exc:
             check("GET /api/cases/{id}/detail 可调", False, f"{type(exc).__name__}: {exc}")
         finally:
             A.RT.db = db
+
+        # mock 案件走的是另一条写库路径（不进图），详情接口也得扛得住——任务页点得进去。
+        if mock_case:
+            try:
+                mdetail = await A.api_case_detail(mock_case["case_id"])
+                check(
+                    "「点我试试」的 mock 案件也能打开详情",
+                    set(mdetail) >= DETAIL_KEYS and mdetail["case"].get("status") == "mock_done",
+                    f"{str(sorted(mdetail))[:120]} / progress={str(mdetail['case'].get('progress'))[:80]}",
+                )
+            except Exception as exc:
+                check("mock 案件详情可调", False, f"{type(exc).__name__}: {exc}")
+        else:
+            skip("「点我试试」的 mock 案件详情", "库里还没有 mock_done 案件")
 
         await _bus_checks()
         await _bigscreen_checks()
