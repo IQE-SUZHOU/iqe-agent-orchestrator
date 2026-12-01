@@ -44,6 +44,15 @@ BS=$(Q "$BASE/api/bigscreen/snapshot")
 ck "type=snapshot"    "$(echo "$BS" | grep -o '"type":"snapshot"')"    '"type":"snapshot"'
 ck "reply_queue 字段" "$(echo "$BS" | grep -o '"reply_queue"' | head -1)" '"reply_queue"'
 
+echo "== 6.5 契约页样例是否真在镜像里（mode_samples 打包回归，漏装就是空）"
+AC=$(Q "$BASE/api/agents/contracts")
+ck "契约 12 条" "$(echo "$AC" | grep -o '"count":[0-9]*' | head -1)" '"count":12'
+ck "样例都带出来" "$(echo "$AC" | "$PY" -c '
+import json,sys
+its = json.load(sys.stdin).get("items") or []
+empty = [a.get("mode_key") or a.get("key") for a in its if not (a.get("sample_input") or {})]
+print("none" if (its and not empty) else ("缺样例:" + ",".join(map(str, empty)) if empty else "items为空"))' 2>/dev/null)" 'none'
+
 echo "== 7. 建（或复用）一条真计划并立刻跑一轮（读真 Jenkins，不触发构建）"
 # 选 pipeline：挑近期真有构建的那批。挑到 notbuilt 的，observed 恒 0，等于没测。
 PIPESEL=$(Q "$BASE/api/jenkins/pipelines?limit=60" | "$PY" -c '
