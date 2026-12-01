@@ -3,7 +3,8 @@
 写权分工（实现期收敛，避免双写竞态）：
 - 编排层拥有 cases / scans / stage_runs / plans / workflows / daily_reports / reviews /
   tickets / remediations / verifications / regressions / kb_entries，以及
-  config_revisions（节点配置的真源，只有发布路径会写，见 doc 09 §6.1）；
+  config_revisions（节点配置的真源，只有发布路径会写，见 doc 09 §6.1）
+  和 bus_config_changes（Event Bus 页改配置的流水，见 bus_api.py）；
 - Agent 只写 evidence 与 msg_dedup（幂等层 1）。
 """
 
@@ -585,6 +586,45 @@ class DB:
                 kind,
                 limit,
             )
+        return [dict(r) for r in rows]
+
+    # ---------- Event Bus 配置改动台账（见 migrations/003_bus_config.sql） ----------
+    async def bus_config_log(
+        self,
+        *,
+        stage: str,
+        changed: list[str],
+        before: dict,
+        after: dict,
+        note: str | None,
+        actor: str,
+        applied: str,
+        detail: str | None = None,
+    ) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """insert into bus_config_changes(stage, changed, before, after, note, actor, applied, detail)
+                   values($1,$2::jsonb,$3::jsonb,$4::jsonb,$5,$6,$7,$8)""",
+                stage,
+                json.dumps(changed, ensure_ascii=False),
+                json.dumps(before, ensure_ascii=False),
+                json.dumps(after, ensure_ascii=False),
+                note,
+                actor,
+                applied,
+                detail,
+            )
+
+    async def bus_config_history(self, limit: int = 20, stage: str | None = None) -> list[dict]:
+        sql = "select * from bus_config_changes"
+        args: list[Any] = []
+        if stage:
+            args.append(stage)
+            sql += f" where stage=${len(args)}"
+        args.append(limit)
+        sql += f" order by id desc limit ${len(args)}"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(sql, *args)
         return [dict(r) for r in rows]
 
     async def prune_workflows(self, keep: list[str]) -> int:

@@ -1,0 +1,166 @@
+{
+  "version": "2026.11.30.000000",
+  "vhost": "ci",
+  "note": "Event Bus 配置真源：每个 agent 对接消息队列的参数。默认值抄自改动前的 common/bus.py 常量（AGENT_QUEUES / _queue_args / declare_topology）与 scripts/run_local.sh（账号与端口），改默认值请同步 web-ui/src/data/bus-topology.ts。写这份文件的位置由 BUS_QUEUES_PATH 决定，见 common/bus_config.py。",
+  "envelope_ttl_ms": 900000,
+  "cmd_exchange": "ci.cmd",
+  "dlx_exchange": "ci.dlx",
+  "exchanges": [
+    {
+      "name": "ci.cmd",
+      "type": "topic",
+      "writers": "只有编排层（账号 ci_orch）",
+      "consumed_by": "q.agent.*（8 个）"
+    },
+    {
+      "name": "ci.result",
+      "type": "topic",
+      "writers": "各 agent（各自的 ci.result.<stage>）",
+      "consumed_by": "q.orch.results · q.audit.results"
+    },
+    {
+      "name": "ci.event",
+      "type": "topic",
+      "writers": "编排层与 agent",
+      "consumed_by": "q.orch.events · q.audit.events"
+    },
+    {
+      "name": "ci.dlx",
+      "type": "topic",
+      "writers": "broker 死信投递（不是应用）",
+      "consumed_by": "q.dlq"
+    }
+  ],
+  "agents": {
+    "monitor": {
+      "queue": "q.agent.monitor",
+      "exchange": "ci.cmd",
+      "binding_key": "ci.cmd.monitor.#",
+      "prefetch": 1,
+      "message_ttl_ms": 3600000,
+      "dlq_exchange": "ci.dlx",
+      "dlq_binding_key": "ci.dlq.monitor",
+      "account": "ci_agent_monitor",
+      "http_port": 8101
+    },
+    "triage": {
+      "queue": "q.agent.triage",
+      "exchange": "ci.cmd",
+      "binding_key": "ci.cmd.triage.#",
+      "prefetch": 4,
+      "message_ttl_ms": 3600000,
+      "dlq_exchange": "ci.dlx",
+      "dlq_binding_key": "ci.dlq.triage",
+      "account": "ci_agent_triage",
+      "http_port": 8102
+    },
+    "reviewer": {
+      "queue": "q.agent.reviewer",
+      "exchange": "ci.cmd",
+      "binding_key": "ci.cmd.reviewer.#",
+      "prefetch": 4,
+      "message_ttl_ms": 3600000,
+      "dlq_exchange": "ci.dlx",
+      "dlq_binding_key": "ci.dlq.reviewer",
+      "account": "ci_agent_reviewer",
+      "http_port": 8103
+    },
+    "remediation": {
+      "queue": "q.agent.remediation",
+      "exchange": "ci.cmd",
+      "binding_key": "ci.cmd.remediation.#",
+      "prefetch": 2,
+      "message_ttl_ms": 3600000,
+      "dlq_exchange": "ci.dlx",
+      "dlq_binding_key": "ci.dlq.remediation",
+      "account": "ci_agent_remediation",
+      "http_port": 8104
+    },
+    "reproduction": {
+      "queue": "q.agent.reproduction",
+      "exchange": "ci.cmd",
+      "binding_key": "ci.cmd.reproduction.#",
+      "prefetch": 4,
+      "message_ttl_ms": 3600000,
+      "dlq_exchange": "ci.dlx",
+      "dlq_binding_key": "ci.dlq.reproduction",
+      "account": "ci_agent_reproduction",
+      "http_port": 8105
+    },
+    "regression": {
+      "queue": "q.agent.regression",
+      "exchange": "ci.cmd",
+      "binding_key": "ci.cmd.regression.#",
+      "prefetch": 2,
+      "message_ttl_ms": 3600000,
+      "dlq_exchange": "ci.dlx",
+      "dlq_binding_key": "ci.dlq.regression",
+      "account": "ci_agent_regression",
+      "http_port": 8106
+    },
+    "ticketing": {
+      "queue": "q.agent.ticketing",
+      "exchange": "ci.cmd",
+      "binding_key": "ci.cmd.ticketing.#",
+      "prefetch": 2,
+      "message_ttl_ms": 3600000,
+      "dlq_exchange": "ci.dlx",
+      "dlq_binding_key": "ci.dlq.ticketing",
+      "account": "ci_agent_ticketing",
+      "http_port": 8107
+    },
+    "reporting": {
+      "queue": "q.agent.reporting",
+      "exchange": "ci.cmd",
+      "binding_key": "ci.cmd.reporting.#",
+      "prefetch": 2,
+      "message_ttl_ms": 3600000,
+      "dlq_exchange": "ci.dlx",
+      "dlq_binding_key": "ci.dlq.reporting",
+      "account": "ci_agent_reporting",
+      "http_port": 8108
+    }
+  },
+  "shared_queues": [
+    {
+      "name": "q.orch.results",
+      "bound_to": "ci.result",
+      "binding_key": "ci.result.*",
+      "message_ttl_ms": 3600000,
+      "max_length": null,
+      "note": "编排层消费 agent 结果的地方"
+    },
+    {
+      "name": "q.orch.events",
+      "bound_to": "ci.event",
+      "binding_key": "ci.event.#",
+      "message_ttl_ms": 3600000,
+      "max_length": null,
+      "note": "事件流（台账、进度）"
+    },
+    {
+      "name": "q.dlq",
+      "bound_to": "ci.dlx",
+      "binding_key": "ci.dlq.#",
+      "message_ttl_ms": 3600000,
+      "max_length": null,
+      "note": "死信落这里；队列里的死信熬过 TTL 会消失，运行状态页看到的是 dlq 表里的副本"
+    },
+    {
+      "name": "q.audit.results",
+      "bound_to": "ci.result",
+      "binding_key": "ci.result.*",
+      "message_ttl_ms": 604800000,
+      "max_length": 50000,
+      "note": "审计镜像，留 7 天"
+    },
+    {
+      "name": "q.audit.events",
+      "bound_to": "ci.event",
+      "binding_key": "ci.event.#",
+      "message_ttl_ms": 2592000000,
+      "max_length": 50000,
+      "note": "审计镜像，留 30 天"
+    }
+  ]
+}

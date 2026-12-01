@@ -129,4 +129,32 @@ export const api = {
   /** 故障注入演练（POST /api/ops/inject）：真的往总线发命令，用来验证幂等与 DLQ */
   inject: (body: T.InjectRequest) =>
     request<T.InjectResult>("/api/ops/inject", { method: "POST", body: JSON.stringify(body) }),
+
+  /**
+   * 「点我试试」发送通道（POST /api/dev/agents/{stage}/send）。
+   * 接口未实现：现在会拿到 404，DebugPage 据此显示「接口未接入」并给出请求预览。
+   * 契约、校验语义与待办见 web-ui/docs/debug-send-api.md 与 docs/backend-api-gaps.md。
+   */
+  mockSend: (stage: string, body: T.MockSendRequest) =>
+    request<T.MockSendResult>(`/api/dev/agents/${encodeURIComponent(stage)}/send`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /**
+   * Event Bus 现值（GET /api/bus/topology）。
+   * 接口未实现：现在拿到 404，BusPage 退回 src/data/bus-topology.ts 的本机镜像并标注来源。
+   */
+  busTopology: () => request<T.BusTopologyResponse>("/api/bus/topology"),
+
+  /**
+   * 下发某个 agent 的队列配置（PUT /api/bus/agents/{stage}）。
+   * 接口未实现：现在拿到 404，页面把它当「接口未接入」，改动只存本机草稿并给出请求预览。
+   * 校验语义、生效条件与待办见 web-ui/docs/event-bus-api.md 与 docs/backend-api-gaps.md §12。
+   */
+  busUpdate: (stage: string, body: T.BusUpdateRequest) =>
+    request<T.BusUpdateResult>(`/api/bus/agents/${encodeURIComponent(stage)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
 };

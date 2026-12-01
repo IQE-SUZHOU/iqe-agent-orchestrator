@@ -75,7 +75,18 @@ async def main() -> None:
             r = await c.get(css.group(1))
             check("真实 CSS 资产直出", r.status_code == 200, f"({r.status_code})")
 
-        for deep in ["/ui/tasks", "/ui/reports", "/ui/ops", "/ui/cases/abc123", "/ui/settings", "/ui/不存在的路由"]:
+        # /ui/bus（Event Bus 配置页）与 /ui/debug（「点我试试」）也在名单里：
+        # 两个页面在后端接口补齐之前就用本机兜底数据渲染，所以刷新必须落回 SPA 壳而不是 404。
+        for deep in [
+            "/ui/tasks",
+            "/ui/reports",
+            "/ui/ops",
+            "/ui/cases/abc123",
+            "/ui/settings",
+            "/ui/bus",
+            "/ui/debug",
+            "/ui/不存在的路由",
+        ]:
             r = await c.get(deep)
             check(f"深链回落 {deep}", r.status_code == 200 and 'id="app"' in r.text, f"({r.status_code})")
 

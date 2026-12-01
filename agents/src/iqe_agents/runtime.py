@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import aio_pika
 
 from .common import bus as bus_mod
+from .common import bus_config
 from .common.config import cfg
 from .common.contracts import is_valid_mode, stage_modes, validate_stage_contract
 from .common.db import DB
@@ -92,10 +93,9 @@ class AgentRuntime:
         setup_logging()
         await bus_mod.wait_ready(timeout=60)
         self.db = await DB.create()
-        self.bus = await bus_mod.connect(
-            declare=False, prefetch=bus_mod.AGENT_QUEUES[self.stage][2]
-        )
-        qname, bind, _pf = bus_mod.AGENT_QUEUES[self.stage]
+        # 队列名 / 绑定键 / 并发度读 bus-queues.json（与编排层同一份配置，见 common.bus_config）
+        qname, bind, prefetch = bus_config.agent_queue(self.stage)
+        self.bus = await bus_mod.connect(declare=False, prefetch=prefetch)
         # passive 声明只为在启动时校验队列已存在（不存在会立刻抛错）
         await self.bus.channel.declare_queue(qname, durable=True, passive=True)
         from .common.health import build_app, serve
@@ -103,7 +103,13 @@ class AgentRuntime:
         await serve(
             build_app(
                 title=f"ci-agent-{self.stage}",
-                probes={"stage": self.stage, "queue": qname, "binding": bind, "modes": self.modes},
+                probes={
+                    "stage": self.stage,
+                    "queue": qname,
+                    "binding": bind,
+                    "prefetch": prefetch,
+                    "modes": self.modes,
+                },
             )
         )
         log_with(

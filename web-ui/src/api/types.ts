@@ -415,3 +415,96 @@ export interface WorkflowModesResponse {
   items: WorkflowMode[];
   default_flow: WorkflowDraft;
 }
+
+/**
+ * 「点我试试」：给单个 agent 投一条自定义模拟数据。
+ * 契约见 web-ui/docs/debug-send-api.md —— **后端尚未实现**，现在调用返回 404，
+ * 页面把它当「接口未接入」处理，不伪造结果。
+ */
+export interface MockSendRequest {
+  /** 模式短名（scan / classify / gate1…），不是 monitor.scan 这种全名 */
+  mode: string;
+  /** 页面编辑的模拟输入 */
+  input: Record<string, unknown>;
+  /** 省略则由后端生成（建议以 mock- 开头，方便在台账里认出来） */
+  case_id?: string;
+  scenario?: string;
+  /** true = 跳过服务端契约校验直接投，用来演练 DLQ 路径 */
+  skip_validation?: boolean;
+}
+
+/** 发送回执（接口实现后按此形状返回） */
+export interface MockSendResult {
+  case_id: string;
+  idempotency_key: string;
+  mode: string;
+  stage: string;
+  published: number;
+  /** 该 case 产出的证据行数：> 0 说明 agent 真的处理了 */
+  evidence_rows: number;
+  /** > 0 说明消息被 agent 拒收进了 DLQ */
+  dlq_rows: number;
+  dlq_reason?: string | null;
+  /** 本机预校验/服务端校验不通过时返回；不通过就不会投 */
+  contract_errors?: { path: string; message: string }[];
+  stage_runs?: { stage: string; mode: string; status: string; detail?: string | null }[];
+}
+
+/**
+ * Event Bus 配置：每个 agent 对接消息队列的参数（队列、绑定键、并发度、TTL、死信、账号）。
+ * 契约见 web-ui/docs/event-bus-api.md —— **后端尚未实现**，现在两个接口都返回 404，
+ * BusPage 据此退回「本机镜像」（src/data/bus-topology.ts 抄自仓库现有配置）并照常允许编辑。
+ */
+export interface BusAgentDto {
+  stage: string;
+  queue: string;
+  exchange: string;
+  binding_key: string;
+  prefetch: number;
+  message_ttl_ms: number;
+  dlq_exchange: string;
+  dlq_binding_key: string;
+  account: string;
+  http_port?: number;
+  modes?: string[];
+}
+
+/** GET /api/bus/topology 的预期响应（拓扑真值应来自运行中的 broker，不是仓库常量） */
+export interface BusTopologyResponse {
+  vhost: string;
+  exchanges: { name: string; type: string; writers: string; consumed_by: string }[];
+  agents: BusAgentDto[];
+  shared_queues: {
+    name: string;
+    bound_to: string;
+    binding_key: string;
+    ttl_ms: number | null;
+    max_length: number | null;
+  }[];
+  /** 这批值的出处（broker 实时读取 / stage-contracts 常量 …），页面按它标注来源 */
+  source?: string;
+}
+
+/** PUT /api/bus/agents/{stage} 的请求体 */
+export interface BusUpdateRequest {
+  queue: string;
+  exchange: string;
+  binding_key: string;
+  prefetch: number;
+  message_ttl_ms: number;
+  dlq_exchange: string;
+  dlq_binding_key: string;
+  account: string;
+  /** 给运维留的一句话：为什么改 */
+  note?: string;
+}
+
+/** 下发回执：关键在「要不要重启 / 要不要重建队列」，这决定改完是否真的生效 */
+export interface BusUpdateResult {
+  stage: string;
+  changed: string[];
+  restart_required: boolean;
+  /** true = 改了队列声明参数，必须先删旧队列（RabbitMQ 队列参数不可变） */
+  requires_queue_recreate: boolean;
+  broker_error?: string | null;
+}

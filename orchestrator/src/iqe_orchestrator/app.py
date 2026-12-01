@@ -6,6 +6,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
+import jsonschema
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -16,13 +17,21 @@ from pydantic import BaseModel
 from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common.config import cfg
-from iqe_orchestrator.common.contracts import mode_authority, path_matrix
+from iqe_orchestrator.common.contracts import (
+    STAGES,
+    is_valid_mode,
+    mode_authority,
+    path_matrix,
+    stage_modes,
+    validate_stage_contract,
+)
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
 from iqe_orchestrator.common.logs import counters, log_with, setup_logging
 from iqe_orchestrator.common.mock import Fixtures
 
 from . import agents_catalog
+from . import bus_api
 from .dispatch import BusGateway
 from .graph import CaseEngine
 from .plan import LLMPlanner, PlanResolver, PlanStore
@@ -176,6 +185,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="CI Triage Orchestrator", lifespan=lifespan)
+
+# Event Bus 配置页（GET /api/bus/topology · PUT /api/bus/agents/{stage} …）单独一个模块，
+# 它要读 RabbitMQ 管理 API，与主编排链路互不相干。见 bus_api.py 头部说明。
+app.include_router(bus_api.router)
 
 
 # --------------------------------------------------------------------------- 健康
@@ -540,6 +553,150 @@ async def api_inject(req: InjectRequest):
         "published": times,
         "evidence_rows": ev,
         "dlq_rows": dlq,
+    }
+
+
+# --------------------------------------------------------------------------- 模拟投递（「点我试试」页）
+class MockSendRequest(BaseModel):
+    """调用方自己指定一条模拟数据投给某个 agent（契约：web-ui/docs/debug-send-api.md）。"""
+
+    mode: str  # 模式短名（scan / classify / gate1…），全名 monitor.scan 会被契约拒收
+    input: dict | None = None
+    case_id: str | None = None
+    scenario: str | None = None
+    #: true = 跳过服务端契约校验直接投，用来演练 DLQ 路径
+    skip_validation: bool = False
+    #: 等 agent 回结果的上限（秒）；被拒收时不会等满（见 dispatch.send_probe）
+    timeout_s: float | None = None
+
+
+def _mock_contract_errors(stage: str, mode: str, data: dict) -> list[dict]:
+    """mode 归属 + input 形状，返回前端 ``contract_errors`` 形状（``{path, message}``）。
+
+    ``validate_stage_contract(stage, "input", mode)`` 给的是**信封载荷**的 schema
+    （``{mode, input:{...}}``），页面上编辑的只是 ``input`` 那一层，
+    所以要取 ``properties.input`` 再校验，并把 ``$defs`` 带上，否则 ``$ref`` 解析不了。
+    """
+    if not is_valid_mode(stage, mode):
+        return [
+            {
+                "path": "mode",
+                "message": f"{stage} 没有 {mode or '（空）'} 这个模式，可用：{'、'.join(stage_modes(stage))}",
+            }
+        ]
+    try:
+        schema = validate_stage_contract(stage, "input", mode)
+    except Exception as exc:  # 契约文档本身出问题（stage 不存在 / 文档坏了）
+        return [{"path": "mode", "message": f"取不到 {stage}.{mode} 的 input 契约：{str(exc)[:200]}"}]
+    inner = dict((schema.get("properties") or {}).get("input") or {})
+    inner.setdefault("$defs", schema.get("$defs") or {})
+    validator = jsonschema.validators.validator_for(inner)(inner)
+    out = []
+    for err in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))[:8]:
+        path = ".".join(str(p) for p in err.absolute_path) or "input"
+        out.append({"path": path, "message": str(err.message)[:300]})
+    return out
+
+
+@app.post("/api/dev/agents/{stage}/send")
+async def api_mock_send(stage: str, req: MockSendRequest):
+    """发一条调用方指定的模拟数据给某个 agent，并把这一趟的产出读回来。
+
+    与 ``/api/ops/inject`` 的分工（别混用）：inject 是「故意发坏消息，演练 DLQ 与幂等」，
+    payload 由后端写死；本接口是「发一条**你给的**合法数据，看 agent 接不接、接了产出什么」。
+    两者互不影响，inject 的回归测试不受这里牵连。
+
+    只由页面点击触发，不接进 PlanResolver / 调度器 —— 它不是编排的一部分。
+    """
+    if stage not in STAGES:
+        raise HTTPException(404, f"未知的 stage：{stage}（可用：{'、'.join(STAGES)}）")
+    data = req.input or {}
+    problems = _mock_contract_errors(stage, req.mode, data)
+    if problems and not req.skip_validation:
+        # 先校验后投递：不通过就一条都不发，避免往 DLQ 灌垃圾（那是运维最烦的噪声来源）
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "契约校验未通过，未投递", "contract_errors": problems},
+        )
+    if RT.gw is None or RT.bus is None:
+        raise HTTPException(503, "编排层尚未连上消息总线，无法投递（/readyz 现在应该也是未通过）")
+    if RT.db is None:
+        raise HTTPException(503, "数据库未连接：mock case 与证据回读都不可用")
+
+    case_id = req.case_id or f"mock-{ulid()[:12]}"
+    run_id = f"mock-run-{ulid()[:8]}"
+    # stage_runs.case_id 有外键指向 cases：不先落一行 cases，这条投递记录根本写不进去，
+    # 台账也搜不到这次点击。signal 的 CHECK 只允许 none|error；status 用 mock
+    # 让这些演示数据在按状态过滤时天然分在一堆（case_id 也统一 mock- 前缀，方便批量清）。
+    await RT.db.create_case(
+        case_id=case_id,
+        run_id=run_id,
+        source="mock",
+        job=f"mock-{stage}",
+        build=None,
+        signal="error",
+        status="mock",
+        scenario_hint=req.scenario or "default",
+        payload={"mode": req.mode, "input": data, "via": "dev_send", "skip_validation": req.skip_validation},
+    )
+    env = make_command(
+        stage=stage,
+        action=req.mode,
+        case_id=case_id,
+        run_id=run_id,
+        step_id="s1",
+        attempt=1,
+        payload={"mode": req.mode, "input": data},
+        mode=req.mode,
+        scenario_hint=req.scenario or "default",
+    )
+    try:
+        probe = await RT.gw.send_probe(env, timeout_s=min(max(req.timeout_s or 20.0, 1.0), 120.0))
+    except Exception as exc:
+        log_with(log, "error", "mock_send_failed", stage=stage, case_id=case_id, err=str(exc)[:300])
+        raise HTTPException(502, f"投递失败：{str(exc)[:300]}") from exc
+
+    evidence_rows = await RT.db.evidence(case_id)
+    trace = [r for r in await RT.db.trace(case_id) if r.get("idempotency_key") == env["idempotency_key"]]
+    status = probe["status"]
+    await RT.db.set_case_status(
+        case_id,
+        "mock_done" if status == "ok" else "mock_rejected" if status == "rejected" else "mock_timeout",
+        progress={
+            "via": "dev_send",
+            "mode": req.mode,
+            "status": status,
+            "latency_ms": probe["latency_ms"],
+            "evidence_rows": len(evidence_rows),
+        },
+    )
+    return {
+        "case_id": case_id,
+        "idempotency_key": env["idempotency_key"],
+        "stage": stage,
+        "mode": req.mode,
+        "published": 1,
+        "status": status,
+        "latency_ms": probe["latency_ms"],
+        "evidence_rows": len(evidence_rows),
+        "evidence": [
+            {"id": e["id"], "stage": e["stage"], "kind": e["kind"], "excerpt": (e.get("excerpt") or "")[:200]}
+            for e in evidence_rows[:10]
+        ],
+        "dlq_rows": probe["dlq_rows"],
+        "dlq_reason": probe["dlq_reason"],
+        # 跳过校验投出去时，把服务端本会拦下的问题一并回显：页面能解释「为什么进 DLQ」
+        "contract_errors": problems,
+        "stage_runs": [
+            {
+                "stage": r.get("stage") or stage,
+                "mode": r.get("mode") or req.mode,
+                "status": r.get("status") or status,
+                "detail": (r.get("error") or {}).get("detail") if isinstance(r.get("error"), dict) else None,
+            }
+            for r in trace
+        ],
+        "output": probe["output"],
     }
 
 

@@ -49,6 +49,15 @@ def plans_dir() -> Path:
     return Path.cwd() / ".plans"
 
 
+def state_dir() -> Path | None:
+    """可写且（在部署里）持久的状态目录；没配 ``STATE_DIR`` / ``PLANS_DIR`` 时返回 None。
+
+    队列配置（``bus_config.config_path``）跟着它走：已经挂了持久卷的部署不用额外配
+    ``BUS_QUEUES_PATH``，页面上改的队列参数重启后还在。
+    """
+    return _env_dir("STATE_DIR") or _env_dir("PLANS_DIR")
+
+
 def migrations_dir() -> Path:
     """orchestrator 的 SQL 迁移目录（agents 侧没有 migration，调用即报错）。"""
     candidate = COMMON_DIR.parent / "migrations"
