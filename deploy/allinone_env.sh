@@ -6,6 +6,9 @@
 #   bash deploy/allinone_env.sh render  dev_red <TAG>     # 只打印清单，不碰集群
 #   bash deploy/allinone_env.sh deploy  dev_red <TAG>     # 建 ns/Secret + apply + 等就绪
 #   bash deploy/allinone_env.sh expose  dev_red           # 只 (重新) apply NodePort 那份
+#   bash deploy/allinone_env.sh env-of-branch <branch>    # 打印分支对应的环境名（未知分支报错）
+#   bash deploy/allinone_env.sh info-of-branch <branch>   # 打印 "env namespace 资源名"（deploy_allinone.sh 用）
+#   bash deploy/allinone_env.sh np-http <env>             # 打印该环境的 UI NodePort
 #
 # 环境矩阵——唯一来源就是下面这四行，改端口/换 namespace 只改这里：
 #
@@ -127,6 +130,21 @@ cmd_list() {
   done
 }
 
+# 分支 → 环境 的反向查询：Jenkins 自动链路（allinone-deploy 按 BRANCH 部署）从这里拿定位，
+# 保证「每个分支只允许存在一个环境」的命名唯一来源还是上面那张矩阵——新分支要环境，
+# 先在矩阵加行（namespace/资源名/NFS 目录/NodePort），再来这里查；矩阵里没有的分支直接拒绝。
+cmd_env_of_branch() { # $1=分支名 → 打印环境名
+  local b=$1 e
+  for e in dev dev_red dev_blue; do
+    [ "$(of_br "$e")" = "$b" ] && { echo "$e"; return 0; }
+  done
+  die "分支 $b 没有对应环境（矩阵：develop→dev / dev_red→dev_red / dev_blue→dev_blue）；要给新分支建环境先在 allinone_env.sh 矩阵加一行"
+}
+cmd_info_of_branch() { # $1=分支名 → 打印 "<env> <namespace> <资源名>"
+  local e; e=$(cmd_env_of_branch "$1")
+  echo "$e $(of_ns "$e") $(of_name "$e")"
+}
+
 cmd_status() {
   local e ns name
   for e in ${1:-dev dev_red dev_blue}; do
@@ -209,5 +227,8 @@ case "${1:-list}" in
   render) cmd_render "${2:-}" "${3:-}" ;;
   deploy) cmd_deploy "${2:-}" "${3:-}" ;;
   expose) cmd_expose "${2:-}" ;;
-  *) die "用法: $0 {list|status [env]|render <env> <TAG>|deploy <env> <TAG>|expose <env>}" ;;
+  env-of-branch) cmd_env_of_branch "${2:?用法: env-of-branch <branch>}" ;;
+  info-of-branch) cmd_info_of_branch "${2:?用法: info-of-branch <branch>}" ;;
+  np-http) e="${2:?用法: np-http <env>}"; env_known "$e" || die "未知环境 $e（dev / dev_red / dev_blue）"; of_np_http "$e" ;;
+  *) die "用法: $0 {list|status [env]|render <env> <TAG>|deploy <env> <TAG>|expose <env>|env-of-branch <branch>|info-of-branch <branch>|np-http <env>}" ;;
 esac

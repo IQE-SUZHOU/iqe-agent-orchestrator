@@ -1,0 +1,286 @@
+// iqe-agent-orchestrator_allinone-image · v2（全自动链路：分支变更 → 打镜像 → 自动部署）
+//
+// 职责：构建「全自包含镜像」（web-ui dist + 编排层 + Postgres + RabbitMQ，不含 Agent）并推 Harbor；
+//   构建成功后自动触发 iqe-agent-orchestrator_allinone-deploy，把 BRANCH 对应的环境更新掉
+//   （每个分支只允许一个环境，重部署同名替换，环境矩阵在 deploy/allinone_env.sh）。
+//
+// 自动触发（v2 核心）——inline script 任务没有 SCM，pollSCM 用不了，所以自建 SHA 对比：
+//   * cron H/10 例检：git ls-remote 远端 BRANCH 的 SHA，与 jsd 上的 marker
+//     （/home/amd/jenkins_ws/.allinone_last_built_<branch>）比对，无新提交的 tick 约 2 秒结束；
+//   * 只有「真构建成功且 PUSHED=1」才更新 marker——失败的下个 tick 自动重试；
+//   * LOCAL_REPO / IMAGE_TAG / FORCE 任一非默认 → 跳过检测直接构建（人工兜底）。
+//   部署默认真跑（DEPLOY_AFTER=true + DEPLOY_CONFIRM=yes）；要只渲染不动集群，把 DEPLOY_CONFIRM 清空。
+//
+// 为什么 pipeline 里看不到 docker build：真正的逻辑在仓库脚本 deploy/build_allinone.sh
+//   （tag 规则、*-allinone 仓库防呆、docker login、推送、机器可读收口都在那一份里）。
+//   pipeline 只做「取码 → 在 jsd 上跑脚本 → 转述结果」，人工与 CI 走同一条路径。
+//
+// 与生产镜像任务的边界：
+//   build-image              → 无状态镜像，推 iqe-agent-orchestrator/iqe-agent-orchestrator
+//   allinone-image（本任务） → 含 PG/MQ 的演示镜像，推 iqe-agent-orchestrator/iqe-agent-orchestrator-allinone
+//   两个仓库严格分开：build_allinone.sh 会拒绝把镜像推进非 *-allinone 仓库。
+//
+// 编排约束（实测，照做勿改）：
+//   * agent 只能 built-in：jsd_key 只挂在控制器 pod 里。
+//   * pod 里没有 docker / kubectl / 项目目录，一切实际工作必须 ${SSH} ${JSD} 到 jsd 上跑。
+//   * docker build 要 3-6 分钟（apt 装 PG + RabbitMQ），长 ssh 会被掐 → 远端 nohup + 轮询 ##RC=。
+//   * Groovy 字符串里不写八进制转义（'\\000' 之类单反斜杠会让 declarative AST 直接炸）。
+
+pipeline {
+  agent { label 'built-in' }
+
+  parameters {
+    string(name: 'BRANCH', defaultValue: 'develop',
+           description: '要打包的分支（从 GitHub 克隆时用）；cron 例检只盯这条分支')
+    string(name: 'GIT_URL', defaultValue: 'https://github.com/IQE-SUZHOU/iqe-agent-orchestrator.git',
+           description: '仓库地址（公开仓库匿名可克隆）')
+    string(name: 'LOCAL_REPO', defaultValue: '',
+           description: '非空 = 直接用 jsd 上这个已有克隆构建（开发期分支未 push 时用；只读使用，不 fetch/checkout；同时跳过变更检测）')
+    string(name: 'IMAGE_TAG', defaultValue: '',
+           description: '留空 = 自动生成 YYYYmmdd-HHMM-<git短sha>[-dirty]。填了就用它（仍会校验字符集；同时跳过变更检测）')
+    booleanParam(name: 'PUSH', defaultValue: true,
+                 description: 'false = 只构建不推 Harbor（验证用：Harbor 与集群都不会有任何变化，也不写已构建 marker）')
+    booleanParam(name: 'FORCE', defaultValue: false,
+                 description: 'true = 跳过变更检测，即使远端分支与上次已构建 SHA 一致也强制重打')
+    booleanParam(name: 'DEPLOY_AFTER', defaultValue: true,
+                 description: 'true = 构建成功后自动触发 allinone-deploy（自动链路默认开）；勾掉 = 只打镜像不部署')
+    string(name: 'DEPLOY_CONFIRM', defaultValue: 'yes',
+           description: '部署确认：yes = 真部署（更新 BRANCH 对应环境）；清空 = 只 dry-run 渲染清单，不动集群')
+  }
+
+  environment {
+    JSD = 'amd@172.31.1.15'
+    KEY = '/var/jenkins_home/.ssh/jsd_key'
+    SSH = "ssh -i ${KEY} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15"
+    WS  = '/home/amd/jenkins_ws/iqe-agent-orchestrator'
+    REG = '172.31.0.3:7777'
+    HARBOR_PROJECT = 'iqe-agent-orchestrator'
+    DEPLOY_JOB = 'iqe-agent-orchestrator_allinone-deploy'
+    HARBOR_ADMIN = credentials('harbor-admin-pass')
+  }
+
+  // cron 例检：每 10 分钟一次变更检测，无新提交的 tick 在 stage 0 跳过；
+  // disableConcurrentBuilds 会自动丢弃构建中的 tick。注意：cron 触发器要等本任务
+  // 跑过一次构建后才注册生效（declarative 的 job property 同步时机）。
+  triggers { cron('H/10 * * * *') }
+
+  options { timestamps(); disableConcurrentBuilds(); timeout(time: 3, unit: 'HOURS') }
+
+  stages {
+
+    stage('0. 变更检测') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        rm -f .skip
+        case "${BRANCH:-}"  in ''|*[!A-Za-z0-9._/-]*) echo "✗ BRANCH 非法：[${BRANCH:-}]"; exit 2;; esac
+        case "${GIT_URL:-}" in *[!A-Za-z0-9._/:@-]*) echo "✗ GIT_URL 非法：[${GIT_URL:-}]"; exit 2;; esac
+        if [ -n "${LOCAL_REPO:-}" ] || [ -n "${IMAGE_TAG:-}" ] || [ "${FORCE:-}" = "true" ]; then
+          echo "显式构建（LOCAL_REPO / IMAGE_TAG / FORCE）→ 跳过变更检测"
+          exit 0
+        fi
+        SAFE=$(printf '%s' "${BRANCH}" | tr -c 'A-Za-z0-9._' '_')
+        MARKER="/home/amd/jenkins_ws/.allinone_last_built_${SAFE}"
+        REMOTE=$(${SSH} ${JSD} "git ls-remote ${GIT_URL} refs/heads/${BRANCH}" | awk '{print $1}')
+        [ -n "$REMOTE" ] || { echo "✗ ${GIT_URL} 上没有分支 ${BRANCH}"; exit 2; }
+        LAST=$(${SSH} ${JSD} "cat '${MARKER}' 2>/dev/null || true")
+        echo "远端 ${BRANCH}   = ${REMOTE}"
+        echo "上次已构建     = ${LAST:-（无记录 → 视为有变更，构建）}"
+        if [ "$LAST" = "$REMOTE" ]; then
+          echo "== ${BRANCH} 与上次已构建一致 → 跳过（要强制重建就勾 FORCE）"
+          echo SKIP > .skip
+        fi
+        '''
+        script {
+          if (fileExists('.skip')) {
+            env.SHOULD_BUILD = '0'
+            currentBuild.description = "${params.BRANCH} 无新提交，cron 例检跳过"
+          } else {
+            env.SHOULD_BUILD = '1'
+          }
+        }
+      }
+    }
+
+    stage('1. 预检') {
+      when { expression { env.SHOULD_BUILD != '0' } }
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        case "${BRANCH:-}"     in ''|*[!A-Za-z0-9._/-]*) echo "✗ BRANCH 非法：[${BRANCH:-}]"; exit 2;; esac
+        case "${IMAGE_TAG:-}"  in *[!A-Za-z0-9._-]*)     echo "✗ IMAGE_TAG 非法：[${IMAGE_TAG:-}]"; exit 2;; esac
+        case "${GIT_URL:-}"    in *[!A-Za-z0-9._/:@-]*)  echo "✗ GIT_URL 非法：[${GIT_URL:-}]"; exit 2;; esac
+        case "${LOCAL_REPO:-}" in *[!A-Za-z0-9._/-]*)    echo "✗ LOCAL_REPO 非法：[${LOCAL_REPO:-}]"; exit 2;; esac
+        if [ -z "${LOCAL_REPO:-}" ] && [ -z "${GIT_URL:-}" ]; then
+          echo "✗ GIT_URL 和 LOCAL_REPO 都是空的：既没地方克隆，也没有可用的本地仓库"; exit 2
+        fi
+
+        ${SSH} ${JSD} "test -x /usr/bin/docker && test -x /usr/bin/git && echo 'jsd: docker+git ok'" \\
+          || { echo "✗ jsd 上没有 docker 或 git"; exit 2; }
+
+        USE=$(${SSH} ${JSD} "df -P /var/lib/docker 2>/dev/null | awk 'NR==2{print \\$5}'")
+        echo "jsd docker 盘已用 ${USE:-?}"
+        PCT=${USE%"%"}
+        if [ -n "$PCT" ] && [ "$PCT" -gt 90 ] 2>/dev/null; then
+          echo "! 磁盘已用 ${USE}：all-in-one 镜像约 1GB，构建可能中途写满（docker builder prune 后再跑）"
+        fi
+
+        CODE=$(curl -s --noproxy '*' -m 10 -u "${HARBOR_ADMIN}" -o /dev/null -w '%{http_code}' "http://${REG}/v2/")
+        [ "$CODE" = "200" ] || { echo "✗ Harbor /v2/ 预检失败 → $CODE"; exit 2; }
+        echo "Harbor 在线"
+
+        if [ -n "${LOCAL_REPO:-}" ]; then
+          ${SSH} ${JSD} "test -d ${LOCAL_REPO}/.git" || { echo "✗ LOCAL_REPO 不是 git 工作区"; exit 2; }
+        else
+          ${SSH} ${JSD} "git ls-remote --heads ${GIT_URL} ${BRANCH} | grep -q 'refs/heads/${BRANCH}$'" \\
+            || { echo "✗ ${GIT_URL} 上没有分支 ${BRANCH}（未 push 就填 LOCAL_REPO）"; exit 2; }
+        fi
+        '''
+      }
+    }
+
+    stage('2. 取码') {
+      when { expression { env.SHOULD_BUILD != '0' } }
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        if [ -n "${LOCAL_REPO:-}" ]; then
+          SRC=${LOCAL_REPO}
+          echo "用本机已有克隆：$SRC（只读：不 fetch、不 checkout）"
+        else
+          SRC=$WS
+          ${SSH} ${JSD} "
+            set -e
+            if [ ! -d $SRC/.git ]; then
+              mkdir -p $SRC; git -C $SRC init -q; git -C $SRC remote add origin ${GIT_URL}
+            fi
+            git -C $SRC remote set-url origin ${GIT_URL}
+            git -C $SRC fetch --depth=1 origin ${BRANCH}
+            git -C $SRC checkout -q -f FETCH_HEAD
+            git -C $SRC clean -qfdx
+          "
+        fi
+        ${SSH} ${JSD} "test -f $SRC/deploy/build_allinone.sh && test -f $SRC/deploy/allinone/Dockerfile" || {
+          echo "✗ $SRC 里没有 deploy/build_allinone.sh 或 deploy/allinone/Dockerfile"
+          echo "  把含这两个文件的提交 push 到 GitHub，或把 LOCAL_REPO 指向含它们的本机克隆"
+          exit 3
+        }
+        SHA=$(${SSH} ${JSD} "cd $SRC && git rev-parse --short HEAD" | tr -d '\\r')
+        echo "$SRC" > .src
+        echo "$SHA" > .sha
+        echo "commit=${SHA}"
+        '''
+        script {
+          env.SRC_DIR   = readFile('.src').trim()
+          env.BUILD_SHA = readFile('.sha').trim()
+        }
+      }
+    }
+
+    stage('3. 构建并推 Harbor') {
+      when { expression { env.SHOULD_BUILD != '0' } }
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        SRC=$(cat .src)
+        LOG=/tmp/iqe_allinone_${BUILD_NUMBER}.log
+        RS=/tmp/iqe_allinone_${BUILD_NUMBER}.sh
+        {
+          printf 'export SRC=%q PUSH=%q TAG=%q\\n' "$SRC" "$([ "${PUSH}" = "true" ] && echo 1 || echo 0)" "${IMAGE_TAG:-}"
+          cat <<'BODY'
+set -uo pipefail
+cd "$SRC" || exit 2
+bash deploy/build_allinone.sh
+echo "##RC=$?"
+BODY
+        } > remote_build_allinone.sh
+        ${SSH} ${JSD} "cat > $RS" < remote_build_allinone.sh
+        ${SSH} ${JSD} "setsid nohup bash $RS > $LOG 2>&1 < /dev/null & echo started"
+        echo "远端日志：jsd:$LOG"
+
+        RC=124
+        for i in $(seq 1 240); do
+          OUT=$(${SSH} ${JSD} "grep -a '^##RC=' $LOG 2>/dev/null | tail -1; echo ---; tail -2 $LOG 2>/dev/null")
+          echo "[$i] $(echo "$OUT" | tr '\\n' ' ' | cut -c1-220)"
+          if echo "$OUT" | grep -q '^##RC='; then
+            RC=$(echo "$OUT" | grep -a -o '##RC=.*' | head -1 | cut -d= -f2 | tr -d ' \\r')
+            break
+          fi
+          sleep 15
+        done
+        ${SSH} ${JSD} "cat $LOG" > build.log 2>/dev/null || true
+        echo "##RC=$RC" >> build.log
+        if [ "$RC" != "0" ]; then
+          echo "✗ 构建失败 rc=$RC（rc=124 = 轮询超时，远端可能还在跑，去 jsd:$LOG 看）"
+          tail -40 build.log
+          exit 1
+        fi
+        grep -a '^##' build.log | tail -8 || true
+        grep -a '^##IMAGE='  build.log | tail -1 | cut -d= -f2- > .built_image || true
+        grep -a '^##TAG='    build.log | tail -1 | cut -d= -f2- > .built_tag || true
+        grep -a '^##PUSHED=' build.log | tail -1 | cut -d= -f2- > .pushed || true
+        if [ ! -s .built_tag ] || [ ! -s .built_image ]; then
+          echo "✗ rc=0 但日志里没有 ##IMAGE=/##TAG=（build_allinone.sh 的输出契约破了）"
+          exit 1
+        fi
+        echo "镜像：$(cat .built_image)"
+        # 已构建 marker：只有真推了 Harbor 才记录，cron 例检据此判断「远端分支有没有新提交」。
+        # marker 必须放在 clone 目录之外——取码每次 git clean -qfdx，仓库内的文件会被清掉。
+        if [ "${PUSHED:-0}" = "1" ]; then
+          FULL=$(${SSH} ${JSD} "cd $(cat .src) && git rev-parse HEAD" | tr -d '\\r')
+          SAFE=$(printf '%s' "${BRANCH}" | tr -c 'A-Za-z0-9._' '_')
+          ${SSH} ${JSD} "echo ${FULL} > /home/amd/jenkins_ws/.allinone_last_built_${SAFE}"
+          echo "marker：${BRANCH} 已构建到 ${FULL}"
+        else
+          echo "! PUSH=false：不写 marker（cron 例检仍会视为未构建）"
+        fi
+        '''
+        archiveArtifacts artifacts: 'build.log, .src, .built_tag, .pushed', allowEmptyArchive: true, fingerprint: true
+        script {
+          env.PUSHED = fileExists('.pushed') ? readFile('.pushed').trim() : ''
+          currentBuild.description = "${env.BUILD_SHA} → " + readFile('.built_tag').trim() + (env.PUSHED == '1' ? '' : '（未推送）')
+        }
+      }
+    }
+
+    stage('4. 交接给 allinone-deploy') {
+      when {
+        allOf {
+          expression { params.DEPLOY_AFTER }
+          expression { env.SHOULD_BUILD != '0' }
+        }
+      }
+      steps {
+        script {
+          def tag = readFile('.built_tag').trim()
+          def mode = (params.DEPLOY_CONFIRM == 'yes') ? 'deploy' : 'dry-run'
+          echo "触发 ${env.DEPLOY_JOB}：MODE=${mode} IMAGE_TAG=${tag} BRANCH=${params.BRANCH}"
+          echo "环境按分支路由（develop→dev / dev_red→dev_red / dev_blue→dev_blue，每分支一个环境）；"
+          echo "MODE=deploy 时只有 dev 环境会先把形态 A scale 到 0（互斥），其余环境不受影响"
+          build job: env.DEPLOY_JOB, wait: true, timeout: 120, parameters: [
+            string(name: 'MODE',       value: mode),
+            string(name: 'IMAGE_TAG',  value: tag),
+            string(name: 'CONFIRM',    value: params.DEPLOY_CONFIRM),
+            string(name: 'BRANCH',     value: params.BRANCH),
+            string(name: 'GIT_URL',    value: params.GIT_URL),
+            string(name: 'LOCAL_REPO', value: params.LOCAL_REPO),
+            string(name: 'NOTE',       value: "由 ${env.JOB_NAME} #${env.BUILD_NUMBER} 触发"),
+          ]
+        }
+      }
+    }
+  }
+
+  post {
+    success {
+      script {
+        if (env.PUSHED == '1') {
+          echo '✅ 全自包含镜像已推 Harbor：' + (fileExists('.built_image') ? readFile('.built_image').trim() : '') + '（本任务从不 kubectl）'
+        } else {
+          echo '✅ 构建通过，但 PUSH=false：Harbor 与集群都没有变化。'
+        }
+      }
+    }
+    failure { echo '❌ 构建失败：看归档 build.log（仓库脚本原样输出，本地 bash deploy/build_allinone.sh 可复现）' }
+  }
+}

@@ -19,7 +19,8 @@ cd "$(dirname "$0")/../.."
 
 J="${JENKINS_URL:-http://172.31.0.3:30080}"
 JA="${JENKINS_AUTH:-}"
-ALLOWED=('iqe-agent-orchestrator_build-image' 'iqe-agent-orchestrator_deploy-image')
+ALLOWED=('iqe-agent-orchestrator_build-image' 'iqe-agent-orchestrator_deploy-image'
+         'iqe-agent-orchestrator_allinone-image' 'iqe-agent-orchestrator_allinone-deploy')
 
 jobs=("$@")
 if [ "${#jobs[@]}" -eq 0 ]; then jobs=("${ALLOWED[@]}"); fi
@@ -234,5 +235,6 @@ EOF
 done
 
 echo
-echo "任务页：$J/job/iqe-agent-orchestrator_build-image/ 、$J/job/iqe-agent-orchestrator_deploy-image/"
+echo "任务页："
+for j in "${ALLOWED[@]}"; do echo "  $J/job/$j/"; done
 echo "参数定义已直接写进 config.xml（不依赖首次运行）；改动 parameters 块后重跑本脚本即可同步。"

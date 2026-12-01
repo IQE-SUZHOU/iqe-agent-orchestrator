@@ -13,6 +13,7 @@
 | [03 · 编排层 LangGraph 设计](architecture/03-编排层LangGraph设计.md) | 两级编排来源、计划驱动的图、Validator V0–V9、LLMPlanner、Dispatch-Await、恢复与重放 |
 | [04 · Mock Agent 设计](architecture/04-Mock-Agent设计.md) | 8 个 Agent × 13 个 mode 的订阅/发布契约、剧本与夹具、闸门预检 |
 | [05 · 数据模型与部署演示](architecture/05-数据模型与部署演示.md) | 15 张表 DDL、部署拓扑与 env、演示脚本 D1–D16、观测 |
+| [11 · 前后端部署与交付链路](architecture/11-前后端部署与交付链路.md) | 前端到底部署在哪？三种形态（生产 / all-in-one / 本地源码）怎么打怎么上？Jenkins 四个任务各干什么？出问题怎么验收与回滚？ |
 | [06 · 边界与待确认](architecture/06-边界与待确认.md) | 非目标、风险清单、开放问题、从 Mock 到真实实现的替换点 |
 
 > 文档里的路径一律按**当前代码布局**书写：`common/data/schemas/` 指包内资源目录

@@ -1,4 +1,4 @@
-# 全自包含演示工作负载（PG + RabbitMQ + 编排层 + 8 Agent 挤在一个容器里）
+# 全自包含演示工作负载（PG + RabbitMQ + 编排层，不含 Agent；q.agent.* 由外部 Agent 消费）
 #
 # 与 20-orchestrator.yaml 的区别：那份是生产口径（无状态进程 + 集群共享 PG/MQ，形态 A）；
 # 这一份是形态 B（deploy/allinone），自带 broker 与库，用于业务对接联调与离线演示。
@@ -10,9 +10,10 @@
 # 对外暴露（AMQP 5672 / 管理台 15672 / UI 8080）不在本文件里，见 31-allinone-nodeport.yaml：
 # 默认只 ClusterIP，谁要对外谁显式 apply 那一份，避免"顺手一 apply 就把 broker 挂到办公网"。
 #
-# 应用前必须先把现有 Deployment 缩到 0，否则两套 broker 会让 q.agent.* 出现两个消费者：
-#   bash deploy/deploy_allinone.sh            # MODE=status 先看现状
-#   MODE=deploy CONFIRM=yes IMAGE_TAG=$TAG bash deploy/deploy_allinone.sh
+# 部署走 deploy/deploy_allinone.sh（按 BRANCH 路由到 allinone_env.sh 矩阵里的环境，每分支一个环境）：
+#   MODE=status bash deploy/deploy_allinone.sh
+#   MODE=deploy CONFIRM=yes BRANCH=develop IMAGE_TAG=$TAG bash deploy/deploy_allinone.sh
+# dev（develop）环境会先把形态 A 缩到 0（互斥）；dev_red/dev_blue 在独立 ns，不影响形态 A。
 #
 # 数据落在 172.31.0.3 的 NFS 上：PV/PVC 在 32-allinone-pv.yaml，必须先 apply 那一份。
 # 三个环境（dev / dev_red / dev_blue）各自独立一套，别共用 PV：

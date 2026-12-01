@@ -38,13 +38,11 @@ WORKDIR /build
 # 先只拷打包所需文件：改代码不会让依赖安装层失效
 COPY orchestrator/pyproject.toml orchestrator/MANIFEST.in orchestrator/README.md ./orchestrator/
 COPY orchestrator/src ./orchestrator/src
-COPY agents/pyproject.toml agents/MANIFEST.in agents/README.md ./agents/
-COPY agents/src ./agents/src
 # Vue SPA 产物随包安装（web.py find_dist：包内 web_dist）
 COPY --from=webui /build/web-ui/dist ./orchestrator/src/iqe_orchestrator/web_dist
-RUN python -m pip install --no-cache-dir ./orchestrator ./agents && rm -rf /build
+RUN python -m pip install --no-cache-dir ./orchestrator && rm -rf /build
 
-# 运行用户：9 个 python 进程用 10001（与根 Dockerfile 的 UID 保持一致）；
+# 运行用户：编排层 python 进程用 10001（与根 Dockerfile 的 UID 保持一致）；
 # postgres / rabbitmq 由各自的系统用户跑（entrypoint 里用 runuser 切）
 RUN useradd -r -u 10001 appuser \
     && mkdir -p /var/lib/ci-triage/plans /var/log/ci-triage \

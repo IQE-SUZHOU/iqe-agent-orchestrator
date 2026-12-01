@@ -6,6 +6,8 @@
 |---|---|---|
 | `iqe-agent-orchestrator_build-image` | `docker build` + 镜像内自检 + 推 Harbor | 从 GitHub 取 `feature/jsd_orchestrator`，构建并推送，**不碰集群** |
 | `iqe-agent-orchestrator_deploy-image` | 换镜像、必要时建库/建 Secret、盯 rollout | `MODE=status`：**只读现状**，什么都不改 |
+| `iqe-agent-orchestrator_allinone-image` | cron 例检远端分支（develop），有新提交才构建**全自包含镜像**（前端 dist + 编排层 + PG + RabbitMQ，不含 Agent）并推 Harbor，成功后自动触发下游部署 | cron 无新提交秒回；手动构建默认「打完即真部署」 |
+| `iqe-agent-orchestrator_allinone-deploy` | 把 all-in-one 镜像发到 BRANCH 对应的环境（矩阵 develop→dev / dev_red→dev_red / dev_blue→dev_blue，每分支一个环境，重部署同名替换） | `MODE=status`：**只读现状** |
 
 > **部署范围只有一件事：orchestrator。** 8 个 Agent 不在 k8s 部署，见下节。
 
@@ -27,6 +29,46 @@
 所以部署段的验收只到 orchestrator 的 `rollout` + `/readyz` + `/api/config`，**不验端到端跑单**。
 要端到端：本机 jsd 起 8 个 `ci-agent-*`（`scripts/run_local.sh`，连同一个 broker），
 或临时手动 `kubectl apply -f deploy/k8s/21-agents.yaml`。
+
+## all-in-one：前后端 + PG 同镜像（演示/交付口径）
+
+入口脚本与流水线：
+
+| 环节 | 仓库脚本 | Jenkins 任务 |
+|---|---|---|
+| 打包（含前端构建） | `deploy/build_allinone.sh` | `iqe-agent-orchestrator_allinone-image` |
+| 部署 / 回滚 | `deploy/deploy_allinone.sh` | `iqe-agent-orchestrator_allinone-deploy` |
+| 本地开发（不用镜像） | `scripts/dev_console.sh` | 无（源码直跑） |
+
+镜像内容：`node:22-alpine` 构建 web-ui → `dist` 拷进 `iqe_orchestrator/web_dist`；运行层是
+`python:3.12-slim` + `postgresql` + `rabbitmq-server` + `tini`。entrypoint 顺序拉起
+PG → MQ（vhost `/ci` + 9 账号）→ 编排层 `:8080`；**不含 Agent**，q.agent.* 留给外部 Agent 消费。
+
+**互斥（只对 dev/develop 环境生效）**：dev 与形态 A（`orchestrator` + 8 个 `agent-*`，
+共用 infra-database）同时跑会重复处置业务。所以：
+- dev 的 `MODE=deploy` 先把形态 A scale 到 0，原副本数写进 `deploy/.allinone_prev`；
+- `MODE=restore` 删掉该分支环境，dev 还会按该文件恢复形态 A。dev_red/dev_blue 在独立 ns，不影响形态 A。
+
+```bash
+# 打包（推 Harbor 的 *-allinone 仓库；tag 与 latest）
+bash deploy/build_allinone.sh
+PUSH=0 bash deploy/build_allinone.sh          # 只构建验证
+
+# 部署（人必须确认；不带 CONFIRM 会被脚本自己拒掉；BRANCH 默认 develop→dev）
+MODE=dry-run IMAGE_TAG=<tag> bash deploy/deploy_allinone.sh
+MODE=deploy CONFIRM=yes IMAGE_TAG=<tag> BRANCH=develop bash deploy/deploy_allinone.sh
+MODE=restore CONFIRM=yes BRANCH=develop bash deploy/deploy_allinone.sh   # 回滚
+
+# 验收
+kubectl -n ci-triage port-forward svc/allinone 18080:8080
+curl -s localhost:18080/readyz
+for p in 8080 8101 8102 8103 8104 8105 8106 8107 8108; do
+  kubectl -n ci-triage exec deploy/allinone -- curl -s -o /dev/null -w "$p %{http_code}\n" localhost:$p/healthz
+done
+```
+
+Jenkins 上两条任务的默认值都是「不改变集群」：打包任务 `PUSH=true` 只推镜像；
+部署任务 `MODE=status` 只读。真正上线要 `MODE=deploy` **且** `CONFIRM=yes`。
 
 ## 设计：逻辑在仓库里，Jenkins 只是遥控器
 

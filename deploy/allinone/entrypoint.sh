@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 全自包含演示镜像的入口：Postgres → RabbitMQ（vhost/账号）→ 编排层 → 8 个 Agent。
+# 全自包含演示镜像的入口：Postgres → RabbitMQ（vhost/账号）→ 编排层（不含 Agent）。
 #
 # 设计取舍：
 # - PG / RabbitMQ 用系统包自带的守护方式起（pg_ctlcluster / rabbitmq-server -detached），
 #   不引入 supervisord；进程少、日志直接落文件，排障时 docker exec 一看就懂。
-# - 编排层必须先于 Agent 就绪：拓扑（4 exchange + 13 队列）由编排层声明，Agent 只做 passive 校验。
-# - 9 个 python 进程统一用 appuser(10001) 跑，PG/MQ 用各自的系统用户。
+# - 拓扑（4 exchange + 13 队列）由编排层声明；镜像不含 Agent，q.agent.* 由外部 Agent 进程消费。
+# - 编排层 1 个 python 进程统一用 appuser(10001) 跑，PG/MQ 用各自的系统用户。
 set -euo pipefail
 
 CI_DEMO_PASS="${CI_DEMO_PASS:-ci-demo-pass}"
@@ -18,7 +18,6 @@ MGMT_PORT="${MGMT_PORT:-15672}"
 # vhost 名就是 ci：AMQP URI amqp://user:pw@host/ci 里的路径首段是分隔符，
 # 带斜杠的 "/ci" 是另一个 vhost 名字（不存在）。rabbitmqctl -p 要用不带斜杠的这个。
 VHOST="${MQ_VHOST:-ci}"
-STAGES=(monitor triage reviewer remediation reproduction regression ticketing reporting)
 
 log() { printf '[entrypoint] %s\n' "$*"; }
 die() {
@@ -169,8 +168,7 @@ amqp() { printf 'amqp://%s:%s@127.0.0.1:5672/ci' "$1" "$CI_DEMO_PASS"; }
 PIDS=()
 start_proc() { # name module amqp_url port svc
   local name="$1" module="$2" amqp_url="$3" port="$4" svc="$5"
-  # HTTP_PORT 必须逐进程给：Dockerfile 里的全局 8080 只属于编排层，
-  # 8 个 Agent 共用 8080 会 EADDRINUSE，uvicorn 启动失败后进程直接退出。
+  # HTTP_PORT 由调用方显式传入（当前仅编排层 :8080），不作为全局 ENV 交给所有进程。
   runuser -u "$APP_USER" -- env AMQP_URL="$amqp_url" SVC="$svc" HTTP_PORT="$port" \
     "$PYTHON" -m "$module" >>"$LOG_DIR/$name.log" 2>&1 &
   PIDS+=("$!")
@@ -186,31 +184,8 @@ done
 curl -fsS -m 2 "http://127.0.0.1:${HTTP_PORT}/readyz" >/dev/null 2>&1 \
   || die "编排层 /readyz 未就绪（拓扑没声明成功）"
 
-# ------------------------------------------------------------------ 4) 8 个 Agent（端口与 scripts/run_local.sh 的 8101..8108 一致）
-agent_port() {
-  local i=8100 s
-  for s in "${STAGES[@]}"; do
-    i=$((i + 1))
-    [ "$s" = "$1" ] && { printf '%s' "$i"; return; }
-  done
-  return 1
-}
-for s in "${STAGES[@]}"; do
-  start_proc "agent-$s" "iqe_agents.$s.main" "$(amqp "ci_agent_$s")" "$(agent_port "$s")" "agent-$s"
-done
-
-for s in "${STAGES[@]}"; do
-  port="$(agent_port "$s")"
-  for _ in $(seq 1 60); do
-    curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1 && break
-    sleep 1
-  done
-  # 端口没起来说明该 Agent 已经死了（常见原因：口令不对 / 队列不存在），必须 fail-fast
-  curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1 \
-    || die "agent-$s /healthz(:$port) 未就绪"
-done
-
 log "全部就绪：UI http://127.0.0.1:${HTTP_PORT}/ · MQ 管理台 :15672（ci_integration / \$CI_DEMO_PASS；guest 已废）· PG :5432"
+log "注意：本镜像不含 Agent，q.agent.* 由外部 Agent 进程消费；未接入前，扫描案件会停在 blocked（等待补料）。"
 log "跑一次演示扫描：curl -s -XPOST localhost:${HTTP_PORT}/api/scan -H 'content-type: application/json' -d '{\"scenario\":\"new_failure\",\"wait\":true}'"
 
 # ------------------------------------------------------------------ 5) 前台守候

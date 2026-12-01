@@ -1,0 +1,241 @@
+// iqe-agent-orchestrator_allinone-deploy · v2（环境按分支路由；由 allinone-image 自动触发）
+//
+// 职责：把 all-in-one 镜像（内含 PG + RabbitMQ + 编排层，不含 Agent）部署成 BRANCH 对应的
+//   all-in-one 环境，或只看现状 / 回滚。本任务从不 docker build（那是 allinone-image 的事）。
+//
+// 环境 = 分支单例（「每个分支只允许存在一个环境」）：
+//   develop→dev（ns ci-triage）/ dev_red→dev_red / dev_blue→dev_blue，命名唯一来源是
+//   deploy/allinone_env.sh 的矩阵；重部署同名替换，不会累积多套环境；未知分支在 stage 1 被拒。
+//
+// 真正的逻辑在仓库脚本 deploy/deploy_allinone.sh
+//   （Harbor 校验、互斥 scale、委托 allinone_env.sh 渲染/apply/rollout/暴露、
+//   ##ENV/##NS/##NAME/##NP_HTTP 收口都在那一份里）。
+//
+// 互斥（只对 dev/develop 生效）：dev 与形态 A（20-orchestrator.yaml，共用 infra-database）
+//   同时跑会重复处置业务。所以 MODE=deploy（dev 环境）会先把它们 scale 到 0，
+//   原副本数写进 deploy/.allinone_prev；MODE=restore 按它恢复。red/blue 不受影响。
+//
+// 安全梯：
+//   * MODE 默认 status  = 只看现状，什么都不改。
+//   * MODE=dry-run      = 渲染该分支环境的清单（PV/工作负载/NodePort），只读。
+//   * MODE=deploy       = 真部署，必须 CONFIRM=yes（上游自动链路默认传 yes）。
+//   * MODE=restore      = 删该分支环境并（dev）恢复形态 A 副本，同样必须 CONFIRM=yes。
+//
+// 编排约束（实测）：agent 只能 built-in；pod 里没有 kubectl，所有动作 ${SSH} ${JSD}；
+//   长任务远端 nohup + 轮询 ##RC=。
+
+pipeline {
+  agent { label 'built-in' }
+
+  parameters {
+    choice(name: 'MODE', choices: ['status', 'dry-run', 'deploy', 'restore'],
+           description: 'status=只读现状（默认）；dry-run=渲染分支环境清单；deploy=真部署（需 CONFIRM=yes；更新 BRANCH 对应环境，dev 环境还会把形态 A scale 到 0）；restore=删环境并恢复（同样需 CONFIRM=yes）')
+    string(name: 'IMAGE_TAG', defaultValue: '',
+           description: '要部署的 all-in-one tag（打包段结尾的 ##TAG=）。MODE=dry-run/deploy 时必填；status/restore 不用')
+    string(name: 'CONFIRM', defaultValue: '',
+           description: 'MODE=deploy 或 restore 时必须原样填 yes，否则任务在 stage 0 直接拒绝')
+    string(name: 'BRANCH', defaultValue: 'develop',
+           description: '部署到哪条分支对应的环境（develop→dev / dev_red→dev_red / dev_blue→dev_blue，矩阵见 deploy/allinone_env.sh）；清单也从这条分支取')
+    string(name: 'GIT_URL', defaultValue: 'https://github.com/IQE-SUZHOU/iqe-agent-orchestrator.git',
+           description: '仓库地址（公开仓库匿名可克隆）')
+    string(name: 'LOCAL_REPO', defaultValue: '',
+           description: '非空 = 用 jsd 上这个已有克隆里的清单部署（开发期分支未 push 时用）')
+    booleanParam(name: 'VERIFY', defaultValue: true,
+                 description: 'MODE=deploy 后是否盯 rollout 与 Pod 就绪（再经 NodePort 验 readyz 与 UI）')
+    string(name: 'NOTE', defaultValue: '', description: '备注，只写进构建描述')
+  }
+
+  environment {
+    JSD = 'amd@172.31.1.15'
+    KEY = '/var/jenkins_home/.ssh/jsd_key'
+    SSH = "ssh -i ${KEY} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15"
+    WS  = '/home/amd/jenkins_ws/iqe-agent-orchestrator'
+    NS  = 'ci-triage'
+  }
+
+  options { timestamps(); disableConcurrentBuilds(); timeout(time: 2, unit: 'HOURS') }
+
+  stages {
+
+    stage('0. 预检与闸门') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        case "${BRANCH:-}"     in ''|*[!A-Za-z0-9._/-]*) echo "✗ BRANCH 非法：[${BRANCH:-}]"; exit 2;; esac
+        case "${GIT_URL:-}"    in *[!A-Za-z0-9._/:@-]*)  echo "✗ GIT_URL 非法：[${GIT_URL:-}]"; exit 2;; esac
+        case "${LOCAL_REPO:-}" in *[!A-Za-z0-9._/-]*)    echo "✗ LOCAL_REPO 非法：[${LOCAL_REPO:-}]"; exit 2;; esac
+        case "${IMAGE_TAG:-}"  in *[!A-Za-z0-9._-]*)     echo "✗ IMAGE_TAG 非法：[${IMAGE_TAG:-}]"; exit 2;; esac
+
+        case "${MODE:-status}" in
+          deploy|restore)
+            if [ "${CONFIRM:-}" != "yes" ]; then
+              echo "✗ MODE=${MODE} 但 CONFIRM 不是 yes —— 已拒绝，集群一个字节都没动。"
+              echo "  确认要动集群就把 CONFIRM 填成 yes 重跑；只想看会改什么就选 MODE=dry-run。"
+              exit 2
+            fi ;;
+        esac
+        case "${MODE:-status}" in
+          dry-run|deploy)
+            [ -n "${IMAGE_TAG:-}" ] || { echo "✗ MODE=${MODE} 需要 IMAGE_TAG（打包段 ##TAG=）"; exit 2; } ;;
+        esac
+
+        ${SSH} ${JSD} "test -x /usr/local/bin/kubectl && echo 'jsd: kubectl ok'" \\
+          || { echo "✗ jsd 上没有 kubectl"; exit 2; }
+        ${SSH} ${JSD} "kubectl get ns ${NS} -o name" \\
+          || { echo "✗ 命名空间 ${NS} 不存在（或 kubeconfig 不对）"; exit 2; }
+        ${SSH} ${JSD} "kubectl auth can-i update deployments -n ${NS}" \\
+          || { echo "✗ 当前 kubeconfig 没有改 ${NS} Deployment 的权限"; exit 2; }
+
+        echo "== 现状（回滚锚点）"
+        ${SSH} ${JSD} "kubectl -n ${NS} get deploy -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,DESIRED:.spec.replicas,IMAGE:.spec.template.spec.containers[0].image"
+        if [ "${MODE:-status}" = "deploy" ]; then
+          echo "!! MODE=deploy：更新 ${BRANCH} 对应的环境；若该环境是 dev，还会先把上面形态 A 的副本数记下并 scale 到 0（互斥）"
+        fi
+        '''
+      }
+    }
+
+    stage('1. 取码（取清单与脚本）') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        if [ -n "${LOCAL_REPO:-}" ]; then
+          SRC=${LOCAL_REPO}
+          echo "用本机已有克隆：$SRC（只读：不 fetch、不 checkout）"
+        else
+          SRC=$WS
+          ${SSH} ${JSD} "
+            set -e
+            if [ ! -d $SRC/.git ]; then
+              mkdir -p $SRC; git -C $SRC init -q; git -C $SRC remote add origin ${GIT_URL}
+            fi
+            git -C $SRC remote set-url origin ${GIT_URL}
+            git -C $SRC fetch --depth=1 origin ${BRANCH}
+            git -C $SRC checkout -q -f FETCH_HEAD
+            git -C $SRC clean -qfdx
+          "
+        fi
+        ${SSH} ${JSD} "test -f $SRC/deploy/deploy_allinone.sh && test -f $SRC/deploy/k8s/30-allinone.yaml" || {
+          echo "✗ $SRC 里没有 deploy/deploy_allinone.sh 或 deploy/k8s/30-allinone.yaml"
+          echo "  把含它们的提交 push 到 GitHub，或把 LOCAL_REPO 指向含它们的本机克隆"
+          exit 3
+        }
+        SHA=$(${SSH} ${JSD} "cd $SRC && git rev-parse --short HEAD" | tr -d '\\r')
+        echo "$SRC" > .src
+        echo "$SHA" > .sha
+        echo "清单 ${SRC} @ ${SHA}"
+        # 分支 → 环境定位（唯一来源 allinone_env.sh 矩阵；未知分支在这里就拦下，别拖到 stage 2）
+        if ! ${SSH} ${JSD} "bash $SRC/deploy/allinone_env.sh env-of-branch '${BRANCH:-develop}' >/dev/null"; then
+          echo "✗ 分支 ${BRANCH:-develop} 在 allinone_env.sh 矩阵里没有对应环境"; exit 2
+        fi
+        ${SSH} ${JSD} "bash $SRC/deploy/allinone_env.sh info-of-branch '${BRANCH:-develop}'" | sed 's/^/环境定位：/'
+        '''
+        script {
+          env.SRC_DIR   = readFile('.src').trim()
+          env.BUILD_SHA = readFile('.sha').trim()
+          currentBuild.description = "${params.MODE} @ ${env.BUILD_SHA}"
+        }
+      }
+    }
+
+    stage('2. 执行 deploy_allinone.sh') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        SRC=$(cat .src)
+        LOG=/tmp/iqe_allinone_deploy_${BUILD_NUMBER}.log
+        RS=/tmp/iqe_allinone_deploy_${BUILD_NUMBER}.sh
+        {
+          printf 'export SRC=%q MODE=%q IMAGE_TAG=%q CONFIRM=%q NS=%q BRANCH=%q\\n' \\
+            "$SRC" "${MODE:-status}" "${IMAGE_TAG:-}" "${CONFIRM:-}" "${NS}" "${BRANCH:-develop}"
+          cat <<'BODY'
+set -uo pipefail
+cd "$SRC" || exit 2
+bash deploy/deploy_allinone.sh
+echo "##RC=$?"
+BODY
+        } > remote_deploy_allinone.sh
+        ${SSH} ${JSD} "cat > $RS" < remote_deploy_allinone.sh
+        ${SSH} ${JSD} "setsid nohup bash $RS > $LOG 2>&1 < /dev/null & echo started"
+        echo "远端日志：jsd:$LOG"
+
+        RC=124
+        for i in $(seq 1 200); do
+          OUT=$(${SSH} ${JSD} "grep -a '^##RC=' $LOG 2>/dev/null | tail -1; echo ---; tail -2 $LOG 2>/dev/null")
+          echo "[$i] $(echo "$OUT" | tr '\\n' ' ' | cut -c1-220)"
+          if echo "$OUT" | grep -q '^##RC='; then
+            RC=$(echo "$OUT" | grep -a -o '##RC=.*' | head -1 | cut -d= -f2 | tr -d ' \\r')
+            break
+          fi
+          sleep 15
+        done
+        ${SSH} ${JSD} "cat $LOG" > deploy.log 2>/dev/null || true
+        echo "##RC=$RC" >> deploy.log
+        grep -a '^##' deploy.log | tail -8 || true
+        if [ "$RC" != "0" ]; then
+          echo "✗ ${MODE} 没跑完 rc=$RC（rc=124 = 轮询超时，远端可能还在跑，去 jsd:$LOG 看）"
+          tail -50 deploy.log
+          echo "回滚：MODE=restore CONFIRM=yes BRANCH=${BRANCH:-develop} 重跑本任务（dev 环境按 deploy/.allinone_prev 恢复形态 A）"
+          exit 1
+        fi
+        # 收口标记 → 文件（MODE=deploy 时由 deploy_allinone.sh 输出），stage 3 据此定位验收目标
+        for k in ENV NS NAME NP_HTTP; do
+          grep -a "^##${k}=" deploy.log | tail -1 | cut -d= -f2- > ".env_${k}" 2>/dev/null || true
+        done
+        '''
+        archiveArtifacts artifacts: 'deploy.log, .src', allowEmptyArchive: true, fingerprint: true
+        script {
+          if (params.MODE == 'deploy') {
+            ['ENV', 'NS', 'NAME', 'NP_HTTP'].each { k ->
+              def f = ".env_${k}"
+              if (fileExists(f)) env."DEPLOY_${k}" = readFile(f).trim()
+            }
+            currentBuild.description = "${params.MODE} ${params.BRANCH} → 环境 ${env.DEPLOY_ENV ?: '?'}（ns ${env.DEPLOY_NS ?: '?'}）@ ${env.BUILD_SHA}"
+          }
+        }
+      }
+    }
+
+    stage('3. 线上验收') {
+      when {
+        allOf {
+          expression { params.MODE == 'deploy' && params.VERIFY }
+          expression { env.DEPLOY_NAME != null && env.DEPLOY_NAME != '' }
+        }
+      }
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        NS=${DEPLOY_NS:-ci-triage}; NAME=${DEPLOY_NAME:-allinone}; NP=${DEPLOY_NP_HTTP:-30680}
+        echo "== ${DEPLOY_ENV:-?} 环境（ns=${NS}，name=${NAME}）Deployment / Pod"
+        ${SSH} ${JSD} "kubectl -n ${NS} get deploy ${NAME} -o wide; kubectl -n ${NS} get pod -l app.kubernetes.io/name=${NAME} -o wide"
+        echo "== 就绪副本必须 = 1（allinone_env.sh 已做过容器内 readyz/管理台自证）"
+        R=$(${SSH} ${JSD} "kubectl -n ${NS} get deploy ${NAME} -o jsonpath='{.status.readyReplicas}'")
+        echo "readyReplicas=${R:-0}"
+        [ "${R:-0}" = "1" ] || { echo "✗ allinone 还没就绪"; exit 1; }
+        echo "-- 容器内 PG / MQ 存活"
+        ${SSH} ${JSD} "kubectl -n ${NS} exec deploy/${NAME} -- bash -lc 'pg_isready -h 127.0.0.1 -p 5432; rabbitmq-diagnostics -q ping'"
+        echo "-- 经 NodePort 127.0.0.1:${NP}（jsd 也是节点，NodePort 全节点监听）验 readyz 与 UI"
+        BODY=""
+        for i in 1 2 3 4 5; do
+          BODY=$(${SSH} ${JSD} "curl -s --noproxy '*' -m 3 http://127.0.0.1:${NP}/readyz || true")
+          echo "$BODY" | grep -q '"status":"ready"' && break
+          sleep 3
+        done
+        echo "readyz: ${BODY:0:120}"
+        echo "$BODY" | grep -q '"status":"ready"' || { echo "✗ readyz 未就绪"; exit 1; }
+        UI=$(${SSH} ${JSD} "curl -s --noproxy '*' -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:${NP}/ui/ || echo 000")
+        echo "/ui/ → $UI"
+        [ "$UI" = "200" ] || { echo "✗ SPA 未托管成功"; exit 1; }
+        echo "外部入口见 deploy.log 末尾（NodePort http:${NP} / AMQP / 管理台）"
+        echo "回滚：MODE=restore CONFIRM=yes BRANCH=${BRANCH}（删本分支环境；dev 还会把形态 A 副本恢复回去）"
+        '''
+      }
+    }
+  }
+
+  post {
+    success { echo "✅ ${params.MODE} 完成（分支 ${params.BRANCH} → 环境 ${env.DEPLOY_ENV ?: '见日志'}，每分支一个环境）。回滚：MODE=restore CONFIRM=yes BRANCH=${params.BRANCH}" }
+    failure { echo '❌ 失败：看归档 deploy.log。集群被改到一半时用 MODE=restore CONFIRM=yes BRANCH=<分支> 恢复' }
+  }
+}
