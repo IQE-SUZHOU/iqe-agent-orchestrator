@@ -240,14 +240,29 @@ allinone 自带 broker，`entrypoint.sh` 每次启动用 `setup_broker` 幂等�
 
 | `RUN_MOCK_AGENTS` | 行为 |
 | --- | --- |
-| `0`（默认，= `develop` 语义） | 只跑编排层；Agent 代码在镜像里但不起进程，日志明说「案件停在 blocked」 |
-| `1` | 按 `bus-queues.json` 的 12 个 mode 起 12 个进程（`AGENT_MODE=<mode>`，端口 8101–8112），演示整链路用 |
+| `0`（镜像默认，= `develop` 语义） | 只跑编排层；Agent 代码在镜像里但不起进程，日志明说「案件停在 blocked」 |
+| `1`（**k8s 演示环境用这个**，`30-allinone.yaml` 显式写死） | 按 `bus-queues.json` 的 12 个 mode 起 12 个进程（`AGENT_MODE=<mode>`，端口 8101–8112） |
 
-这样 Jenkins 那条链路的默认行为没被动过（**合并不能悄悄推翻别的分支更新的决策**），
-而 12 mode 拆分需要的手工演示仍可在同一个镜像里一键打开。
-`30-allinone.yaml` 里显式写了 `RUN_MOCK_AGENTS: "0"`，所以线上巡检不受影响——
-巡检是编排层自己只读轮询 Jenkins，**不依赖 Agent 消费**；受影响的是
-`POST /api/scan` 这类要 Agent 处置案件的链路，那条在线上会停在 `blocked`，是预期行为。
+这样镜像的默认行为没被动过（**合并不能悄悄推翻别的分支更新的决策**），
+而 12 mode 拆分需要的整链路演示在同一个镜像里一键可开。
+
+**但我原先写在同一节的判断是错的，线上实测把它推翻了**：我写过「`RUN_MOCK_AGENTS=0`
+所以线上巡检不受影响——巡检是编排层自己只读轮询 Jenkins，不依赖 Agent 消费」。
+错在把「调度在编排层」当成了「执行在编排层」。调度确实是编排层的 tick，
+到点之后是**把 monitor 命令投进 `q.agent.monitor.*`**（`inspection.py` 开头就写着走
+`dispatch.BusGateway.dispatch`），真 Jenkins 的读取发生在 monitor Agent 进程里。
+所以 `#5` 部署成功后跑第一轮巡检，结果是：
+
+```json
+{"status":"blocked","counts":{"observed":0,...},
+ "error":{"code":"timeout","detail":"等待 monitor 结果超过 30.0s"}}
+```
+
+结论改过来：**巡检和扫描一样依赖 Agent 消费者**，`RUN_MOCK_AGENTS=0` 的 allinone
+是一个"能打开但什么都跑不动"的环境。演示形态没有理由这样交付，于是
+`30-allinone.yaml` 显式写 `RUN_MOCK_AGENTS: "1"`。这里起 mock 不会抢真实团队的命令——
+allinone 自带容器内 RabbitMQ，真实团队的 Agent 连的是形态 A 那套 `infra-database` broker，
+两个 broker 之间没有一条共享队列。镜像默认值保持 `0` 不动。
 
 ### 5.5 合并手抖把线上打挂了一次（deploy #4 失败实录）
 
@@ -295,7 +310,7 @@ Jenkins `_allinone-deploy #4` 在「等就绪」5 分钟超时处失败（`3. �
 | L10 | `types.ts:502` 注释仍写"接口未接入"；BusPage/DebugPage 的「接口未接入（404）」pill 只在真 404 时出现 | 无害的防御分支 |
 | L11 | 会话域（chat）后端未实现，前端默认 mock | 文档里以 PLANNED 标注，审计工具每次都会提示 |
 | L12 | `demos/` 是 8 个单文件 demo（`develop` 口径），粒度是 stage；`agents/` 是 12 个 mode 进程 | demo 不是 Agent 实现，别拿 `demos/<NN>/demo.py` 当跨团队交付物；两套口径各说各的（`make demos-check` 只验 demo） |
-| L13 | 线上 allinone 默认 `RUN_MOCK_AGENTS=0` ⇒ `POST /api/scan` 的案件停在 `blocked` | 预期行为（无 Agent 消费）；要线上演示整链路，临时把该 env 设 `1` 再滚一次 |
+| L13 | ~~线上默认 `RUN_MOCK_AGENTS=0`~~ 已改为演示环境显式 `1`（§5.4）。留下的真问题：**没有消费者时只报 `timeout`**，不报「没人消费 `q.agent.monitor.*`」 | 巡检 blocked 的 30s `timeout` 会让人以为是 Jenkins 慢。该有一条 `no_consumer` 归因（比对队列 `consumers=0` 即可判定），下一轮补 |
 | L14 | 镜像没有"构建期就能起得来"的冒烟：`entrypoint.sh` 不在任何 CI 阶段里跑 | 坏入口要等到部署任务的 5 分钟等就绪才暴露（§5.5 就是）。方向：`_allinone-image` 里 `docker run` 起来探 `/readyz`，或给 entrypoint 加 `--dry-run` 分支 |
 | L15 | 本轮加进 `_allinone-deploy` 验收阶段的 `/bigscreen3d/` 断言，**要重装 job 才生效**（Jenkinsfile 是 `install_jobs.sh` 以 base64 CDATA 内嵌进 job 配置的） | `install_jobs.sh` 需要 `JENKINS_AUTH`，本机 `deploy/secrets.env` 没有 → 现阶段线上那个 job 跑的仍是旧脚本，大屏没托管只会由 `acceptance_online.sh` 抓到 |
 

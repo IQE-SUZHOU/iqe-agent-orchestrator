@@ -1,5 +1,6 @@
-# 全自包含演示工作负载（PG + RabbitMQ + 编排层；Agent 代码在镜像里但默认不起进程，
-# q.agent.* 默认由外部真实 Agent 消费，要容器内跑 12 个 mock 见下面的 RUN_MOCK_AGENTS）
+# 全自包含演示工作负载（PG + RabbitMQ + 编排层 + 12 个 mock Agent 进程，端口 8101..8112）。
+# Agent 在这份清单里是显式开的（RUN_MOCK_AGENTS=1，见下面的注释）：没有消费者，
+# 巡检与扫描都只能停在 blocked，这个形态就没有意义了。
 #
 # 与 20-orchestrator.yaml 的区别：那份是生产口径（无状态进程 + 集群共享 PG/MQ，形态 A）；
 # 这一份是形态 B（deploy/allinone），自带 broker 与库，用于业务对接联调与离线演示。
@@ -80,10 +81,16 @@ spec:
             - name: SCHEDULER_ENABLED
               value: "true"
             # 容器内要不要起 12 个 mock Agent（一个 mode 一个进程，端口 8101..8112）。
-            # 0 = 线上口径：q.agent.* 留给外部真实 Agent，命令没人消费时案件停在 blocked。
-            # 1 = 演示/自证口径：容器内自产自销跑通全链路，此时真实团队的 Agent 不能再连同一个 broker。
+            # **这份清单里写 1**（2026-12-01 线上实测之后改的，别改回 0）：
+            #   巡检计划到点后是把 monitor 命令投到 q.agent.monitor.* 的，容器里没人消费，
+            #   那一轮就停在 blocked / {"code":"timeout","detail":"等待 monitor 结果超过 30.0s"}——
+            #   扫描、整链路、大屏动线同理。这个形态是"自包含演示环境"，让它跑不起来等于自废。
+            # 为什么这里可以起 mock：allinone 自带一个容器内的 RabbitMQ，真实团队的 Agent 连的是
+            #   形态 A 那套 infra-database broker，两边根本不是一个 broker，抢不了同一条队列。
+            # 镜像的默认值仍然是 0（`docker run` 裸起的口径 = develop 的「去 Agent 打包」语义），
+            #   想只看编排层就 docker run -e RUN_MOCK_AGENTS=0。
             - name: RUN_MOCK_AGENTS
-              value: "0"
+              value: "1"
             # 巡检：走真 Jenkins + 计划驱动，与 00-infra.yaml 对齐（2026-12-01 改）。
             # 原来这里写着「这台 all-in-one 没有真 Jenkins」，靠整轮夹具扫描开箱出演示数据；
             # 实测 pod 内 curl http://172.31.0.3:30080/api/json 回 200——前提是错的，

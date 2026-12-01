@@ -11,7 +11,7 @@
 | Postgres | 容器内 `127.0.0.1:5432`，库 `ci_triage`，启动时自动建库 + 迁移。装的是 Debian 的 `postgresql` 元包，版本随 base 走（当前实测 17，数据目录 `/var/lib/postgresql/17/main`） |
 | RabbitMQ + management | `127.0.0.1:5672`，vhost `/ci`，管理台 `:15672`（guest/guest） |
 | 编排层 | `iqe_orchestrator.main`，API/UI `:8080`，启动时声明 4 exchange + 27 队列 |
-| 12 个 Agent 进程（**默认不起**） | 代码装在镜像里；`RUN_MOCK_AGENTS=1` 才按 `AGENT_MODE=<mode>` 起 12 个进程，健康检查 `:8101..8112` |
+| 12 个 Agent 进程 | 代码装在镜像里；按 `AGENT_MODE=<mode>` 起 12 个进程，健康检查 `:8101..8112`。**`docker run` 默认不起（`RUN_MOCK_AGENTS=0`），k8s 那份 `30-allinone.yaml` 显式写 `1`** |
 
 RabbitMQ 账号沿用星型权限模型：`ci_orch` + `ci_agent_<stage>_<mode>` 共 13 个，
 口令统一由 `CI_DEMO_PASS` 派生（默认 `ci-demo-pass`），Agent 账号对 `ci.cmd` 无写权限。
@@ -81,10 +81,14 @@ docker exec ci-allinone psql -U postgres -d ci_triage -c 'select status,count(*)
 * 数据：**裸 `docker run` 不加 volume 时数据在容器内**，`docker rm` 即清空；k8s 清单
   （`30-allinone.yaml` + `32-allinone-pv.yaml`）已把 `/var/lib/postgresql`、
   `/var/lib/rabbitmq`、`/var/lib/ci-triage`（plans）挂到 NFS 的 PVC 上，重启不丢。
-* 默认**不起 mock Agent 进程**（`RUN_MOCK_AGENTS=0`）：12 个 Agent 的代码在镜像里，
-  但只有编排层在跑。没有 Agent，案件发出去没人消费，会停在 `blocked`——
-  线上这样是刻意的：真实链路的 Agent 由各工程自己提供，演示镜像不该冒充它们。
-  要演示整链路就把 `RUN_MOCK_AGENTS=1` 传进去，entrypoint 会按 `AGENT_MODE` 起 12 个进程。
+* 起不起 mock Agent 由 `RUN_MOCK_AGENTS` 决定，**两个口径都要记住**：
+  * `docker run` 裸起：默认 `0`，只有编排层在跑（`develop` 的「去 Agent 打包」语义——
+    演示镜像不该冒充各工程自己的 Agent）。这时案件发出去没人消费，停在 `blocked`。
+  * k8s 的 `30-allinone.yaml`：显式 `1`。因为这个形态是"自包含演示环境"，
+    **巡检也一样依赖消费者**（巡检到点是往 `q.agent.monitor.*` 投命令，真 Jenkins 的读取
+    发生在 monitor Agent 里），没人消费就只能拿到 `blocked` + `timeout`。
+    这里起 mock 不会抢真实团队的命令：allinone 自带容器内 RabbitMQ，
+    真实团队的 Agent 连的是形态 A 那套 `infra-database` broker，不是一个 broker。
 * 演示口令是明文默认值，只用于本地/评审环境。k8s 里口令走 Secret
   `allinone-credentials`（`allinone_env.sh` 部署时若不存在会自动生成随机值，不回显）。
 * 镜像体积约 700MB–1GB（erlang + postgres + python 依赖）。

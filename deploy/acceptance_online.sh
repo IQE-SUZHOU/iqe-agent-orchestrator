@@ -89,19 +89,40 @@ except Exception: print("")' 2>/dev/null)
 fi
 
 if [[ -n "${ID:-}" ]]; then
-  RUN=$(Q -XPOST "$BASE/api/inspections/$ID/run?wait=true")
-  ck "status=done"  "$(echo "$RUN" | grep -o '"status":"[a-z_]*"' | head -1)" '"status":"done"'
-  ck "error=null"   "$(echo "$RUN" | grep -o '"error":null' | head -1)"       '"error":null'
-  # 注意：run 的响应里**没有** source 字段（只有 exec_id/scan_id/status/counts/error）。
-  # 「数据是不是真 Jenkins」要看落库案件的 source，别在 run 响应上找——踩过一次。
-  OBS=$(echo "$RUN" | "$PY" -c 'import json,sys
-try: print((json.load(sys.stdin).get("counts") or {}).get("observed", -1))
+  # wait=true 会挂到整轮结束：Jenkins 拉取 + monitor 那一段本身有 30s 等待窗口，
+  # 25s 的通用超时会把"其实跑完了"读成空响应（线上真踩过），这里单独给 180s。
+  RUN=$(curl -s -m 180 --noproxy '*' -XPOST "$BASE/api/inspections/$ID/run?wait=true")
+  # 台账才是真相：run 响应可能因超时/代理为空，exec 记录一定落库。
+  # 判定串一律用紧凑 JSON：ck 的期望串是 "$3"*，引号包住的 * 是字面量而不是通配符，
+  # 所以期望值必须和实际字节完全一致（json.dumps 默认带空格，会判成不等）。
+  EX=""
+  for _ in $(seq 1 18); do
+    EX=$(Q "$BASE/api/inspections/$ID/execs" | "$PY" -c '
+import json,sys
+its = (json.load(sys.stdin).get("items") or [])
+for e in its:
+    if e.get("fire_reason") == "manual":
+        print(json.dumps({"status": e.get("status"), "error": e.get("error"),
+                          "observed": (e.get("counts") or {}).get("observed", -1)},
+                         separators=(",", ":")))
+        break' 2>/dev/null)
+    [[ -n "$EX" ]] && ! echo "$EX" | grep -qE '"status":"(running|pending|queued)"' && break
+    sleep 10
+  done
+  echo "  · 台账（manual 那一轮）：${EX:0:220}"
+  ck "台账 status=done" "$(echo "$EX" | grep -o '"status":"[a-z_]*"' | head -1)" '"status":"done"'
+  ck "台账 error=null"  "$(echo "$EX" | grep -o '"error":null' | head -1)"        '"error":null'
+  OBS=$(echo "$EX" | "$PY" -c 'import json,sys
+try: print(json.load(sys.stdin).get("observed", -1))
 except Exception: print(-1)' 2>/dev/null)
   if [[ "${OBS:-x}" =~ ^[0-9]+$ ]] && (( OBS >= 1 )); then
     echo "  ✓ observed=$OBS（窗口内真 Jenkins 构建条数）"; pass=$((pass+1))
   else
-    echo "  ✗ observed=$OBS：窗口内没抓到构建，或 Jenkins 调用有问题"; fail=$((fail+1))
+    echo "  ✗ observed=$OBS：窗口内没抓到构建。status=blocked + error=timeout 的经典成因是"
+    echo "    **没人消费 q.agent.monitor.***（RUN_MOCK_AGENTS=0），不是 Jenkins 慢"; fail=$((fail+1))
   fi
+  # run 的响应里**没有** source 字段（只有 exec_id/scan_id/status/counts/error）；
+  # 「数据是不是真 Jenkins」要看落库案件的 source，别在 run 响应上找——踩过一次。
   ck "案件 source=jenkins" "$(Q "$BASE/api/cases?limit=12" | "$PY" -c '
 import json,sys
 sel = set(json.loads(sys.argv[1]))
