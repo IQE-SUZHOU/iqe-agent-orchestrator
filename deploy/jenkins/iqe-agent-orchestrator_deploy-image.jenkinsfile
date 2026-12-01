@@ -8,9 +8,9 @@
 // pipeline 只负责：取码 → 在 jsd 上跑那个脚本 → 盯 /readyz 验收 → 把失败说清楚。
 //
 // 部署范围（务必先看）：只有 orchestrator 一个 Deployment。
-//   8 个 Agent 已决定不在 k8s 部署：deploy_image.sh 不 apply deploy/k8s/21-agents.yaml，
+//   12 个 Agent 进程（一个 mode 一个进程）已决定不在 k8s 部署：deploy_image.sh 不 apply deploy/k8s/21-agents.yaml，
 //   不滚动也不删除集群里现存的 agent-* Deployment（日志里它们只做展示，改不了）。
-//   连带后果：agent 进程是 q.agent.<stage> 唯一的消费者，k8s 侧没有 agent 时
+//   连带后果：agent 进程是 q.agent.<stage>.<mode> 唯一的消费者，k8s 侧没有 agent 时
 //   端到端流程会停在第一个 stage（Case 一直 running）。所以本任务的验收只看
 //   orchestrator 的 rollout / /readyz / /api/config，**不验端到端跑单**。
 //
@@ -205,7 +205,7 @@ BODY
         echo "-- 验收：API 列 3 条 case"
         curl -s --noproxy '*' -m 10 "${UI}/api/cases?limit=3" | head -c 300; echo
         echo '   本任务到此为止：不提交新 case、不等 12 节点跑完。'
-        echo '   8 个 agent 不在 k8s 跑，新 case 会停在第一个 stage —— 那是「没人消费队列」，不是编排层挂了。'
+        echo '   12 个 mode 的 mock agent 不在 k8s 跑，新 case 会停在第一个 stage —— 那是「没人消费队列」，不是编排层挂了。'
         echo '   要端到端跑单：在本机 jsd 起 8 个 ci-agent-*（连同一个 broker），或临时手动 apply 21-agents.yaml。'
         echo "UI  ${UI}/ui/"
         '''

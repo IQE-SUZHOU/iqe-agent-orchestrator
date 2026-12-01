@@ -44,6 +44,8 @@ PROVIDERS = frozenset(
     }
 )
 VERB_POLICIES = frozenset({"const", "field", "gate1_decision", "bool_map"})
+# daily_report 已随 reporting.daily 下线（日报改由编排层 reporting.trigger_daily 自汇总落库）；
+# graph._store_artifacts 里的分派分支暂留作死代码，节点侧不再允许声明这个 writer。
 ARTIFACT_WRITERS = frozenset(
     {
         "review",
@@ -51,7 +53,6 @@ ARTIFACT_WRITERS = frozenset(
         "verification",
         "regression",
         "ticket",
-        "daily_report",
         "kb_write",
         "case_report",
     }
@@ -104,7 +105,7 @@ class Snapshot:
 
     @property
     def invalidate_on_jump(self) -> list[str]:
-        # v1：13 个节点的 advance 一致，取任一节点即可（生成器保证同值）
+        # v1：全部节点的 advance 一致，取任一节点即可（生成器保证同值）
         for node in self.nodes.values():
             return list(node["advance"]["invalidate_on_jump"])
         return []
@@ -151,9 +152,7 @@ def validate(doc: dict[str, Any]) -> list[str]:
     ):
         got = set(doc.get(name) or [])
         if got != allowed:
-            problems.append(
-                f"{name} 与实现不一致：文件 {sorted(got)}，实现 {sorted(allowed)}"
-            )
+            problems.append(f"{name} 与实现不一致：文件 {sorted(got)}，实现 {sorted(allowed)}")
 
     verbs = set(doc.get("verbs") or [])
     if not verbs:
@@ -224,9 +223,7 @@ def _check_node(
             out.append(f"{key}: contract.{which} 指向不存在的位置 {ref}")
 
     out.extend(f"{key}: {p}" for p in _check_input(node.get("input") or {}, state_keys))
-    out.extend(
-        f"{key}: {p}" for p in _check_verb(node.get("verb") or {}, verbs, is_override=False)
-    )
+    out.extend(f"{key}: {p}" for p in _check_verb(node.get("verb") or {}, verbs, is_override=False))
     for art in node.get("artifacts") or []:
         writer = art.get("writer")
         if writer not in ARTIFACT_WRITERS:
@@ -318,6 +315,9 @@ _BANNED = (
     "ci.result.",
     "ci.event.",
     "q.agent.",
+    # 拆分后新增：回程队列也是队列，节点定义里出现任何队列名都是越界
+    # （队列归 bus-queues.json 管，节点只说「找哪个 mode 做什么事」）。
+    "q.reply.",
     "q.orch.",
     "amqp://",
     "http://",
@@ -534,11 +534,7 @@ def resolve_value(ref: dict[str, Any], ctx: ResolveContext) -> Any:
         return ctx.today()
     if src == "state":
         key = ref["key"]
-        value = (
-            ctx.state[key]
-            if ref.get("required")
-            else ctx.state.get(key, ref.get("default"))
-        )
+        value = ctx.state[key] if ref.get("required") else ctx.state.get(key, ref.get("default"))
         op = ref.get("op")
         if op in ("add", "add_clamp"):
             value = int(value or 0) + int(ref.get("add", 0))

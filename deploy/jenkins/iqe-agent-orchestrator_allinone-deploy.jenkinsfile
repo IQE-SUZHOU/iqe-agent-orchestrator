@@ -227,6 +227,14 @@ BODY
         UI=$(${SSH} ${JSD} "curl -s --noproxy '*' -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:${NP}/ui/ || echo 000")
         echo "/ui/ → $UI"
         [ "$UI" = "200" ] || { echo "✗ SPA 未托管成功"; exit 1; }
+        echo "-- 3D 大屏：镜像里没 COPY bigscreen3d 时这里会 404（本机全绿、线上大屏没了的真实教训）"
+        BS=$(${SSH} ${JSD} "curl -s --noproxy '*' -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:${NP}/bigscreen3d/ || echo 000")
+        echo "/bigscreen3d/ → $BS"
+        [ "$BS" = "200" ] || { echo "✗ 3D 大屏未托管（查 deploy/allinone/Dockerfile 的 COPY bigscreen3d）"; exit 1; }
+        echo "-- 线上代码版本自证（滞后时这里最先看出来）"
+        ${SSH} ${JSD} "curl -s --noproxy '*' -m 5 http://127.0.0.1:${NP}/api/config | head -c 300; echo"
+        echo "-- 队列拓扑自证：queues_missing 必须是 []"
+        ${SSH} ${JSD} "curl -s --noproxy '*' -m 8 http://127.0.0.1:${NP}/api/bus/topology | head -c 300; echo"
         echo "外部入口见 deploy.log 末尾（NodePort http:${NP} / AMQP / 管理台）"
         echo "回滚：MODE=restore CONFIRM=yes BRANCH=${BRANCH}（删本分支环境；dev 还会把形态 A 副本恢复回去）"
         '''

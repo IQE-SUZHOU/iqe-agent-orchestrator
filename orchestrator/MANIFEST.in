@@ -1,4 +1,6 @@
 recursive-include src/iqe_orchestrator/common/data *
 recursive-include src/iqe_orchestrator/web_dist *
+recursive-include src/iqe_orchestrator/bigscreen_dist *
 recursive-include src/iqe_orchestrator/migrations *.sql
+recursive-include src/iqe_orchestrator/mode_samples *.json
 include src/iqe_orchestrator/py.typed

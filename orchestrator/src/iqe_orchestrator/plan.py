@@ -61,7 +61,8 @@ ROUTE_VERBS = {
 }
 JUMP_VERBS = {"rework", "needs_info"}
 BANNED = re.compile(
-    r"(ci\.cmd\.|ci\.result\.|ci\.event\.|q\.agent\.|q\.orch\.|exchange\b|amqp://|http://|https://|localhost|127\.0\.0\.1)"
+    r"(ci\.cmd\.|ci\.result\.|ci\.event\.|q\.agent\.|q\.reply\.|q\.orch\."
+    r"|exchange\b|amqp://|http://|https://|localhost|127\.0\.0\.1)"
 )
 STEP_ID = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
 

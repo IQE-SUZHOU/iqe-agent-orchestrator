@@ -1,6 +1,13 @@
-"""Monitor 剧本：读 Mock CI 流水 → 逐 build 签名 → 去噪/合并 → observations + counts。
+"""Monitor 剧本：取一轮 CI 流水 → 逐 build 签名 → 去噪/合并 → observations + counts。
 
-替换点（真实实现）：`_load_feed` → Jenkins REST（builds/wfapi + JUnit）轮询；签名算法保持一致。
+数据源两条路，走哪条由**命令**决定，不由 Agent 自己猜：
+
+| 命令里有什么 | 数据从哪来 | observations 里的 source |
+|---|---|---|
+| `input.inspection` + `input.jobs_filter`（巡检计划到点下发的） | Jenkins REST（`jenkins_feed`，只读） | `jenkins` |
+| 只有 `scan_id / lookback`（手工 `POST /api/scan`、场景演示） | 夹具 `ci_feed/<scenario>.json` | `mock-jenkins` |
+
+签名、降噪、同族合并的算法两条路完全共用 —— 换的只是数据从哪来。
 
 剧本规则（确定性，同一输入同一输出）：
 1. SUCCESS            → signal=none，signature=null，不占用下游。
@@ -20,6 +27,8 @@ from typing import Any
 from iqe_agents.common.config import cfg
 from iqe_agents.common.tools.fingerprint import component_of, signature_family, signature_of
 from iqe_agents.runtime import Blocked, Ctx
+
+from . import jenkins_feed
 
 log = logging.getLogger("agent.monitor.playbook")
 
@@ -90,11 +99,22 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     src = payload.get("input", {}) or {}
     scan_id = src.get("scan_id") or ctx.env.get("run_id") or "scan-unknown"
     lookback = src.get("lookback") or "15m"
-    jobs_filter = list(src.get("jobs_filter") or [])
+    jobs_filter = [str(x).strip() for x in (src.get("jobs_filter") or []) if str(x).strip()]
+    inspection = src.get("inspection") or {}
 
-    feed = _load_feed(ctx)
+    if inspection and jobs_filter:
+        # 巡检计划点名的 pipeline：真去 Jenkins 取。取不到就 Blocked，不拿夹具冒充。
+        feed = await jenkins_feed.load_feed(
+            jobs_filter,
+            lookback,
+            int(getattr(cfg, "jenkins_builds_limit", 20) or 20),
+        )
+        source_name = str(feed.get("source") or jenkins_feed.SOURCE_NAME)
+    else:
+        feed = _load_feed(ctx)
+        source_name = SOURCE_NAME
     builds = list(feed.get("builds") or [])
-    job_default = feed.get("job_default") or SOURCE_NAME
+    job_default = feed.get("job_default") or source_name
     known = _known_families(ctx)
     threshold = float(getattr(cfg, "noise_threshold", NOISE_SUPPRESS) or NOISE_SUPPRESS)
 
@@ -111,7 +131,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             rows.append(
                 {
                     "obs_id": f"obs-{scan_id}-{number}",
-                    "source": SOURCE_NAME,
+                    "source": source_name,
                     "job": job,
                     "build": number,
                     "result": result,
@@ -146,7 +166,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         )
         row = {
             "obs_id": f"obs-{scan_id}-{number}",
-            "source": SOURCE_NAME,
+            "source": source_name,
             "job": job,
             "build": number,
             "result": result,
@@ -251,12 +271,15 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "observations": rows,
         "counts": counts,
         "scan_window": lookback,
-        "source_status": [
-            {
-                "name": SOURCE_NAME,
-                "ok": True,
-                "feed": _feed_file(ctx, ctx.scenario or "default"),
-                "job_default": job_default,
-            }
-        ],
+        "source_status": list(
+            feed.get("source_status")
+            or [
+                {
+                    "name": source_name,
+                    "ok": True,
+                    "feed": _feed_file(ctx, ctx.scenario or "default"),
+                    "job_default": job_default,
+                }
+            ]
+        ),
     }

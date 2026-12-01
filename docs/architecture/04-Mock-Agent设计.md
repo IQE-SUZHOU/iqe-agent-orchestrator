@@ -1,6 +1,6 @@
-# 04 Mock Agent 设计（8 个消费者 × 13 个 mode）
+# 04 Mock Agent 设计（8 个消费者 × 12 个 mode）
 
-图中的 12 个阶段由 **8 个部署单元 × 13 个执行单元（stage:mode）** 承载：
+图中的 12 个阶段由 **8 个部署单元 × 12 个执行单元（stage:mode）** 承载：
 
 | 阶段 | 承载 | 阶段 | 承载 |
 |---|---|---|---|
@@ -9,7 +9,7 @@
 | 3 分流闸门 | `reviewer:gate1` | 7b 建单 | `ticketing:create` |
 | 4a 自动修复 | `remediation:fix` | 8b 工单闸门 | `reviewer:gate3` |
 | 4b 受控复现 | `reproduction:evidence` | 9 报告 | `reporting:case` |
-| 5a 修复验证 | `reproduction:verify` | 9 日报 | `reporting:daily` |
+| 5a 修复验证 | `reproduction:verify` | 9 日报 | 编排层汇总（不再是 agent mode） |
 | 5b 回归判定 | `regression:check` | | |
 
 ---
@@ -202,10 +202,12 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 
 | 项 | 内容 |
 |---|---|
-| 命令 / 结果 | `ci.cmd.reporting.case\|daily` / `ci.result.reporting` |
-| 输入 | `case`：`case_id`；`daily`：`day` |
-| 输出 | `case`：`report_md` `metrics` `kb_writes[]`；`daily`：`report_md` `metrics` |
-| 数据源 | 全部是 Postgres（cases / stage_runs / evidence / scans / daily_reports），剧本不做推理 |
+| 命令 / 结果 | `ci.cmd.reporting.case` / `ci.result.reporting` |
+| 输入 | `case`：`case_id` |
+| 输出 | `case`：`report_md` `metrics` `kb_writes[]` |
+| 数据源 | 全部是 Postgres（cases / stage_runs / evidence / scans），剧本不做推理 |
+
+> 日报不再是本 Agent 的 mode：由编排层汇总生成（`orchestrator/reporting.py::trigger_daily`），不再经消息总线派单。
 
 `kb_writes` 的生成条件（Agent 只出清单，编排层落 `kb_entries`）：
 
@@ -263,10 +265,10 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 
 ## 7. 离线自检（`ci-selfcheck`）
 
-不连 MQ/DB，用 `MemoryDB` + `Fixtures` 直接构造 `Ctx`，对 13 个 mode 逐一断言：
+不连 MQ/DB，用 `MemoryDB` + `Fixtures` 直接构造 `Ctx`，对 12 个 mode 逐一断言：
 
 ```
-13 个 mode × 场景（默认 + 每个分支夹具）→ 输出形状 / 结论词 / 证据条数 / 阻塞码
+12 个 mode × 场景（默认 + 每个分支夹具）→ 输出形状 / 结论词 / 证据条数 / 阻塞码
 19 份 CI feed                         → 观测条数、抑制原因、promoted_reason
 计划契约与语义                        → V0–V9、workflow 命中、LLM 夹具、degraded 安全网
 ```

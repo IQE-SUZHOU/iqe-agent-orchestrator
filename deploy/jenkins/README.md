@@ -9,9 +9,9 @@
 | `iqe-agent-orchestrator_allinone-image` | cron 例检远端分支（develop），有新提交才构建**全自包含镜像**（前端 dist + 编排层 + PG + RabbitMQ，不含 Agent）并推 Harbor，成功后自动触发下游部署 | cron 无新提交秒回；手动构建默认「打完即真部署」 |
 | `iqe-agent-orchestrator_allinone-deploy` | 把 all-in-one 镜像发到 BRANCH 对应的环境（矩阵 develop→dev / dev_red→dev_red / dev_blue→dev_blue，每分支一个环境，重部署同名替换） | `MODE=status`：**只读现状** |
 
-> **部署范围只有一件事：orchestrator。** 8 个 Agent 不在 k8s 部署，见下节。
+> **部署范围只有一件事：orchestrator。** 12 个 Agent 进程不在 k8s 部署，见下节。
 
-## 部署范围：只发 orchestrator（8 个 agent 不上 k8s）
+## 部署范围：只发 orchestrator（12 个 mode 的 mock Agent 不上 k8s）
 
 已定的口径：
 
@@ -24,10 +24,10 @@
   别顺手删：现存 agent Deployment 用 `secretKeyRef` 取这些键，键一旦没了，
   它们下次重建就是 `CreateContainerConfigError`。
 
-代价要认下来：agent 进程是 `q.agent.<stage>` 唯一的消费者。k8s 侧没有 agent 时，
+代价要认下来：agent 进程是 `q.agent.<stage>.<mode>` 唯一的消费者（12 个 mode 各一条）。k8s 侧没有 agent 时，
 新提交的 Case 会停在第一个 stage 一直 `running` —— 那是「没人干活」，不是编排层挂了。
 所以部署段的验收只到 orchestrator 的 `rollout` + `/readyz` + `/api/config`，**不验端到端跑单**。
-要端到端：本机 jsd 起 8 个 `ci-agent-*`（`scripts/run_local.sh`，连同一个 broker），
+要端到端：本机 jsd 起 12 个 mode 进程（`scripts/run_local.sh`，连同一个 broker；进程 = `ci-agent-<stage>` + `AGENT_MODE`），
 或临时手动 `kubectl apply -f deploy/k8s/21-agents.yaml`。
 
 ## all-in-one：前后端 + PG 同镜像（演示/交付口径）

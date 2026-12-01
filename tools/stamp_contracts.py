@@ -71,7 +71,9 @@ def cmd_check(args: argparse.Namespace) -> int:
             if entry.get("digest") != cv.spec_digest(entry.get("spec") or {}):
                 problems.append(f"{key}: 账本自身的 spec 与 digest 不一致（账本被手改过）")
 
-    extra = sorted(set(modes) - {f"{s}.{m}" for s, bm in (doc.get("modes_detail") or {}).items() for m in bm})
+    extra = sorted(
+        set(modes) - {f"{s}.{m}" for s, bm in (doc.get("modes_detail") or {}).items() for m in bm}
+    )
     for key in extra:
         problems.append(f"{key}: 账本里有、契约里已删（mode 下线也要 stamp 一次）")
 
@@ -82,7 +84,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     if drifted or problems:
         print(
             "[stamp] 失败：契约变更必须随一次带说明的发布提交 ——\n"
-            f"        {sys.executable} tools/stamp_contracts.py --note \"这次改了什么、为什么\"",
+            f'        {sys.executable} tools/stamp_contracts.py --note "这次改了什么、为什么"',
             file=sys.stderr,
         )
         return 1
@@ -93,14 +95,17 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_stamp(args: argparse.Namespace) -> int:
     doc = _contracts()
     try:
-        ledger, report = cv.plan_stamp(
-            doc, _previous(), note=args.note or "", actor=args.actor
-        )
+        ledger, report = cv.plan_stamp(doc, _previous(), note=args.note or "", actor=args.actor)
     except ValueError as exc:
         print(f"[stamp] {exc}", file=sys.stderr)
         return 2
 
-    if not report:
+    # mode 下线时其余 mode 的指纹可能毫无变化：report 为空，但账本必须重写一次，
+    # 把已删除的 mode 从账本里摘掉（否则 --check 会一直报「账本里有、契约里已删」）。
+    prev_keys = set((_previous() or {}).get("modes") or {})
+    retired = sorted(prev_keys - set(ledger.get("modes") or {}))
+
+    if not report and not retired:
         print("[stamp] 有效字段契约没有变化，不发新版本（改 description 不算）")
         return 0
 
@@ -109,13 +114,17 @@ def cmd_stamp(args: argparse.Namespace) -> int:
         print(head)
         for ch in item["changes"]:
             print(f"        - {ch['field']} {ch['kind']}: {ch['detail']}")
+    for key in retired:
+        print(f"[stamp] {key}: mode 已从契约下线，同步移出账本")
     breaking = [i["mode"] for i in report if i["level"] == cv.LEVEL_BREAKING]
 
     if args.dry_run:
         print("[stamp] dry-run：未写账本")
         return 0
     path = cv.write_ledger(ledger, SCHEMAS)
-    print(f"[stamp] 已写入 {path.relative_to(ROOT)}（{len(report)} 个 mode）")
+    print(
+        f"[stamp] 已写入 {path.relative_to(ROOT)}（{len(report)} 个 mode，下线 {len(retired)} 个）"
+    )
     if breaking:
         print(
             "[stamp] 注意：以下 mode 是 breaking 变更，钉在旧版本的 workflow 会被阻断（output_contract_drift）：\n"
@@ -140,7 +149,8 @@ def cmd_pin_plan(args: argparse.Namespace) -> int:
         drift = [
             f"{s['id']}({s['stage']}.{s['mode']})"
             for s, raw in zip(pinned["steps"], plan["steps"], strict=True)
-            if (raw.get("contract_pin") or {}).get("version") != (s.get("contract_pin") or {}).get("version")
+            if (raw.get("contract_pin") or {}).get("version")
+            != (s.get("contract_pin") or {}).get("version")
         ]
         print(f"[stamp] {path}: pin 落后于当前契约的步骤 {drift or '无'}")
         return 1 if drift else 0

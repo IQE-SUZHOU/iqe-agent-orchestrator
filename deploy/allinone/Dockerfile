@@ -1,4 +1,4 @@
-# 全自包含演示镜像：Postgres + RabbitMQ + 编排层 + 8 个 Agent 装在同一镜像里。
+# 全自包含演示镜像：Postgres + RabbitMQ + 编排层 + 12 个 Agent 进程装在同一镜像里。
 #
 # 用途：给实现人员/评审「docker run 一条命令就能跑完整 12 阶段流水线」的环境，
 # 不需要连集群里的 infra-database（PG / MQ 都在容器内）。
@@ -40,9 +40,18 @@ COPY orchestrator/pyproject.toml orchestrator/MANIFEST.in orchestrator/README.md
 COPY orchestrator/src ./orchestrator/src
 # Vue SPA 产物随包安装（web.py find_dist：包内 web_dist）
 COPY --from=webui /build/web-ui/dist ./orchestrator/src/iqe_orchestrator/web_dist
-RUN python -m pip install --no-cache-dir ./orchestrator && rm -rf /build
+# Agent 代码照装（2026-12-01 合并时定）：develop 把 Agent 从镜像里删掉是对的——
+# 业务自主对接之后，mock 不该抢真团队的命令。但 entrypoint 的 RUN_MOCK_AGENTS=1
+# 要求镜像里能 import iqe_agents（演示、上线自证、冒烟都靠它把链路跑通）。
+# 默认不起进程 = 行为与"不含 Agent 的镜像"完全一致；要跑才跑。
+COPY agents/pyproject.toml agents/MANIFEST.in agents/README.md ./agents/
+COPY agents/src ./agents/src
+# 3D 大屏静态页（/bigscreen3d/）：容器里没有仓库根目录，只能按第 3 优先级装成包内
+# bigscreen_dist。漏掉这行的现象：启动日志一句「bigscreen3d 目录不存在」+ 访问 404。
+COPY bigscreen3d ./orchestrator/src/iqe_orchestrator/bigscreen_dist
+RUN python -m pip install --no-cache-dir ./orchestrator ./agents && rm -rf /build
 
-# 运行用户：编排层 python 进程用 10001（与根 Dockerfile 的 UID 保持一致）；
+# 运行用户：python 进程用 10001（编排层 1 个 + RUN_MOCK_AGENTS=1 时的 12 个 mock）；
 # postgres / rabbitmq 由各自的系统用户跑（entrypoint 里用 runuser 切）
 RUN useradd -r -u 10001 appuser \
     && mkdir -p /var/lib/ci-triage/plans /var/log/ci-triage \

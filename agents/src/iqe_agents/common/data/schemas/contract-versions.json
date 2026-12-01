@@ -7,20 +7,23 @@
   "pin": "full-version",
   "behind": "warn-if-compatible"
  },
- "updated_at": "2026-11-30T03:11:04.223Z",
+ "updated_at": "2026-12-01T12:42:25.595Z",
  "modes": {
   "monitor.scan": {
-   "version": "2026.11.30.031104",
-   "digest": "a74cd7650755",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.01.124225",
+   "digest": "33402d9440ae",
+   "level": "compatible",
+   "note": "巡检计划下发需要上下文：monitor.scan 的 input 新增 inspection 块（plan_id/plan_name/strategy/params/exec_id/fire_reason），jobs_filter 每项限 128 字符。出现 inspection = 这轮必须真读 Jenkins，读不到 Blocked，不回落夹具；缺省 = 手工扫描/演示走夹具标 mock-jenkins。",
+   "actor": "cli",
+   "at": "2026-12-01T12:42:25.595Z",
    "spec": {
     "input": {
      "fields": {
       "dry_run": {
        "type": "boolean"
+      },
+      "inspection": {
+       "type": "object"
       },
       "jobs_filter": {
        "type": "array",
@@ -71,7 +74,71 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "a74cd7650755",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "dry_run": {
+         "type": "boolean"
+        },
+        "jobs_filter": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "lookback": {
+         "type": "string"
+        },
+        "scan_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "lookback"
+       ]
+      },
+      "output": {
+       "fields": {
+        "counts": {
+         "type": "object"
+        },
+        "observations": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "scan_window": {
+         "type": "string"
+        },
+        "source_status": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        }
+       },
+       "required": [
+        "scan_id",
+        "observations",
+        "counts"
+       ]
+      }
+     }
+    }
+   ]
   },
   "regression.bisect": {
    "version": "2026.11.30.031104",
@@ -536,73 +603,6 @@
    "history": []
   },
   "reporting.case": {
-   "version": "2026.11.30.031104",
-   "digest": "b9f5de323aa3",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
-   "spec": {
-    "input": {
-     "fields": {
-      "case_id": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "nullable": true
-      },
-      "day": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "nullable": true
-      }
-     },
-     "required": []
-    },
-    "output": {
-     "fields": {
-      "case_id": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "nullable": true
-      },
-      "day": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "nullable": true
-      },
-      "kb_writes": {
-       "type": "array",
-       "items": {
-        "type": "object"
-       }
-      },
-      "metrics": {
-       "type": "object"
-      },
-      "report_md": {
-       "type": "string"
-      }
-     },
-     "required": [
-      "case_id",
-      "day",
-      "report_md",
-      "metrics",
-      "kb_writes"
-     ]
-    }
-   },
-   "history": []
-  },
-  "reporting.daily": {
    "version": "2026.11.30.031104",
    "digest": "b9f5de323aa3",
    "level": "initial",

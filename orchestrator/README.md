@@ -15,7 +15,7 @@ LangGraph 状态机 + 计划层（workflow 优先 / LLM 兜底）+ Dispatch-Awai
 pip install -e ./orchestrator          # 只装编排层
 # 或在仓库根：make install-dev（两个子项目一起装 + 开发工具）
 
-ci-broker-setup --mgmt http://127.0.0.1:15672   # 声明 exchange/queue/binding（幂等，8 个 Agent 队列）
+ci-broker-setup --mgmt http://127.0.0.1:15672   # 声明 exchange/queue/binding（幂等，4 exchange + 27 队列 + 13 账号）
 ci-db-migrate                                   # 建库 + 建表 + 连通性检查（幂等）
 ci-orchestrator                                 # uvicorn :8080，后台跑引擎/网关/调度器
 ```

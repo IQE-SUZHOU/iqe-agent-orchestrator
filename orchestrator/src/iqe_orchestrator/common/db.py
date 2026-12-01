@@ -38,6 +38,23 @@ STAGES = (
     "reporting",
 )
 
+#: 巡检计划可改字段 → 更新片段（`$` 占位符在拼 SQL 时换成 `$i`）。
+#: 放模块级而不是类属性：类属性里的可变字典是共享状态，谁都可能改到别人（RUF012）。
+PLAN_UPDATE_COLS: dict[str, str] = {
+    "name": "name = $",
+    "pipelines": "pipelines = $::jsonb",
+    "strategy": "strategy = $",
+    "params": "params = $::jsonb",
+    "lookback": "lookback = $",
+    "scenario": "scenario = $",
+    "enabled": "enabled = $",
+    "next_run_at": "next_run_at = $",
+    "last_run_at": "last_run_at = $",
+    "last_scan_id": "last_scan_id = $",
+    "last_error": "last_error = $::jsonb",
+    "run_count": "run_count = $",
+}
+
 
 def _as_date(day: str | date) -> date:
     """asyncpg 的 date 编码器只接受 date 对象；调用方（含 Agent）传的是 'YYYY-MM-DD' 字符串。"""
@@ -668,6 +685,138 @@ class DB:
     async def list_scans(self, limit: int = 30) -> list[dict]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch("select * from scans order by started_at desc limit $1", limit)
+        return [dict(r) for r in rows]
+
+    # ---------- 巡检计划 / 巡检台账 ----------
+    async def inspection_plan_upsert(
+        self,
+        *,
+        plan_id: str,
+        name: str,
+        pipelines: list[str],
+        strategy: str,
+        params: dict,
+        lookback: str,
+        scenario: str | None,
+        enabled: bool,
+        next_run_at,
+    ) -> dict:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """insert into inspection_plans(plan_id, name, pipelines, strategy, params, lookback,
+                                                scenario, enabled, next_run_at)
+                   values($1,$2,$3::jsonb,$4,$5::jsonb,$6,$7,$8,$9)
+                   on conflict (plan_id) do update set
+                     name=$2, pipelines=$3::jsonb, strategy=$4, params=$5::jsonb, lookback=$6,
+                     scenario=$7, enabled=$8, next_run_at=$9, updated_at=now()
+                   returning *""",
+                plan_id,
+                name,
+                json.dumps(pipelines, ensure_ascii=False),
+                strategy,
+                json.dumps(params, ensure_ascii=False),
+                lookback,
+                scenario,
+                enabled,
+                next_run_at,
+            )
+        return dict(row)
+
+    async def inspection_plan_update(self, plan_id: str, **fields) -> dict | None:
+        """只改传进来的字段（next_run_at=None 就是「以后不再自动跑」）。"""
+        cols, args = [], []
+        for i, (k, v) in enumerate(fields.items(), start=1):
+            if k not in PLAN_UPDATE_COLS:
+                raise ValueError(f"巡检计划没有这个字段: {k}")
+            cols.append(PLAN_UPDATE_COLS[k].replace("$", f"${i}"))
+            args.append(
+                json.dumps(v, ensure_ascii=False)
+                if k in ("pipelines", "params", "last_error")
+                else v
+            )
+        if not cols:
+            return await self.inspection_plan_get(plan_id)
+        args.append(plan_id)
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"update inspection_plans set {', '.join(cols)}, updated_at=now() "
+                f"where plan_id=${len(args)} returning *",
+                *args,
+            )
+        return dict(row) if row else None
+
+    async def inspection_plan_get(self, plan_id: str) -> dict | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("select * from inspection_plans where plan_id=$1", plan_id)
+        return dict(row) if row else None
+
+    async def list_inspection_plans(self, limit: int = 50) -> list[dict]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "select * from inspection_plans order by enabled desc, next_run_at nulls last, created_at desc "
+                "limit $1",
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+    async def delete_inspection_plan(self, plan_id: str) -> bool:
+        async with self.pool.acquire() as conn:
+            res = await conn.execute("delete from inspection_plans where plan_id=$1", plan_id)
+        return res.endswith("1")
+
+    async def due_inspection_plans(self, limit: int = 10) -> list[dict]:
+        """到期判定用数据库的 now()：编排层与库同一时钟，不靠应用进程自己算差。"""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "select * from inspection_plans where enabled and next_run_at is not null "
+                "and next_run_at <= now() order by next_run_at limit $1",
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+    async def inspection_exec_open(
+        self,
+        *,
+        exec_id: str,
+        plan_id: str,
+        scan_id: str | None,
+        fire_reason: str,
+        pipelines: list[str],
+    ) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "insert into inspection_execs(exec_id, plan_id, scan_id, fire_reason, pipelines) "
+                "values($1,$2,$3,$4,$5::jsonb) on conflict (exec_id) do nothing",
+                exec_id,
+                plan_id,
+                scan_id,
+                fire_reason,
+                json.dumps(pipelines, ensure_ascii=False),
+            )
+
+    async def inspection_exec_close(
+        self, exec_id: str, status: str, counts: dict, error: dict | None
+    ) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "update inspection_execs set status=$2, counts=$3::jsonb, error=$4::jsonb, finished_at=now() "
+                "where exec_id=$1",
+                exec_id,
+                status,
+                json.dumps(counts, ensure_ascii=False),
+                json.dumps(error, ensure_ascii=False) if error else None,
+            )
+
+    async def list_inspection_execs(
+        self, plan_id: str | None = None, limit: int = 20
+    ) -> list[dict]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "select * from inspection_execs where $1::text is null or plan_id=$1 "
+                "order by started_at desc limit $2",
+                plan_id,
+                limit,
+            )
         return [dict(r) for r in rows]
 
     # ---------- 工单 / 复核 / 日报 ----------

@@ -123,7 +123,10 @@ class MgmtClient:
         return await self._acall("GET", f"/api/queues/{self.vq}") or []
 
     async def queue(self, name: str) -> dict:
-        return await self._acall("GET", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}") or {}
+        return (
+            await self._acall("GET", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}")
+            or {}
+        )
 
     async def exchanges(self) -> list[dict]:
         return await self._acall("GET", f"/api/exchanges/{self.vq}") or []
@@ -141,32 +144,37 @@ class MgmtClient:
 
     async def queue_bindings(self, name: str) -> list[dict]:
         return (
-            await self._acall("GET", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}/bindings")
+            await self._acall(
+                "GET", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}/bindings"
+            )
             or []
         )
 
     # ---------------- 写 ----------------
+    # 增删绑定是同一个路径族：/api/bindings/<vhost>/e/<交换机>/q/<队列>[/properties_key]
+    # （mgmt 页面自己也是走这条）。两条都实测过：本机 RabbitMQ 4.0.5 上
+    # POST 回 201、DELETE 回 204；旧文档里的 POST /api/queues/<vhost>/<queue>/bindings
+    # 在 4.x 是 405，用它做「重建队列后补绑定」会得到一个没有绑定的队列 —— agent 从此收不到命令。
+    def _binding_path(self, queue: str, exchange: str, properties_key: str = "") -> str:
+        return (
+            f"/api/bindings/{self.vq}/e/{urllib.parse.quote(exchange, safe='')}"
+            f"/q/{urllib.parse.quote(queue, safe='')}"
+            f"{('/' + urllib.parse.quote(properties_key, safe='')) if properties_key else ''}"
+        )
+
     async def add_binding(self, queue: str, exchange: str, routing_key: str) -> None:
         await self._acall(
             "POST",
-            f"/api/queues/{self.vq}/{urllib.parse.quote(queue, safe='')}/bindings",
-            {"source": exchange, "routing_key": routing_key, "arguments": {}},
+            self._binding_path(queue, exchange),
+            {"routing_key": routing_key, "arguments": {}, "destination_mode": "consumer"},
         )
 
     async def delete_binding(self, queue: str, exchange: str, properties_key: str) -> None:
-        await self._acall(
-            "DELETE",
-            f"/api/bindings/{self.vq}/e/"
-            f"{urllib.parse.quote(exchange, safe='')}/"
-            f"{urllib.parse.quote(queue, safe='')}/q/"
-            f"{urllib.parse.quote(properties_key, safe='')}",
-        )
+        await self._acall("DELETE", self._binding_path(queue, exchange, properties_key))
 
     async def delete_queue(self, name: str, *, if_empty: bool = False) -> None:
         q = "?if-empty=true" if if_empty else ""
-        await self._acall(
-            "DELETE", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}{q}"
-        )
+        await self._acall("DELETE", f"/api/queues/{self.vq}/{urllib.parse.quote(name, safe='')}{q}")
 
     async def declare_queue(self, name: str, arguments: dict) -> None:
         await self._acall(
@@ -178,6 +186,7 @@ class MgmtClient:
     # ---------------- 便捷读 ----------------
     async def basic_auth_ok(self) -> bool:
         """只管「能不能登录」，供 /readyz 之类的探活使用（不抛异常）。"""
+
         def _head() -> bool:
             try:
                 res = requests.get(f"{self.base}/api/whoami", auth=self._auth, timeout=TIMEOUT_S)

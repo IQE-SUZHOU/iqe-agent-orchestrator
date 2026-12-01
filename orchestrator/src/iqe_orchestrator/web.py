@@ -15,6 +15,10 @@ SPA 深链接（/ui/cases/xxx 等）由回落到 index.html 实现；服务端�
 缓存：带内容哈希的 /ui/assets/* 长缓存（immutable），HTML 壳一律 ``no-cache``
 每次回源校验。缺了这条，浏览器会按 Last-Modified 启发式缓存 index.html，
 发版后用户仍看到上一版页面且不发任何请求（详见 CACHE_NO_CACHE 注释）。
+
+大屏（仓库根 ``bigscreen3d/``，纯静态）挂在**同源子路径 ``/bigscreen3d/``**：根路径 ``/`` 仍然
+302 到 ``/ui/``，也就是默认入口永远是 IQE，大屏只能从设置页那个入口跳过去。它**不做 SPA 回落**
+——打不开就该看见 404。查找顺序同 dist：``IQE_BIGSCREEN_DIR`` → ``<cwd>/bigscreen3d`` → 包内资源。
 """
 
 from __future__ import annotations
@@ -81,7 +85,8 @@ class SpaStaticFiles(StaticFiles):
             index = Path(str(self.directory)) / self._index_name
             if index.is_file():
                 return FileResponse(
-                    index, media_type="text/html",
+                    index,
+                    media_type="text/html",
                     headers={"Cache-Control": CACHE_NO_CACHE},
                 )
             raise
@@ -120,3 +125,35 @@ def mount_web_ui(app: FastAPI) -> Path | None:
 
     log.info("web_ui_mounted dist=%s", dist)
     return dist
+
+
+def find_bigscreen3d() -> Path | None:
+    explicit = os.environ.get("IQE_BIGSCREEN_DIR", "").strip()
+    candidates = [Path(explicit).expanduser()] if explicit else []
+    candidates += [Path.cwd() / "bigscreen3d", PKG_DIR / "bigscreen_dist"]
+    for candidate in candidates:
+        if (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
+def mount_bigscreen3d(app: FastAPI) -> Path | None:
+    """把大屏静态目录挂到 /bigscreen3d/*（IQE 同源子路径）。
+
+    与 SPA 的区别：这里**没有回落**。静态文件打不开就是 404，不能拿 IQE 的 HTML 壳冒充大屏可用。
+    """
+    directory = find_bigscreen3d()
+    if directory is None:
+        log.warning(
+            "bigscreen3d 目录不存在，/bigscreen3d 不挂载（IQE_BIGSCREEN_DIR 可显式指定；没有大屏不影响 IQE）"
+        )
+        return None
+
+    @app.get("/bigscreen3d", include_in_schema=False)
+    async def bigscreen_redirect() -> RedirectResponse:
+        # 没有尾斜杠时，index.html 里的相对资源（css/style.css、js/main.js）会解析到根路径上
+        return RedirectResponse(url="/bigscreen3d/", status_code=302)
+
+    app.mount("/bigscreen3d", StaticFiles(directory=str(directory), html=True), name="bigscreen3d")
+    log.info("bigscreen3d_mounted dir=%s", directory)
+    return directory

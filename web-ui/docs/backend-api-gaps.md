@@ -1,5 +1,21 @@
 # 前端所需、后端未实现的接口清单
 
+> **更新（2026-12-01 合并之后）：本文的"缺口"基本清零，只剩会话域。** `feature/jsd_bigscreen_3d_bg` 已并进来，
+> §11 模拟投递（`POST /api/dev/agents/{stage}/send`）、§12 Event Bus 配置（`GET /api/bus/topology`、
+> `PUT /api/bus/agents/{key}`、`GET /api/bus/queues`、`GET /api/bus/queues/{queue}/peek`、`GET /api/bus/changes`）、
+> §13 大屏实时通道（`WS /ws/bigscreen` + `GET /api/bigscreen/snapshot`）**都已实现并实测通过**，
+> `client.ts` 里"接口未实现：现在拿到 404"的注释已按实况改掉。
+> 唯一的契约出处是 [`docs/api/README.md`](../../docs/api/README.md) §10 / §11（含实测响应示例），
+> 本文下面的盘点数字保留作历史依据，别再照它开发。
+
+> **更新（2026-12-01）：巡检改成"计划驱动"，本分支新增 9 个端点并已实现**——
+> `GET/POST /api/inspections`、`PUT/DELETE /api/inspections/{plan_id}`、`POST /api/inspections/{plan_id}/run`、
+> `GET /api/inspections/{plan_id}/execs`、`GET /api/inspection-executions`、`GET /api/jenkins/status`、
+> `GET /api/jenkins/pipelines`（契约与语义见 [inspection-api.md](inspection-api.md)）。
+> `/ui/scans` 页面已换成巡检计划页；`POST /api/scan` / `GET /api/scans` 保留，但契约上它等于
+> "没有 `inspection` 块"→ Monitor 走夹具并标 `source: mock-jenkins`，页面上单独放在
+> 「一次性巡检（不建计划）」里并写明不是 Jenkins 真值。下面的盘点数字**不含这批新增端点**。
+
 > **更新（2026-11-30）：Agent 契约与 Workflow 编排两块已联调，本文 §3 / §4 中的 P0/P1
 > 变成"已实现"，保留原始盘点作为历史依据。**
 > 已实现：`GET /api/agents/contracts`、`PUT /api/agents/contracts/{mode_key}/{direction}`、
@@ -9,26 +25,32 @@
 > `POST /api/agents/contracts/publish`、`DELETE /api/workflows/drafts/{key}`、
 > `POST /api/workflows/validate|publish`、`POST /api/workflows/{key}/run`、
 > 模拟投递 `POST /api/dev/agents/{stage}/send`（**新增 §11**：前端 `/debug`「点我试试」页已按契约写好）、
-> Event Bus 配置 `GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}`（**新增 §12**：前端 `/bus` 页已按契约写好，读不到就退回本机镜像）。
+> Event Bus 配置 `GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}`（**新增 §12**：前端 `/bus` 页已按契约写好，读不到就退回本机镜像）、
+> 大屏实时通道 `WS /ws/bigscreen` 与队列等待量 `GET /api/bus/queues`（**§13**：两份大屏实现都按同一契约写，读不到就显示「未接入」或带「演示」标记）。
+> **2026-12-01 复核**：这两项已在**另一条分支** `feature/jsd_bigscreen_3d_bg` 实现并被本机 `:8080` 进程跑起来（实测见 §13）；
+> 但**不在本分支**，而且 `bigscreen3d/` 前端仍没有任何网络调用，所以大屏上还是模拟数。
 > 联调后的形状以 [agent-contracts-api.md](agent-contracts-api.md)、[workflow-api.md](workflow-api.md)
 > 与 `code/docs/api/README.md` 为准（本文 §3 / §4 的响应形状是设计稿，字段更少）。
 
-盘点范围：`web-ui`（`/ui/*` SPA）对 orchestrator 的全部 HTTP 依赖。
-判定依据：前端调用面 `src/api/client.ts`、`src/api/chat.ts`；后端路由表
+盘点范围：`web-ui`（`/ui/*` SPA）与大屏（本分支的 `web-ui/bigscreen/` 已移除，现役大屏在分支 `feature/jsd_bigscreen_3d` 的 `bigscreen3d/`）对 orchestrator 的全部
+HTTP / WebSocket 依赖。
+判定依据：前端调用面 `src/api/client.ts`、`src/api/chat.ts`、大屏侧 `bigscreen3d/js/data.js`（历史参照 `bigscreen/src/live.ts`，提交 `1a40757`）；后端路由表
 `web-worktree/orchestrator/src/iqe_orchestrator/app.py`。
 
 ## 0. 结论
 
 | 项 | 数量 |
 | --- | --- |
-| 前端当前已发起的请求 | 23（client 22 + `POST /api/chat` 1） |
-| 后端已实现 | 19（client 其余 19 个方法全部命中） |
-| **后端未实现** | **22**（P0 5 / P1 8 / P2 9） |
-| 其中已被前端调用、只差后端 | 4（`POST /api/chat` 需 `VITE_CHAT_BACKEND=http`；`POST /api/dev/agents/{stage}/send` 见 §11；`GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}` 见 §12） |
+| 前端当前已发起的请求 | 25（client 22 + `POST /api/chat` 1 + 大屏侧 `WS /ws/bigscreen` 与 `GET /api/bus/queues` 2，大屏载体在 `feature/jsd_bigscreen_3d`） |
+| 后端已实现（本分支） | 19（client 其余 19 个方法全部命中；大屏复用了其中 5 个） |
+| 后端已实现（另一分支 `feature/jsd_bigscreen_3d_bg`，即当前 `:8080`） | 21（上述 19 + `GET /api/bus/queues`、`WS /ws/bigscreen`；另给了 `GET /api/bigscreen/snapshot`、`/api/bus/queues/{queue}/peek`） |
+| **本分支未实现** | **24**（P0 5 / P1 10 / P2 9）；按另一分支算则 **22**（§13 两项 P1 已落地） |
+| 其中已被前端调用、只差后端 | 本分支 6 / 另一分支 4（`POST /api/chat` 需 `VITE_CHAT_BACKEND=http`；`POST /api/dev/agents/{stage}/send` 见 §11；`GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}` 见 §12。§13 那两项在另一分支已实现，**但 3D 前端并没有去调它**） |
 | 其余 18 个：页面已就绪、尚未接线 | 会话 3 + 契约 5 + 编排 8 + 系统 2 |
 
 现状：19 个已实现端点覆盖了工作台、任务、计划、巡检、日报、运行状态、Case 详情全部只读页；
-缺口集中在五块——**聊天通道、Agent 契约配置、Workflow 编排、模拟投递（§11）、Event Bus 配置（§12）**。
+缺口集中在六块——**聊天通道、Agent 契约配置、Workflow 编排、模拟投递（§11）、Event Bus 配置（§12）、
+大屏实时通道与队列水位（§13）**。
 
 ## 1. 总览
 
@@ -56,6 +78,8 @@
 | 20 | 调试 | `POST /api/dev/agents/{stage}/send` | P1 | `src/pages/DebugPage.vue`「点我试试」 | 请求预览 + curl；`/api/ops/inject` 能投但 input 写死、已知必被拒（§11） |
 | 21 | Event Bus | `GET /api/bus/topology` | P1 | `src/pages/BusPage.vue:138` | `src/data/bus-topology.ts` 本机镜像（抄自 `common/bus.py` 等三处），页面标注来源 |
 | 22 | Event Bus | `PUT /api/bus/agents/{stage}` | P1 | `src/pages/BusPage.vue:234` | 改动存 `localStorage["iqe.bus.config.v1"]` + 请求预览 + curl（§12） |
+| 23 | 大屏 | `WS /ws/bigscreen` | P1 | ⚠️ 后端已在 `feature/jsd_bigscreen_3d_bg` 实现；**前端 `bigscreen3d/js/` 没有连接代码**（待补 `live.js`） | 接口侧：首帧 `snapshot` + `agent_metrics`/`node_status` 每 2s + 15s `ping` 实测通过；大屏侧仍靠 `sim.js` 自模拟 |
+| 24 | 大屏 | `GET /api/bus/queues` | P1 | ⚠️ 同上：后端已实现（13 条队列、`messages_ready/unacked/consumers` 齐全）；**前端未调用** | 大屏「等待处理数据量」目前仍是 `sim.js` 造的数，不是 broker 真值 |
 
 ---
 
@@ -254,6 +278,7 @@
 | 第 3 批 | `POST /api/chat`（SSE） | 模型通道（可先 mock LLM 联调） | 1~2 天 |
 | 第 4 批 | `POST workflows/publish` | **需先定 DAG → steps 编译规则**（§8 第 5 条） | 设计 1 天 + 实现 2 天 |
 | 第 5 批 | `run` / `runs/{id}`、会话 3 个、`PUT config`、`agents/status` | 产品确认 | 按需 |
+| 第 6 批 | 大屏：`GET /api/bus/queues`（先做，复用 broker 客户端）+ `WS /ws/bigscreen` | 与 §12 共用 broker 客户端；WS 可先只推 `snapshot` + `agent_metrics`，`flow` 靠现有信封时间戳 | 队列水位 0.5 天 + WS 首版 1~1.5 天 |
 
 ## 8. 跨接口待确认（直接决定接口形状）
 
@@ -282,34 +307,14 @@
 | `src/api/chat.ts` | 无需改动，`VITE_CHAT_BACKEND=http` 即切换 |
 | `src/stores/chat.ts` | 会话持久化迁移到 `/api/chat/sessions`（可延后） |
 | `tools/api_contract_check.py` | 为每个新端点补一条断言（现有文件已含 `GET /api/workflows` 的检查写法） |
+| 大屏侧 `bigscreen3d/js/data.js`（分支 `feature/jsd_bigscreen_3d`） | 接口就绪后**前端不用改形状**：`GET /api/bus/queues` 一有 200，12 个收件室立刻从「演示」换成真队列水位；`/ws/bigscreen` 一通可通，徽章自动从「轮询 2s（WS 未接入）」变「WebSocket」，驿使投递开始带 `case_id` |
+| 大屏侧的演示开关 | 接上 §13.2 后把「演示补位」默认值改为关（默认开只是为了没接口时也能演示布局，canvas 版与 Three.js 版都是这个约定） |
 
 ## 10. 验收口径
 
 1. 每个新端点先加进 `orchestrator/tools/api_contract_check.py`，CI 跑通再交前端。
 2. 前端联调以「关掉本地兜底仍可用」为准：清 `localStorage` 后刷新，Agent 契约与 Workflow 草稿仍能加载。
 3. 契约接口以 `stage-contracts.json` 为准做 422 拒绝，禁止出现「前端保存成功、后端拒绝执行」的静默劣化。
-
----
-
-## 11. 模拟投递（1 个，2026-11-30 新增）
-
-契约正文已写好：**[debug-send-api.md](debug-send-api.md)**（请后端按它实现，不要另立形状）。
-
-### 11.1 `POST /api/dev/agents/{stage}/send` — P1
-
-- **用途**：调试页「点我试试」（`/ui/debug`）按 agent 列 12 个模式，把调用方自己编的模拟数据投给某个 agent，回执说明接没接、接了产出几条证据。
-- **为什么不能复用 `POST /api/ops/inject`**：它的 `input` 由后端写死且不满足各模式 `required_input`。实测（本机 `:8080`，`kind=duplicate_command, publish_times=1`）：
-
-  | 调用 | 返回 |
-  | --- | --- |
-  | `stage=monitor mode=monitor.scan` | `evidence_rows=0`、`dlq_rows=1` |
-  | `stage=triage mode=triage.classify` | `evidence_rows=0`、`dlq_rows=1` |
-
-  DLQ 原因原文：`contract_violation: 'scan' was expected … On instance['mode']: 'monitor.scan'`
-  —— 记两条坑：`payload.mode` 要**短名**（`scan`），`payload.input` 要满足该模式 `required_input`。
-- **调用点**：`src/api/client.ts: mockSend()` ← `src/pages/DebugPage.vue`；现在拿 404，页面显示「接口未接入」并给请求预览 + curl，不伪造结果。
-- **本机兜底（已可用）**：`src/utils/mockGen.ts` 按契约字段造模拟输入 + 本机预校验；折叠块里保留「走现有 `/api/ops/inject`（已知会被拒）」这条路给想看 DLQ 场景的人。
-- **就绪后**：`tools/api_contract_check.py` 补断言（非法 `mode` → 422；合法 → 200 且含 `case_id / evidence_rows / dlq_rows`）。前端只可能改 `mockSend()` 一处路径，页面不动。
 
 ---
 
@@ -362,3 +367,63 @@ ticket_autocreate / nodes{…}`），所以「复用现有接口读到队列配�
 - **就绪后要做**：`tools/api_contract_check.py` 补断言（非法 `binding_key` → 422 带 `contract_errors`；
   合法 → 200 且 `requires_queue_recreate` 与实际改的字段一致；broker 不可达 → 503）。
   前端只需 `busTopology()` / `busUpdate()` 两处对齐路径，页面不改。
+
+---
+
+## 13. 大屏实时通道与队列水位（2 个，2026-11-30 新增）
+
+契约正文已写好：**[bigscreen-api.md](bigscreen-api.md)**（两份前端都照它，不另立形状）。
+
+复现下面这些实测（只读，不动 broker、不注入流量）：
+
+```bash
+curl -s localhost:8080/api/bus/queues | jq '.items | length'                 # 13；每条含 messages_ready/unacked/consumers
+curl -s localhost:8080/api/bigscreen/snapshot | jq '{agents:(.agents|length), totals, e2e_avg_ms, broker_reachable}'
+curl -s localhost:8080/api/bus/queues/q.agent.triage/peek | head -c 200
+# WS：仓库自带 make bigscreen-probe；或 .venv/bin/python + websockets 连 ws://127.0.0.1:8080/ws/bigscreen
+#   首帧 snapshot → 发 {"type":"subscribe","topics":["flow","agent_metrics","node_status"]} → 收 subscribed
+#   我实测 10 秒：snapshot 1 / subscribed 1 / agent_metrics 5 / node_status 5 / ping 1 / flow 0（空闲，无流量）
+#   同一套帧经 dev 代理也通：ws://127.0.0.1:5173/ws/bigscreen（vite 的 /ws 代理带 ws:true）
+```
+
+前端载体已换成 `bigscreen3d/`（分支 `feature/jsd_bigscreen_3d`，Three.js + 纯静态托管，挂在 IQE 同源子路径 `/bigscreen3d/`），
+它自己的 `bigscreen3d/docs/backend-api.md` 明确复用本文的 WS 骨架；本分支那份 canvas 实现（`web-ui/bigscreen/`，
+提交 `d374bfb` → `1a40757`）已移除。**大屏始终不在 `/ui` 的 13 页里、侧栏没有入口、与 SPA 互不跳转。**
+
+实测（2026-12-01，本机 `:8080`；该进程由 **另一条分支 `feature/jsd_bigscreen_3d_bg`** 提供，工作区 `bigscreen-bg-worktree`，实现文件 `bigscreen.py` 99 行 + `bus_api.py` 736 行 + `bigscreen_hub.py`）：
+
+- `GET /api/bus/queues` → **200**，`{vhost:"ci", collected_at, items[13]}`，13 条 = 8×`q.agent.*` + 2×`q.orch.*` + `q.dlq` + 2×`q.audit.*`；每条含 `messages_ready / messages_unacknowledged / unacked / consumers / deliver_rate / publish_rate / state / prefetch`
+- `GET /api/bus/queues/q.agent.triage/peek` → **200**（1538 字节）
+- `GET /api/bigscreen/snapshot` → **200**：`agents[12]`（22 个字段，含 `queue_depth/unacked/consumers/dispatch_total/rate_per_min/avg_ms/done_n/late_n/blocked_n/dlq_total/status/progress`）、`totals`、`e2e_avg_ms=2458 (n=1143)`、`broker_reachable=true`、`topology_version="2026.11.30.031104"`
+- `WS /ws/bigscreen` → **握手成功**：首帧 `snapshot`；发 `subscribe` 后回 `subscribed` 且带 `server_cycles={flow_ms:1000, agent_metrics_ms:2000, ping_ms:15000}`；现场每 2s 一帧 `agent_metrics` + 一帧 `node_status`，15s 一帧 `ping`；非法帧回 `{"type":"error","code":"bad_frame"}`
+- **`flow` 帧没收到**：订阅成功了但 10 秒内没有 flow 帧 —— 当时 13 条队列 `consumers` 全为 0、流水线空闲（`q.agent.monitor` 积压 4、`q.agent.triage` 积压 1）。这是**没有流量**，不是接口缺失；要看 flow 得先有 agent 在消费（他们文档给了 `POST /api/scan` / `/api/ops/inject`，并明确警告别在跑集成测试时注入——我没有注入）
+- **前端已接（同日补齐）**：新增 `bigscreen3d/js/live.js` —— 同源轮询 `GET /api/bigscreen/snapshot` + `GET /api/workflows/modes`（校验 `data.js` 这份拓扑镜像有没有过期）+ `WS /ws/bigscreen`（`subscribe{topics, interval_ms:1000}`）。徽章四态「实时接口／本机镜像／接口异常／演示模拟」，`sim.js` 降级为**明确标注**的回退；实时模式下注入／毒消息／注入率／场景选择一律灰掉（大屏不再造案件）。接口就绪 ≠ 大屏变真 这句话仍然对，只是缺的那块现在补上了。
+- **本分支拿不到这些接口**：`web-worktree` 与 `bigscreen-worktree` 的 orchestrator 里没有 `bus_api.py`/`bigscreen.py`（`backend` 只有更早的 `bus_api.py`，没有 `bigscreen.py`）。用 `feature/jsd_web_ui_3d` 起后端时，上面这几条仍然是 404。
+
+
+### 13.1 `WS /ws/bigscreen` — P1
+
+- **用途**：agent 间逐条数据流转（谁把哪条 case 交给谁、耗时多少）+ 负载推送，大屏中间的动画全靠它。
+- **前端已按契约写好**：首帧 `subscribe`、收 `snapshot / agent_metrics / flow / dlq / ping`、回 `pong`、8s 重连；
+  连不上自动退回 2s 轮询（现成接口），徽章显示「轮询 2s（WS 未接入）」，不会假装在收推送。
+- **最低要求**：连上必须先发 `snapshot`（否则大屏连上后是空的）；`flow` 每帧 ≤ 50 条、每秒 1 帧；
+  多前驱节点（`ticketing.create`、`reporting.case`）必须带真实 `edge_id`，这是 WS 比轮询强的关键点。
+- **现在的替代做法与其局限**：用 `ci_dispatch_total{mode,stage}` 与 `ci_results_inbound_total{stage,status}`
+  的增量造「命令下发 / 结果回传」条目——归因只在**唯一前驱**时给出，否则只标「编排层 → 该 agent」；
+  空闲窗口没有增量时会插入带「演示」标记的动画条目。
+
+### 13.2 `GET /api/bus/queues` — P1
+
+- **用途**：每个 agent 的「等待处理数据量」仪表盘（`messages / unacked / consumers`），12 条 `q.agent.<stage>`
+  加 `q.orch.results / q.orch.events / q.dlq`。
+- **实现代价很小**：RabbitMQ management API 已有全部数字（vhost `ci`），且**应该与 §12 共用同一个 broker 客户端**
+  （`GET /api/queues/ci?columns=name,messages,messages_ready,…`）。
+- **语义要求**：broker 不可达回 **503**（不是 200 空数组）——前端要把「读不到」和「没有队列」分开显示；
+  建议缓存 2s、单次 broker 调用超时 1.5s（大屏 2s 一轮，别把 mgmt API 打爆）。
+- **已做**：另一分支在 `tools/api_contract_check.py` 里加了这批断言（13 条队列、`mode_key` 与画布逐字一致、
+  flow/node_status/dlq 帧键集、peek 来源声明），另有 `make bigscreen-probe`（现场探针）与 `tests/test_bigscreen_hub.py` /
+  `test_bigscreen_api.py`。我这边 `hosting_smoke.py` 加的是**挂载**断言：`/bigscreen3d → 302 → /bigscreen3d/`、
+  `/bigscreen3d/` 返回大屏页、JS MIME 正确、缺失文件 404 且不回落 SPA 壳。
+- **前端已接**：`bigscreen3d/js/live.js`（轮询 + WS + 徽章四态）与 `bigscreen3d/tests/live_frames.test.mjs`（`make bs3d-live`，21 条：帧解析、去重、`OUTCOME_TO_NODE` 映射、`progress` 无真值不编造、拓扑镜像过期要说出来）。
+- **还证明不了的**：`flow` 帧的实盘效果。本机 `consumers=0`、空闲，10 秒只收到 `agent_metrics`/`node_status`，没有 flow 帧 —— 这是没有流量，不是接口缺失。要验 flow 得让 agent 真的消费消息（走 IQE 调试页注入，别在大屏上造）。
+  在 `feature/jsd_web_ui_3d` 上照旧不能提前断言这两个接口——本分支的 orchestrator 里没有它们。

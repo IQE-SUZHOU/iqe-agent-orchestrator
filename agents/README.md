@@ -29,7 +29,7 @@ ci-selfcheck                          # 离线自检：145 项断言，不连 MQ
 | `ci-agent-reporting` | `iqe_agents.reporting.main` |
 | `ci-selfcheck` | `iqe_agents.tools.selfcheck` |
 
-## 8 个 Agent × 13 个 mode
+## 8 个 Agent 代码模块 × 12 个 mode（一 mode 一进程一队列）
 
 `stage-contracts.json` 是 mode 归属与出入参形状的唯一权威；runtime 收到不属于本 stage 的 mode 直接进 DLQ。
 
@@ -58,7 +58,7 @@ ci-selfcheck                          # 离线自检：145 项断言，不连 MQ
 | `src/iqe_agents/common/` | 共享层副本（总线、DB、信封/幂等、契约、知识库、配置、健康探针、日志、Mock、夹具） |
 | `src/iqe_agents/common/data/` | 与编排层同源的 `schemas/` `workflows/` `fixtures/`（契约唯一权威） |
 | `src/iqe_agents/migrations/001_init.sql` | 与编排层同源 DDL（Agent 只写 `evidence` / `msg_dedup`） |
-| `src/iqe_agents/tools/selfcheck.py` | 离线自检：13 个 mode × 场景 + 19 份 CI feed + 计划契约与语义 |
+| `src/iqe_agents/tools/selfcheck.py` | 离线自检：12 个 mode × 场景 + 19 份 CI feed + 计划契约与语义 |
 
 ## 证据与写权
 

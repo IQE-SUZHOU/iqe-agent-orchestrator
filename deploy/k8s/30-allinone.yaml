@@ -1,4 +1,5 @@
-# 全自包含演示工作负载（PG + RabbitMQ + 编排层，不含 Agent；q.agent.* 由外部 Agent 消费）
+# 全自包含演示工作负载（PG + RabbitMQ + 编排层；Agent 代码在镜像里但默认不起进程，
+# q.agent.* 默认由外部真实 Agent 消费，要容器内跑 12 个 mock 见下面的 RUN_MOCK_AGENTS）
 #
 # 与 20-orchestrator.yaml 的区别：那份是生产口径（无状态进程 + 集群共享 PG/MQ，形态 A）；
 # 这一份是形态 B（deploy/allinone），自带 broker 与库，用于业务对接联调与离线演示。
@@ -68,8 +69,8 @@ spec:
             - { name: amqp, containerPort: 5672 }
             - { name: mgmt, containerPort: 15672 }
           env:
-            # 口令不进清单：由 Secret 提供（deploy/deploy_allinone.sh 部署前必须先建）。
-            # 这一份同时派生 PG postgres 口令 + 9 个 MQ 账号 + ci_integration 的口令。
+            # 口令不进清单：由 Secret 提供（allinone_env.sh 部署时若不存在会生成随机值）。
+            # 这一份同时派生 PG postgres 口令 + 13 个 MQ 账号（12 个 agent mode + orchestrator）+ ci_integration 的口令。
             # 原来这里明文写着 ci-demo-pass，而 5672/15672 是要对外开的，绝不能留默认弱口令。
             - name: CI_DEMO_PASS
               valueFrom:
@@ -78,10 +79,25 @@ spec:
                   key: CI_DEMO_PASS
             - name: SCHEDULER_ENABLED
               value: "true"
+            # 容器内要不要起 12 个 mock Agent（一个 mode 一个进程，端口 8101..8112）。
+            # 0 = 线上口径：q.agent.* 留给外部真实 Agent，命令没人消费时案件停在 blocked。
+            # 1 = 演示/自证口径：容器内自产自销跑通全链路，此时真实团队的 Agent 不能再连同一个 broker。
+            - name: RUN_MOCK_AGENTS
+              value: "0"
+            # 巡检：走真 Jenkins + 计划驱动，与 00-infra.yaml 对齐（2026-12-01 改）。
+            # 原来这里写着「这台 all-in-one 没有真 Jenkins」，靠整轮夹具扫描开箱出演示数据；
+            # 实测 pod 内 curl http://172.31.0.3:30080/api/json 回 200——前提是错的，
+            # 于是关掉那条会冒充真值的循环：MONITOR_SCAN_INTERVAL_S=0（旧全局扫描停用）。
+            # 代价讲清楚：一条巡检计划都没建时 /ui/scans 就是空的，空的比假的诚实。
+            # JENKINS_USER / JENKINS_TOKEN 不配：这个 Jenkins 匿名可读，且我们只读、不触发构建。
+            - name: JENKINS_URL
+              value: "http://172.31.0.3:30080"
             - name: MONITOR_SCAN_INTERVAL_S
-              value: "3600"
-            - name: SCAN_STARTUP_DELAY_S
-              value: "3600"
+              value: "0"
+            - name: INSPECTION_TICK_S
+              value: "15"
+            - name: INSPECTION_MAX_PER_TICK
+              value: "5"
             - name: LOG_JSON
               value: "true"
             - name: MOCK_SCENARIO

@@ -32,6 +32,7 @@ dev = ["pytest==9.2.0", "ruff>=0.17", "black>=25", "isort>=6", "mypy>=1.18"]
 ci-orchestrator = "iqe_orchestrator.main:main"
 ci-graph-smoke = "iqe_orchestrator.tools.graph_smoke:main"
 ci-ui-check = "iqe_orchestrator.tools.api_contract_check:main"
+ci-bigscreen-probe = "iqe_orchestrator.tools.bigscreen_ws_probe:main"
 ci-broker-setup = "iqe_orchestrator.tools.setup_broker:main"
 ci-db-migrate = "iqe_orchestrator.migrate:main"
 

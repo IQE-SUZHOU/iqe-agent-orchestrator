@@ -21,11 +21,15 @@
 # 定点替换生成（只换 namespace、资源名、NFS 目录前缀、NodePort、镜像 tag）。
 # 不要复制出三份 yaml——那玩意一改就漏改，三环境的隔离靠这张表，不靠自觉。
 #
-# 每套都是「一个容器里自带 PG + RabbitMQ + 编排层 + 8 个 mock Agent」，所以：
+# 每套都是「一个容器里自带 PG + RabbitMQ + 编排层」（12 个 mock Agent 进程默认不起，
+# 要整链路演示时设 RUN_MOCK_AGENTS=1，见 deploy/allinone/entrypoint.sh），所以：
 # - 三套 broker 彼此不通气，q.agent.* 同名也不冲突（各自的容器网络命名空间）。
 # - 但 dev 与形态 A（20-orchestrator.yaml 那套，共用集群 infra-database 的 MQ）互斥，
-#   同时跑会让 q.agent.* 出现两个消费者。dev 用 deploy/deploy_allinone.sh 部署时它自己
-#   负责把形态 A 缩到 0；red/blue 不影响形态 A。
+#   同时跑会让 q.agent.* 出现两个消费者。dev 与形态 A 只能活一个。
+#   走 deploy/deploy_allinone.sh（Jenkins 入口）时它已自动处理：MODE=deploy 先把形态 A
+#   scale 到 0 并把原副本数写进 deploy/.allinone_prev，MODE=restore 按锚点恢复。
+#   只有直接调本脚本 deploy 时才需要自己缩：kubectl -n ci-triage scale deploy/orchestrator --replicas=0。
+#   red/blue 在独立 ns，不影响形态 A。
 # - 三个环境的 PV 各自独立（32 那份里 claimRef 一对一钉死），删一套不碰另一套的数据。
 #
 # 全部钉在 dell-r7625（172.31.0.3）：那台既是 Harbor 又是 NFS 所在机，还配了

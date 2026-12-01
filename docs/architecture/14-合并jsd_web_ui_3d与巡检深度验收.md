@@ -1,0 +1,303 @@
+# 14 · 合并 jsd_web_ui_3d：巡检重做、大屏同源，以及"深度测试"到底测了什么
+
+日期：2026-12-01　落地分支：`feature/jsd_bigscreen_3d_bg`（合入 `feature/jsd_web_ui_3d` @ `b589d9d`）
+本轮范围：合并 + 巡检 API 落地确认 + 全功能深度测试 + 合 `develop` 推远程 + 触发 k8s 部署。
+
+> 读法：§1 是合并本身（6 处冲突怎么判的），§2 是巡检的真实语义（文档与代码对齐用），
+> §3 是测试矩阵与数字，§4 是测试期间抓出来的真缺陷，§5 是线上形态与配置的真相（部署口径），
+> §6 是明确留下的债，§7 是可复跑的线上验收清单。
+
+---
+
+## 1. 合并了什么
+
+| 项 | 值 |
+| --- | --- |
+| 对方提交 | 12 条（`a7feaa9`…`b589d9d`），主体是「Event Bus 配置页 + 调试页 + 3D 大屏 + 巡检重做」 |
+| 文件规模 | 94 个文件，`+12382 / -666`，其中新增 28 个文件 |
+| 冲突 | 6 个文件，全部人工判定，无一处 `--ours/--theirs` 一把梭 |
+| 合并方式 | `git merge --no-ff`（保留分支拓扑，便于回退） |
+
+对方带进来的关键新文件：`orchestrator/src/iqe_orchestrator/inspection.py`（巡检计划引擎）、
+`bigscreen3d/`（独立 3D 大屏，Three.js，11 个文件，含 `tests/live_frames.test.mjs`）、
+`common/jenkins.py` + `monitor/jenkins_feed.py`（真 Jenkins 只读客户端）、
+`web-ui/src/pages/BusPage.vue` / `DebugPage.vue` / `ScansPage` 的计划表单。
+
+### 1.1 六处冲突的处置
+
+| # | 文件 | 冲突性质 | 处置 | 判据 |
+| --- | --- | --- | --- | --- |
+| C1 | `Makefile`（+8/−3） | 双方各自加 target：我方 `api-audit*` / `sync-common` / 三环境，对方大屏与巡检相关 | 取并集，`.PHONY` 行合并 | target 之间无副作用冲突 |
+| C2 | `deploy/k8s/00-infra.yaml`（+13/−5） | 双方各自往 ConfigMap 加 env：我方队列/TTL/nodes，对方 `INSPECTION_TICK_S` / `INSPECTION_MAX_PER_TICK` | 取并集；顺手把 `MONITOR_SCAN_INTERVAL_S: "0"` 的注释重写成"两次语义变化"的完整说明 | 两边都是新增键，没有同键不同值 |
+| C3 | `orchestrator/src/iqe_orchestrator/app.py`（+257/−30） | 对方加 8 条巡检路由 + `InspectionPlanRequest`/`InspectionPlanPatch`；我方加 `include_router(bus_api)`、`include_router(bigscreen)`、`POST /api/dev/agents/{stage}/send` | 两段都保留 | 路由前缀不重叠（`/api/inspections*` vs `/api/bus*`、`/api/bigscreen*`） |
+| C4 | `orchestrator/src/iqe_orchestrator/tools/api_contract_check.py`（+247/−56） | 端点清单被两边各改一版：对方按巡检端点扩，我方按 12+12 队列拆分改 | 以「代码里的 router 是唯一事实」为准合流，净增 247 行就是两套清单合流的代价 | 清单式校验最容易各写各的，合流后必须能跑绿 |
+| C5 | `orchestrator/src/iqe_orchestrator/tools/hosting_smoke.py`（+94/−17） | 托管自证断言：对方加大屏同源与 `/bigscreen3d`，我方加 Event Bus 页与调试页 | 断言并集 | 冒烟脚本只会嫌少不会嫌多 |
+| C6 | `orchestrator/src/iqe_orchestrator/web.py`（+38/−1） | 对方加 `find_bigscreen3d()` / `mount_bigscreen3d()`；我方加 SPA 壳 `no-cache` | 都保留 | 实测 `/ui/`、`/bigscreen3d/`、`/bigscreen3d/js/live.js` 同时 200：SPA 的 index 回落只覆盖 `/ui/*`，不吃大屏路径 |
+
+**契约盖章**：这批改动**全是新增**，没有改动任何既有响应字段。
+`docs/api/README.md` 头部因此写明「未发布批次（目标 `v1.2.0`）……这批全是新增，不动任何既有字段」，
+而 `API_VERSION` 三元组（README / CHANGELOG / `openapi.snapshot.json`）仍一致停在 `v1.0.0`——
+版本号要等用户确认发布才动，这是 `make api-audit` 的 VERSION 门禁在管的事。
+
+---
+
+## 2. 巡检：从"全局定时扫描"改成"计划驱动"
+
+这是本轮功能面最大的一块，也是文档最容易写歪的一块，所以把语义钉在这里。
+
+### 2.1 数据与调度
+
+* 两张表：`inspection_plans`（计划）与 `inspection_execs`（执行台账）。
+* 调度：`SCHEDULER_ENABLED=true` 时起 `tick()` 循环，`INSPECTION_TICK_S=15`、
+  `INSPECTION_MAX_PER_TICK=5`。tick 只问一句"有没有到点的"，不自己算周期。
+* **旧的 `MONITOR_SCAN_INTERVAL_S` 保留成开关，默认 0（停用）**。它跑的是整轮演示夹具，
+  观测标 `mock-jenkins`；开着它 = 让"看起来有数据"和真巡检混在一张列表里。
+  allinone 演示形态以前显式开 3600，本轮改成 0，理由见 §5.2。
+* 重叠保护：上一轮还在飞 → 本轮跳过并写事件 `inspection_skipped_overlap`，宽限 `OVERLAP_GRACE_S=120`。
+* 手工触发 `POST /api/inspections/{id}/run`：`_advance(reschedule=False)`，**不动 `next_run_at`**；
+  `once`/`at` 跑完把 `next_run_at` 置 null（跑过了就是跑过了）。
+
+### 2.2 五种策略，参数是封闭集
+
+`STRATEGIES = ("once","at","interval","daily","cron")`，每种策略**只接受自己的参数**，
+混进别的键直接 422，绝不静默忽略（`_PARAMS_BY_STRATEGY`）：
+
+| 策略 | 接受的参数 | 关键校验 |
+| --- | --- | --- |
+| `once` | 无 | 多余键 → 422 |
+| `at` | `at`, `tz` | 过去时刻 → 422 |
+| `interval` | `interval_s` | 30 ≤ x ≤ 2592000 |
+| `daily` | `daily_at`, `tz` | 时刻格式 + tz 必须存在 |
+| `cron` | `cron`, `tz` | 表达式可解析，且 400 天内必须至少命中一次 |
+
+其它硬边界：`MAX_PIPELINES=20`（一条计划最多盯 20 条 pipeline）、
+`MAX_LOOKBACK_S=168*3600`（**按秒比较**，所以 `8d` 会被拒——按字符比会误放行）、
+`enabled=false` ⇒ `next_run_at=null`（关掉就是不会自己醒）。
+`update_plan` 只在 strategy / params / enabled 真的变了才重算排期。
+
+所有 422 的 detail 是人话中文，例：「计划名不能为空，且不超过 80 字」「未知策略……」；
+实测覆盖的关键词：未知策略 / once / interval / 30 / once(at 过去) / cron / pipeline / 20 /
+lookback / 168 / daily / tz。
+
+### 2.3 只读 Jenkins，以及"没配就是没配"
+
+* 路由规则：`inspection` 且 `jobs_filter` 非空 → 打真 Jenkins，观测 `source:"jenkins"`；
+  没带 `inspection` 块 → 走夹具，`source:"mock-jenkins"`。**两者不会互相冒充**。
+* Jenkins 客户端只读：全程不触发构建；`redacted_url()` 保证日志与响应里永不出现 `user:token`。
+* 阻断码是封闭枚举：`jenkins_not_configured` / `jenkins_<code>` / `jenkins_no_pipeline_readable`。
+  一轮被阻断**不会打断调度循环**，也不会把计划打成废计划。
+* `POST /api/inspections/{id}/run` 与 `/api/jenkins/pipelines` **失败也回 200**，
+  判定要看 body 里的 `status` / `ok`——这是刻意的（轮次结果不是 HTTP 层的错），
+  前端与验收脚本都按这个口径写。
+
+### 2.4 真机跑通的数字（本机 + 真 Jenkins `http://172.31.0.3:30080`）
+
+```
+POST /api/inspections                      → 201，strategy_text "每 1 小时一轮"
+POST /api/inspections/{id}/run?wait=true   → 200，3.2s
+   counts: observed 9 / promoted 2 / suppressed 2 / cases_created 7
+           errors_promoted 2 / observed_only 5
+GET  /api/jenkins/status                   → configured=true reachable=true jobs=45
+GET  /api/inspections                      → strategies 5 项，inspection_tick_s 15，scheduler_enabled true
+DELETE /api/inspections/{id}               → {"deleted":"…"}；再删 404「没有这条巡检计划：…」
+```
+
+---
+
+## 3. 深度测试矩阵（每一项都是实测数，不是目标数）
+
+| 层 | 命令 | 结果 |
+| --- | --- | --- |
+| 离线全量 | `make test`（`-m "unit or contract"`，testpaths = tests + orchestrator/tests + agents/tests） | **429 passed**（合并后复跑，见 §3.1） |
+| 集成 | `make test-integration`（真 broker + 真 PG） | **43 passed** |
+| 巡检专项 | `.run/acc_inspection.py`（87 项断言：五种策略、422 文案、台账字段、run 不动排期、重叠跳过） | 全通过 |
+| API 文档门禁 | `make api-audit` | **待办 0 / 提示 2**（PLANNED `/api/chat`、未带 `--live` 的降级说明） |
+| OpenAPI 快照 | `make api-audit-update ORCH_BASE=http://127.0.0.1:8080` | 43 个路径写盘，`+204/-48`；版本三元组 `v1.0.0` 一致 |
+| 代码风格 | `make lint` | All checks passed |
+| 契约生成物 | `make gen-check` | 绿（`nodes_version` `2026-12-01.2`，12 个 mode） |
+| 公共层一致性 | `tests/contract/test_common_parity.py`（`make sync-common` 之后） | 绿（byte-identical） |
+| 类型 | `make typecheck` | **96 errors**（合并前基线 94），见 §3.2 |
+| 前端 | `npm run build`（vue-tsc + vite） | ✓；`/ui/` 200（曾因缺 `web-ui/dist` 404，见 §4.4） |
+| 大屏实时 | WS 现场探针 + ui-check 帧形状断言；`/bigscreen3d/`、`/bigscreen3d/js/live.js` | 200 / 200 |
+| 总线契约 | L1 投错 mode 不可路由 / L2 账号越权 403 / L3 回程只能进自己那条 | 现网自证 `e283943` 全绿 |
+
+### 3.1 两个数为什么可信
+
+429 / 43 是 marker 选择的结果，不是"我跑了 tests/ 目录"。中途我图快跑过一次
+`pytest tests/unit tests/contract`，那是 206 条的子集——**子集绿不等于全量绿**，
+所以最终数取 `make test` / `make test-integration`（口径与 CI 一致）。
+`pytest -q` 在本机经常不打 "N passed" 汇总行，所以判定看退出码 + 进度点总数，别只看有没有那行字。
+
+### 3.2 mypy 94 → 96 的差额说明
+
+新增 2 条来自 `inspection.py` / `bus_api.py` 里既有风格的重载与 `Any` 边界告警，
+不是新引入的类型缺陷；`mypy` 在本仓库**不是构建门禁**（`make typecheck` rc≠0 是常态），
+但差额必须有解释，不能悄悄涨。历史基线写在 `docs/architecture/11-…:166` 与 doc 12 §8（都写 94），
+本轮不改它们，以本节为准。
+
+---
+
+## 4. 测试期间抓出来的真缺陷（都已修）
+
+### 4.1 信封 `payload.error.code` 枚举缺 Jenkins 阻断码（最严重）
+
+巡检被阻断时发的信封 `payload.error.code = jenkins_not_configured` 不在封闭枚举里，
+于是**合法的阻断被 schema 判非法**，`_publish()` 走异常路径，整条链路降级。
+修法：枚举补进 6 个 `jenkins_*` 码；`_publish()` 在自身校验失败时降级为
+`blocked` / `schema_invalid`（宁可标成"没做成"，也不让消息凭空消失）；
+回归 `tests/contract/test_envelope_error_codes.py` + `tests/unit/test_agent_result_publish.py`。
+
+教训：**封闭枚举是契约的一部分**，新增一种"失败"就等于改契约。跨团队边界上，
+失败形态没有枚举 = 失败被当成攻击。
+
+### 4.2 镜像根本没装 3D 大屏（合并引入的部署回归）
+
+`bigscreen3d/` 在仓库根目录，两个 Dockerfile 都只拷了 `web-ui/dist`。
+`find_bigscreen3d()` 的三级查找是 `IQE_BIGSCREEN_DIR` → `cwd/bigscreen3d` → 包内 `bigscreen_dist`：
+本机跑 `scripts/run_local.sh` 命中第 2 级（一切正常），镜像里没有仓库根目录，
+**三级全空 → `/bigscreen3d` 不挂载 → 线上一片 404**，而日志只有温和的一句
+"bigscreen3d 目录不存在"。这是"本机全绿、线上大屏没了"的教科书样本。
+修法：两个 Dockerfile 各加 `COPY bigscreen3d → orchestrator/src/iqe_orchestrator/bigscreen_dist`，
+`MANIFEST.in` 加 `recursive-include`；打 wheel 实测包内 **11 条大屏资源**。
+
+### 4.3 API 文档审计工具的三个盲区（工具比文档更容易骗人）
+
+1. `` `${wait ? "?wait=true" : ""}` `` 被规范化成 `{}`，造出幽灵端点 `/api/inspections/{}/run{}`
+   → `_interp()` 现在对含 `?`/`&` 的三元串返回 `"?"`。
+2. `bus_api.py` / `bigscreen.py` 里的 `@router.*` 扫不到（5 条接口"不存在"）
+   → 新增 `_router_prefix()` + `_routes_in()`，按模块 `prefix` 一起扫。
+3. `/bigscreen3d` 是 `include_in_schema=False` 的 302 页面跳转，被误报 UNDOC
+   → 进 `PAGE_EXEMPT`（连同 `/`、`/docs`、`/openapi.json`、`/redoc`）。
+
+### 4.4 其它（当场修掉的文档/脚本失真）
+
+* `client.ts` 里 3 处"后端未实现"的注释已过期 → 改成实测行为，**并保持行数不变**
+  （端点索引按行号引用前端调用点，改一行会连锁 24 处失真）。
+* `docs/api/README.md` 索引 46 条全部重钉行号；`CHANGELOG` 新增段的 A 编号与 v1.1.0 批次
+  冲突 → 重编为 A11–A26。
+* `deploy/allinone/README.md`、`30-allinone.yaml`、`allinone_env.sh`、`build_allinone.sh`、
+  `entrypoint.sh`、`deploy_image.sh`、`secrets.env.example`、`scripts/dev_infra.sh` 里
+  残留的「8 Agent / 9 个进程 / 9 个 MQ 账号」口径统一改成 12 / 13 / 27 队列。
+* `30-allinone.yaml` 与 `allinone_env.sh` 注释里指向的 `deploy/deploy_allinone.sh`
+  在**当时那条分支上确实不存在**（大屏分支里没有），注释一度改指 `allinone_env.sh`。
+  合并 `develop` 时查清了真相：`develop` 的 `985248a` 已经把这个脚本补上，而且是
+  Jenkins `allinone-deploy` 的入口（Harbor 校验 + 形态 A 互斥 scale + `.allinone_prev` 锚点，
+  渲染委托 `allinone_env.sh`）。所以合并后又把注释指回 `deploy_allinone.sh`。
+  **教训**：断言"某脚本不存在"之前先 `git log --all -- <path>`，只在一条分支上 `ls` 是不够的。
+* `web-ui/docs/backend-api-gaps.md` 顶部加"缺口基本清零，只剩会话域"的日期横幅。
+
+---
+
+## 5. 线上形态与配置的真相（部署口径）
+
+### 5.1 集群现状（2026-12-01，实测，不是 README 里的说法）
+
+| 对象 | 现状 |
+| --- | --- |
+| `ns ci-triage` `deploy/allinone` | 1/1 Running，镜像 `…-allinone:20261201-1919-bd22c07`，**线上入口 `http://172.31.0.3:30680/ui/`** |
+| `svc/ci-triage-ui`（NodePort **30099**） | selector 指 `app=ci-triage-orchestrator`；orchestrator 已 0 副本 ⇒ **30099 已无后端，实测连不上**。别再拿它验收 |
+| `deploy/orchestrator` | **0/0**，镜像还是 `20261130-1449-b4d1c72-…` |
+| `ns ci-triage-red` / `-blue` | 各自的 allinone，1/1，入口 30681 / 30684 |
+| 线上代码滞后 | 线上 `nodes_version=2026-11-27.4`，仓库 `2026-12-01.2` —— 落后 4 天，正是本轮要部署的东西 |
+
+**结论：这一版"部署到 k8s"落到的是 allinone 形态**（形态 B）。`deployment/orchestrator`
+是 0 副本，只滚它等于没服务任何流量。两套 broker 不能同时活（`q.agent.*` 会出现两个消费者抢消息），
+切回形态 A 走 `MODE=restore CONFIRM=yes BRANCH=develop bash deploy/deploy_allinone.sh`
+（按 `deploy/.allinone_prev` 里记的原副本数恢复），手工等价物是
+`kubectl -n ci-triage scale deploy/allinone --replicas=0` 再滚 `orchestrator`。
+
+### 5.2 本轮为巡检改的两处部署配置
+
+1. `deploy/k8s/00-infra.yaml`：把注释掉的 `JENKINS_URL: "http://172.31.0.3:30080"` **打开**。
+   依据：这个 Jenkins 匿名可读（无 token GET `/api/json` 回 200，45 条 pipeline），
+   所以只配 URL 就能跑真巡检；真要收紧，把 `JENKINS_USER` / `JENKINS_TOKEN` 放进 Secret，
+   不再回清单里写明文。
+2. `deploy/k8s/30-allinone.yaml`：加 `JENKINS_URL` + `INSPECTION_TICK_S=15` + `INSPECTION_MAX_PER_TICK=5`，
+   并把 `MONITOR_SCAN_INTERVAL_S` 从 3600 改成 **0**。
+   原注释写着「这台 all-in-one 没有真 Jenkins」——**前提是错的**：在 pod 里 curl
+   同一个 Jenkins 回 200。既然能读真值，就不该继续用夹具整轮冒充演示数据。
+   代价写清楚：**一条计划都没建时 `/ui/scans` 是空的**，空的比假的诚实。
+
+### 5.3 队列拓扑迁移
+
+allinone 自带 broker，`entrypoint.sh` 每次启动用 `setup_broker` 幂等重建拓扑
+（4 exchange + 27 队列 + 13 账号），所以形态 B 上线即拿到 12+12 拆分后的新拓扑；
+形态 A 的集群共享 broker（`infra-database`）目前还是 stage 级旧拓扑，只有走
+`deploy/deploy.sh` / `deploy_image.sh`（`SETUP=1`）时才会被 `setup_broker` 迁到新拓扑。
+`GET /api/bus/topology` 的 `queues_missing` 就是这件事的自证字段：空数组 = broker 实值与
+`bus-queues.json` 完全对齐。
+
+### 5.4 与 `develop` 的「去 Agent 打包」对账（合并 `develop` 时改的口径）
+
+`develop` 的 `985248a` 做了两件大屏分支不知道的事：**allinone 镜像不再起 12 个 mock Agent**
+（真实链路的 Agent 由各工程自己提供，演示镜像不该冒充它们），以及
+**Jenkins 全自动链路**——`iqe-agent-orchestrator_allinone-image`（cron `H/10 * * * *`，
+比对最近 commit SHA 与 marker，有才构建）→ `_allinone-deploy` →
+`MODE=deploy CONFIRM=yes BRANCH=develop IMAGE_TAG=$TAG bash deploy/deploy_allinone.sh`。
+
+两边直接冲突在 `deploy/allinone/entrypoint.sh`：我们的版本无条件起 12 个进程，
+`develop` 的版本压根不装 Agent。合并裁决不是二选一，而是加一个开关：
+
+| `RUN_MOCK_AGENTS` | 行为 |
+| --- | --- |
+| `0`（默认，= `develop` 语义） | 只跑编排层；Agent 代码在镜像里但不起进程，日志明说「案件停在 blocked」 |
+| `1` | 按 `bus-queues.json` 的 12 个 mode 起 12 个进程（`AGENT_MODE=<mode>`，端口 8101–8112），演示整链路用 |
+
+这样 Jenkins 那条链路的默认行为没被动过（**合并不能悄悄推翻别的分支更新的决策**），
+而 12 mode 拆分需要的手工演示仍可在同一个镜像里一键打开。
+`30-allinone.yaml` 里显式写了 `RUN_MOCK_AGENTS: "0"`，所以线上巡检不受影响——
+巡检是编排层自己只读轮询 Jenkins，**不依赖 Agent 消费**；受影响的是
+`POST /api/scan` 这类要 Agent 处置案件的链路，那条在线上会停在 `blocked`，是预期行为。
+
+---
+
+## 6. 明确留下的债（知道，不是忘了）
+
+| # | 事项 | 影响 |
+| --- | --- | --- |
+| L1 | hub 统计仍是 stage 粒度（大屏按 mode 展示，`dispatch_total` 等按 stage 汇总） | 大屏读数偏"粗"，不影响正确性 |
+| L2 | `dispatch.py:297` `HUB.on_result()` 没带 queue / routing_key | 大屏无法区分同 stage 的不同 mode 回程 |
+| L3 | `/ui/assets/*` 打不开时回 200 + HTML（SPA 回落） | 资源 404 变 200，排查时要看 Content-Type |
+| L4 | doc 07 的 file:line 引用是上一轮的，已漂移 | 读代码时以 §7 的 API 与代码为准 |
+| L5 | doc 09 的 P5（节点元数据的第四批）未做 | 与本轮无关 |
+| L6 | Jenkins pipeline 串行拉取 vs `stage_timeout_s=30`：20 条 pipeline × 慢 job 最坏会顶到超时 | 真环境把 `MAX_PIPELINES` 用满之前要盯一眼 |
+| L7 | `modes_detail.monitor.scan.input` 没镜像 `inspection` 块（契约页看不到这个字段） | 契约文档与大屏表单口径要靠 §10 补 |
+| L8 | `selfcheck` 输出里「8 Agent / 12 个 mode」措辞 | 纯文案 |
+| L9 | 本机 `q.audit.events` / `q.audit.results` 无消费者会堆积 | 只影响本机演示栈，生产形态有 consumer |
+| L10 | `types.ts:502` 注释仍写"接口未接入"；BusPage/DebugPage 的「接口未接入（404）」pill 只在真 404 时出现 | 无害的防御分支 |
+| L11 | 会话域（chat）后端未实现，前端默认 mock | 文档里以 PLANNED 标注，审计工具每次都会提示 |
+| L12 | `demos/` 是 8 个单文件 demo（`develop` 口径），粒度是 stage；`agents/` 是 12 个 mode 进程 | demo 不是 Agent 实现，别拿 `demos/<NN>/demo.py` 当跨团队交付物；两套口径各说各的（`make demos-check` 只验 demo） |
+| L13 | 线上 allinone 默认 `RUN_MOCK_AGENTS=0` ⇒ `POST /api/scan` 的案件停在 `blocked` | 预期行为（无 Agent 消费）；要线上演示整链路，临时把该 env 设 `1` 再滚一次 |
+
+---
+
+## 7. 线上验收清单（可复跑）
+
+入口用 **30680**（30099 已失效）。
+
+```bash
+BASE=http://172.31.0.3:30680
+curl -s $BASE/healthz                                    # 期望 200
+curl -s $BASE/api/config | grep nodes_version            # 期望 2026-12-01.2（不是 2026-11-27.4）
+curl -s $BASE/api/jenkins/status                         # 期望 configured=true reachable=true jobs≈45
+curl -s "$BASE/api/jenkins/pipelines?limit=3" | head -c 300   # ok:true + items[].color
+curl -s $BASE/api/inspections                            # strategies 5 项 + inspection_tick_s 15
+curl -s $BASE/api/bus/topology | head -c 400             # queues_missing: [] + agents 12 个
+curl -s $BASE/api/bigscreen/snapshot | head -c 300       # type:snapshot + agents[].reply_queue
+curl -s -o /dev/null -w '%{http_code}\n' $BASE/bigscreen3d/   # 200（镜像装了大屏才算过）
+curl -s -o /dev/null -w '%{http_code}\n' $BASE/ui/            # 200
+```
+
+建一条真计划并立刻跑一轮（只读，不触发构建）：
+
+```bash
+ID=$(curl -s -XPOST $BASE/api/inspections -H 'content-type: application/json' -d '{
+      "name":"线上验收-每小时巡检","strategy":"interval","params":{"interval_s":3600},
+      "pipelines":["<真实 job 名>"],"lookback":"1h"}' | jq -r .id)
+curl -s -XPOST "$BASE/api/inspections/$ID/run?wait=true" | jq '{status,counts}'   # status:"done"
+curl -s "$BASE/api/inspections/$ID/execs" | jq '.items[0] | {fire_reason,status,pipelines}'
+```
+
+判定：`status="done"`、`counts.observed > 0`、台账里 `fire_reason` 有 `manual`、
+`source` 是 `jenkins`（不是 `mock-jenkins`）。任何一步回 `blocked` 都要看
+`payload.error.code` 是不是 `jenkins_*`，不要靠"页面有数据"下结论。

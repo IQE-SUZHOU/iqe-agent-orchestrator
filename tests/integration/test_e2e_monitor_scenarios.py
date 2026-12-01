@@ -1,4 +1,5 @@
-"""端到端（集成）测试：覆盖 8 Agent × 13 mode 的 12 阶段两分支三闸门。
+"""端到端（集成）测试：覆盖 8 Agent × 12 mode 的 12 阶段两分支三闸门
+（日报不是 agent mode：由编排层汇总落库，见 test_case_and_daily_reports）。
 
 用例分四层：
 
@@ -7,7 +8,7 @@
 3. **三道闸门**：gate1 回炉与驳回、gate3 工单质量、timeout 与 blocked；
 4. **计划层 / 幂等 / DLQ / 重放 / API / Web UI**。
 
-前置：编排层与 8 个 Agent 已在跑（本机 scripts/run_local.sh 或 k8s 部署），
+前置：编排层与 **12 个 Agent 进程**（一个 mode 一个，本机 scripts/run_local.sh 或 k8s 部署）在跑，
 且环境变量 ORCH_BASE_URL / PG_DSN 指向它。凭据从 deploy/secrets.env 来，不在代码里写死。
 
     # 本机栈
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import date
 from typing import Any
 
 import asyncpg
@@ -565,9 +567,22 @@ def test_case_and_daily_reports():
     res = trigger_scan("new_failure")
     wait_cases(res["scan_id"], 3)
     # 报表日由服务端按 REPORT_TZ 决定（不要在前端用本机时钟造 day：跨 UTC 日界会统计到 0）
+    # reporting.daily 已下线：POST /api/report/daily 由编排层自汇总并直接落库，
+    # 不再派单给 Reporting Agent（不占用命令队列）。
     r = api("/api/report/daily", method="POST", json={})
     assert r["status"] == "ok", r
+    assert r.get("key"), f"返回应带合成 key（现已不是 broker 幂等键）：{r}"
     day = r["day"]
+    # 落库自证：daily_reports 里能直接读到当天行，evidence 里有编排层写的 report_md
+    # 注意 asyncpg：`day=$1::date` 会把参数推断成 date，传 str 会 DataError，所以这里转成 date 对象
+    row = q1("select report_md from daily_reports where day=$1::date", date.fromisoformat(day))
+    assert row and row["report_md"], f"daily_reports 没有 {day} 的行"
+    ev = q(
+        "select 1 from evidence where stage='reporting' and kind='report_md' "
+        "and meta->>'day'=$1",
+        day,
+    )
+    assert ev, "编排层汇总日报后应留一条 report_md 证据"
     rep = api(f"/api/daily-report?day={day}")
     metrics = rep["metrics"]
     assert metrics.get("cases_total", 0) > 0, metrics
@@ -608,7 +623,16 @@ def test_bad_command_goes_to_dlq_with_context():
     # 第三段是注入的非法 mode：ci.cmd.reviewer.bogus_mode
     assert row["stage"] == "reviewer", row
     assert row["original_routing_key"] == "ci.cmd.reviewer.bogus_mode", row
-    assert "contract_violation" in row["reason"] or "expired" in row["reason"], row["reason"]
+    # 拆分到 mode 之后，非法 mode 的命令在 broker 上就换不到任何队列（L1：mandatory=True +
+    # Basic.Return），台账 reason 是 unroutable_command，而不是「进了队列才被信封校验挡下」的
+    # contract_violation。两种都算「毒消息没被执行」，但不把前者写进来，读代码的人会以为
+    # q.dlq 还是死信的唯一入口（它现在深度恒为 0，只作为台账来源之一）。
+    reason = row["reason"]
+    assert (
+        "unroutable_command" in reason or "contract_violation" in reason or "expired" in reason
+    ), reason
+    if "unroutable_command" in reason:
+        assert "ci.cmd.reviewer.bogus_mode" in reason, reason
     assert '"payload"' in row["body"] and '"mode"' in row["body"], row["body"][:200]
 
 
@@ -664,9 +688,13 @@ def test_ui_spa_shell_and_aggregate_endpoints():
 
     # 服务端路径不得被 SPA 回落接管
     r = requests.get(f"{BASE}/ui/api/nope", timeout=60)
-    assert r.status_code == 404 and "text/html" not in r.headers.get("content-type", ""), r.text[:200]
+    assert r.status_code == 404 and "text/html" not in r.headers.get("content-type", ""), r.text[
+        :200
+    ]
     r = requests.get(f"{BASE}/api/nope", timeout=60)
-    assert r.status_code == 404 and "text/html" not in r.headers.get("content-type", ""), r.text[:200]
+    assert r.status_code == 404 and "text/html" not in r.headers.get("content-type", ""), r.text[
+        :200
+    ]
     # 根路径：不再是旧 Jinja 首页，而是 302 到 SPA 入口。
     # NodePort 上的书签与 deploy.sh 提示都写在根路径，这里给 404 等于把入口砸了。
     r = requests.get(f"{BASE}/", timeout=60, allow_redirects=False)

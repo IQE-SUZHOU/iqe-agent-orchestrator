@@ -14,7 +14,7 @@ modes_detail 把每个 mode 的输入/输出契约拆开写清，顶层并集保
   纯可选上下文（requested_focus / day 等）不进 required，避免误伤。
 - output.required = stage 级 required ∪（该 mode 观测恒出现 ∩ stage 级已声明字段）。
   只收已声明字段，不给契约凭空加长。
-- 没有 golden 覆盖的 mode（monitor.scan / reporting.daily 由调度触发，不在 case 计划内）
+- 没有 golden 覆盖的 mode（monitor.scan 由调度触发，不在 case 计划内）
   标记 ``x-observed: false``，其 required 沿用 stage 级，不做无据收紧。
 
 用法::
@@ -123,9 +123,7 @@ def _schema_for(field: str, observed: dict[str, Any], stage_schema: dict) -> dic
     return {"type": _merge_types(observed["types"])}
 
 
-def build_mode_detail(
-    stage: str, mode: str, slot: dict[str, Any] | None, stage_doc: dict
-) -> dict:
+def build_mode_detail(stage: str, mode: str, slot: dict[str, Any] | None, stage_doc: dict) -> dict:
     stage_in = stage_doc.get("input") or {}
     stage_out = stage_doc.get("output") or {}
     # 顶层 input 是信封 {mode, input}，业务字段在 input.input 这一层
@@ -171,9 +169,7 @@ def build(doc: dict) -> dict[str, dict]:
     result: dict[str, dict] = {}
     observed = observe()
     for stage, stage_doc in (doc.get("stages") or {}).items():
-        modes = stage_doc.get("modes") or list(
-            (doc.get("x-mode-authority") or {}).get(stage, [])
-        )
+        modes = stage_doc.get("modes") or list((doc.get("x-mode-authority") or {}).get(stage, []))
         seen = observed.get(stage, {})
         result[stage] = {
             mode: build_mode_detail(stage, mode, seen.get(mode), stage_doc) for mode in modes
@@ -194,7 +190,9 @@ def main() -> int:
         if old == detail:
             print("modes_detail 已是最新")
             return 0
-        print("modes_detail 与 golden/契约不一致，请重跑 tools/gen_modes_detail.py", file=sys.stderr)
+        print(
+            "modes_detail 与 golden/契约不一致，请重跑 tools/gen_modes_detail.py", file=sys.stderr
+        )
         for stage in detail:
             for mode, body in detail[stage].items():
                 prev = (old or {}).get(stage, {}).get(mode)
@@ -209,9 +207,7 @@ def main() -> int:
         keys.remove("modes_detail")
         keys.insert(keys.index("stages") + 1, "modes_detail")
         doc = {k: doc[k] for k in keys}
-    CONTRACTS.write_text(
-        json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    CONTRACTS.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     n = sum(len(v) for v in detail.values())
     covered = sum(1 for v in detail.values() for b in v.values() if b.get("x-observed"))
     print(f"已写入 modes_detail：{n} 个 mode（golden 覆盖 {covered}，其余沿用 stage 级）")

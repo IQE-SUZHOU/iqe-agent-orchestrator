@@ -65,9 +65,9 @@ NODE_ORDER = [
     "reviewer.gate2",
     "reviewer.gate3",
     "reporting.case",
-    "reporting.daily",
     "monitor.scan",
 ]
+
 
 # ---------------------------------------------------------------- provider 速记
 def state(key: str, *, required: bool = False, **kw: Any) -> dict:
@@ -134,7 +134,7 @@ REVIEWER_SHARED: dict[str, Any] = _merge(
     },
 )
 
-#: 13 个节点的输入绑定，逐条对照 graph._build_input（graph.py:881-965）。
+#: 12 个节点的输入绑定，逐条对照 graph._build_input（graph.py:881-965）。
 INPUT_BINDINGS: dict[str, dict[str, Any]] = {
     # graph.py:896-905
     "triage.classify": _merge(
@@ -223,16 +223,11 @@ INPUT_BINDINGS: dict[str, dict[str, Any]] = {
         "case_id": state("case_id", required=True),
         "day": const(None),
     },
-    # graph.py:893
-    "reporting.daily": {
-        "case_id": const(None),
-        "day": {"from": "builtin_today"},
-    },
     # monitor.scan 不在 case 计划内（scan.py 自己驱动），无输入绑定
     "monitor.scan": {},
 }
 
-#: 13 个节点的裁决策略，逐条对照 graph._verb_for（graph.py:829-852）。
+#: 12 个节点的裁决策略，逐条对照 graph._verb_for（graph.py:829-852）。
 VERB_BINDINGS: dict[str, dict[str, Any]] = {
     "triage.classify": {"policy": "const", "value": "done"},
     "reviewer.gate1": {
@@ -261,11 +256,10 @@ VERB_BINDINGS: dict[str, dict[str, Any]] = {
     "regression.bisect": {"policy": "const", "value": "done"},
     "ticketing.create": {"policy": "const", "value": "done"},
     "reporting.case": {"policy": "const", "value": "done"},
-    "reporting.daily": {"policy": "const", "value": "done"},
     "monitor.scan": {"policy": "const", "value": "done"},
 }
 
-#: 13 个节点的落库动作，逐条对照 graph._store_artifacts（graph.py:757-805）。
+#: 12 个节点的落库动作，逐条对照 graph._store_artifacts（graph.py:757-805）。
 #: evidence 不在列：Agent 自己写 evidence 表（graph.py:760 注释），编排层不碰。
 ARTIFACT_BINDINGS: dict[str, list[dict[str, Any]]] = {
     "triage.classify": [],
@@ -301,14 +295,11 @@ ARTIFACT_BINDINGS: dict[str, list[dict[str, Any]]] = {
     "reproduction.verify": [{"writer": "verification"}],
     "regression.check": [{"writer": "regression"}],
     "regression.bisect": [{"writer": "regression"}],
-    "ticketing.create": [
-        {"writer": "ticket", "when": {"field": "ticket_status", "present": True}}
-    ],
+    "ticketing.create": [{"writer": "ticket", "when": {"field": "ticket_status", "present": True}}],
     "reporting.case": [
         {"writer": "kb_write"},
         {"writer": "case_report", "args": {"truncate": 4000, "also_set_case_status": True}},
     ],
-    "reporting.daily": [{"writer": "daily_report"}],
     "monitor.scan": [],
 }
 
@@ -416,9 +407,7 @@ def build_doc(old: dict[str, Any] | None) -> dict[str, Any]:
     missing = known - set(NODE_ORDER)
     extra = set(NODE_ORDER) - known
     if missing or extra:
-        raise SystemExit(
-            f"节点表与契约 mode 名单不一致：缺 {sorted(missing)}，多 {sorted(extra)}"
-        )
+        raise SystemExit(f"节点表与契约 mode 名单不一致：缺 {sorted(missing)}，多 {sorted(extra)}")
 
     doc: dict[str, Any] = {
         "$schema": "./nodes.schema.json",
@@ -444,7 +433,6 @@ def build_doc(old: dict[str, Any] | None) -> dict[str, Any]:
             "verification",
             "regression",
             "ticket",
-            "daily_report",
             "kb_write",
             "case_report",
         ],

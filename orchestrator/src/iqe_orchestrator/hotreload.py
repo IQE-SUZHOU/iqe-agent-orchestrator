@@ -102,7 +102,12 @@ async def publish(
         nr.swap(snap)
         degraded = False
         log_with(
-            log, "info", "nodes_config_adopted", version=version, from_version=current.version, actor=actor
+            log,
+            "info",
+            "nodes_config_adopted",
+            version=version,
+            from_version=current.version,
+            actor=actor,
         )
         return snap
 
@@ -174,15 +179,15 @@ async def startup(db: Any) -> dict[str, Any]:
     except Exception as exc:
         degraded = True
         counters.inc("ci_nodes_config_degraded_total", why="pg_unavailable")
-        log_with(log, "error", "nodes_config_pg_unavailable", err=str(exc)[:300], using=image.version)
+        log_with(
+            log, "error", "nodes_config_pg_unavailable", err=str(exc)[:300], using=image.version
+        )
         nr.swap(image)
         return status()
 
     if row is None:
         try:
-            await db.config_seed(
-                kind=KIND, version=image.version, sha256=image.sha, doc=image.doc
-            )
+            await db.config_seed(kind=KIND, version=image.version, sha256=image.sha, doc=image.doc)
         except Exception as exc:
             degraded = True
             log_with(log, "warn", "nodes_config_seed_failed", err=str(exc)[:300])
@@ -207,7 +212,12 @@ async def startup(db: Any) -> dict[str, Any]:
         degraded = True
         counters.inc("ci_nodes_config_degraded_total", why="bad_pg_revision")
         log_with(
-            log, "error", "nodes_config_pg_invalid", version=version, err=str(exc)[:500], using=image.version
+            log,
+            "error",
+            "nodes_config_pg_invalid",
+            version=version,
+            err=str(exc)[:500],
+            using=image.version,
         )
         nr.swap(image)
         return status()

@@ -82,7 +82,9 @@ def _merge(base: dict, extra: dict) -> dict:
     props = dict(base.get("properties") or {})
     props.update(extra.get("properties") or {})
     out = {**base, **extra, "properties": props}
-    out["required"] = list(dict.fromkeys([*(base.get("required") or []), *(extra.get("required") or [])]))
+    out["required"] = list(
+        dict.fromkeys([*(base.get("required") or []), *(extra.get("required") or [])])
+    )
     return out
 
 

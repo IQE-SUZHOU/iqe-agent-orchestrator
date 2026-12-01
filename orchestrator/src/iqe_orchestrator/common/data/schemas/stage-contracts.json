@@ -29,8 +29,7 @@
       "create"
     ],
     "reporting": [
-      "case",
-      "daily"
+      "case"
     ]
   },
   "$defs": {
@@ -75,8 +74,7 @@
         "check",
         "bisect",
         "create",
-        "case",
-        "daily"
+        "case"
       ]
     },
     "case_ref": {
@@ -124,12 +122,53 @@
               "jobs_filter": {
                 "type": "array",
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 128
                 },
-                "maxItems": 20
+                "maxItems": 20,
+                "description": "要巡检哪些 pipeline（Jenkins job 全名，可含文件夹路径）。巡检计划到点下发时，这里就是计划选中的 pipeline 列表。"
               },
               "dry_run": {
                 "type": "boolean"
+              },
+              "inspection": {
+                "type": "object",
+                "required": [
+                  "plan_id",
+                  "strategy"
+                ],
+                "properties": {
+                  "plan_id": {
+                    "type": "string"
+                  },
+                  "plan_name": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "strategy": {
+                    "enum": [
+                      "once",
+                      "at",
+                      "interval",
+                      "daily",
+                      "cron"
+                    ],
+                    "description": "这条计划为什么现在跑：一次 / 定时一次 / 循环 / 每天 / cron。Monitor 不照它做决策，只照它判断「这轮要真去 Jenkins 取数」。"
+                  },
+                  "params": {
+                    "type": "object"
+                  },
+                  "exec_id": {
+                    "type": "string"
+                  },
+                  "fire_reason": {
+                    "enum": [
+                      "schedule",
+                      "manual"
+                    ]
+                  }
+                },
+                "description": "巡检计划的上下文。出现这个键 = 这轮是计划驱动的巡检，jobs_filter 里的 pipeline 必须真去 Jenkins 读；读不到就 Blocked，不回落夹具。缺这个键 = 手工扫描/场景演示，走夹具并标 source=mock-jenkins。"
               }
             }
           }
@@ -1209,11 +1248,10 @@
       }
     },
     "reporting": {
-      "command_subject": "ci.cmd.reporting.{case|daily}",
+      "command_subject": "ci.cmd.reporting.case",
       "result_subject": "ci.result.reporting",
       "modes": [
-        "case",
-        "daily"
+        "case"
       ],
       "input": {
         "required": [
@@ -1222,10 +1260,7 @@
         ],
         "properties": {
           "mode": {
-            "enum": [
-              "case",
-              "daily"
-            ]
+            "const": "case"
           },
           "input": {
             "type": "object",
@@ -1344,12 +1379,53 @@
             "jobs_filter": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
-              "maxItems": 20
+              "maxItems": 20,
+              "description": "要巡检哪些 pipeline（Jenkins job 全名，可含文件夹路径）。巡检计划到点下发时，这里就是计划选中的 pipeline 列表。"
             },
             "dry_run": {
               "type": "boolean"
+            },
+            "inspection": {
+              "type": "object",
+              "required": [
+                "plan_id",
+                "strategy"
+              ],
+              "properties": {
+                "plan_id": {
+                  "type": "string"
+                },
+                "plan_name": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "strategy": {
+                  "enum": [
+                    "once",
+                    "at",
+                    "interval",
+                    "daily",
+                    "cron"
+                  ],
+                  "description": "这条计划为什么现在跑：一次 / 定时一次 / 循环 / 每天 / cron。Monitor 不照它做决策，只照它判断「这轮要真去 Jenkins 取数」。"
+                },
+                "params": {
+                  "type": "object"
+                },
+                "exec_id": {
+                  "type": "string"
+                },
+                "fire_reason": {
+                  "enum": [
+                    "schedule",
+                    "manual"
+                  ]
+                }
+              },
+              "description": "巡检计划的上下文。出现这个键 = 这轮是计划驱动的巡检，jobs_filter 里的 pipeline 必须真去 Jenkins 读；读不到就 Blocked，不回落夹具。缺这个键 = 手工扫描/场景演示，走夹具并标 source=mock-jenkins。"
             }
           }
         },
@@ -3203,101 +3279,6 @@
             "metrics",
             "report_md"
           ]
-        }
-      },
-      "daily": {
-        "x-observed": false,
-        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 case 计划内），沿用 stage 级契约",
-        "input": {
-          "type": "object",
-          "properties": {
-            "case_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "day": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          }
-        },
-        "output": {
-          "required": [
-            "case_id",
-            "day",
-            "report_md",
-            "metrics",
-            "kb_writes"
-          ],
-          "properties": {
-            "case_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "day": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "report_md": {
-              "type": "string",
-              "maxLength": 20000
-            },
-            "metrics": {
-              "type": "object"
-            },
-            "kb_writes": {
-              "type": "array",
-              "maxItems": 20,
-              "items": {
-                "type": "object",
-                "required": [
-                  "kind",
-                  "component",
-                  "summary"
-                ],
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "failure",
-                      "fix",
-                      "regression",
-                      "guilty_patch",
-                      "best_practice"
-                    ]
-                  },
-                  "component": {
-                    "type": "string",
-                    "maxLength": 128
-                  },
-                  "signature": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 200
-                  },
-                  "summary": {
-                    "type": "string",
-                    "maxLength": 500
-                  },
-                  "case_id": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                }
-              }
-            }
-          }
         }
       }
     }

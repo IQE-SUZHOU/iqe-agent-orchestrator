@@ -17,6 +17,7 @@
     python3 deploy/jenkins/check_jenkinsfiles.py -v         # 连通过项一起打印
 退出码：0 全部通过；1 有问题。
 """
+
 from __future__ import annotations
 
 import glob
@@ -30,7 +31,7 @@ TQ = chr(39) * 3  # '''
 VALID_ESCAPES = set("\\'\"ntrbf$u/\n")
 
 # sh 块里出现这些，说明 Groovy 侧对象被写进了 bash（bash 只会报 command not found）
-GROOVY_ONLY_IN_SH = ('currentBuild', 'readFile(', 'writeFile(', 'archiveArtifacts', 'build job:')
+GROOVY_ONLY_IN_SH = ("currentBuild", "readFile(", "writeFile(", "archiveArtifacts", "build job:")
 
 
 def segments(text: str):
@@ -38,7 +39,7 @@ def segments(text: str):
     line = 1
     for idx, seg in enumerate(text.split(TQ)):
         yield idx % 2 == 1, line, seg
-        line += seg.count('\n') + 1
+        line += seg.count("\n") + 1
 
 
 def check_escapes(path: str, text: str, verbose: bool) -> list[str]:
@@ -46,13 +47,15 @@ def check_escapes(path: str, text: str, verbose: bool) -> list[str]:
     for inside, base_line, seg in segments(text):
         if not inside:
             continue
-        for m in re.finditer(r'\\', seg):
-            nxt = seg[m.end():m.end() + 1]
+        for m in re.finditer(r"\\", seg):
+            nxt = seg[m.end() : m.end() + 1]
             if nxt not in VALID_ESCAPES:
-                line = base_line + seg[:m.start()].count('\n')
-                ctx = seg[max(0, m.start() - 45):m.start() + 45].replace('\n', '⏎')
-                errs.append('行 %d：sh \'\'\'…\'\'\' 里非法 Groovy 转义 \\%s（\\%% 之类要换成 \'%%\' 引号写法）\n      …%s…'
-                            % (line, nxt or 'EOF', ctx))
+                line = base_line + seg[: m.start()].count("\n")
+                ctx = seg[max(0, m.start() - 45) : m.start() + 45].replace("\n", "⏎")
+                errs.append(
+                    "行 %d：sh '''…''' 里非法 Groovy 转义 \\%s（\\%% 之类要换成 '%%' 引号写法）\n      …%s…"
+                    % (line, nxt or "EOF", ctx)
+                )
         if not verbose:
             continue
     return errs
@@ -68,9 +71,11 @@ def check_groovy_comments(path: str, text: str) -> list[str]:
         if inside:
             continue
         for offset, line in enumerate(seg.splitlines()):
-            if line.lstrip().startswith('#'):
-                errs.append('行 %d：Groovy 区用 # 写注释（%s）—— 要改成 //'
-                            % (base_line + offset, line.strip()[:60]))
+            if line.lstrip().startswith("#"):
+                errs.append(
+                    "行 %d：Groovy 区用 # 写注释（%s）—— 要改成 //"
+                    % (base_line + offset, line.strip()[:60])
+                )
     return errs
 
 
@@ -81,27 +86,38 @@ def check_groovy_calls_in_sh(path: str, text: str) -> list[str]:
             continue
         for name in GROOVY_ONLY_IN_SH:
             for m in re.finditer(re.escape(name), seg):
-                line = base_line + seg[:m.start()].count('\n')
-                errs.append('行 %d：%s 出现在 sh 块里 —— 它是 Groovy 侧的东西，bash 只会当成命令未找到'
-                            % (line, name))
+                line = base_line + seg[: m.start()].count("\n")
+                errs.append(
+                    "行 %d：%s 出现在 sh 块里 —— 它是 Groovy 侧的东西，bash 只会当成命令未找到"
+                    % (line, name)
+                )
     return errs
 
 
 # Groovy 三单引号字符串的转义还原：bash 拿到的是还原后的文本，
 # 直接把源文件片段丢给 bash -n 会把 \`+换行（Groovy 里的合法续行）误判成语法错误。
-_GROOVY_ESCAPES = {'\\': '\\', "'": "'", '"': '"', 'n': '\n', 't': '\t',
-                   'r': '\r', 'b': '\b', 'f': '\f', '$': '$'}
+_GROOVY_ESCAPES = {
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    "b": "\b",
+    "f": "\f",
+    "$": "$",
+}
 
 
 def groovy_unescape(seg: str) -> str:
     out, i = [], 0
     while i < len(seg):
         c = seg[i]
-        if c == '\\' and i + 1 < len(seg):
+        if c == "\\" and i + 1 < len(seg):
             nxt = seg[i + 1]
-            if nxt == 'u' and len(seg) >= i + 6:
+            if nxt == "u" and len(seg) >= i + 6:
                 try:
-                    out.append(chr(int(seg[i + 2:i + 6], 16)))
+                    out.append(chr(int(seg[i + 2 : i + 6], 16)))
                     i += 6
                     continue
                 except ValueError:
@@ -111,7 +127,7 @@ def groovy_unescape(seg: str) -> str:
             continue
         out.append(c)
         i += 1
-    return ''.join(out)
+    return "".join(out)
 
 
 def check_bash_syntax(path: str, text: str) -> list[str]:
@@ -121,93 +137,102 @@ def check_bash_syntax(path: str, text: str) -> list[str]:
     """
     import subprocess
     import tempfile
+
     errs = []
     for inside, base_line, seg in segments(text):
-        if not inside or not seg.lstrip().startswith('#!'):
+        if not inside or not seg.lstrip().startswith("#!"):
             continue
-        with tempfile.NamedTemporaryFile('w', suffix='.sh', delete=False, encoding='utf-8') as fh:
+        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, encoding="utf-8") as fh:
             fh.write(groovy_unescape(seg))
             tmp = fh.name
         try:
-            r = subprocess.run(['bash', '-n', tmp], capture_output=True, text=True)
+            r = subprocess.run(["bash", "-n", tmp], capture_output=True, text=True)
         finally:
             os.unlink(tmp)
         if r.returncode != 0:
-            errs.append('sh 块（起始行 %d）bash 语法错误：\n%s'
-                        % (base_line, '\n'.join('      ' + x for x in r.stderr.strip().splitlines())))
+            errs.append(
+                "sh 块（起始行 %d）bash 语法错误：\n%s"
+                % (base_line, "\n".join("      " + x for x in r.stderr.strip().splitlines()))
+            )
     return errs
 
 
 def check_parameters(path: str, text: str) -> list[str]:
     errs = []
-    m = re.search(r'parameters\s*\{', text)
+    m = re.search(r"parameters\s*\{", text)
     if not m:
-        return ['缺少 parameters {} 块：安装器靠它生成 config.xml 里的参数定义（不写就只能等首跑注册）']
+        return [
+            "缺少 parameters {} 块：安装器靠它生成 config.xml 里的参数定义（不写就只能等首跑注册）"
+        ]
     depth, i = 0, m.end() - 1
     while i < len(text):
-        if text[i] == '{':
+        if text[i] == "{":
             depth += 1
-        elif text[i] == '}':
+        elif text[i] == "}":
             depth -= 1
             if depth == 0:
                 break
         i += 1
-    block = text[m.end():i]
+    block = text[m.end() : i]
     calls = re.findall(r"(string|booleanParam|choice|text|password)\(\s*name:\s*'([^']*)'", block)
     if not calls:
-        errs.append('parameters 块里没有任何参数定义')
+        errs.append("parameters 块里没有任何参数定义")
     seen = set()
     for kind, name in calls:
         if name in seen:
-            errs.append('参数 %s 重复定义' % name)
+            errs.append("参数 %s 重复定义" % name)
         seen.add(name)
-        if kind == 'choice' and 'choices' not in block[block.index(name):]:
-            errs.append('choice 参数 %s 没有 choices' % name)
-    if 'deploy' in os.path.basename(path) and 'MODE' not in seen:
-        errs.append('部署任务的 MODE 默认必须是 status（安全默认值，别删）')
+        if kind == "choice" and "choices" not in block[block.index(name) :]:
+            errs.append("choice 参数 %s 没有 choices" % name)
+    if "deploy" in os.path.basename(path) and "MODE" not in seen:
+        errs.append("部署任务的 MODE 默认必须是 status（安全默认值，别删）")
     return errs
 
 
 def check_deploy_safety(path: str, text: str) -> list[str]:
     errs = []
-    if 'deploy' not in os.path.basename(path):
+    if "deploy" not in os.path.basename(path):
         return errs
-    if "MODE', choices: ['status'" not in text.replace('  ', ' '):
+    if "MODE', choices: ['status'" not in text.replace("  ", " "):
         # 宽松判断：choices 列表第一项必须是 status
         m = re.search(r"choice\(name:\s*'MODE',\s*choices:\s*\[?\s*'([^']+)'", text)
-        if not m or m.group(1) != 'status':
-            errs.append('MODE 的默认值（choices 第一项）必须是 status，不能是 dry-run/deploy')
-    if 'CONFIRM' not in text:
-        errs.append('部署任务必须有 CONFIRM 二次确认闸门')
+        if not m or m.group(1) != "status":
+            errs.append("MODE 的默认值（choices 第一项）必须是 status，不能是 dry-run/deploy")
+    if "CONFIRM" not in text:
+        errs.append("部署任务必须有 CONFIRM 二次确认闸门")
     return errs
 
 
 def main() -> int:
-    verbose = '-v' in sys.argv
-    files = [a for a in sys.argv[1:] if not a.startswith('-')]
+    verbose = "-v" in sys.argv
+    files = [a for a in sys.argv[1:] if not a.startswith("-")]
     if not files:
         here = os.path.dirname(os.path.abspath(__file__))
-        files = sorted(glob.glob(os.path.join(here, '*.jenkinsfile')))
+        files = sorted(glob.glob(os.path.join(here, "*.jenkinsfile")))
     if not files:
-        print('✗ 没找到任何 *.jenkinsfile')
+        print("✗ 没找到任何 *.jenkinsfile")
         return 1
     rc = 0
     for f in files:
-        text = open(f, encoding='utf-8').read()
-        errs = check_escapes(f, text, verbose) + check_groovy_calls_in_sh(f, text) \
-            + check_parameters(f, text) + check_deploy_safety(f, text) \
-            + check_groovy_comments(f, text) \
+        text = open(f, encoding="utf-8").read()
+        errs = (
+            check_escapes(f, text, verbose)
+            + check_groovy_calls_in_sh(f, text)
+            + check_parameters(f, text)
+            + check_deploy_safety(f, text)
+            + check_groovy_comments(f, text)
             + check_bash_syntax(f, text)
+        )
         name = os.path.basename(f)
         if errs:
             rc = 1
-            print('✗ %s' % name)
+            print("✗ %s" % name)
             for e in errs:
-                print('   · ' + e)
+                print("   · " + e)
         else:
-            print('✓ %s（转义 / Groovy 调用位置 / 参数定义 均通过）' % name)
+            print("✓ %s（转义 / Groovy 调用位置 / 参数定义 均通过）" % name)
     return rc
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     sys.exit(main())

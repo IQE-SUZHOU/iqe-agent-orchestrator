@@ -2,7 +2,7 @@
 # 把一个**已经在 Harbor 里的镜像**部署到 ci-triage：只管 orchestrator 这一个 Deployment。
 # 不构建镜像（那是 build_image.sh 的事）。
 #
-# 范围（已定）：8 个 Agent 不在 k8s 部署。
+# 范围（已定）：12 个 Agent 进程（一个 mode 一个进程）不在 k8s 部署。
 #   * deploy/k8s/21-agents.yaml 仍然留在仓库里当参考，但本脚本**不 apply、不 rollout、也不删**它管的东西；
 #     集群里现存的 agent-* Deployment 原样保留（真要动它们，自己手动 kubectl apply -f 21-agents.yaml）。
 #   * 后果要提前知道：agent 进程是 q.agent.<stage> 唯一的消费者。k8s 侧没有 agent 时，
@@ -69,17 +69,18 @@ fi
 REGISTRY="${HARBOR_REGISTRY:-172.31.0.3:7777}"
 REPO="${IMAGE_REPO:-$REGISTRY/iqe-agent-orchestrator/iqe-agent-orchestrator}"
 
-# 阶段名单现在只剩一处用途：往 Secret 里写 AMQP_<stage> 键。
-# 集群里遗留的 agent-* Deployment 是用 secretKeyRef 取这些键的，键一旦被写没，
-# 那些 Pod 下次重建就会 CreateContainerConfigError —— 所以"不部署 agent"不等于"不发 agent 的凭证"。
-# 来源改成 broker 初始化工具里的 STAGES（与 broker 账号同源），不再拿 21-agents.yaml 当准。
-STAGES="${STAGES:-$("$PY" -c 'from iqe_orchestrator.tools.setup_broker import STAGES; print(" ".join(STAGES))' 2>/dev/null || true)}"
-# 兜底：venv 不干净时退回从清单反解（曾经就漂过一次：review → reviewer）。
-[ -n "${STAGES// /}" ] || STAGES="$(grep -hoE 'command: \["ci-agent-[a-z]+"\]' deploy/k8s/21-agents.yaml 2>/dev/null |
-                     sed -E 's/.*ci-agent-([a-z]+)".*/\1/' | sort -u | tr '\n' ' ')"
-[ -n "${STAGES// /}" ] || {
-  echo "✗ 解析不到阶段名单（$PY 里 import 不到 setup_broker，deploy/k8s/21-agents.yaml 也读不出来）"
-  echo "  宁可停下：名单为空会把 Secret 里遗留 agent Deployment 要用的 AMQP_* 键写没。"
+# mode 名单现在只剩一处用途：往 Secret 里写 AMQP_<STAGE>_<MODE> 键（账号 ci_agent_<stage>_<mode>）。
+# 队列按 mode 拆分之后一个 mode 一个 broker 账号：给 A 团队发的 gate1 凭证物理上打不开 gate2 的
+# 队列，所以凭证也得按 mode 发，不能再按 stage 发一份大家共用的。
+# 来源是 bus-queues.json 的 modes 表（与 broker 账号同源），不拿 21-agents.yaml 当准。
+MODES="${MODES:-$("$PY" -c 'from iqe_orchestrator.common import bus_config; print(" ".join(bus_config.mode_keys()))' 2>/dev/null || true)}"
+# 兜底：venv 不干净时从出厂数据文件反解（q.agent.<stage>.<mode> 就是权威名单本身）。
+[ -n "${MODES// /}" ] || MODES="$(grep -oE '"q\.agent\.[a-z]+\.[a-z0-9]+"' \
+                     agents/src/iqe_agents/common/data/bus-queues.json 2>/dev/null |
+                     tr -d '"' | sed 's/^q\.agent\.//' | sort -u | tr '\n' ' ')"
+[ -n "${MODES// /}" ] || {
+  echo "✗ 解析不到 mode 名单（$PY 里 import 不到 bus_config，bus-queues.json 也读不出来）"
+  echo "  宁可停下：名单为空会把 Secret 里的 AMQP_* 键写没，下次 Pod 重建全是 CreateContainerConfigError。"
   exit 1
 }
 
@@ -174,7 +175,7 @@ for f in deploy/k8s/*.yaml; do sed "s|IMAGE_TAG|$TAG_PART|g" "$f" > "$TMP/$(base
 # ── 只读模式：渲染 + diff，不动集群 ──
 if [ "$MODE" = dry-run ]; then
   echo "== 2) dry-run：kubectl diff（只读；不建 Secret、不 apply、不滚动）"
-  echo "   范围只有 00-infra + 20-orchestrator；21-agents.yaml 不在部署范围内（8 个 agent 不上 k8s）。"
+  echo "   范围只有 00-infra + 20-orchestrator；21-agents.yaml 不在部署范围内（12 个 mode 的 mock agent 不上 k8s）。"
   RC_ALL=0
   for f in 00-infra 20-orchestrator; do
     echo "-- diff $f.yaml"
@@ -194,7 +195,7 @@ fi
 # ── 真部署 ──
 : "${PG_APP_USER:?缺少 PG_APP_USER：cp deploy/secrets.env.example deploy/secrets.env 后填真实值}"
 : "${PG_APP_PASS:?缺少 PG_APP_PASS（本系统专属库角色口令）}"
-: "${CI_APP_PASS:?缺少 CI_APP_PASS（编排层与 8 个 Agent 共 9 个 MQ 账号共用的口令；agent 不在 k8s 跑也要建，本机跑的 agent 要用）}"
+: "${CI_APP_PASS:?缺少 CI_APP_PASS（编排层与 12 个 Agent 进程共 13 个 MQ 账号共用的口令；agent 不在 k8s 跑也要建，本机跑的 agent 要用）}"
 : "${RABBITMQ_ADMIN_PASS:?缺少 RABBITMQ_ADMIN_PASS}"
 : "${HARBOR_USER:?缺少 HARBOR_USER}"
 : "${HARBOR_PASS:?缺少 HARBOR_PASS}"
@@ -202,8 +203,8 @@ PG_APP_DSN="${PG_APP_DSN:-postgresql://${PG_APP_USER}:${PG_APP_PASS}@${PG_CLUSTE
 PG_APP_DSN_LOCAL="${PG_APP_DSN_LOCAL:-postgresql://${PG_APP_USER}:${PG_APP_PASS}@10.96.75.0:5432/ci_triage}"
 
 if [ "$SETUP" = "1" ]; then
-  echo "== 2) 前置：vhost /ci + 1 编排账号 + $(echo $STAGES | wc -w) 个 Agent 账号 + 目标数据库"
-  echo "   （Agent 账号照建：broker 权限和本机跑的 agent 都要用；这里只是不发 agent 的 Deployment）"
+  echo "== 2) 前置：vhost /ci + 1 编排账号 + $(echo $MODES | wc -w) 个 mode 账号 + 目标数据库"
+  echo "   （mode 账号照建：broker 权限和本机跑的 agent 都要用；这里只是不发 agent 的 Deployment）"
   kubectl -n infra-database port-forward svc/rabbitmq 15690:15672 >/dev/null 2>&1 &
   PF=$!; trap 'kill $PF 2>/dev/null || true; rm -rf "$TMP"' EXIT; sleep 2
   $PY -m iqe_orchestrator.tools.setup_broker --mgmt http://127.0.0.1:15690
@@ -219,8 +220,13 @@ if [ "$SETUP" = "1" ]; then
   {
     echo "PG_DSN=$PG_APP_DSN"
     echo "AMQP_ORCH=amqp://ci_orch:${CI_APP_PASS}@${AMQP_HOST}:${AMQP_PORT}/ci"
-    for s in $STAGES; do
-      echo "AMQP_${s^^}=amqp://ci_agent_${s}:${CI_APP_PASS}@${AMQP_HOST}:${AMQP_PORT}/ci"
+    for m in $MODES; do
+      # reviewer.gate2 → AMQP_REVIEWER_GATE2 / amqp://ci_agent_reviewer_gate2@...
+      # 点必须先换成下划线再大写：${m^^} 会把点原样留着，而 Secret 键将来是 envFrom 注入的
+      # 环境变量名，带点的名字 kubelet 会当成 InvalidVariableNames 直接跳过 ——
+      # 现象是 Pod 起来了、进程读不到 AMQP_URL，报「环境变量缺失」。
+      key="${m//./_}"
+      echo "AMQP_${key^^}=amqp://ci_agent_${key}:${CI_APP_PASS}@${AMQP_HOST}:${AMQP_PORT}/ci"
     done
   } > "$CREDS"
   # 口令只走 --from-env-file 文件，绝不 echo 到日志里
@@ -236,7 +242,7 @@ CMV=$(kubectl -n "$NS" get cm ci-triage-config -o jsonpath='{.metadata.resourceV
 SECV=$(kubectl -n "$NS" get secret ci-triage-credentials -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || echo none)
 kubectl apply -f "$TMP/00-infra.yaml"
 kubectl apply -f "$TMP/20-orchestrator.yaml"
-# 21-agents.yaml 故意不 apply：8 个 Agent 已决定不在 k8s 部署，
+# 21-agents.yaml 故意不 apply：12 个 mode 进程已决定不在 k8s 部署，
 # 集群里现存的 agent-* Deployment 保持原镜像原样跑（既不滚动也不删除）。
 # 也不再清理"遗留"Deployment —— 那条逻辑的前提（我们拥有 agent-* 的全部生命周期）已经不成立。
 echo "  不受管的 agent Deployment（本次不做任何改动）："

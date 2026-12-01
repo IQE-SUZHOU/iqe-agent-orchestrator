@@ -53,7 +53,10 @@
                 "required": ["code"],
                 "properties": {
                   "code": { "enum": ["timeout", "mock_fault", "schema_invalid", "schema_mismatch",
-                                     "no_evidence", "disabled", "source_unavailable", "quota_exceeded"] },
+                                     "no_evidence", "disabled", "source_unavailable", "quota_exceeded",
+                                     "jenkins_not_configured", "jenkins_auth", "jenkins_not_found",
+                                     "jenkins_unreachable", "jenkins_bad_response",
+                                     "jenkins_no_pipeline_readable"] },
                   "detail": { "type": "string", "maxLength": 1000 },
                   "evidence_refs": { "type": "array", "maxItems": 20 }
                 }

@@ -6,6 +6,10 @@ export const ready = ref<boolean | null>(null);
 export const healthNote = ref<string | null>(null);
 export const planMode = ref<string | null>(null);
 export const scanIntervalS = ref<number | null>(null);
+/** 巡检计划到期检查间隔（秒）：只决定「到点后最多晚多久」 */
+export const inspectionTickS = ref<number | null>(null);
+/** Jenkins 是否配了地址（配了不代表连得上，连接结果在巡检页显示） */
+export const jenkinsConfigured = ref<boolean | null>(null);
 export const reproEnabled = ref<boolean | null>(null);
 export const ticketAutocreate = ref<boolean | null>(null);
 export const startedAt = ref<string | null>(null);
@@ -23,6 +27,8 @@ export function refreshRuntime(force = false): Promise<void> {
       workflowCount.value = r.workflows ?? null;
       planMode.value = c.plan_mode;
       scanIntervalS.value = c.scan_interval_s;
+      inspectionTickS.value = c.inspection_tick_s;
+      jenkinsConfigured.value = c.jenkins_configured;
       reproEnabled.value = c.repro_enabled;
       ticketAutocreate.value = c.ticket_autocreate;
       healthNote.value = null;
