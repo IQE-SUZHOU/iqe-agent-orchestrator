@@ -91,12 +91,14 @@ kubectl -n ci-triage get secret allinone-credentials \
 | 用途 | 连接 |
 |---|---|
 | 编排层账号 | `amqp://ci_orch:<CI_DEMO_PASS>@172.31.0.3:30672/ci` |
-| 业务实现某个 stage | `amqp://ci_agent_<stage>:<CI_DEMO_PASS>@172.31.0.3:30672/ci` |
+| 业务实现某个 mode | `amqp://ci_agent_<stage>_<mode>:<CI_DEMO_PASS>@172.31.0.3:30672/ci` |
 | MQ 管理台 | `http://172.31.0.3:30673/`，账号 `ci_integration` |
 | UI / API | `http://172.31.0.3:30680/ui/` · `/api/*` |
 
-`<stage>` ∈ monitor, triage, reviewer, remediation, reproduction, regression, ticketing, reporting。
-队列名 `q.agent.<stage>`；星型拓扑，只有 `ci_orch` 能写 `ci.cmd`。
+`<stage>.<mode>` 共 12 个：monitor.scan / triage.classify / reviewer.gate1|gate2|gate3 /
+remediation.fix / reproduction.evidence|verify / regression.check|bisect / ticketing.create /
+reporting.case（权威清单：`agents/src/iqe_agents/common/data/bus-queues.json` 的 `modes` 表）。
+命令队列 `q.agent.<stage>.<mode>` ← `ci.cmd.<stage>.<mode>`，回传队列 `q.reply.<stage>.<mode>` ← `ci.result.<stage>.<mode>`；星型拓扑，只有 `ci_orch` 能写 `ci.cmd`，绑定键全部精确到 mode，**没有 `#` 通配**——通配等于把一个团队的报文抄给另一个团队。
 
 **vhost 的名字就叫 `ci`，不是 `/ci`。** AMQP URI 里的 `/ci` 是 URL 路径分隔符；
 登录管理台后 vhost 过滤框要填 `ci`。这个区别踩过：`rabbitmqctl -p /ci` 会报

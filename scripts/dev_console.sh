@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # dev_console.sh —— 源码方式启动编排层 / 指定 Agent，每个进程一个独立窗口实时打印日志。
 #
+# 目标用 mode 级坐标写（一个 mode = 一个进程 = 一条命令队列，见
+# docs/architecture/12-队列按mode拆分与跨团队强制边界.md）；只写 stage 名 = 起这个 stage 的全部 mode。
+#
 # 用法：
-#   scripts/dev_console.sh                     # 编排层 + 8 个 Agent（默认全部）
-#   scripts/dev_console.sh triage reviewer     # 只起这两个
+#   scripts/dev_console.sh                     # 编排层 + 12 个 Agent 进程（默认全部）
+#   scripts/dev_console.sh triage reviewer.gate2   # 只起 triage.classify + reviewer.gate2
 #   scripts/dev_console.sh --all --no-io       # 关掉完整载荷，只看事件骨架
 #   scripts/dev_console.sh --db ci_triage_e2e  # 指定库
 #   scripts/dev_console.sh --no-orch triage    # 复用已在跑的编排层，只起一个 Agent
@@ -26,7 +29,26 @@ LOG_DIR="$RUN_DIR/logs"
 FMT="$RUN_DIR/logfmt.py"
 SESSION="${TMUX_SESSION:-ci-triage}"
 
-STAGES=(monitor triage reviewer remediation reproduction regression ticketing reporting)
+# 进程清单（mode_key → 端口 / broker 账号）来自 bus-queues.json，脚本里不抄第二份：
+# 清单抄一份，就意味着加 mode 时必然出现「编排层认识它、开发控制台没这个进程」，
+# 现象是命令在 q.agent.<stage>.<mode> 里熬到 TTL，而大屏上一点动静都没有。
+export PYTHONPATH="$HERE/orchestrator/src:$HERE/agents/src${PYTHONPATH:+:$PYTHONPATH}"
+declare -A MODE_PORT MODE_ACCOUNT
+MODE_KEYS=()
+STAGE_ORDER=()
+while IFS=: read -r _mk _port _acct; do
+  [ -n "${_mk:-}" ] || continue
+  MODE_KEYS+=("$_mk"); MODE_PORT["$_mk"]="$_port"; MODE_ACCOUNT["$_mk"]="$_acct"
+  _st="${_mk%%.*}"
+  case " ${STAGE_ORDER[*]-} " in *" $_st "*) ;; *) STAGE_ORDER+=("$_st") ;; esac
+done < <("$VENV" - <<'PY' 2>/dev/null
+from iqe_agents.common import bus_config
+
+for _k in bus_config.mode_keys():
+    _m = bus_config.mode(_k)
+    print(f"{_k}:{_m.get('http_port')}:{_m.get('account')}")
+PY
+)
 AGENTS=()
 WINDOW_MODE="${WINDOW_MODE:-auto}"
 WINDOW=""
@@ -48,19 +70,24 @@ usage() {
 }
 die() { echo "[dev] $*" >&2; exit 1; }
 
-port_of() {
-  local i=8100 s
-  for s in "${STAGES[@]}"; do
-    i=$((i + 1))
-    [ "$s" = "$1" ] && { echo "$i"; return; }
-  done
-  return 1
+require_modes() {
+  [ ${#MODE_KEYS[@]} -gt 0 ] && return 0
+  die "读不到 mode 清单（$VENV 起不来，或这份检出的 bus-queues.json 没有 modes 表）"
 }
 
-is_stage() {
-  local s
-  for s in "${STAGES[@]}"; do [ "$s" = "$1" ] && return 0; done
-  return 1
+modes_of_stage() { # stage -> 该 stage 的全部 mode_key
+  local k out=()
+  for k in "${MODE_KEYS[@]}"; do [ "${k%%.*}" = "$1" ] && out+=("$k"); done
+  [ ${#out[@]} -gt 0 ] || return 1
+  printf '%s\n' "${out[@]}"
+}
+
+port_of() { local k; for k in "${MODE_KEYS[@]}"; do [ "$k" = "$1" ] && { echo "${MODE_PORT[$k]}"; return; }; done; return 1; }
+
+is_target() { # 接受 mode_key，也接受 stage 名（= 该 stage 全部 mode）
+  local k
+  for k in "${MODE_KEYS[@]}"; do [ "$k" = "$1" ] && return 0; done
+  modes_of_stage "$1" >/dev/null 2>&1
 }
 
 parse_args() {
@@ -68,7 +95,7 @@ parse_args() {
     case "$1" in
       -h|--help) usage; exit 0 ;;
       -a|--agents) IFS=', ' read -r -a _list <<<"$2"; AGENTS+=("${_list[@]}"); shift 2 ;;
-      --all) AGENTS=("${STAGES[@]}"); shift ;;
+      --all) AGENTS=("${MODE_KEYS[@]}"); shift ;;
       --no-orch) KEEP_ORCH=1; shift ;;
       --no-io) LOG_IO=0; shift ;;
       -w|--window) WINDOW_MODE="$2"; shift 2 ;;
@@ -81,8 +108,24 @@ parse_args() {
       *) AGENTS+=("$1"); shift ;;
     esac
   done
-  local s
-  for s in "${AGENTS[@]}"; do is_stage "$s" || die "未知 agent：$s（可选：${STAGES[*]}）"; done
+}
+
+# stage 名展开成 mode_key，并保持清单顺序、去重
+expand_targets() {
+  local t out=() k hit=0
+  for t in "$@"; do
+    if [ -n "${MODE_PORT[$t]-}" ]; then
+      case " ${out[*]-} " in *" $t "*) ;; *) out+=("$t") ;; esac
+      continue
+    fi
+    hit=0
+    for k in $(modes_of_stage "$t" 2>/dev/null); do
+      hit=1
+      case " ${out[*]-} " in *" $k "*) ;; *) out+=("$k") ;; esac
+    done
+    [ "$hit" = 1 ] || die "未知目标：$t（mode 形如 reviewer.gate2，也可只写 stage：${STAGE_ORDER[*]}）"
+  done
+  printf '%s\n' "${out[@]}"
 }
 
 # ---------------------------------------------------------------- 日志渲染器
@@ -225,10 +268,13 @@ detect_window() {
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
 # ---------------------------------------------------------------- 启动
-start_one() { # name module amqp_url port svc
-  local name="$1" module="$2" amqp="$3" port="$4" svc="$5"
-  local cmd
-  cmd="cd '$HERE'; env PG_DSN='$PG_DSN' AMQP_URL='$amqp' SVC='$svc' HTTP_PORT='$port' \
+start_one() { # name module amqp_url port svc [mode]
+  local name="$1" module="$2" amqp="$3" port="$4" svc="$5" mode="${6:-}"
+  local cmd mode_env=""
+  # AGENT_MODE 是硬要求：runtime 拿它和自己要消费的那条队列对账，取不到就直接拒绝启动，
+  # 不会退化成"随便挑一个 mode 跑"——那样跨团队的边界就等于没有。
+  [ -n "$mode" ] && mode_env="AGENT_MODE='$mode'"
+  cmd="cd '$HERE'; env PG_DSN='$PG_DSN' AMQP_URL='$amqp' SVC='$svc' $mode_env HTTP_PORT='$port' \
 LOG_IO='$LOG_IO' LOG_JSON=true PYTHONUNBUFFERED=1 '$VENV' -m '$module' 2>&1 \
 | stdbuf -oL tee -a '$LOG_DIR/raw-$name.log' \
 | '$VENV' -u '$FMT' '$name' \
@@ -259,7 +305,7 @@ start_all() {
     port_busy 8080 && busy+=(8080)
   fi
   for name in "${targets[@]}"; do
-    port="$(port_of "$name")"
+    port="$(port_of "$name")" || die "没有 $name 这个 mode（scripts/dev_console.sh status 看清单）"
     port_busy "$port" && busy+=("$port")
   done
   if [ ${#busy[@]} -gt 0 ]; then
@@ -283,7 +329,11 @@ start_all() {
   echo "[dev] 启动 Agent：${targets[*]}"
   for name in "${targets[@]}"; do
     port="$(port_of "$name")"
-    start_one "$name" "iqe_agents.$name.main" "amqp://ci_agent_$name:$MQ_PASS@$AMQP_HOST/ci" "$port" "agent-$name"
+    # 一个 mode 一个进程 + 一个 broker 账号（ci_agent_<stage>_<mode>）：
+    # 账号权限里只有自己那条 q.agent.<mode>，拿错账号连启动那步 passive 声明都会 403。
+    start_one "$name" "iqe_agents.${name%%.*}.main" \
+      "amqp://${MODE_ACCOUNT[$name]:-ci_agent_${name//./_}}:$MQ_PASS@$AMQP_HOST/ci" \
+      "$port" "agent-$name" "${name#*.}"
     sleep 0.3
   done
 
@@ -303,15 +353,28 @@ start_all() {
 }
 
 # ---------------------------------------------------------------- 停止 / 状态 / 附着
+pids_of_target() { # name(mode_key) -> pid（同 stage 的多 mode 靠环境变量区分，命令行是一样的）
+  local name="$1" stage="${1%%.*}" mode="${1#*.}" pid
+  for pid in $(pgrep -f "iqe_agents\.$stage\.main" 2>/dev/null); do
+    if tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "AGENT_MODE=$mode"; then echo "$pid"; fi
+  done
+}
+
 stop_target() { # name
-  local name="$1" pat
-  if [ "$name" = orchestrator ]; then pat='iqe_orchestrator\.main'; else pat="iqe_agents\.$name\.main"; fi
-  if pkill -f "$pat" 2>/dev/null; then echo "  - $name 已停"; else echo "  · $name 未运行"; fi
+  local name="$1" pid n=0
+  if [ "$name" = orchestrator ]; then
+    if pkill -f 'iqe_orchestrator\.main' 2>/dev/null; then echo "  - $name 已停"; else echo "  · $name 未运行"; fi
+    return
+  fi
+  for pid in $(pids_of_target "$name"); do
+    kill "$pid" 2>/dev/null && n=$((n + 1))
+  done
+  if [ "$n" -gt 0 ]; then echo "  - $name 已停（$n 个进程）"; else echo "  · $name 未运行"; fi
 }
 
 do_stop() {
   local targets=("$@") t
-  if [ ${#targets[@]} -eq 0 ]; then targets=(orchestrator "${STAGES[@]}"); fi
+  if [ ${#targets[@]} -eq 0 ]; then targets=(orchestrator "${MODE_KEYS[@]}"); fi
   echo "[dev] 停止：${targets[*]}"
   for t in "${targets[@]}"; do stop_target "$t"; done
   if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$SESSION" 2>/dev/null; then
@@ -319,20 +382,22 @@ do_stop() {
   fi
   sleep 1
   local left
-  left="$(ss -ltn 2>/dev/null | grep -cE ':(8080|810[1-8]) ')"
+  left="$(ss -ltn 2>/dev/null | grep -cE ':(8080|81(0[9]|[1-2][0-9])) ')"
   echo "[dev] 剩余相关监听端口：$left"
 }
 
 do_status() {
   local name port code
-  printf '  %-14s %-7s %-7s %s\n' 服务 端口 状态 队列/绑定
+  printf '  %-22s %-7s %-7s %s\n' '服务(mode)' 端口 状态 队列/绑定
   if curl -fsS -m 2 http://127.0.0.1:8080/readyz >/dev/null 2>&1; then code=ready; else code=down; fi
-  printf '  %-14s %-7s %-7s %s\n' orchestrator :8080 "$code" 'q.orch.results / q.dlq'
-  for name in "${STAGES[@]}"; do
-    port="$(port_of "$name")"
+  printf '  %-22s %-7s %-7s %s\n' orchestrator :8080 "$code" '12×ci.result.<mode> / q.dlq'
+  for name in "${MODE_KEYS[@]}"; do
+    port="${MODE_PORT[$name]}"
     if curl -fsS -m 1 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; then code=up; else code=-; fi
-    printf '  %-14s %-7s %-7s %s\n' "$name" ":$port" "$code" "q.agent.$name  ← ci.cmd.$name.#"
+    printf '  %-22s %-7s %-7s %s\n' "$name" ":$port" "$code" \
+      "${MODE_ACCOUNT[$name]} → q.agent.$name ← ci.cmd.$name"
   done
+  printf '  （%s 个 mode 进程：1 mode = 1 进程 = 1 条命令队列 + 1 条回传队列，另有 q.dlq 与 2 条审计镜像）\n' "${#MODE_KEYS[@]}"
 }
 
 do_attach() {
@@ -347,11 +412,14 @@ do_attach() {
 parse_args "$@"
 case "$SUBCMD" in
   stop) do_stop "${AGENTS[@]}"; exit 0 ;;
-  status) do_status; exit 0 ;;
+  status) require_modes; do_status; exit 0 ;;
   attach) do_attach ;;
 esac
 
-if [ ${#AGENTS[@]} -eq 0 ]; then AGENTS=("${STAGES[@]}"); fi
+require_modes
+if [ ${#AGENTS[@]} -eq 0 ]; then AGENTS=("${MODE_KEYS[@]}"); fi
+mapfile -t AGENTS < <(expand_targets "${AGENTS[@]}")
+if [ ${#AGENTS[@]} -eq 0 ]; then die "目标展开后为空，检查你写的 mode/stage 名"; fi
 ensure_fmt
 load_creds
 detect_window

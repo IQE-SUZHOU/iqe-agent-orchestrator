@@ -22,10 +22,10 @@
   别顺手删：现存 agent Deployment 用 `secretKeyRef` 取这些键，键一旦没了，
   它们下次重建就是 `CreateContainerConfigError`。
 
-代价要认下来：agent 进程是 `q.agent.<stage>` 唯一的消费者。k8s 侧没有 agent 时，
+代价要认下来：agent 进程是 `q.agent.<stage>.<mode>` 唯一的消费者（12 个 mode 各一条）。k8s 侧没有 agent 时，
 新提交的 Case 会停在第一个 stage 一直 `running` —— 那是「没人干活」，不是编排层挂了。
 所以部署段的验收只到 orchestrator 的 `rollout` + `/readyz` + `/api/config`，**不验端到端跑单**。
-要端到端：本机 jsd 起 8 个 `ci-agent-*`（`scripts/run_local.sh`，连同一个 broker），
+要端到端：本机 jsd 起 12 个 mode 进程（`scripts/run_local.sh`，连同一个 broker；进程 = `ci-agent-<stage>` + `AGENT_MODE`），
 或临时手动 `kubectl apply -f deploy/k8s/21-agents.yaml`。
 
 ## 设计：逻辑在仓库里，Jenkins 只是遥控器

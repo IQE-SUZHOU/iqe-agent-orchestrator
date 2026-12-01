@@ -110,8 +110,12 @@ case "$cmd" in
       curl -fsS -m 2 -u guest:guest "http://127.0.0.1:$MGMT_PORT/api/overview" >/dev/null 2>&1 && break
       sleep 1
     done
-    echo "[infra] 声明 broker 拓扑（vhost /ci + ci_orch + 8 个 ci_agent_*）"
-    "$VENV" -m iqe_orchestrator.tools.setup_broker \
+    # 拓扑（27 条队列 / 12 个 mode 账号）由 bus-queues.json 推导，脚本里没有第二份清单。
+    echo "[infra] 声明 broker 拓扑（vhost /ci + ci_orch + 12 个 ci_agent_<stage>_<mode>）"
+    # 置顶 PYTHONPATH：不然 site-packages 里那条 editable 路径指向别的 worktree，
+    # 声明出来的会是旧拓扑（8 条 stage 级队列），新代码起来对不上。
+    PYTHONPATH="$HERE/orchestrator/src:$HERE/agents/src${PYTHONPATH:+:$PYTHONPATH}" \
+      "$VENV" -m iqe_orchestrator.tools.setup_broker \
       --mgmt "http://127.0.0.1:$MGMT_PORT" --admin-user guest --admin-pass guest \
       --vhost ci --app-pass "$CI_APP_PASS" | tail -5
     echo "[infra] 完成。起应用进程：LOCAL_INFRA=1 bash scripts/run_local.sh"

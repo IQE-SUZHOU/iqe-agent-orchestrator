@@ -1,4 +1,4 @@
-# 全自包含演示镜像：Postgres + RabbitMQ + 编排层 + 8 个 Agent 装在同一镜像里。
+# 全自包含演示镜像：Postgres + RabbitMQ + 编排层 + 12 个 Agent 进程装在同一镜像里。
 #
 # 用途：给实现人员/评审「docker run 一条命令就能跑完整 12 阶段流水线」的环境，
 # 不需要连集群里的 infra-database（PG / MQ 都在容器内）。

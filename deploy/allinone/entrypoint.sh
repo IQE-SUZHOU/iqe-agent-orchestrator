@@ -5,7 +5,8 @@
 # - PG / RabbitMQ 用系统包自带的守护方式起（pg_ctlcluster / rabbitmq-server -detached），
 #   不引入 supervisord；进程少、日志直接落文件，排障时 docker exec 一看就懂。
 # - 编排层必须先于 Agent 就绪：拓扑（4 exchange + 13 队列）由编排层声明，Agent 只做 passive 校验。
-# - 9 个 python 进程统一用 appuser(10001) 跑，PG/MQ 用各自的系统用户。
+# - 13 个 python 进程（1 编排层 + 12 个按 mode 拆分的 Agent）统一用 appuser(10001) 跑，
+#   PG/MQ 用各自的系统用户。
 set -euo pipefail
 
 CI_DEMO_PASS="${CI_DEMO_PASS:-ci-demo-pass}"
@@ -18,7 +19,20 @@ MGMT_PORT="${MGMT_PORT:-15672}"
 # vhost 名就是 ci：AMQP URI amqp://user:pw@host/ci 里的路径首段是分隔符，
 # 带斜杠的 "/ci" 是另一个 vhost 名字（不存在）。rabbitmqctl -p 要用不带斜杠的这个。
 VHOST="${MQ_VHOST:-ci}"
-STAGES=(monitor triage reviewer remediation reproduction regression ticketing reporting)
+# 进程清单 = bus-queues.json 的 modes 表（12 个 mode，一 mode 一进程一队列一账号），
+# 每行 "mode_key:port"。在镜像里同样不能抄第二份清单：抄了就必然出现「编排层认识新 mode、
+# entrypoint 没起这个进程」，而 allinone 是单容器，缺进程不会报错，只会让命令在队列里过夜。
+MODES=()
+while IFS=: read -r _mk _port; do
+  [ -n "${_mk:-}" ] && MODES+=("$_mk:$_port")
+done < <("$PYTHON" - <<'PY'
+from iqe_agents.common import bus_config
+
+for _k in bus_config.mode_keys():
+    print(f"{_k}:{bus_config.mode(_k).get('http_port')}")
+PY
+)
+[ ${#MODES[@]} -gt 0 ] || die "读不到 mode 清单：镜像里的 bus-queues.json 没有 modes 表（打镜像时代码不对）"
 
 log() { printf '[entrypoint] %s\n' "$*"; }
 die() {
@@ -112,16 +126,21 @@ log "management API 已就绪（HTTP ${MGMT_CODE}）"
 # 所以先用 rabbitmqctl（走本地 erlang cookie，不受口令影响）判断拓扑是否已配好，
 # 配好了就跳过；harden_mq 仍每次都跑（它本来就幂等，且镜像升级新增的
 # ci_integration 账号要靠它在老卷上补出来）。
+# 除了 vhost 和 ci_orch，还要确认 per-mode 账号在：卷从拆分前复用过来时，
+# ci_orch 与 27 条队列看着都在，但 ci_agent_<stage>_<mode> 一个都没有，
+# agent 起来第一步 passive 声明就 403，现象是「容器起来了、日志里全是 ACCESS_REFUSED」。
 broker_provisioned() {
   runuser -u rabbitmq -- rabbitmqctl list_vhosts -q 2>/dev/null | grep -qx "$VHOST" \
     && runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
-       | awk '{print $1}' | grep -qx ci_orch
+       | awk '{print $1}' | grep -qx ci_orch \
+    && runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
+       | awk '{print $1}' | grep -qx ci_agent_monitor_scan
 }
 
 if broker_provisioned; then
   log "vhost ${VHOST} 与账号已存在（卷复用），跳过 setup_broker"
 else
-  log "创建 vhost ${VHOST} 与 9 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
+  log "创建 vhost ${VHOST} 与 $((1 + ${#MODES[@]})) 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
   runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
     --mgmt "http://127.0.0.1:${MGMT_PORT}" --admin-user guest --admin-pass guest \
     --vhost "$VHOST" --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
@@ -167,11 +186,13 @@ harden_mq
 amqp() { printf 'amqp://%s:%s@127.0.0.1:5672/ci' "$1" "$CI_DEMO_PASS"; }
 
 PIDS=()
-start_proc() { # name module amqp_url port svc
-  local name="$1" module="$2" amqp_url="$3" port="$4" svc="$5"
+start_proc() { # name module amqp_url port svc [agent_mode]
+  local name="$1" module="$2" amqp_url="$3" port="$4" svc="$5" mode="${6:-}" mode_env=""
   # HTTP_PORT 必须逐进程给：Dockerfile 里的全局 8080 只属于编排层，
-  # 8 个 Agent 共用 8080 会 EADDRINUSE，uvicorn 启动失败后进程直接退出。
-  runuser -u "$APP_USER" -- env AMQP_URL="$amqp_url" SVC="$svc" HTTP_PORT="$port" \
+  # 12 个 Agent 进程共用 8080 会 EADDRINUSE，uvicorn 启动失败后进程直接退出。
+  # AGENT_MODE 同理必须逐进程给：它是「这个进程只消费哪条队列」的唯一依据。
+  [ -n "$mode" ] && mode_env="AGENT_MODE=$mode"
+  runuser -u "$APP_USER" -- env AMQP_URL="$amqp_url" SVC="$svc" $mode_env HTTP_PORT="$port" \
     "$PYTHON" -m "$module" >>"$LOG_DIR/$name.log" 2>&1 &
   PIDS+=("$!")
   log "启动 $name（pid ${PIDS[-1]}，HTTP_PORT=$port）"
@@ -186,28 +207,23 @@ done
 curl -fsS -m 2 "http://127.0.0.1:${HTTP_PORT}/readyz" >/dev/null 2>&1 \
   || die "编排层 /readyz 未就绪（拓扑没声明成功）"
 
-# ------------------------------------------------------------------ 4) 8 个 Agent（端口与 scripts/run_local.sh 的 8101..8108 一致）
-agent_port() {
-  local i=8100 s
-  for s in "${STAGES[@]}"; do
-    i=$((i + 1))
-    [ "$s" = "$1" ] && { printf '%s' "$i"; return; }
-  done
-  return 1
-}
-for s in "${STAGES[@]}"; do
-  start_proc "agent-$s" "iqe_agents.$s.main" "$(amqp "ci_agent_$s")" "$(agent_port "$s")" "agent-$s"
+# ------------------------------------------------------------------ 4) 12 个 Agent 进程
+# 端口取自 bus-queues.json（8101..8112），与 scripts/run_local.sh 同源，不再各写一份。
+for entry in "${MODES[@]}"; do
+  mk="${entry%%:*}"; port="${entry##*:}"
+  stage="${mk%%.*}"; mode="${mk#*.}"
+  start_proc "agent-$mk" "iqe_agents.$stage.main" "$(amqp "ci_agent_${stage}_${mode}")" "$port" "agent-$mk" "$mode"
 done
 
-for s in "${STAGES[@]}"; do
-  port="$(agent_port "$s")"
+for entry in "${MODES[@]}"; do
+  mk="${entry%%:*}"; port="${entry##*:}"
   for _ in $(seq 1 60); do
     curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1 && break
     sleep 1
   done
-  # 端口没起来说明该 Agent 已经死了（常见原因：口令不对 / 队列不存在），必须 fail-fast
+  # 端口没起来说明该 Agent 已经死了（常见原因：口令不对 / 账号没有那条队列的权限 / 队列不存在），必须 fail-fast
   curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1 \
-    || die "agent-$s /healthz(:$port) 未就绪"
+    || die "agent-$mk /healthz(:$port) 未就绪"
 done
 
 log "全部就绪：UI http://127.0.0.1:${HTTP_PORT}/ · MQ 管理台 :15672（ci_integration / \$CI_DEMO_PASS；guest 已废）· PG :5432"

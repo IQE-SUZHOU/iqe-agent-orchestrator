@@ -10,11 +10,12 @@
 |---|---|
 | Postgres 15 | 容器内 `127.0.0.1:5432`，库 `ci_triage`，启动时自动建库 + 迁移 |
 | RabbitMQ 3.10 + management | `127.0.0.1:5672`，vhost `/ci`，管理台 `:15672`（guest/guest） |
-| 编排层 | `iqe_orchestrator.main`，API/UI `:8080`，启动时声明 4 exchange + 13 队列 |
-| 8 个 Agent | `iqe_agents.<stage>.main`，健康检查 `:8101..8108` |
+| 编排层 | `iqe_orchestrator.main`，API/UI `:8080`，启动时声明 4 exchange + 27 队列 |
+| 12 个 Agent 进程 | `iqe_agents.<stage>.main` + `AGENT_MODE=<mode>`，健康检查 `:8101..8112` |
 
-RabbitMQ 账号沿用星型权限模型：`ci_orch` + `ci_agent_<stage>` 共 9 个，
+RabbitMQ 账号沿用星型权限模型：`ci_orch` + `ci_agent_<stage>_<mode>` 共 13 个，
 口令统一由 `CI_DEMO_PASS` 派生（默认 `ci-demo-pass`），Agent 账号对 `ci.cmd` 无写权限。
+**账号按 mode 划分而不是按 stage**：`ci_agent_reviewer_gate1` 的 read 权限只有 `q.agent.reviewer.gate1`，拿它的凭证消费 `gate2` 的队列会被 broker 直接拒——跨团队的边界落在权限上，不靠文档里的口头约定。
 
 ## 2. 构建 / 推送
 
