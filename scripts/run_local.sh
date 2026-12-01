@@ -74,6 +74,13 @@ trap cleanup EXIT INT TERM
 
 export PG_DSN LOG_JSON=false MOCK_SCENARIO=default   # 两个子项目已 pip install -e，不需要 PYTHONPATH
 
+# Event Bus 配置页（PUT /api/bus/agents/<stage>）写的是这份文件，编排层与 8 个 agent 读的必须是
+# 同一份 —— 路径不一致就会出现「页面上改了、编排层写了、agent 仍按包内默认值跑」，
+# 属于最难查的那类「改了没生效」。放 .plans/ 旁边（本来就是本地产物，已在 .gitignore 里）。
+export BUS_QUEUES_PATH="${BUS_QUEUES_PATH:-$HERE/.plans/bus-queues.json}"
+# 本机中间件（ci-dev-infra）把管理端口映到宿主 15673；集群里是 15672，故留覆盖口。
+export MQ_MGMT_URL="${MQ_MGMT_URL:-http://127.0.0.1:15673}"
+
 echo "[run_local] 1) 编排层 :$ORCH_PORT"
 AMQP_URL="$(amqp ci_orch)" HTTP_PORT="$ORCH_PORT" PLANS_DIR="$HERE/.plans" \
   nohup "$VENV" -m iqe_orchestrator.main >"$LOG_DIR/orchestrator.log" 2>&1 &
