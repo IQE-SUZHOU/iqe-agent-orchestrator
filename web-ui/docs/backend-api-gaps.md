@@ -10,20 +10,20 @@
 > `POST /api/workflows/validate|publish`、`POST /api/workflows/{key}/run`、
 > 模拟投递 `POST /api/dev/agents/{stage}/send`（**新增 §11**：前端 `/debug`「点我试试」页已按契约写好）、
 > Event Bus 配置 `GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}`（**新增 §12**：前端 `/bus` 页已按契约写好，读不到就退回本机镜像）、
-> 大屏实时通道 `WS /ws/bigscreen` 与队列等待量 `GET /api/bus/queues`（**新增 §13**：独立子应用 `/bigscreen/` 已按契约写好，读不到就显示「未接入」或带「演示」标记）。
+> 大屏实时通道 `WS /ws/bigscreen` 与队列等待量 `GET /api/bus/queues`（**新增 §13**：两份大屏实现都按同一契约写，读不到就显示「未接入」或带「演示」标记）。
 > 联调后的形状以 [agent-contracts-api.md](agent-contracts-api.md)、[workflow-api.md](workflow-api.md)
 > 与 `code/docs/api/README.md` 为准（本文 §3 / §4 的响应形状是设计稿，字段更少）。
 
-盘点范围：`web-ui`（`/ui/*` SPA）与独立子应用 `web-ui/bigscreen/`（`/bigscreen/` 大屏）对 orchestrator 的全部
+盘点范围：`web-ui`（`/ui/*` SPA）与大屏（本分支的 `web-ui/bigscreen/` 已移除，现役大屏在分支 `feature/jsd_bigscreen_3d` 的 `bigscreen3d/`）对 orchestrator 的全部
 HTTP / WebSocket 依赖。
-判定依据：前端调用面 `src/api/client.ts`、`src/api/chat.ts`、`bigscreen/src/live.ts`；后端路由表
+判定依据：前端调用面 `src/api/client.ts`、`src/api/chat.ts`、大屏侧 `bigscreen3d/js/data.js`（历史参照 `bigscreen/src/live.ts`，提交 `1a40757`）；后端路由表
 `web-worktree/orchestrator/src/iqe_orchestrator/app.py`。
 
 ## 0. 结论
 
 | 项 | 数量 |
 | --- | --- |
-| 前端当前已发起的请求 | 25（client 22 + `POST /api/chat` 1 + 大屏 `WS /ws/bigscreen` 与 `GET /api/bus/queues` 2） |
+| 前端当前已发起的请求 | 25（client 22 + `POST /api/chat` 1 + 大屏侧 `WS /ws/bigscreen` 与 `GET /api/bus/queues` 2，大屏载体在 `feature/jsd_bigscreen_3d`） |
 | 后端已实现 | 19（client 其余 19 个方法全部命中；大屏复用了其中 5 个） |
 | **后端未实现** | **24**（P0 5 / P1 10 / P2 9） |
 | 其中已被前端调用、只差后端 | 6（`POST /api/chat` 需 `VITE_CHAT_BACKEND=http`；`POST /api/dev/agents/{stage}/send` 见 §11；`GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}` 见 §12；`WS /ws/bigscreen` 与 `GET /api/bus/queues` 见 §13） |
@@ -59,8 +59,8 @@ HTTP / WebSocket 依赖。
 | 20 | 调试 | `POST /api/dev/agents/{stage}/send` | P1 | `src/pages/DebugPage.vue`「点我试试」 | 请求预览 + curl；`/api/ops/inject` 能投但 input 写死、已知必被拒（§11） |
 | 21 | Event Bus | `GET /api/bus/topology` | P1 | `src/pages/BusPage.vue:138` | `src/data/bus-topology.ts` 本机镜像（抄自 `common/bus.py` 等三处），页面标注来源 |
 | 22 | Event Bus | `PUT /api/bus/agents/{stage}` | P1 | `src/pages/BusPage.vue:234` | 改动存 `localStorage["iqe.bus.config.v1"]` + 请求预览 + curl（§12） |
-| 23 | 大屏 | `WS /ws/bigscreen` | P1 | `bigscreen/src/live.ts: connectLiveChannel()` | 2s 轮询现成接口 + 计数器差算速率；徽章写明「WS 未接入」 |
-| 24 | 大屏 | `GET /api/bus/queues` | P1 | `bigscreen/src/live.ts: fetchQueueDepths()` | 「未接入」空态；开着「演示补位」时显示带「演示」标记与斜纹环的模拟值 |
+| 23 | 大屏 | `WS /ws/bigscreen` | P1 | `bigscreen3d/js/data.js`（分支 `feature/jsd_bigscreen_3d`；历史参照已移除的 `bigscreen/src/live.ts`） | 2s 轮询现成接口 + 计数器差算速率；徽章写明「WS 未接入」 |
+| 24 | 大屏 | `GET /api/bus/queues` | P1 | `bigscreen3d/js/data.js`（同上；历史参照 `fetchQueueDepths()`） | 「未接入」空态；开着「演示补位」时显示带「演示」标记的模拟值 |
 
 ---
 
@@ -288,8 +288,8 @@ HTTP / WebSocket 依赖。
 | `src/api/chat.ts` | 无需改动，`VITE_CHAT_BACKEND=http` 即切换 |
 | `src/stores/chat.ts` | 会话持久化迁移到 `/api/chat/sessions`（可延后） |
 | `tools/api_contract_check.py` | 为每个新端点补一条断言（现有文件已含 `GET /api/workflows` 的检查写法） |
-| `bigscreen/src/live.ts` | 接口就绪后**前端不用改**：`GET /api/bus/queues` 一有 200，12 个「等待量」仪表自动从「演示」变实环；`/ws/bigscreen` 一通可通，徽章自动从「轮询 2s（WS 未接入）」变「WebSocket」，逐条流转开始带 `case_id` |
-| `bigscreen/src/App.vue` | 接上 §13.2 后把「演示补位」默认值改为关（现在默认开，是为了没接口时也能演示布局） |
+| 大屏侧 `bigscreen3d/js/data.js`（分支 `feature/jsd_bigscreen_3d`） | 接口就绪后**前端不用改形状**：`GET /api/bus/queues` 一有 200，12 个收件室立刻从「演示」换成真队列水位；`/ws/bigscreen` 一通可通，徽章自动从「轮询 2s（WS 未接入）」变「WebSocket」，驿使投递开始带 `case_id` |
+| 大屏侧的演示开关 | 接上 §13.2 后把「演示补位」默认值改为关（默认开只是为了没接口时也能演示布局，canvas 版与 Three.js 版都是这个约定） |
 
 ## 10. 验收口径
 
@@ -354,8 +354,9 @@ ticket_autocreate / nodes{…}`），所以「复用现有接口读到队列配�
 ## 13. 大屏实时通道与队列水位（2 个，2026-11-30 新增）
 
 契约正文已写好：**[bigscreen-api.md](bigscreen-api.md)**（请后端按它实现，不要另立形状）。
-前端载体是独立子应用 `web-ui/bigscreen/`（URL `/bigscreen/`，dev 端口 5174，产物 `web-ui/dist-bigscreen/`），
-**不在 `/ui` 的 13 页里、侧栏没有入口、与 SPA 互不跳转**。
+前端载体已换成 `bigscreen3d/`（分支 `feature/jsd_bigscreen_3d`，Three.js + 纯静态托管，本机 `http://127.0.0.1:8090`），
+它自己的 `bigscreen3d/docs/backend-api.md` 明确复用本文的 WS 骨架；本分支那份 canvas 实现（`web-ui/bigscreen/`，
+提交 `d374bfb` → `1a40757`）已移除。**大屏始终不在 `/ui` 的 13 页里、侧栏没有入口、与 SPA 互不跳转。**
 
 实测（本机 `:8080`）：`curl http://127.0.0.1:8080/api/bus/queues` → `HTTP 404 {"detail":"Not Found"}`；
 `ws://127.0.0.1:8080/ws/bigscreen` 握手失败（无该路由）。大屏其余内容全部取自已实现的 5 个只读接口，

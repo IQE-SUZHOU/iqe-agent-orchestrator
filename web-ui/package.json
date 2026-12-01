@@ -9,10 +9,7 @@
     "build": "vue-tsc -b && vite build",
     "build-only": "vite build",
     "preview": "vite preview",
-    "typecheck": "vue-tsc --noEmit",
-    "dev:bigscreen": "vite --config bigscreen/vite.config.ts",
-    "build:bigscreen": "vue-tsc -p tsconfig.bigscreen.json --noEmit && vite build --config bigscreen/vite.config.ts",
-    "typecheck:bigscreen": "vue-tsc -p tsconfig.bigscreen.json --noEmit"
+    "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
     "dompurify": "^3.5.0",
