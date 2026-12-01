@@ -18,9 +18,9 @@ type SectionKey = "general" | "runtime" | "models" | "endpoints" | "about";
 /** 「大屏」不是分区，是和「接口入口」同级的一项跳转，所以 key 单独允许。 */
 type NavKey = SectionKey | "bigscreen";
 
-/** 大屏是独立静态应用（仓库根 `bigscreen3d/`，本机默认 :8092），不在 `/ui` 路由里，
- *  所以入口用绝对地址；换端口用 `VITE_BIGSCREEN_URL` 覆盖，不要改代码。 */
-const BIGSCREEN_URL = String(import.meta.env.VITE_BIGSCREEN_URL ?? "").trim() || "http://127.0.0.1:8092/";
+/** 大屏 = 同源子路径 `/bigscreen3d/`（dev 由 vite 中间件直出，生产由 orchestrator 挂载），
+ *  根路径与默认入口始终是 IQE；只有点这里才会跳过去。需要指向别处用 `VITE_BIGSCREEN_URL` 覆盖。 */
+const BIGSCREEN_URL = String(import.meta.env.VITE_BIGSCREEN_URL ?? "").trim() || "/bigscreen3d/";
 
 const SECTIONS: { key: NavKey; label: string; icon: IconName; href?: string }[] = [
   { key: "general", label: "常规", icon: "settings" },

@@ -27,7 +27,7 @@ from .plan import LLMPlanner, PlanResolver, PlanStore
 from .reporting import trigger_daily
 from .scan import ScanRunner
 from .scheduler import Scheduler
-from .web import mount_web_ui
+from .web import mount_bigscreen3d, mount_web_ui
 
 log = logging.getLogger("orchestrator.app")
 
@@ -503,4 +503,5 @@ async def api_config():
 
 # --------------------------------------------------------------------------- Web UI（Vue SPA 托管）
 # 必须最后注册：/api/* 与探活端点先匹配，其余 /ui/* 由静态文件 + SPA 回落接管。
+mount_bigscreen3d(app)  # 大屏 = IQE 同源子路径 /bigscreen3d/（SPA 挂载仍然最后注册）
 mount_web_ui(app)

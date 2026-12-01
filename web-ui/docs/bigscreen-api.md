@@ -3,7 +3,7 @@
 > **状态：后端未实现；本分支上的 canvas 版大屏已移除（2026-12-01）。** 2026-11-30 实测：
 > `GET /api/bus/queues` → `HTTP 404 {"detail":"Not Found"}`；`ws://…/ws/bigscreen` → 握手失败（无该路由）。
 > 本文保留成**大屏共用的接口契约**。现役实现是分支 `feature/jsd_bigscreen_3d` 里的 `bigscreen3d/`
-> （Three.js 场景 + 纯静态托管，本机预览 `http://127.0.0.1:8090`；它自己的 `bigscreen3d/docs/backend-api.md` 明确写了「复用本文的 WS 协议骨架」）。
+> （Three.js 场景 + 纯静态托管，挂在 IQE 同源子路径 `/bigscreen3d/`；它自己的 `bigscreen3d/docs/backend-api.md` 明确写了「复用本文的 WS 协议骨架」）。
 > 被移除的 canvas 版（`web-ui/bigscreen/`，提交 `d374bfb` → `1a40757`）当年就是照本文写的；后端按本文实现，两份前端都不用改形状。
 
 ## 0. 一页速览：哪些数据已经有，哪些缺

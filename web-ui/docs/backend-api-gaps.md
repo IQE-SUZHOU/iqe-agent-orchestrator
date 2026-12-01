@@ -354,7 +354,7 @@ ticket_autocreate / nodes{…}`），所以「复用现有接口读到队列配�
 ## 13. 大屏实时通道与队列水位（2 个，2026-11-30 新增）
 
 契约正文已写好：**[bigscreen-api.md](bigscreen-api.md)**（请后端按它实现，不要另立形状）。
-前端载体已换成 `bigscreen3d/`（分支 `feature/jsd_bigscreen_3d`，Three.js + 纯静态托管，本机 `http://127.0.0.1:8090`），
+前端载体已换成 `bigscreen3d/`（分支 `feature/jsd_bigscreen_3d`，Three.js + 纯静态托管，挂在 IQE 同源子路径 `/bigscreen3d/`），
 它自己的 `bigscreen3d/docs/backend-api.md` 明确复用本文的 WS 骨架；本分支那份 canvas 实现（`web-ui/bigscreen/`，
 提交 `d374bfb` → `1a40757`）已移除。**大屏始终不在 `/ui` 的 13 页里、侧栏没有入口、与 SPA 互不跳转。**
 

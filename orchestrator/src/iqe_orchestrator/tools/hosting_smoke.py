@@ -19,7 +19,7 @@ import sys
 import httpx
 from fastapi import FastAPI
 
-from iqe_orchestrator.web import mount_web_ui
+from iqe_orchestrator.web import mount_bigscreen3d, mount_web_ui
 
 app = FastAPI()
 
@@ -39,6 +39,12 @@ if dist is None:
     print("FAIL: dist 未找到（先 npm run build）")
     sys.exit(1)
 print(f"dist = {dist}")
+
+bigscreen = mount_bigscreen3d(app)
+if bigscreen is None:
+    print("SKIP: bigscreen3d 目录不存在，本轮不校验 /bigscreen3d（IQE 本身不受影响）")
+else:
+    print(f"bigscreen3d = {bigscreen}")
 
 failures: list[str] = []
 
@@ -95,6 +101,27 @@ async def main() -> None:
 
         r = await c.get("/ui")
         check("GET /ui（无斜杠）可用", r.status_code in (200, 307), f"({r.status_code})")
+
+        r = await c.get("/bigscreen3d")
+        check("默认入口仍是 IQE：/bigscreen3d 无斜杠时 302 到 /bigscreen3d/",
+              r.status_code == 302 and r.headers.get("location") == "/bigscreen3d/",
+              f"({r.status_code} {r.headers.get('location')})")
+
+        if bigscreen is not None:
+            r = await c.get("/bigscreen3d/")
+            # 判据用大屏自己的标题：bigscreen3d/index.html 里也有 id="app"，不能拿它当 SPA 判据
+            check("GET /bigscreen3d/ 返回的是大屏页（标题对得上）",
+                  r.status_code == 200 and "星际驿站" in r.text and "three" in r.text.lower(),
+                  f"({r.status_code}, {len(r.text)} 字符)")
+
+            r = await c.get("/bigscreen3d/js/main.js")
+            check("大屏 JS 直出且 MIME 正确",
+                  r.status_code == 200 and "text/javascript" in r.headers.get("content-type", ""),
+                  f"({r.status_code} {r.headers.get('content-type')})")
+
+            r = await c.get("/bigscreen3d/不存在.js")
+            check("大屏路径不做 SPA 回落（缺失文件 404 而不是 HTML 壳）",
+                  r.status_code == 404 and "id=\"app\"" not in r.text, f"({r.status_code})")
 
     print()
     if failures:
