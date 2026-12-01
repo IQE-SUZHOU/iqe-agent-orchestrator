@@ -520,6 +520,12 @@ async def api_inject(req: InjectRequest):
             "rca": "test",
             "confidence": 0.7,
             "key_frames": ["frame-1"],
+            # reviewer.gate1 的 required 里有这三个「上游产物」字段（值可空，但键必须在）。
+            # 少一个键 → agent 侧 runtime 判 contract_violation 进 DLQ，
+            # `duplicate_command` 就变成「必然被拒收」，幂等那条集成测试也就测不到幂等了。
+            "component": "driver",
+            "path": "/var/log/kern.log",
+            "signature": f"driver:crash:{case_id[-6:]}",
             "repro_attempted": False,
             "evidence_count": 1,
             "loop_seq": 1,
