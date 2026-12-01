@@ -32,10 +32,11 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
 
 ### 大屏（不在上面这 13 页里）
 
-本分支**不再自带大屏实现**：原来那份无依赖 canvas 子应用 `web-ui/bigscreen/`（独立 URL `/bigscreen/`、独立构建 `dist-bigscreen/`）
-已于 2026-12-01 移除，只保留接口契约 [docs/bigscreen-api.md](docs/bigscreen-api.md)。
-现役大屏在另一条分支上：`bigscreen3d/`（Three.js 场景 + 纯静态托管，分支 `feature/jsd_bigscreen_3d`，本机预览 `http://127.0.0.1:8090`），
-它复用同一份 WS 协议与 `/api/bus/queues` 契约。两个实时接口**后端仍未实现**（实测 404 / 握手失败），
+`web-ui/` 里**没有大屏实现**：原来那份无依赖 canvas 子应用 `web-ui/bigscreen/`（独立 URL `/bigscreen/`、独立构建 `dist-bigscreen/`）
+已于 2026-12-01 移除，`web-ui/` 只留接口契约 [docs/bigscreen-api.md](docs/bigscreen-api.md)。
+现役大屏在仓库根目录：[../bigscreen3d/](../bigscreen3d/)（Three.js 场景 + 独立模拟引擎 + 纯静态托管，本机预览 `http://127.0.0.1:8090`，
+分支 `feature/jsd_bigscreen_3d` / `feature/jsd_web_ui_3d`），它复用同一份 WS 协议与 `/api/bus/queues` 契约
+（它自己的 `bigscreen3d/docs/backend-api.md` 明确写了复用关系）。两个实时接口**后端仍未实现**（实测 404 / 握手失败），
 所以大屏上的「等待处理数据量」与「逐条流转」目前只能是演示值或「未接入」。
 
 ## 开发与构建
