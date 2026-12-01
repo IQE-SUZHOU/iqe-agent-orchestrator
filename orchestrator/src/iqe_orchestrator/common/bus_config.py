@@ -1,11 +1,18 @@
-"""Event Bus 配置（每个 agent 对接消息队列的参数）的唯一读写口。
+"""Event Bus 配置（每个 **mode** 对接消息队列的参数）的唯一读写口。
 
 **为什么从代码常量挪到这里**：改前的口径是 ``bus.AGENT_QUEUES`` 一个 dict 常量，
 「在页面上改了队列参数 → agent 行为一点没变」，因为没人读那张表。挪成数据文件之后：
 
-- 编排层（``declare_topology`` / 拓扑接口）与 Agent（``consume_agent`` 的 prefetch）
-  读的都是这同一份文件，改完重启该 agent 就真的生效；
-- Web UI 的 Event Bus 页（``PUT /api/bus/agents/{stage}``）写的也是这同一份文件。
+- 编排层（``declare_topology`` / 拓扑接口）与 Agent（``consume_mode`` 的 prefetch）
+  读的都是这同一份文件，改完重启该 agent 进程就真的生效；
+- Web UI 的 Event Bus 页（``PUT /api/bus/agents/{stage|stage.mode}``）写的也是这同一份文件。
+
+**为什么配置的主键从 stage 变成 mode**（见 docs/architecture/12）：跨团队交付时
+「一个 stage 一条队列 + payload.mode 字段分派」是软约束 —— 投错 mode 只有消费端解析
+才知道，队列层面看不见。现在 ``modes`` 表是权威：一个 mode 一条命令队列
+``q.agent.<stage>.<mode>`` + 一条回程队列 ``q.reply.<stage>.<mode>`` + 一个 broker 账号，
+绑定键一律精确到 mode，**不再有 ``#`` 通配**。``agents`` 表降级成 stage 级默认值
+（prefetch / TTL / 账号前缀），供 Event Bus 页按 stage 批量套用。
 
 读写位置（:func:`config_path`，按优先级）：
 
@@ -39,20 +46,20 @@ from .contract_versions import now_version
 #: 仓库默认值（改这里等于改全体部署的出厂配置）
 DEFAULTS_FILE = paths.COMMON_DIR / "data" / "bus-queues.json"
 
-#: 允许通过接口编辑的字段；其余（http_port 之类）属于部署清单，改了不生效
+#: 允许通过接口编辑的字段；其余（http_port 之类）属于部署清单，改了不生效。
+#:
+#: **队列名与绑定键不再可编辑**（改前有）：拆分后「一个 mode 一条收队列 + 一条回程队列、
+#: 绑定键精确到 mode」就是合同本身，让页面能改队列名等于把 L1 强制层（broker 绑定）
+#: 又变回软约束。要换名走代码评审 + 迁移脚本，不在页面上点。
 EDITABLE_FIELDS: tuple[str, ...] = (
-    "queue",
-    "exchange",
-    "binding_key",
     "prefetch",
     "message_ttl_ms",
     "dlq_exchange",
     "dlq_binding_key",
-    "account",
 )
 
 #: 这些是队列声明参数：RabbitMQ 不允许原地改，必须删队列重建
-QUEUE_ARG_FIELDS: frozenset[str] = frozenset({"queue", "message_ttl_ms", "dlq_exchange", "dlq_binding_key"})
+QUEUE_ARG_FIELDS: frozenset[str] = frozenset({"message_ttl_ms", "dlq_exchange", "dlq_binding_key"})
 
 
 class BusConfigError(RuntimeError):
@@ -93,7 +100,7 @@ def _read_optional(path: Path) -> tuple[dict | None, str]:
 
 
 def load_doc() -> dict:
-    """现值：覆盖文件优先，缺的部分回落仓库默认值（逐 stage 合并，不整份替换）。"""
+    """现值：覆盖文件优先，缺的部分回落仓库默认值（逐 stage / 逐 mode 合并，不整份替换）。"""
     defaults, _ = _read_optional(DEFAULTS_FILE)
     if defaults is None:
         raise BusConfigError(f"缺少出厂配置 {DEFAULTS_FILE}")
@@ -108,12 +115,23 @@ def load_doc() -> dict:
         base.update(cfg or {})
         agents[stage] = base
     doc["agents"] = agents
+    modes = dict(defaults.get("modes") or {})
+    for key, cfg in (override.get("modes") or {}).items():
+        base = dict(modes.get(key) or {})
+        base.update(cfg or {})
+        modes[key] = base
+    doc["modes"] = modes
     for key in ("exchanges", "shared_queues"):
         if override.get(key):
             doc[key] = deepcopy(override[key])
     missing = [s for s in (defaults.get("agents") or {}) if s not in (doc.get("agents") or {})]
     if missing:
-        raise BusConfigError(f"配置里缺少 stage：{missing}（8 个 agent 一个都不能少）")
+        raise BusConfigError(f"配置里缺少 stage：{missing}（8 个 stage 一个都不能少）")
+    missing_modes = [k for k in (defaults.get("modes") or {}) if k not in (doc.get("modes") or {})]
+    if missing_modes:
+        raise BusConfigError(
+            f"配置里缺少 mode：{missing_modes}（一个 mode 一套队列，少一条就是合同缺口）"
+        )
     return doc
 
 
@@ -148,22 +166,92 @@ def agents() -> dict[str, dict]:
 
 
 def agent(stage: str) -> dict:
-    """某个 agent 的配置；stage 不认识返回 ``{}``（调用方自己决定报不报错）。"""
+    """某个 stage 的**默认值**（prefetch / TTL / mode 列表）；队列名要看 :func:`mode`。"""
     return dict((load_doc().get("agents") or {}).get(stage) or {})
 
 
-def agent_queue(stage: str) -> tuple[str, str, int]:
-    """``(队列名, 绑定键, prefetch)`` —— 与旧常量 ``AGENT_QUEUES[stage]`` 同形状。"""
-    cfg = agent(stage)
+# --------------------------------------------------------------------------- mode 维度（权威）
+#
+# 一个 mode = 一条命令队列 + 一条回程队列 + 一个 broker 账号。下面这几个函数是
+# 唯一能拿到队列名的地方 —— 谁也别再自己拼 f"q.agent.{stage}"，那是拆分前的形状。
+
+
+def modes() -> dict[str, dict]:
+    """全部 12 个 mode 的配置，key 形如 ``reviewer.gate2``。"""
+    return dict(load_doc().get("modes") or {})
+
+
+def mode(mode_key: str) -> dict:
+    """一个 mode 的配置；不认识返回 ``{}``（调用方决定报不报错）。"""
+    return dict((load_doc().get("modes") or {}).get(mode_key) or {})
+
+
+def mode_keys() -> list[str]:
+    """按端口顺序返回 12 个 mode key（启动脚本按这个顺序排端口）。"""
+    return sorted(modes(), key=lambda k: int(modes()[k].get("http_port") or 0))
+
+
+def stage_modes(stage: str) -> list[str]:
+    """某个 stage 名下的 mode 名（reviewer 3 个、reproduction 2 个…）。"""
+    return [str(k.split(".", 1)[1]) for k in modes() if k.startswith(f"{stage}.")]
+
+
+def mode_queue(mode_key: str) -> tuple[str, str, int]:
+    """``(命令队列名, 绑定键, prefetch)`` —— 消费侧用。"""
+    cfg = mode(mode_key)
     return (
-        str(cfg.get("queue") or f"q.agent.{stage}"),
-        str(cfg.get("binding_key") or f"ci.cmd.{stage}.#"),
+        str(cfg.get("cmd_queue") or f"q.agent.{mode_key}"),
+        str(cfg.get("cmd_binding_key") or f"ci.cmd.{mode_key}"),
         int(cfg.get("prefetch") or 1),
     )
 
 
-def agent_queues() -> dict[str, tuple[str, str, int]]:
-    return {stage: agent_queue(stage) for stage in (load_doc().get("agents") or {})}
+def mode_reply(mode_key: str) -> tuple[str, str]:
+    """``(回程队列名, 绑定键)`` —— 编排层消费侧与 L3 核对用。"""
+    cfg = mode(mode_key)
+    return (
+        str(cfg.get("reply_queue") or f"q.reply.{mode_key}"),
+        str(cfg.get("reply_binding_key") or f"ci.result.{mode_key}"),
+    )
+
+
+def mode_account(mode_key: str) -> str:
+    return str(mode(mode_key).get("account") or f"ci_agent_{mode_key.replace('.', '_')}")
+
+
+def _by_queue(field: str) -> dict[str, str]:
+    return {str(cfg.get(field)): k for k, cfg in modes().items() if cfg.get(field)}
+
+
+def mode_of_cmd_queue(queue: str) -> str | None:
+    """队列名反查 mode（L3 核对：消息从哪条队列来，就该是哪个 mode）。"""
+    return _by_queue("cmd_queue").get(queue)
+
+
+def mode_of_reply_queue(queue: str) -> str | None:
+    """回程队列名反查 mode。"""
+    return _by_queue("reply_queue").get(queue)
+
+
+def all_queue_names() -> list[str]:
+    """对外 25 条 + 审计镜像：broker 上应该存在的全部队列名，契约检查按它断言。"""
+    names: list[str] = []
+    for cfg in modes().values():
+        names += [str(cfg["cmd_queue"]), str(cfg["reply_queue"])]
+    names += [str(row.get("name")) for row in shared_queues() if row.get("name")]
+    return names
+
+
+def agent_queue(stage: str) -> tuple[str, str, int]:
+    """**已废弃**：拆分后一个 stage 可能有多条队列，按 stage 取队列本身就不成立。
+
+    留着只为让误用立刻可见（抛错比静默返回第一条队列好查得多）。
+    迁移：改成按 mode 调 :func:`mode_queue`。
+    """
+    raise BusConfigError(
+        f"agent_queue({stage!r}) 已废弃：队列现在按 mode 建（{stage} 名下有 "
+        f"{stage_modes(stage) or '未知'}），请用 mode_queue('<stage>.<mode>')"
+    )
 
 
 def queue_arguments_for(cfg: dict) -> dict:
@@ -181,16 +269,23 @@ def queue_arguments_for(cfg: dict) -> dict:
 
 
 def queue_arguments(queue: str) -> dict:
-    """声明队列时传给 broker 的 arguments（与改动前的 ``bus._queue_args`` 等价，值来自配置）。
+    """声明队列时传给 broker 的 arguments（值来自配置，按 mode 查）。
 
-    所有队列都带 ``x-message-ttl``：agent 队列用各自的配置值，审计队列留 7/30 天，
+    所有队列都带 ``x-message-ttl``：mode 的收/发队列用各自的配置值，审计队列留 7/30 天，
     ``q.dlq`` 也是 1 小时 —— 死信在队列里熬太久没人看，台账读的是 dlq 表的副本。
     """
     doc = load_doc()
     default_ttl = 3_600_000
-    if queue.startswith("q.agent."):
-        stage = queue.split(".")[-1]
-        return queue_arguments_for(agent(stage))
+    key = mode_of_cmd_queue(queue) or mode_of_reply_queue(queue)
+    if key:
+        return queue_arguments_for(mode(key))
+    if queue.startswith(("q.agent.", "q.reply.")):
+        # 拆分后队列名只能来自 modes 表。走到这里说明有人在代码里拼了一条不存在的队列，
+        # 静默给它一套默认 TTL，等于让 broker 上一边有条"看起来对"的队列、一边没人绑。
+        raise BusConfigError(
+            f"配置里没有这条队列：{queue}（收队列 q.agent.<stage>.<mode>，"
+            f"发队列 q.reply.<stage>.<mode>）"
+        )
     for row in doc.get("shared_queues") or []:
         if row.get("name") == queue:
             args = {"x-message-ttl": int(row.get("message_ttl_ms") or default_ttl)}
@@ -205,19 +300,52 @@ def envelope_ttl_ms() -> int:
     return int(load_doc().get("envelope_ttl_ms") or 900_000)
 
 
-def apply_agent_patch(stage: str, patch: dict[str, Any]) -> dict:
-    """把某个 agent 的改动合进整份文档并返回新文档（不落盘，落盘交给 :func:`save_doc`）。
+def apply_bus_patch(key: str, patch: dict[str, Any]) -> dict:
+    """把一条改动合进整份文档并返回新文档（不落盘，落盘交给 :func:`save_doc`）。
+
+    ``key`` 两种写法都收：
+
+    - ``"triage.classify"`` —— 只改这一个 mode（跨团队最常要的：我只动我这格）；
+    - ``"triage"`` —— 改 stage 默认值，并同步套到该 stage 名下所有 mode
+      （运行时读的是 modes 表，只改 agents 默认值不会生效，这是拆分后新增的坑）。
 
     「为什么改」不进这份文件：改动原因是审计流水 ``bus_config_changes.note`` 的职责，
     配置文件里塞一个会被下一次改动覆盖的全局 note，等于谁都不知道上次是谁写的。
     """
     doc = load_doc()
-    if stage not in (doc.get("agents") or {}):
-        raise BusConfigError(f"没有这个 stage：{stage}")
-    merged = {**doc["agents"][stage], **{k: v for k, v in patch.items() if k in EDITABLE_FIELDS}}
-    doc["agents"][stage] = merged
+    accepted = {k: v for k, v in patch.items() if k in EDITABLE_FIELDS}
+    rejected = [k for k in patch if k not in EDITABLE_FIELDS]
+    if rejected:
+        raise BusConfigError(
+            f"这些字段不允许在页面上改：{rejected}（可改的只有 {list(EDITABLE_FIELDS)}）"
+        )
+    if not accepted:
+        raise BusConfigError("没有任何可改字段")
+    modes = dict(doc.get("modes") or {})
+    if key in modes:
+        modes[key] = {**modes[key], **accepted}
+        doc["modes"] = modes
+    else:
+        agents = dict(doc.get("agents") or {})
+        if key not in agents:
+            raise BusConfigError(f"没有这个 stage 或 mode：{key}")
+        agents[key] = {**agents[key], **accepted}
+        doc["agents"] = agents
+        for mk in [k for k in modes if k.startswith(f"{key}.")]:
+            modes[mk] = {**modes[mk], **accepted}
+        doc["modes"] = modes
     doc["version"] = now_version(str(doc.get("version") or ""))
     return doc
+
+
+def apply_agent_patch(stage: str, patch: dict[str, Any]) -> dict:
+    """按 stage 批量改（Event Bus 页的老口径入口），实现见 :func:`apply_bus_patch`。"""
+    return apply_bus_patch(stage, patch)
+
+
+def apply_mode_patch(mode_key: str, patch: dict[str, Any]) -> dict:
+    """只改一个 mode。"""
+    return apply_bus_patch(mode_key, patch)
 
 
 def save_doc(doc: dict) -> Path:
@@ -237,18 +365,29 @@ __all__ = [
     "QUEUE_ARG_FIELDS",
     "BusConfigError",
     "agent",
-    "agent_queue",
-    "agent_queues",
+    # agent_queue 已废弃，故意不进 __all__（只保留显式调用能撞见它）
     "agents",
+    "all_queue_names",
     "apply_agent_patch",
+    "apply_bus_patch",
+    "apply_mode_patch",
     "config_path",
     "envelope_ttl_ms",
     "exchanges",
     "load_doc",
+    "mode",
+    "mode_account",
+    "mode_keys",
+    "mode_of_cmd_queue",
+    "mode_of_reply_queue",
+    "mode_queue",
+    "mode_reply",
+    "modes",
     "queue_arguments",
     "queue_arguments_for",
     "save_doc",
     "shared_queues",
     "source_label",
+    "stage_modes",
     "vhost",
 ]

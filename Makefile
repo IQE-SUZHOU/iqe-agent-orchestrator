@@ -41,11 +41,11 @@ install-hooks:
 	$(PY) -m pre-commit install
 
 lint:
-	$(PY) -m ruff check --fix orchestrator/src agents/src tests demos
+	$(PY) -m ruff check --fix orchestrator/src agents/src tests demos orchestrator/tests agents/tests
 
 format:
-	$(PY) -m isort orchestrator/src agents/src tests demos
-	$(PY) -m black orchestrator/src agents/src tests demos
+	$(PY) -m isort orchestrator/src agents/src tests demos orchestrator/tests agents/tests
+	$(PY) -m black orchestrator/src agents/src tests demos orchestrator/tests agents/tests
 
 typecheck:
 	$(PY) -m mypy
@@ -116,6 +116,7 @@ gen-check:
 	$(PY) tools/gen_modes_detail.py --check
 	$(PY) tools/gen_nodes_v1.py --check
 	$(PY) tools/stamp_contracts.py --check
+	$(PY) tools/gen_agents_yaml.py --check
 
 ## 契约版本：版本号系统生成（UTC 时间戳），改契约必须带变更说明发布一次。
 ##   make contract-version NOTE="triage 增加 os_stage"   发布新版本

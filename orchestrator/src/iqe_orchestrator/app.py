@@ -34,7 +34,7 @@ from . import agents_catalog
 from . import bigscreen
 from . import bigscreen_hub
 from . import bus_api
-from .dispatch import BusGateway
+from .dispatch import BusGateway, UnroutableCommand
 from .graph import CaseEngine
 from .plan import LLMPlanner, PlanResolver, PlanStore
 from .reporting import trigger_daily
@@ -91,7 +91,7 @@ class WorkflowDraftBody(BaseModel):
 
 
 class InjectRequest(BaseModel):
-    kind: str  # bad_command | duplicate_command
+    kind: str  # bad_command | bad_payload | duplicate_command
     stage: str = "triage"
     mode: str = "classify"
     case_id: str | None = None
@@ -526,9 +526,24 @@ async def api_stats():
 @app.post("/api/ops/inject")
 async def api_inject(req: InjectRequest):
     case_id = req.case_id or f"inject-{ulid()[:12]}"
+    # 三种注入各有去向，拆开是因为**队列按 mode 拆了之后**（docs/architecture/12 D5）：
+    #
+    # * ``bad_command``：mode 不存在 → broker 无绑定可路由 → Basic.Return，编排层补死信行
+    #   （``reason=unroutable_command``）。消息**不会**进 q.dlq，这是 L1。
+    # * ``bad_payload``：mode 真实存在、input 给空对象 → agent 侧契约校验拒收 → nacked → q.dlq
+    #   （``reason=contract_violation``）。这条是拆分前 bad_command 的效果，留着继续演 L3。
+    # * ``duplicate_command``：真 mode + 完整 input，同 ``idempotency_key`` 投多次，演幂等。
+    bad_payload = req.kind == "bad_payload"
+    mode = (
+        (req.mode if is_valid_mode(req.stage, req.mode) else (stage_modes(req.stage) or ["unknown"])[0])
+        if bad_payload
+        else (req.mode if req.kind == "duplicate_command" else "bogus_mode")
+    )
     payload = {
-        "mode": req.mode if req.kind == "duplicate_command" else "bogus_mode",
-        "input": {
+        "mode": mode,
+        "input": {}
+        if bad_payload
+        else {
             "case_id": case_id,
             "source": "mock",
             "job": "inject-job",
@@ -559,10 +574,28 @@ async def api_inject(req: InjectRequest):
         scenario_hint="default",
     )
     env["idempotency_key"] = f"{case_id}:{req.step_id}:{req.attempt}"
-    await RT.gw.publish_command_only(env)
     times = req.publish_times if req.kind == "duplicate_command" else 1
-    for _ in range(times - 1):
+    try:
         await RT.gw.publish_command_only(env)
+        for _ in range(times - 1):
+            await RT.gw.publish_command_only(env)
+    except UnroutableCommand as exc:
+        # L1：broker 把消息直接退给生产者（Basic.Return），它不会进 q.dlq；
+        # 死信台账那一行由编排层在 _archive_unroutable 里补，所以这里照样查得到 dlq_rows。
+        # 回 200 而不是 500：这条接口本来就是「故意投坏消息」，投不出去正是预期结果。
+        async with RT.db.pool.acquire() as conn:
+            dlq0 = await conn.fetchval("select count(*) from dlq where idempotency_key=$1", env["idempotency_key"])
+        return {
+            "status": "unroutable",
+            "idempotency_key": env["idempotency_key"],
+            "case_id": case_id,
+            "published": 0,
+            "routing_key": exc.routing_key,
+            "mode_key": exc.mode_key,
+            "reason": str(exc)[:300],
+            "evidence_rows": 0,
+            "dlq_rows": dlq0,
+        }
     await asyncio.sleep(2.5)
     async with RT.db.pool.acquire() as conn:
         ev = await conn.fetchval("select count(*) from evidence where case_id=$1", case_id)
@@ -570,6 +603,7 @@ async def api_inject(req: InjectRequest):
             "select count(*) from dlq where idempotency_key=$1", env["idempotency_key"]
         )
     return {
+        "status": "published",
         "idempotency_key": env["idempotency_key"],
         "case_id": case_id,
         "published": times,

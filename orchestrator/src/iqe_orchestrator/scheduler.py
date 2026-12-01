@@ -65,7 +65,9 @@ class Scheduler:
             try:
                 from .reporting import trigger_daily
 
-                await trigger_daily(self.db, self.runner.gw, day=now.strftime("%Y-%m-%d"))
+                # 参数顺序修正：trigger_daily(gw, db, …)——原来传反了（db 占了 gw 位，
+                # gw 占了 db 位），定时日报其实一直在 except 里静默失败
+                await trigger_daily(self.runner.gw, self.db, day=now.strftime("%Y-%m-%d"))
             except Exception as exc:
                 log_with(log, "error", "daily_report_failed", err=repr(exc)[:300])
 

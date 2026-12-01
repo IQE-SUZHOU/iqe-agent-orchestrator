@@ -44,6 +44,8 @@ PROVIDERS = frozenset(
     }
 )
 VERB_POLICIES = frozenset({"const", "field", "gate1_decision", "bool_map"})
+# daily_report 已随 reporting.daily 下线（日报改由编排层 reporting.trigger_daily 自汇总落库）；
+# graph._store_artifacts 里的分派分支暂留作死代码，节点侧不再允许声明这个 writer。
 ARTIFACT_WRITERS = frozenset(
     {
         "review",
@@ -51,7 +53,6 @@ ARTIFACT_WRITERS = frozenset(
         "verification",
         "regression",
         "ticket",
-        "daily_report",
         "kb_write",
         "case_report",
     }
@@ -104,7 +105,7 @@ class Snapshot:
 
     @property
     def invalidate_on_jump(self) -> list[str]:
-        # v1：13 个节点的 advance 一致，取任一节点即可（生成器保证同值）
+        # v1：全部节点的 advance 一致，取任一节点即可（生成器保证同值）
         for node in self.nodes.values():
             return list(node["advance"]["invalidate_on_jump"])
         return []
@@ -318,6 +319,9 @@ _BANNED = (
     "ci.result.",
     "ci.event.",
     "q.agent.",
+    # 拆分后新增：回程队列也是队列，节点定义里出现任何队列名都是越界
+    # （队列归 bus-queues.json 管，节点只说「找哪个 mode 做什么事」）。
+    "q.reply.",
     "q.orch.",
     "amqp://",
     "http://",

@@ -58,21 +58,42 @@ TOTALS_KEYS = {"cases", "stage_runs", "plans", "evidence", "dlq"}
 #: 大屏（2D/3D 共用）读的队列字段。``queue``/``unacked`` 是别名，两个速率是增量。
 #: 契约 bigscreen3d/docs/backend-api.md §3；改这些名字等于把大屏和 Event Bus 页一起弄坏。
 BUS_QUEUE_KEYS = {"name", "queue", "unacked", "consumers", "publish_rate", "deliver_rate"}
-#: 13 条队列：8 条 q.agent.* + 编排层 2 条 + 死信井 + 审计 2 条（§7 矩阵，不是 15 条）
+#: 27 条队列 = 12 个 mode ×（收 + 回） + 死信井 + 2 条审计镜像。
+#: 对外说的是 **25 条**：审计那两条是我们自己的影子（复制一份留着查），不在交付合同里。
+#: 旧的 13 条（8 agent + q.orch.results/events + dlq + audit×2）已随拆分删除，
+#: 少一条或多一条都是拓扑漂移，这条常量就是钉住它的钉子（见 docs/architecture/12）。
 BUS_QUEUE_NAMES = {
-    "q.agent.monitor",
-    "q.agent.triage",
-    "q.agent.reviewer",
-    "q.agent.remediation",
-    "q.agent.reproduction",
-    "q.agent.regression",
-    "q.agent.ticketing",
-    "q.agent.reporting",
-    "q.orch.results",
-    "q.orch.events",
     "q.dlq",
     "q.audit.results",
     "q.audit.events",
+    *(f"q.agent.{m}" for m in (
+        "monitor.scan",
+        "triage.classify",
+        "reviewer.gate1",
+        "reviewer.gate2",
+        "reviewer.gate3",
+        "remediation.fix",
+        "reproduction.evidence",
+        "reproduction.verify",
+        "regression.check",
+        "regression.bisect",
+        "ticketing.create",
+        "reporting.case",
+    )),
+    *(f"q.reply.{m}" for m in (
+        "monitor.scan",
+        "triage.classify",
+        "reviewer.gate1",
+        "reviewer.gate2",
+        "reviewer.gate3",
+        "remediation.fix",
+        "reproduction.evidence",
+        "reproduction.verify",
+        "regression.check",
+        "regression.bisect",
+        "ticketing.create",
+        "reporting.case",
+    )),
 }
 #: ``snapshot`` 帧 = ``GET /api/bigscreen/snapshot`` 的顶层键（§4.1）
 BS_SNAPSHOT_KEYS = {
@@ -136,12 +157,20 @@ BS_PEEK_KEYS = {"queue", "source", "collected_at", "broker_reachable", "total", 
 
 #: GET /api/bus/topology 顶层键（web-ui/src/api/types.ts BusTopologyResponse）
 BUS_TOPO_KEYS = {"vhost", "exchanges", "agents", "shared_queues", "source"}
-#: topology.agents[] 每项的必填键（BusAgentDto：Event Bus 页 8 张卡片按这些渲染）
+#: topology.agents[] 每项的必填键。
+#: **一行 = 一个 mode**（拆分前是一行一个 stage）：``stage`` / ``queue`` / ``exchange`` /
+#: ``binding_key`` 这些老键名保留（前端还没改，删了它整页就空了），值换成 mode 级现值；
+#: ``mode`` / ``mode_key`` / ``cmd_queue`` / ``reply_queue`` / ``reply_binding_key`` 是新增的。
 BUS_AGENT_KEYS = {
     "stage",
+    "mode",
+    "mode_key",
     "queue",
+    "cmd_queue",
+    "reply_queue",
     "exchange",
     "binding_key",
+    "reply_binding_key",
     "prefetch",
     "message_ttl_ms",
     "dlq_exchange",
@@ -286,9 +315,17 @@ async def _bus_checks() -> None:
             "monitor", bus_api.BusAgentPatch(binding_key="ci.cmd.other.#"), dry_run=True
         )
         check(
-            "PUT /api/bus/agents/{stage} 非法 binding_key → 422",
+            "PUT 想把 binding_key 改成通配 → 422（合同字段，页面上只读）",
             _status(bad) == 422,
             f"({_status(bad)}) {_body(bad)}",
+        )
+        bad_q = await bus_api.bus_agent_update(
+            "monitor.scan", bus_api.BusAgentPatch(queue="q.agent.everything"), dry_run=True
+        )
+        check(
+            "PUT 想把队列名改成别人的 / 新起的名字 → 422（队列名 = 合同）",
+            _status(bad_q) == 422,
+            f"({_status(bad_q)}) {_body(bad_q)}",
         )
         errs = _body(bad).get("contract_errors") or []
         check(
@@ -299,11 +336,20 @@ async def _bus_checks() -> None:
         check("非法配置一个字都不写盘", tmp.read_text(encoding="utf-8") == defaults)
         try:
             await bus_api.bus_agent_update("nobody", bus_api.BusAgentPatch(prefetch=3))
-            check("PUT 未知 stage → 404", False, "没抛 404")
+            check("PUT 未知 stage / mode → 404", False, "没抛 404")
         except HTTPException as exc:
             check(
-                "PUT 未知 stage → 404 且 detail 列出可用 stage",
-                exc.status_code == 404 and "monitor" in str(exc.detail),
+                "PUT 未知 stage / mode → 404 且 detail 把 stage 和 mode 都列出来",
+                exc.status_code == 404 and "monitor" in str(exc.detail) and "monitor.scan" in str(exc.detail),
+                f"{exc.status_code} {exc.detail}",
+            )
+        try:
+            await bus_api.bus_agent_update("monitor.bogus", bus_api.BusAgentPatch(prefetch=3))
+            check("PUT stage 对、mode 不存在 → 404（不能悄悄落到整族）", False, "没抛 404")
+        except HTTPException as exc:
+            check(
+                "PUT stage 对、mode 不存在 → 404",
+                exc.status_code == 404,
                 f"{exc.status_code} {exc.detail}",
             )
 
@@ -320,9 +366,28 @@ async def _bus_checks() -> None:
         check("GET /api/bus/topology 顶层键齐全", set(topo) >= BUS_TOPO_KEYS, str(sorted(topo)))
         agents = topo.get("agents") or []
         check(
-            "topology.agents 覆盖 8 个 stage 且顺序稳定",
-            [a.get("stage") for a in agents] == list(STAGES),
-            str([a.get("stage") for a in agents]),
+            "topology.agents 一行一个 mode，12 行，顺序 = 配置里的端口序",
+            [a.get("mode_key") for a in agents] == bus_config.mode_keys(),
+            str([a.get("mode_key") for a in agents]),
+        )
+        check(
+            "8 个 stage 都在（stage 维度没消失，只是不再是队列的单位）",
+            {a.get("stage") for a in agents} == set(STAGES),
+            str(sorted({a.get("stage") or "" for a in agents})),
+        )
+        check(
+            "没有一条边界用通配绑定键（L1：一条队列只吃自己那条 routing key）",
+            all(
+                "#" not in str(a.get(k) or "") and "*" not in str(a.get(k) or "")
+                for a in agents
+                for k in ("binding_key", "reply_binding_key")
+            ),
+            str([(a.get("mode_key"), a.get("binding_key")) for a in agents][:4]),
+        )
+        check(
+            "收 / 回两条队列都在 broker 上（缺一条就是拓扑没重建）",
+            all(a.get("queue_exists") and a.get("reply_queue_exists") for a in agents),
+            str([(a.get("mode_key"), a.get("queue_exists"), a.get("reply_queue_exists")) for a in agents][:4]),
         )
         check(
             "agents[] 字段齐全（BusAgentDto）",
@@ -330,9 +395,14 @@ async def _bus_checks() -> None:
             str(sorted(agents[0])) if agents else "空",
         )
         check(
-            "modes 用 stage.mode 全名（下拉框直接显示）",
-            all(m.startswith(f"{a['stage']}.") for a in agents for m in a.get("modes") or []),
+            "modes 用 stage.mode 全名，且一条边界只列自己（不再列整个 stage）",
+            all(a.get("modes") == [a.get("mode_key")] for a in agents),
             str(agents[0].get("modes")) if agents else "空",
+        )
+        check(
+            "all_modes 给出这个 stage 名下全部 mode（页面提示「改这一格属于哪一族」）",
+            all(str(m).startswith(f"{a['stage']}.") for a in agents for m in a.get("all_modes") or []),
+            str(agents[0].get("all_modes")) if agents else "空",
         )
         check(
             "exchanges 四件套都在（ci.cmd/result/event/dlx）",
@@ -356,9 +426,26 @@ async def _bus_checks() -> None:
         items = queues.get("items") or []
         names = {i.get("name") for i in items}
         check(
-            "GET /api/bus/queues 覆盖 13 条队列（8 agent + 2 orch + dlq + 2 audit）",
+            "GET /api/bus/queues 覆盖 27 条队列（12×2 + dlq + 2 audit；对外合同 25 条）",
             names >= BUS_QUEUE_NAMES,
-            f"缺 {sorted(BUS_QUEUE_NAMES - names)}",
+            f"缺 {sorted(BUS_QUEUE_NAMES - names)[:6]}",
+        )
+        check(
+            "旧的 stage 级队列已经没了（q.agent.reviewer / q.orch.* 不该还在）",
+            not {
+                "q.agent.monitor",
+                "q.agent.triage",
+                "q.agent.reviewer",
+                "q.agent.remediation",
+                "q.agent.reproduction",
+                "q.agent.regression",
+                "q.agent.ticketing",
+                "q.agent.reporting",
+                "q.orch.results",
+                "q.orch.events",
+            }
+            & names,
+            str(sorted(names & {"q.agent.reviewer", "q.orch.results", "q.orch.events"})),
         )
         check(
             "queues.items[] 键覆盖大屏要读的那几个（queue/unacked/publish_rate/deliver_rate）",
@@ -385,7 +472,7 @@ async def _bus_checks() -> None:
         )
         cut = await bus_api.bus_queues(prefix="q.agent.")
         check(
-            "prefix 过滤生效（只留 q.agent.* 那 8 条）",
+            "prefix 过滤生效（只留 q.agent.* 那 12 条）",
             all(str(i.get("name")).startswith("q.agent.") for i in cut.get("items") or [])
             and len(cut.get("items") or []) < len(items),
             str([i.get("name") for i in cut.get("items") or []]),
@@ -395,21 +482,34 @@ async def _bus_checks() -> None:
         # 直接调端点函数时两个 query 参数都要显式传：默认值是 Query 对象（真值），
         # 漏传 recreate 会让「requires_queue_recreate」被算成 False。
         dry = await bus_api.bus_agent_update(
-            "monitor", bus_api.BusAgentPatch(prefetch=5), dry_run=True, recreate=False
+            "monitor.scan", bus_api.BusAgentPatch(prefetch=5), dry_run=True, recreate=False
         )
         check(
-            "dry_run 改 prefetch → 200 且 requires_queue_recreate=False（消费端热改）",
+            "dry_run 按 mode 改 prefetch → 200、只点这一格、不需要重建队列",
             _status(dry) == 200 and _body(dry).get("dry_run") is True
-            and _body(dry).get("requires_queue_recreate") is False,
+            and _body(dry).get("requires_queue_recreate") is False
+            and _body(dry).get("targets") == ["monitor.scan"],
             str(_body(dry))[:200],
         )
         ttl = await bus_api.bus_agent_update(
-            "monitor", bus_api.BusAgentPatch(message_ttl_ms=1_800_000), dry_run=True, recreate=False
+            "reviewer", bus_api.BusAgentPatch(message_ttl_ms=1_800_000), dry_run=True, recreate=False
         )
         check(
-            "dry_run 改 TTL → requires_queue_recreate=True（回执要出现「要先重建队列」）",
-            _status(ttl) == 200 and _body(ttl).get("requires_queue_recreate") is True,
+            "dry_run 整族改 TTL → requires_queue_recreate=True 且点名 3 条 mode",
+            _status(ttl) == 200 and _body(ttl).get("requires_queue_recreate") is True
+            and len(_body(ttl).get("targets") or []) == 3,
             str(_body(ttl))[:200],
+        )
+        fam = await bus_api.bus_agent_update(
+            "reviewer.gate2",
+            bus_api.BusAgentPatch(dlq_binding_key="ci.dlq.reviewer.gate9"),
+            dry_run=True,
+            recreate=False,
+        )
+        check(
+            "dry_run 把死信路由键写成别的 mode → 422（少一段台账就认不出是谁）",
+            _status(fam) == 422,
+            f"({_status(fam)}) {_body(fam)}",
         )
         check("dry_run 不落盘（配置文件字节不变）", tmp.read_text(encoding="utf-8") == defaults)
         changes = await bus_api.bus_changes(limit=1)

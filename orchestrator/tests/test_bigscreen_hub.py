@@ -13,11 +13,22 @@ import pytest
 
 from iqe_orchestrator import agents_catalog
 from iqe_orchestrator.bigscreen_hub import DLQ_NODE, MAX_FLOW_BUFFER, ORCH, BigscreenHub, Client
+from iqe_orchestrator.common import bus_config
 
 pytestmark = pytest.mark.unit
 
 FLOW = agents_catalog.modes_payload()["default_flow"]
 BY_ID = {n["id"]: n["mode"] for n in FLOW["nodes"]}
+
+
+def one(rows, **kv):
+    """按字段取唯一一行。取不到 / 取多时把候选列出来，比 IndexError 或 StopIteration 好读。"""
+    hits = [r for r in rows if all(r.get(k) == v for k, v in kv.items())]
+    assert len(hits) == 1, (
+        f"期望唯一一行 {kv}，实际 {len(hits)} 行；候选 "
+        f"{[r.get('name') or r.get('mode_key') or r.get('case_id') for r in rows]}"
+    )
+    return hits[0]
 
 
 def cmd(
@@ -34,7 +45,7 @@ def cmd(
         key=f"{case_id}:{stage}.{mode}:1",
         case_id=case_id,
         routing_key=f"ci.cmd.{stage}.{mode}",
-        queue=queue or f"q.agent.{stage}",
+        queue=queue or f"q.agent.{stage}.{mode}",
         **kw,
     )
 
@@ -60,7 +71,11 @@ def test_every_canvas_edge_resolves_to_its_own_id():
 def test_multi_predecessor_nodes_get_distinct_edge_ids():
     """``ticketing.create`` 有两个前驱（e10 / e11）：两条路必须报出两个不同的 edge_id。"""
     hub = BigscreenHub()
-    incoming = [(BY_ID[e["from"]], BY_ID[e["to"]], e["id"]) for e in FLOW["edges"] if BY_ID[e["to"]] == "ticketing.create"]
+    incoming = [
+        (BY_ID[e["from"]], BY_ID[e["to"]], e["id"])
+        for e in FLOW["edges"]
+        if BY_ID[e["to"]] == "ticketing.create"
+    ]
     assert len(incoming) == 2, "画布变了：这个用例要跟着改"
     ids = set()
     for from_mode, to_mode, edge_id in incoming:
@@ -75,16 +90,85 @@ def test_multi_predecessor_nodes_get_distinct_edge_ids():
 
 
 def test_agent_rows_cover_every_mode_key_verbatim():
-    """``mode_key`` 与画布逐字一致：2D 的 live.ts 拿它当索引，差一个字符那栋楼就不亮。"""
+    """``mode_key`` 与画布逐字一致：2D 的 live.ts 拿它当索引，差一个字符那栋楼就不亮。
+
+    队列按 mode 拆分之后，一行 = 一个 mode = 两条队列（收 ``q.agent.<mode>`` +
+    回程 ``q.reply.<mode>``）。名字以 ``bus-queues.json`` 的 modes 表为准，这里把它
+    逐条钉死：漏一个 mode、少一条队列、或者悄悄退回 stage 级的 ``q.agent.<stage>``，
+    本用例都要当场红。
+    """
     hub = BigscreenHub()
     rows = hub.agent_rows()
     assert [r["mode_key"] for r in rows] == [n["mode"] for n in FLOW["nodes"]]
+    # 12 个 mode，一 mode 一行；权威清单（bus-queues.json）也正好 12 条
+    # （行序按画布 flow 的 order 走，权威清单是配置文件里的声明序，只比集合不比顺序）
+    assert len(rows) == 12 == len(bus_config.mode_keys())
+    assert {r["mode_key"] for r in rows} == set(bus_config.mode_keys())
+    assert {r["queue"] for r in rows} == {
+        "q.agent.monitor.scan",
+        "q.agent.triage.classify",
+        "q.agent.reviewer.gate1",
+        "q.agent.reviewer.gate2",
+        "q.agent.reviewer.gate3",
+        "q.agent.remediation.fix",
+        "q.agent.reproduction.evidence",
+        "q.agent.reproduction.verify",
+        "q.agent.regression.check",
+        "q.agent.regression.bisect",
+        "q.agent.ticketing.create",
+        "q.agent.reporting.case",
+    }
+    assert {r["reply_queue"] for r in rows} == {
+        "q.reply.monitor.scan",
+        "q.reply.triage.classify",
+        "q.reply.reviewer.gate1",
+        "q.reply.reviewer.gate2",
+        "q.reply.reviewer.gate3",
+        "q.reply.remediation.fix",
+        "q.reply.reproduction.evidence",
+        "q.reply.reproduction.verify",
+        "q.reply.regression.check",
+        "q.reply.regression.bisect",
+        "q.reply.ticketing.create",
+        "q.reply.reporting.case",
+    }
     for r in rows:
-        assert r["queue"] == f"q.agent.{r['agent']}"
+        # 队列名取自 bus-queues.json（不是在这儿拼字符串），两边必须一致
+        mcfg = bus_config.mode(r["mode_key"])
+        assert r["queue"] == mcfg["cmd_queue"] == f"q.agent.{r['mode_key']}"
+        assert r["reply_queue"] == mcfg["reply_queue"] == f"q.reply.{r['mode_key']}"
+        # stage 是 8 个办公室名（前端配色用），但行不能落在 stage 级队列上
+        assert r["agent"] == r["mode_key"].split(".")[0]
+        assert r["queue"] != f"q.agent.{r['agent']}"
+        # 死信井只有一口，字面量不许动（3D 前端硬匹配）
+        assert DLQ_NODE == "q.dlq" and r["queue"] != DLQ_NODE
         # 没有 broker / 没有库：这些字段必须是 null，不是 0
         assert r["queue_depth"] is None and r["unacked"] is None and r["consumers"] is None
+        assert r["reply_depth"] is None and r["reply_consumers"] is None
         assert r["avg_ms"] is None
         assert r["status"] == "idle" and r["progress"] is None and r["started_at"] is None
+
+
+def test_agent_rows_read_cmd_and_reply_depths_per_mode():
+    """一 mode 两条队列：积压要分别落在 cmd / reply 上，兄弟 mode 之间不许串台。"""
+    hub = BigscreenHub()
+    hub._broker = {
+        "q.agent.triage.classify": {"queue_depth": 3, "unacked": 1, "consumers": 1},
+        "q.reply.triage.classify": {"queue_depth": 5, "unacked": 2, "consumers": 1},
+        "q.agent.reviewer.gate1": {"queue_depth": 7, "unacked": 0, "consumers": 1},
+    }
+    by_mode = {r["mode_key"]: r for r in hub.agent_rows()}
+    assert by_mode["triage.classify"]["queue_depth"] == 3
+    assert by_mode["triage.classify"]["unacked"] == 1
+    assert by_mode["triage.classify"]["reply_depth"] == 5
+    assert by_mode["triage.classify"]["reply_consumers"] == 1
+    # 只报了 cmd 深度、broker 里没有 reply 队列的 mode：reply 侧留 None 而不是 0
+    assert by_mode["reviewer.gate1"]["queue_depth"] == 7
+    assert by_mode["reviewer.gate1"]["reply_depth"] is None
+    # 同一个 stage 的其它 mode、以及没报数的 mode，都不许被上面那三条脏到
+    assert by_mode["reviewer.gate2"]["queue_depth"] is None
+    assert by_mode["reviewer.gate3"]["reply_depth"] is None
+    assert by_mode["monitor.scan"]["queue_depth"] is None
 
 
 # --------------------------------------------------------------------------- 状态机
@@ -145,11 +229,49 @@ def test_result_without_matching_command_still_reports_with_unknown_mode():
     assert item["outcome"] == "ok"
 
 
+def test_result_frame_carries_mode_and_per_mode_reply_queue():
+    """回传帧精确到 mode：``queue`` = ``q.reply.<stage>.<mode>``，``routing_key`` = ``ci.result.<stage>.<mode>``。
+
+    拆分之前回传都落编排层自用的 ``q.orch.results``，绑定键只到 stage（``ci.result.<stage>``）；
+    现在哪条回程队列收到的就是答案，帧里必须带上 mode，否则前端分不清是 gate1 还是 gate3 回来的。
+    """
+    hub = BigscreenHub()
+    cmd(hub, "reviewer", "gate2")
+    hub.on_result(
+        stage="reviewer",
+        status="ok",
+        key="case-1:reviewer.gate2:1",
+        mode="gate2",
+        queue="q.reply.reviewer.gate2",
+        routing_key="ci.result.reviewer.gate2",
+    )
+    item = last_flow(hub)
+    assert item["kind"] == "result"
+    assert (item["from_mode"], item["to_mode"]) == ("reviewer.gate2", ORCH)
+    assert item["queue"] == "q.reply.reviewer.gate2"
+    assert item["routing_key"] == "ci.result.reviewer.gate2"
+    # 没显式给 queue / routing_key 时按 mode 兜底拼，同样不许退回旧的编排层自用队列
+    hub.on_result(stage="triage", status="ok", key="case-1:triage.classify:1", mode="classify")
+    fallback = last_flow(hub)
+    assert fallback["queue"] == "q.reply.triage.classify"
+    assert fallback["routing_key"] == "ci.result.triage.classify"
+    # 一 mode 一条：gate2 的回程不会被认成 gate1 / gate3
+    assert node(hub, "reviewer.gate2")["status"] == "idle"
+    assert node(hub, "reviewer.gate1")["status"] == "idle"
+    legacy = {"q.orch.results", "q.orch.events"}
+    assert not legacy & {f["queue"] for f in hub._flow if f["queue"]}
+
+
 def test_dlq_marks_error_and_emits_dlq_frame_with_mode_from_routing_key():
     hub = BigscreenHub()
     client = Client(ws=None)
     hub.clients.append(client)
-    hub.on_dlq(stage="reviewer", reason="contract_violation: x", case_id="case-1", original_routing_key="ci.cmd.reviewer.gate1")
+    hub.on_dlq(
+        stage="reviewer",
+        reason="contract_violation: x",
+        case_id="case-1",
+        original_routing_key="ci.cmd.reviewer.gate1",
+    )
     frame = client.queue.get_nowait()
     assert frame["type"] == "dlq"
     assert frame["items"][0]["reason"].startswith("contract_violation")
@@ -173,7 +295,9 @@ def test_dlq_without_mode_still_frames_to_dlq():
 def test_prime_processing_picks_up_inflight_rows():
     """进程重启后，库里还挂着的 step 要立刻亮灯，否则画面像丢了数据。"""
     hub = BigscreenHub()
-    hub.prime_processing([{"stage": "reproduction", "mode": "verify", "case_id": "case-1", "started_at": None}])
+    hub.prime_processing(
+        [{"stage": "reproduction", "mode": "verify", "case_id": "case-1", "started_at": None}]
+    )
     assert node(hub, "reproduction.verify")["status"] == "processing"
     assert node(hub, "reproduction.verify")["case_id"] == "case-1"
 
@@ -234,9 +358,9 @@ def test_rate_per_min_counts_last_60s_only():
     hub = BigscreenHub()
     for i in range(3):
         cmd(hub, "triage", "classify", case_id=f"case-{i}")
-    row = [r for r in hub.agent_rows() if r["mode_key"] == "triage.classify"][0]
+    row = one(hub.agent_rows(), mode_key="triage.classify")
     assert row["rate_per_min"] == 3.0
-    other = [r for r in hub.agent_rows() if r["mode_key"] == "monitor.scan"][0]
+    other = one(hub.agent_rows(), mode_key="monitor.scan")
     assert other["rate_per_min"] == 0.0
 
 
@@ -244,12 +368,17 @@ def test_peek_ring_is_newest_first_and_capped():
     hub = BigscreenHub()
     for i in range(60):
         cmd(hub, "triage", "classify", case_id=f"case-{i}")
-    items = hub.peek("q.agent.triage", 10)
+    # peek 环按「投递时用的那条 mode 队列」记账：q.agent.<stage>.<mode>
+    items = hub.peek("q.agent.triage.classify", 10)
     assert len(items) == 10
     assert items[0]["case_id"] == "case-59"  # 最新的在前
-    assert len(hub.peek("q.agent.triage", 99)) == 50
+    assert items[0]["mode"] == "triage.classify"  # 环里也带上 mode，前端悬浮才认得
+    assert len(hub.peek("q.agent.triage.classify", 99)) == 50
     assert hub.peek("q.agent.nope", 10) == []
-    assert "q.agent.triage" in hub.peek_known()
+    # stage 级旧队列名已经不存在：既不记账，也不在已知队列里
+    assert hub.peek("q.agent.triage", 10) == []
+    assert "q.agent.triage" not in hub.peek_known()
+    assert "q.agent.triage.classify" in hub.peek_known()
 
 
 def test_timestamps_are_milliseconds():

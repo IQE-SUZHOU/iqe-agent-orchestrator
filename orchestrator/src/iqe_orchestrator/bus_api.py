@@ -29,7 +29,6 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from iqe_orchestrator.common import bus_config
-from iqe_orchestrator.common.contracts import STAGES, stage_modes
 from iqe_orchestrator.common.logs import log_with
 
 from .bigscreen_hub import HUB
@@ -49,7 +48,7 @@ def _rt():
 
 # --------------------------------------------------------------------------- 校验
 class BusAgentPatch(BaseModel):
-    """``PUT /api/bus/agents/{stage}`` 的请求体。
+    """``PUT /api/bus/agents/{key}`` 的请求体（key 可写 stage 或 ``stage.mode``）。
 
     字段故意都写成 ``Any`` 且可缺省：类型/范围的判断放在 :func:`_validate` 里，
     这样非法输入也是**我们**返回 422 + ``contract_errors``（前端按这个形状显示），
@@ -69,7 +68,7 @@ class BusAgentPatch(BaseModel):
     note: str | None = None
 
     def provided(self) -> dict[str, Any]:
-        """调用方真正给出的字段（前端表单会把 8 个字段全发过来，没改的字段值与现值相同）。"""
+        """调用方真正给出的**可改**字段（前端表单会把整张表单发过来，没改的字段值与现值相同）。"""
         return {k: v for k, v in self.model_dump().items() if k in bus_config.EDITABLE_FIELDS and v is not None}
 
 
@@ -88,51 +87,84 @@ def _as_int(v: Any) -> int | None:
     return None
 
 
-def _validate(stage: str, merged: dict, *, known_exchanges: set[str] | None) -> list[dict]:
+def _mode_broker_targets(mode_key: str, cfg: dict) -> list[tuple[str, str, str]]:
+    """一条 mode 边界在 broker 上的「队列 / 交换机 / 精确绑定键」，收 + 回两条。
+
+    回程队列的参数与命令队列同源（同一个 mode 的 TTL / 死信指向），所以改一处要重建两条，
+    否则会出现「命令队列 TTL 5 分钟、回程还是 1 小时」这种查起来很费劲的组合。
+    """
+    return [
+        (
+            str(cfg.get("cmd_queue") or f"q.agent.{mode_key}"),
+            str(cfg.get("cmd_exchange") or "ci.cmd"),
+            str(cfg.get("cmd_binding_key") or f"ci.cmd.{mode_key}"),
+        ),
+        (
+            str(cfg.get("reply_queue") or f"q.reply.{mode_key}"),
+            str(cfg.get("reply_exchange") or "ci.result"),
+            str(cfg.get("reply_binding_key") or f"ci.result.{mode_key}"),
+        ),
+    ]
+
+
+#: 表单字段 → mode 配置里的字段。这四个在拆分后就是合同本身，页面上只读。
+_FROZEN_FIELDS: tuple[tuple[str, str], ...] = (
+    ("queue", "cmd_queue"),
+    ("exchange", "cmd_exchange"),
+    ("binding_key", "cmd_binding_key"),
+    ("account", "account"),
+)
+
+
+def _frozen_diff(body: BusAgentPatch, cfgs: list[dict], universe: list[dict]) -> list[dict]:
+    """页面上填了、但**不允许改**的字段。
+
+    队列名 / 命令交换机 / 绑定键 / 账号在拆分后就是跨团队的合同本身：能让它们在页面上改，
+    L1（broker 绑定）就退化成一个开关，出事时连「谁改的」都说不清。要动它们走代码评审 +
+    ``setup_broker`` 重建（docs/architecture/12 D3/D6）。
+
+    判定分两档，是因为**还没改的前端**会把整张表单原样发回来（含这四个字段）：
+
+    * 值等于**这条 key 自己那一族**的现值 → 当作「表单回填的显示值」，收下但不写（后端从来不会写这些字段）；
+    * 值不属于这一族（``q.agent.reviewer`` 这种拆分前的老名字、随手新起的名字，
+      或者别的 stage 的队列名）→ 422。这一档必须硬：静默忽略就等于
+      「页面上写着能改、改了又不生效」，那是最难排查的一类。
+
+    ``universe`` 传的是同一 stage 名下的 mode 配置，不是全部 12 条：拿 reviewer.gate2 的
+    队列名发给 monitor.scan，说明前端把行搞错了，这正是拆分要拦住的那种串边界，
+    不该被当成"回填值"咽下去。
+    """
+    data = body.model_dump()
+    known = {cfg_key: {str(c.get(cfg_key) or "") for c in universe} for _, cfg_key in _FROZEN_FIELDS}
+    errors: list[dict] = []
+    for field, cfg_key in _FROZEN_FIELDS:
+        got = data.get(field)
+        if got is None or not str(got).strip():
+            continue
+        value = str(got)
+        if value in known.get(cfg_key, set()):
+            continue
+        current = sorted({str(c.get(cfg_key) or "") for c in cfgs if c.get(cfg_key)})
+        errors.append(
+            _err(
+                field,
+                f"{field} 不是页面可改字段：这条边界现在是 {'、'.join(current) or '未配置'}，"
+                f"收到的是 {value}。队列名 / 绑定键 / 账号 = 跨团队交付合同，"
+                "改它们要走代码评审 + 重跑 setup_broker + 队列重建，见 docs/architecture/12。",
+            )
+        )
+    return errors
+
+
+
+def _validate(mode_key: str, merged: dict, *, known_exchanges: set[str] | None) -> list[dict]:
     """服务端复核（不信任前端）。规则与 ``web-ui/src/utils/busConfig.ts`` 同源。
 
-    与前端唯一的差别是级别：前端把「死信路由前缀」「账号改名」标成 warn 让人看得见，
-    服务端把它们也当 error 拦下来 —— 这两件事改错的后果是死信进不了台账 / agent 读不到队列，
+    与前端唯一的差别是级别：前端把「死信路由」标成 warn 让人看得见，服务端把它也当 error
+    拦下来 —— 改错的后果是死信进不了台账 / 台账里的 stage 认不出来，
     属于「故障现象离原因很远」那一类，值得硬拦。
     """
     errors: list[dict] = []
-    perm_configure = f"^(q\\.agent\\.{stage}|ci\\.result)$"
-
-    queue = merged.get("queue")
-    if not isinstance(queue, str) or not queue.strip():
-        errors.append(_err("queue", "队列名不能为空。"))
-    else:
-        if queue != f"q.agent.{stage}":
-            errors.append(
-                _err(
-                    "queue",
-                    f"队列名必须是 q.agent.{stage}：账号的 configure 权限是 {perm_configure}，"
-                    "改成别的名字 agent 声明队列时会被 broker 拒（403）。",
-                )
-            )
-        if not queue.startswith("q."):
-            errors.append(_err("queue", "队列名约定以 q. 开头，运行状态页与文档都按这个前缀读。"))
-
-    exchange = merged.get("exchange")
-    if exchange != "ci.cmd":
-        errors.append(
-            _err(
-                "exchange",
-                "命令只从 ci.cmd 下发；绑到别的交换机等于这个 agent 不再接收命令。",
-            )
-        )
-
-    prefix = f"ci.cmd.{stage}."
-    rk = merged.get("binding_key")
-    if not isinstance(rk, str) or not rk:
-        errors.append(_err("binding_key", "绑定键不能为空。"))
-    elif not rk.startswith(prefix):
-        errors.append(
-            _err("binding_key", f"命令 routing key 形如 {prefix}<mode>，前缀不是 {prefix} 就一条都收不到。")
-        )
-    elif not rk.endswith("#"):
-        # 与前端一致：只收特定 mode 是合法用法（例如只让它收 gate1），放行但提醒。
-        log_with(log, "info", "bus_binding_key_narrow", stage=stage, binding_key=rk)
 
     pf = _as_int(merged.get("prefetch"))
     if pf is None:
@@ -162,22 +194,16 @@ def _validate(stage: str, merged: dict, *, known_exchanges: set[str] | None) -> 
             _err("dlq_exchange", "broker 上现在没有 ci.dlx 这个交换机，先跑 setup_broker 建回来。")
         )
 
+    # 死信路由键必须精确等于 ci.dlq.<stage>.<mode>：q.dlq 绑 ci.dlq.#，换前缀死信直接不进台账；
+    # 少一段 mode，台账与大屏死信灯就只能认到 stage，等于把刚分清的边界又糊回去。
+    want_dlq_rk = f"ci.dlq.{mode_key}"
     dlq_rk = merged.get("dlq_binding_key")
-    if not isinstance(dlq_rk, str) or not dlq_rk.startswith("ci.dlq."):
+    if not isinstance(dlq_rk, str) or dlq_rk != want_dlq_rk:
         errors.append(
             _err(
                 "dlq_binding_key",
-                "死信路由键必须以 ci.dlq. 开头：q.dlq 绑的是 ci.dlq.#，换前缀后死信不再进 DLQ 台账。",
-            )
-        )
-
-    acct = merged.get("account")
-    if acct != f"ci_agent_{stage}":
-        errors.append(
-            _err(
-                "account",
-                f"账号必须是 ci_agent_{stage}：权限矩阵由 setup_broker 按 stage 生成"
-                f"（read 只给了 q.agent.{stage}）。确实要换账号，先改 setup_broker 重跑，再来改这里。",
+                f"死信路由键必须是 {want_dlq_rk}：q.dlq 绑的是 ci.dlq.#，前缀不对死信不再进台账；"
+                "少了 mode 那一段，台账与大屏就认不出是哪个 mode 出的事。",
             )
         )
     return errors
@@ -280,46 +306,77 @@ async def bus_topology() -> dict:
         log_with(log, "warn", "bus_topology_broker_failed", err=str(exc)[:200])
         raise _broker_http(exc) from exc
 
+    modes_cfg: dict = doc.get("modes") or {}
     agents_cfg: dict = doc.get("agents") or {}
     agents_out: list[dict] = []
     missing: list[str] = []
-    for stage in STAGES:
-        cfg = dict(agents_cfg.get(stage) or {})
-        qname = str(cfg.get("queue") or f"q.agent.{stage}")
-        exch = str(cfg.get("exchange") or "ci.cmd")
+    # **一行 = 一个 mode**（以前一行 = 一个 stage）：队列、绑定、账号都按 mode 建，
+    # 页面上按 stage 显示会让人以为 reviewer 三道闸门共用一条队列 —— 那正是拆掉的东西。
+    for mode_key in bus_config.mode_keys():
+        cfg = dict(modes_cfg.get(mode_key) or {})
+        stage = str(cfg.get("stage") or mode_key.split(".")[0])
+        mode = str(cfg.get("mode") or mode_key.split(".")[-1])
+        stage_cfg = dict(agents_cfg.get(stage) or {})
+        qname = str(cfg.get("cmd_queue") or f"q.agent.{mode_key}")
+        reply_q = str(cfg.get("reply_queue") or f"q.reply.{mode_key}")
+        exch = str(cfg.get("cmd_exchange") or "ci.cmd")
+        reply_exch = str(cfg.get("reply_exchange") or "ci.result")
         q = snap["queues"].get(qname)
         if q is None:
             missing.append(qname)
+        reply_live = snap["queues"].get(reply_q)
+        if reply_live is None:
+            missing.append(reply_q)
         args = (q or {}).get("arguments") or {}
         cons = snap["consumers"].get(qname) or []
+        # broker 上真有的绑定优先（有人手工 add_binding 也能看见）
         bound = snap["routes"].get((exch, qname)) or []
+        reply_bound = snap["routes"].get((reply_exch, reply_q)) or []
         agents_out.append(
             {
                 "stage": stage,
+                "mode": mode,
+                "mode_key": mode_key,
                 "queue": qname,
+                "cmd_queue": qname,
+                "reply_queue": reply_q,
                 "exchange": exch,
-                # broker 上真有的绑定优先（有人手工 add_binding 也能看见）
-                "binding_key": bound[0] if bound else str(cfg.get("binding_key") or f"ci.cmd.{stage}.#"),
-                "prefetch": _int_or_none(cons[0].get("prefetch_count")) if cons else int(cfg.get("prefetch") or 1),
+                "reply_exchange": reply_exch,
+                "binding_key": bound[0] if bound else str(cfg.get("cmd_binding_key") or f"ci.cmd.{mode_key}"),
+                "reply_binding_key": reply_bound[0]
+                if reply_bound
+                else str(cfg.get("reply_binding_key") or f"ci.result.{mode_key}"),
+                "prefetch": _int_or_none(cons[0].get("prefetch_count"))
+                if cons
+                else int(cfg.get("prefetch") or stage_cfg.get("prefetch") or 1),
                 "message_ttl_ms": _int_or_none(args.get("x-message-ttl"))
                 if args.get("x-message-ttl") is not None
-                else int(cfg.get("message_ttl_ms") or 3_600_000),
-                "dlq_exchange": str(args.get("x-dead-letter-exchange") or cfg.get("dlq_exchange") or "ci.dlx"),
+                else int(cfg.get("message_ttl_ms") or stage_cfg.get("message_ttl_ms") or 3_600_000),
+                "dlq_exchange": str(
+                    args.get("x-dead-letter-exchange") or cfg.get("dlq_exchange") or stage_cfg.get("dlq_exchange") or "ci.dlx"
+                ),
                 "dlq_binding_key": str(
-                    args.get("x-dead-letter-routing-key") or cfg.get("dlq_binding_key") or f"ci.dlq.{stage}"
+                    args.get("x-dead-letter-routing-key") or cfg.get("dlq_binding_key") or f"ci.dlq.{mode_key}"
                 ),
                 "account": str(
-                    ((cons[0].get("channel_details") or {}).get("user")) if cons else cfg.get("account") or ""
+                    ((cons[0].get("channel_details") or {}).get("user"))
+                    if cons
+                    else cfg.get("account") or f"ci_agent_{stage}_{mode}"
                 ),
                 "http_port": _int_or_none(cfg.get("http_port")),
-                "modes": [f"{stage}.{m}" for m in stage_modes(stage)],
+                # 兼容旧字段：前端把它当「这个 agent 提供哪些 mode」。拆分后一行就是一个 mode。
+                "modes": [mode_key],
+                "all_modes": [str(c.get("mode")) for c in modes_cfg.values() if c.get("stage") == stage],
                 # —— 以下为附加字段（前端 TS 类型会忽略），排障时很有用 ——
                 "queue_exists": q is not None,
+                "reply_queue_exists": reply_live is not None,
                 "state": (q or {}).get("state") or "missing",
                 "messages": _int_or_none((q or {}).get("messages")) or 0,
                 "messages_unacknowledged": _int_or_none((q or {}).get("messages_unacknowledged")) or 0,
                 "consumers": max(len(cons), _int_or_none((q or {}).get("consumers")) or 0),
                 "binding_keys": bound,
+                "reply_messages": _int_or_none((reply_live or {}).get("messages")) or 0,
+                "reply_consumers": _int_or_none((reply_live or {}).get("consumers")) or 0,
             }
         )
 
@@ -491,10 +548,10 @@ async def bus_queue_peek(
     }
 
 
-# --------------------------------------------------------------------------- PUT /api/bus/agents/{stage}
-@router.put("/agents/{stage}")
+# --------------------------------------------------------------------------- PUT /api/bus/agents/{key}
+@router.put("/agents/{key}")
 async def bus_agent_update(
-    stage: str,
+    key: str,
     body: BusAgentPatch,
     # 默认值必须写在签名里，不能写成 `= Query(False)`：后者让**直接调用**
     # （api_contract_check 就这么调）拿到一个恒真的 Query 对象，recreate 会被当成
@@ -502,18 +559,51 @@ async def bus_agent_update(
     dry_run: Annotated[bool, Query(description="只校验并说明将发生什么，不写 broker、不写配置文件")] = False,
     recreate: Annotated[bool, Query(description="允许删旧队列再声明（会丢弃队列里的消息）")] = False,
 ):
-    """下发某个 agent 的队列配置（形状 = 前端 ``BusUpdateResult``）。
+    """下发送/回边界配置（形状 = 前端 ``BusUpdateResult``）。
+
+    ``key`` 两种写法，语义不同，这是拆分之后新增的区别：
+
+    * ``reviewer`` —— 这个 stage 名下**全部** mode（现在是 3 条）一起改；
+    * ``reviewer.gate2`` —— 只动这一条边界，跨团队改自己那一格就用它。
 
     顺序：校验 → 求差异 → （需要时）动 broker → 写配置文件 → 记审计。任何一步不过都不落下一步。
     """
-    if stage not in STAGES:
-        raise HTTPException(404, f"未知的 stage：{stage}（可用：{'、'.join(STAGES)}）")
-    current = bus_config.agent(stage)
-    if not current:
-        raise HTTPException(500, f"配置文件里没有 stage {stage}，请检查 {bus_config.config_path()}")
+    all_modes = bus_config.mode_keys()
+    stage_cfgs = bus_config.agents()
+    if key in all_modes:
+        targets = [key]
+    elif key in stage_cfgs:
+        targets = [k for k in all_modes if k.startswith(f"{key}.")]
+        if not targets:
+            raise HTTPException(500, f"stage {key} 名下一个 mode 都没有，请检查 {bus_config.config_path()}")
+    else:
+        raise HTTPException(
+            404,
+            f"未知的 stage 或 mode：{key}（stage：{'、'.join(sorted(stage_cfgs))}；"
+            f"mode：{'、'.join(all_modes)}）",
+        )
+    stage = key if key in stage_cfgs else str(key.split(".", 1)[0])
 
     patch = body.provided()
-    merged = {**current, **patch}
+    # mode 表是权威；stage 默认值垫在下面，只是为了让 note / account_prefix 这类字段可读。
+    mode_cfgs = {mk: bus_config.mode(mk) for mk in targets}
+    views = {mk: {**bus_config.agent(str(mk.split(".", 1)[0])), **mode_cfgs[mk]} for mk in targets}
+    # 冻结字段的"合法回显值"只在本 stage 那一族里取（见 _frozen_diff）。
+    universe = [bus_config.mode(mk) for mk in all_modes if mk.startswith(f"{stage}.")]
+
+    errors = _frozen_diff(body, list(mode_cfgs.values()), universe)
+    if len(targets) > 1 and "dlq_binding_key" in patch:
+        # 死信路由键带 mode 那一段，12 条各不相同，整族下发时这个值本身就是歧义的。
+        errors.append(
+            _err(
+                "dlq_binding_key",
+                f"这个字段按 mode 各不相同（如 {targets[0]} → ci.dlq.{targets[0]}），不能整族下发；"
+                f"请把 URL 写成完整 mode，例如 {targets[0]}。",
+            )
+        )
+    if errors:
+        return JSONResponse(status_code=422, content={"detail": "配置不合法", "contract_errors": errors})
+
     client = MgmtClient()
     known_exchanges: set[str] | None = None
     broker_probe_error: str | None = None
@@ -523,24 +613,41 @@ async def bus_agent_update(
         # 读不到 broker 不拦校验：规则本身不依赖 broker，仍然可以先把明显错的挡在门外。
         # 但真要动 broker 的那部分必须失败，见下面 apply 阶段。
         broker_probe_error = str(exc)[:200]
-    errors = _validate(stage, merged, known_exchanges=known_exchanges)
+    for mk in targets:
+        errors.extend(_validate(mk, {**views[mk], **patch}, known_exchanges=known_exchanges))
     if errors:
         return JSONResponse(status_code=422, content={"detail": "配置不合法", "contract_errors": errors})
 
     changed = [
         f
         for f in bus_config.EDITABLE_FIELDS
-        if f in patch and _norm(patch[f]) != _norm(current.get(f))
+        if f in patch and any(_norm(patch[f]) != _norm(v.get(f)) for v in views.values())
+    ]
+    # 整族下发时未必 3 条都要动：只把「值确实会变」的边界算进 targets_touched，
+    # 重建队列是丢消息的操作，没必要为了别人已经是 4 的 prefetch 再丢一次。
+    targets_touched = [
+        mk
+        for mk in targets
+        if any(_norm(patch[f]) != _norm(views[mk].get(f)) for f in changed)
     ]
     needs_recreate = any(f in bus_config.QUEUE_ARG_FIELDS for f in changed)
+    recreate_targets = [
+        mk
+        for mk in targets_touched
+        if any(f in bus_config.QUEUE_ARG_FIELDS and _norm(patch[f]) != _norm(views[mk].get(f)) for f in changed)
+    ] if needs_recreate else []
     notes: list[str] = []
     result: dict[str, Any] = {
         "stage": stage,
-        "changed": changed,
-        "restart_required": bool(set(changed) - {"binding_key"}),
-        "requires_queue_recreate": needs_recreate and not recreate,
-        "broker_error": None,
         # —— 附加字段 ——
+        "key": key,
+        "mode": targets[0].split(".", 1)[1] if len(targets) == 1 else None,
+        "targets": targets_touched,
+        "changed": changed,
+        # 拆分后可改字段里没有能热改的：prefetch 是消费者启动参数，其余是队列声明参数。
+        "restart_required": bool(changed),
+        "requires_queue_recreate": bool(recreate_targets) and not recreate,
+        "broker_error": None,
         "applied": "noop",
         "dry_run": dry_run,
         "notes": notes,
@@ -549,11 +656,10 @@ async def bus_agent_update(
     if not changed:
         notes.append("没有字段变化，未写入任何内容。")
         return result
+    if len(targets_touched) < len(targets):
+        skipped = [mk for mk in targets if mk not in targets_touched]
+        notes.append(f"{len(skipped)} 条边界已是目标值，不动：{'、'.join(skipped)}。")
 
-    queue = str(merged.get("queue") or f"q.agent.{stage}")
-    exchange = str(merged.get("exchange") or "ci.cmd")
-    new_rk = str(merged.get("binding_key") or f"ci.cmd.{stage}.#")
-    old_rk = str(current.get("binding_key") or "")
     if broker_probe_error:
         notes.append(
             f"broker 暂时读不到（{broker_probe_error}）：本次只按规则做静态校验，"
@@ -562,53 +668,66 @@ async def bus_agent_update(
 
     if dry_run:
         result["applied"] = "dry_run"
-        notes.append(f"将改动字段：{'、'.join(changed)}。")
-        if needs_recreate:
-            lost = await _queue_depth(client, queue)
+        notes.append(f"将改动字段：{'、'.join(changed)}（影响 {'、'.join(targets_touched)}）。")
+        if recreate_targets:
+            lost = await _queued_total_in(client, recreate_targets, patch, views)
             notes.append(
                 f"其中 {'、'.join(f for f in changed if f in bus_config.QUEUE_ARG_FIELDS)} "
-                f"属于队列声明参数：需要 ?recreate=true 删队列重建"
-                + (f"，当前队列里 {lost} 条消息会被丢弃。" if lost is not None else "。")
+                f"属于队列声明参数：需要 ?recreate=true 删队列重建（每条 mode 收 + 回两条一起重建）"
+                + (f"，共 {lost} 条消息会被丢弃。" if lost is not None else "。")
             )
         else:
-            notes.append("绑定键走热改（删旧绑定 + 加新绑定），队列参数不动。")
+            notes.append("prefetch 是消费者侧参数，broker 上不用动队列。")
         if result["restart_required"]:
-            notes.append("prefetch / 账号属于进程启动参数，改完要重启该 agent 进程。")
+            notes.append("改完要重启这些 mode 对应的 agent 进程（一个 mode 一个进程）。")
         return result
 
     # ---------------- 真改 ----------------
-    if needs_recreate and not recreate:
+    if recreate_targets and not recreate:
         # 见文件头原则 2：先写配置文件会让下次启动 declare_topology 撞 406，所以整笔不落。
-        lost = await _queue_depth(client, queue)
+        lost = await _queued_total_in(client, recreate_targets, patch, views)
         result["applied"] = "pending_recreate"
         notes.append(
             "未写入任何内容：队列声明参数不可原地修改。"
-            + (f"队列 {queue} 当前有 {lost} 条消息，" if lost is not None else "")
+            + (f"这些队列当前共 {lost} 条消息，" if lost is not None else "")
             + "确认可以丢弃后，带 ?recreate=true 重发同一份请求。"
         )
-        await _audit(stage, changed, current, merged, body.note, "pending_recreate", "；".join(notes))
+        await _audit(key, changed, views[targets_touched[0]], {**views[targets_touched[0]], **patch}, body.note, "pending_recreate", "；".join(notes))
         return result
 
     queue_recreated = False
+    discarded_total = 0
     try:
-        if needs_recreate and recreate:
-            lost = await _queue_depth(client, queue) or 0
-            await client.delete_queue(queue)
-            await client.declare_queue(queue, bus_config.queue_arguments_for(merged))
-            queue_recreated = True
-            await client.add_binding(queue, exchange, new_rk)
-            result["applied"] = "recreated"
-            result["discarded_messages"] = lost
-            notes.append(
-                f"已删除并重建 {queue}（丢弃 {lost} 条消息），绑定 {exchange} → {new_rk}。"
-                "该 agent 进程的消费者已随队列消失，必须重启该 agent 才会重新消费。"
+        if recreate_targets and recreate:
+            for mk in recreate_targets:
+                merged = {**views[mk], **patch}
+                for q, ex, rk in _mode_broker_targets(mk, merged):
+                    lost = await _queue_depth(client, q) or 0
+                    discarded_total += lost
+                    await _delete_queue_quiet(client, q)
+                    await client.declare_queue(q, bus_config.queue_arguments_for(merged))
+                    # 从这一行起，broker 上的队列参数已经和配置文件不一致了 —— 标记必须打在
+                    # 这里，不能等整个循环跑完：后面任何一条（下一条队列的删除、或收尾的
+                    # add_binding）失败时，except 分支都要知道「已经动过手」，否则配置文件
+                    # 停在旧值，下一次 declare_topology 撞 406，编排层直接起不来。
+                    queue_recreated = True
+                    await client.add_binding(q, ex, rk)
+            restored = "; ".join(
+                f"{mk}: " + ", ".join(
+                    f"{q}←{rk}" for q, _, rk in _mode_broker_targets(mk, {**views[mk], **patch})
+                )
+                for mk in recreate_targets
             )
-        elif "binding_key" in changed:
-            await _rebind(client, queue, exchange, old_rk, new_rk)
-            result["applied"] = "rebinding"
-            notes.append(f"已把绑定从 {old_rk} 换成 {new_rk}（命令路由立即生效）。")
+            result["applied"] = "recreated"
+            result["discarded_messages"] = discarded_total
+            notes.append(
+                f"已按新参数重建 {len(recreate_targets)} 条 mode 的收 / 回队列（丢弃 {discarded_total} 条消息），"
+                f"绑定按配置逐条恢复：{restored}。"
+                "这些 mode 的消费者已随队列消失，必须重启对应进程才会重新消费。"
+            )
         else:
             result["applied"] = "config"
+            notes.append("broker 侧无改动（prefetch 由消费者建立连接时声明）。")
     except BrokerError as exc:
         result["applied"] = "broker_error"
         result["broker_error"] = str(exc)[:300]
@@ -616,35 +735,36 @@ async def bus_agent_update(
             # 队列已经按新参数重建了，配置文件必须跟着落盘：不写就等于让「配置文件」和
             # 「broker 现值」长期不一致，下一次 declare_topology 直接撞 406，编排层根本起不来
             # —— 比少一条绑定严重得多（实测踩过：补绑定的请求 405 失败后编排层重启失败）。
-            saved = bus_config.apply_agent_patch(stage, patch)
+            saved = bus_config.apply_bus_patch(key, patch)
             path = bus_config.save_doc(saved)
             result["config_version"] = saved.get("version")
             result["config_path"] = str(path)
             notes.append(
-                f"注意：{queue} 已按新参数重建，配置文件已同步写入 {path}"
+                f"注意：{'、'.join(recreate_targets)} 的队列已按新参数重建，配置文件已同步写入 {path}"
                 "（否则下次启动声明队列会撞 406）。但收尾动作没做完："
-                f"{str(exc)[:200]}。请把绑定补上 {exchange} → {queue}（{new_rk}），再重启该 agent。"
+                f"{str(exc)[:200]}。请按配置把绑定补回来，再重启这些 mode 的进程。"
             )
         else:
             notes.append("broker 操作未完成，配置文件也未写入（保持与 broker 一致）。")
         if exc.kind == "conflict":
             raise HTTPException(409, f"队列参数与 broker 现值冲突：{exc}") from exc
-        await _audit(stage, changed, current, merged, body.note, "broker_error", "；".join(notes))
+        await _audit(key, changed, views[targets_touched[0]], {**views[targets_touched[0]], **patch}, body.note, "broker_error", "；".join(notes))
         return result
 
-    saved = bus_config.apply_agent_patch(stage, patch)
+    saved = bus_config.apply_bus_patch(key, patch)
     path = bus_config.save_doc(saved)
     result["config_version"] = saved.get("version")
     result["config_path"] = str(path)
     notes.append(f"配置已写入 {path}（version {saved.get('version')}）。")
-    if "account" in changed:
-        notes.append("账号与权限属于 broker 侧：还要重跑 python -m iqe_orchestrator.tools.setup_broker。")
-    await _audit(stage, changed, current, merged, body.note, result["applied"], "；".join(notes))
+    notes.append("broker 账号与权限不在这里改：那部分由 setup_broker 按 mode 生成。")
+    await _audit(key, changed, views[targets_touched[0]], {**views[targets_touched[0]], **patch}, body.note, result["applied"], "；".join(notes))
     log_with(
         log,
         "info",
         "bus_config_updated",
         stage=stage,
+        key=key,
+        modes=",".join(targets_touched),
         changed=",".join(changed),
         applied=result["applied"],
         config_version=saved.get("version"),
@@ -661,34 +781,28 @@ async def _queue_depth(client: MgmtClient, queue: str) -> int | None:
     return _int_or_none(q.get("messages"))
 
 
-async def _rebind(client: MgmtClient, queue: str, exchange: str, old_rk: str, new_rk: str) -> None:
-    """换绑定键：先加新的再删旧的。
-
-    顺序是故意的 —— 反过来会留出一个「谁都收不到命令」的窗口，
-    其间投递的消息只能在队列里熬 TTL；先加后删最坏也只是短暂双收，
-    而幂等层 1（msg_dedup）会吃掉重复。
-    """
-    if old_rk and old_rk != new_rk:
-        props_key = await _properties_key(client, queue, exchange, old_rk)
-        if props_key:
-            await client.add_binding(queue, exchange, new_rk)
-            await client.delete_binding(queue, exchange, props_key)
-        else:
-            await client.add_binding(queue, exchange, new_rk)
-    else:
-        await client.add_binding(queue, exchange, new_rk)
+async def _queued_total_in(client: MgmtClient, mode_keys: list[str], patch: dict, views: dict) -> int | None:
+    """这几条 mode 的收 / 回队列里现在一共压了多少条（有任何一条读不到就返回 None）。"""
+    total = 0
+    for mk in mode_keys:
+        merged = {**views[mk], **patch}
+        for q, _, _ in _mode_broker_targets(mk, merged):
+            depth = await _queue_depth(client, q)
+            if depth is None:
+                return None
+            total += depth
+    return total
 
 
-async def _properties_key(client: MgmtClient, queue: str, exchange: str, routing_key: str) -> str | None:
-    """删除绑定必须用 broker 给的 ``properties_key``（路由键里的 ``#`` 被编码成 ``%23``）。"""
+async def _delete_queue_quiet(client: MgmtClient, queue: str) -> None:
+    """队列本来就不存在（第一次建 / 手工删过）不算失败：我们要的结果就是「按新参数存在」。"""
     try:
-        rows = await client.queue_bindings(queue)
-    except BrokerError:
-        return None
-    for r in rows:
-        if (r.get("source") or "") == exchange and (r.get("routing_key") or "") == routing_key:
-            return str(r.get("properties_key") or "") or None
-    return None
+        await client.delete_queue(queue)
+    except BrokerError as exc:
+        if exc.kind == "not_found":
+            return
+        raise
+
 
 
 # --------------------------------------------------------------------------- GET /api/bus/changes

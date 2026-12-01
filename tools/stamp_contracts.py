@@ -100,7 +100,12 @@ def cmd_stamp(args: argparse.Namespace) -> int:
         print(f"[stamp] {exc}", file=sys.stderr)
         return 2
 
-    if not report:
+    # mode 下线时其余 mode 的指纹可能毫无变化：report 为空，但账本必须重写一次，
+    # 把已删除的 mode 从账本里摘掉（否则 --check 会一直报「账本里有、契约里已删」）。
+    prev_keys = set((_previous() or {}).get("modes") or {})
+    retired = sorted(prev_keys - set(ledger.get("modes") or {}))
+
+    if not report and not retired:
         print("[stamp] 有效字段契约没有变化，不发新版本（改 description 不算）")
         return 0
 
@@ -109,13 +114,15 @@ def cmd_stamp(args: argparse.Namespace) -> int:
         print(head)
         for ch in item["changes"]:
             print(f"        - {ch['field']} {ch['kind']}: {ch['detail']}")
+    for key in retired:
+        print(f"[stamp] {key}: mode 已从契约下线，同步移出账本")
     breaking = [i["mode"] for i in report if i["level"] == cv.LEVEL_BREAKING]
 
     if args.dry_run:
         print("[stamp] dry-run：未写账本")
         return 0
     path = cv.write_ledger(ledger, SCHEMAS)
-    print(f"[stamp] 已写入 {path.relative_to(ROOT)}（{len(report)} 个 mode）")
+    print(f"[stamp] 已写入 {path.relative_to(ROOT)}（{len(report)} 个 mode，下线 {len(retired)} 个）")
     if breaking:
         print(
             "[stamp] 注意：以下 mode 是 breaking 变更，钉在旧版本的 workflow 会被阻断（output_contract_drift）：\n"

@@ -67,7 +67,7 @@ def snap() -> nr.Snapshot:
 def test_nodes_json_exists_and_is_valid():
     assert NODES_FILE.exists(), "nodes.json 缺失，先跑 tools/gen_nodes_v1.py"
     snap = nr.load()
-    assert len(snap.nodes) == 13, f"应有 13 个节点，实为 {len(snap.nodes)}"
+    assert len(snap.nodes) == 12, f"应有 12 个节点（reporting.daily 已下线），实为 {len(snap.nodes)}"
     assert snap.sha, "meta.sha 缺失（自哈希是回滚与审计的锚点）"
 
 
@@ -200,7 +200,6 @@ PLAN_STEPS = [
     {"id": "r2", "stage": "reviewer", "mode": "gate2"},
     {"id": "r3", "stage": "reviewer", "mode": "gate3"},
     {"id": "p1", "stage": "reporting", "mode": "case"},
-    {"id": "p2", "stage": "reporting", "mode": "daily"},
 ]
 
 FULL_OUTPUTS: dict[str, dict] = {
@@ -224,7 +223,6 @@ FULL_OUTPUTS: dict[str, dict] = {
     "r2": {"verdict": "approve"},
     "r3": {"verdict": "approve"},
     "p1": {"report_md": "# case"},
-    "p2": {"report_md": "# daily", "metrics": {"cases": []}},
 }
 
 #: 出参全 falsy：把 ``or`` 语义（空串也兜底）钉死。
@@ -499,7 +497,6 @@ WRITER_TO_METHOD = {
     "verification": "save_verification",
     "regression": "save_regression",
     "ticket": "save_ticket",
-    "daily_report": "save_daily_report",
     "kb_write": "kb_write",
     "case_report": "set_case_status",
 }

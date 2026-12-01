@@ -24,6 +24,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
+from iqe_orchestrator.common import bus_config
 from iqe_orchestrator.common.logs import counters
 
 log = logging.getLogger("orchestrator.bigscreen")
@@ -208,16 +209,20 @@ class BigscreenHub:
         key: str = "",
         case_id: str | None = None,
         latency_ms: int | None = None,
+        mode: str = "",
+        queue: str = "",
+        routing_key: str = "",
     ) -> None:
         """结果回传：这一跳到此结束，灯变色 + 一条 self→编排层 的 flow。
 
-        result 信封里**没有 mode**（rk 只到 ``ci.result.<stage>``），所以 mode 靠
-        ``idempotency_key`` 回到 :meth:`on_command` 的登记；进程重启后丢了登记就退回
-        ``<stage>.?``，宁可标成未知也不要猜一个。
+        ``mode`` 由消费侧给出：队列按 mode 拆开之后，**哪条回程队列收到的**就是答案
+        （见 dispatch._handle_result），不用再靠 ``idempotency_key`` 反查上一个命令登记。
+        反查仍保留当兜底 —— 老进程还没重启完、或消息是第三方直接投到回程队列时，
+        ``key`` 不在登记里就退回 ``<stage>.?``，宁可标成未知也不要猜一个。
         """
         try:
             info = self._pending.pop(key, None) or {}
-            mode_key = info.get("mode_key") or f"{stage}.?"
+            mode_key = f"{stage}.{mode}" if mode else (info.get("mode_key") or f"{stage}.?")
             case_id = case_id or info.get("case_id")
             outcome = RESULT_TO_OUTCOME.get(status, "ok")
             node = self._node(mode_key)
@@ -236,8 +241,8 @@ class BigscreenHub:
                     "case_id": case_id,
                     "count": 1,
                     "latency_ms": latency_ms,
-                    "queue": "q.orch.results",
-                    "routing_key": f"ci.result.{stage}",
+                    "queue": queue or f"q.reply.{mode_key}",
+                    "routing_key": routing_key or f"ci.result.{mode_key}",
                     "signal": meta.get("signal"),
                     "scenario_hint": meta.get("scenario_hint"),
                     "outcome": outcome,
@@ -502,8 +507,13 @@ class BigscreenHub:
             mode_key = str(it.get("mode_key") or "")
             stage = str(it.get("agent") or mode_key.split(".")[0])
             mode = str(it.get("mode") or mode_key.split(".")[-1])
-            qname = f"q.agent.{stage}"
+            # 队列名从 bus 配置取，不在这儿拼字符串：一个 mode 一条收队列 + 一条回程队列，
+            # 名字变了（迁移、改名）只需要改 bus-queues.json，大屏跟着动。
+            mcfg = bus_config.mode(mode_key)
+            qname = str(mcfg.get("cmd_queue") or f"q.agent.{mode_key}")
+            rname = str(mcfg.get("reply_queue") or f"q.reply.{mode_key}")
             live = self._broker.get(qname) or {}
+            rlive = self._broker.get(rname) or {}
             stats = (pg.get("stages") or {}).get(stage) or {}
             node = self._nodes.get(mode_key) or {}
             rows.append(
@@ -514,10 +524,15 @@ class BigscreenHub:
                     "label": it.get("label"),
                     "order": it.get("order"),
                     "lane": it.get("lane"),
+                    # 拆分后一个节点 = 两条队列，两条都给：前端现在只用 queue，
+                    # 回程积压（编排层没及时收）以前是完全看不见的。
                     "queue": qname,
                     "queue_depth": live.get("queue_depth"),
                     "unacked": live.get("unacked"),
                     "consumers": live.get("consumers"),
+                    "reply_queue": rname,
+                    "reply_depth": rlive.get("queue_depth"),
+                    "reply_consumers": rlive.get("consumers"),
                     "dispatch_total": _counter("ci_dispatch_total", stage=stage, mode=mode),
                     "rate_per_min": self._rate_per_min(mode_key),
                     "avg_ms": stats.get("avg_ms"),

@@ -1,9 +1,9 @@
 {
   "$schema": "./nodes.schema.json",
   "meta": {
-    "version": "2026-11-27.2",
+    "version": "2026-12-01.2",
     "source": "gen:tools/gen_nodes_v1.py",
-    "sha": "47f46cdd7a152a9fd1225f37f288cc12fca6ea0d6cd4231e254b6f35e2386ff2"
+    "sha": "779d138793b532aa8dc5839a91929ba7f503a48389756a652539a9da9084d7f5"
   },
   "kernel": {
     "name": "orch-kernel",
@@ -243,7 +243,6 @@
     "verification",
     "regression",
     "ticket",
-    "daily_report",
     "kb_write",
     "case_report"
   ],
@@ -1414,56 +1413,6 @@
       },
       "observability": {
         "trace_prefix": "reporting:case"
-      }
-    },
-    "reporting.daily": {
-      "kind": "agent_step",
-      "stage": "reporting",
-      "mode": "daily",
-      "enabled": true,
-      "contract": {
-        "input": "stage-contracts#/modes_detail/reporting/daily/input",
-        "output": "stage-contracts#/modes_detail/reporting/daily/output",
-        "input_check": "hard",
-        "output_check": "warn"
-      },
-      "dispatch": {
-        "action": "mode",
-        "timeout_s": null,
-        "max_attempts": null
-      },
-      "input": {
-        "allow_extra": false,
-        "fields": {
-          "case_id": {
-            "from": "const",
-            "value": null
-          },
-          "day": {
-            "from": "builtin_today"
-          }
-        }
-      },
-      "verb": {
-        "policy": "const",
-        "value": "done"
-      },
-      "status_on_success": "reported",
-      "artifacts": [
-        {
-          "writer": "daily_report"
-        }
-      ],
-      "advance": {
-        "on_missing_route": "block",
-        "invalidate_on_jump": [
-          "outputs",
-          "step_status",
-          "completed"
-        ]
-      },
-      "observability": {
-        "trace_prefix": "reporting:daily"
       }
     },
     "monitor.scan": {

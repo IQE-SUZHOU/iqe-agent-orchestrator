@@ -7,7 +7,7 @@
 覆盖：
 1) monitor(scan) / triage(classify) / remediation(fix) / reproduction(evidence|verify) /
    regression(check|bisect) / ticketing(create) / reviewer(gate1|gate2|gate3) /
-   reporting(case|daily) 的输出全部通过 schemas/stage-contracts.json（jsonschema 2020-12）；
+   reporting(case) 的输出全部通过 schemas/stage-contracts.json（jsonschema 2020-12）；
 2) 19 份 Mock CI feed 的 Monitor 计数（observed / promoted / suppressed）与签名家族；
 3) 各 mode 的行为核对（分诊路径预判、修复采纳知识库、复现与验证、回归与二分、
    三道闸门结论、工单优先级、报告与 kb_writes）；
@@ -1661,7 +1661,7 @@ async def selfcheck_ticketing() -> None:
     )
 
 
-# --------------------------------------------------------------------- Reporting（case | daily）
+# --------------------------------------------------------------------- Reporting（case）
 def seed_case(
     db: FakeDB,
     case_id: str,
@@ -1855,7 +1855,7 @@ def seed_case(
 
 
 async def selfcheck_reporting() -> None:
-    print("\n=== Reporting（case / daily）：结案报告 + 知识库回写 + 日报 ===")
+    print("\n=== Reporting（case）：结案报告 + 知识库回写 ===")
     db = FakeDB()
     seed_case(db, "C-report-ext", path="external")
     r = Runner(db)
@@ -1941,32 +1941,8 @@ async def selfcheck_reporting() -> None:
             b.code == "schema_invalid",
             f"code={b.code}",
         )
-
-    today = dt.datetime.now().strftime("%Y-%m-%d")
-    db3 = FakeDB()
-    seed_case(db3, "C-day-1", path="external", created_at=dt.datetime.now())
-    seed_case(db3, "C-day-2", path="internal", status="closed", created_at=dt.datetime.now())
-    out = await Runner(db3).run(
-        "reporting", mode="daily", scenario="default", input_obj={"day": today}, case_id=None
-    )
-    md = out["report_md"]
-    check(
-        "reporting/daily → 日报正文含总览/根因/终态/高频签名",
-        out["day"] == today
-        and out["case_id"] is None
-        and out["kb_writes"] == []
-        and "# Staging-CI 日报" in md
-        and "## 根因分布" in md
-        and "## 终态分布" in md
-        and "## 高频签名" in md,
-        md[:300],
-    )
-    check(
-        "reporting/daily 指标统计当日两个 Case",
-        out["metrics"].get("cases_total") == 2
-        and set(out["metrics"].get("cases") or []) == {"C-day-1", "C-day-2"},
-        json.dumps(out["metrics"].get("cases"), ensure_ascii=False),
-    )
+    # reporting/daily 已下线：日报改由编排层 iqe_orchestrator.reporting.trigger_daily
+    # 自汇总落库，不再派单到 Reporting Agent，这里没有可自检的 daily 剧本了。
 
 
 # --------------------------------------------------------------------- Plan 夹具
@@ -2087,14 +2063,14 @@ async def main() -> int:
     authority = mode_authority()
     check(
         "8 个 Agent 都对上了 stage-contracts 的 mode 归属",
-        set(HANDLERS) == set(authority) and sum(len(m) for m in authority.values()) == 13,
+        set(HANDLERS) == set(authority) and sum(len(m) for m in authority.values()) == 12,
         json.dumps({k: list(v) for k, v in authority.items()}, ensure_ascii=False),
     )
     detail_map = contracts_doc().get("modes_detail") or {}
     wanted = {(s_, m) for s_, ms in authority.items() for m in ms}
     have = {(s_, m) for s_, mm in detail_map.items() for m in mm}
     check(
-        "13 个 mode 都有单 mode 契约（modes_detail，含无 golden 覆盖的 2 个）",
+        "12 个 mode 都有单 mode 契约（modes_detail，含无 golden 覆盖的 1 个）",
         wanted <= have,
         f"缺少 {sorted(wanted - have)}",
     )
@@ -2123,7 +2099,7 @@ async def main() -> int:
         if not any(f.startswith("monitor/") for f in FAILURES)
         else "- Monitor 场景存在偏差"
     )
-    print(f"- 断言总数：{CHECKS[0]}（8 Agent / 13 个 mode，覆盖 12 阶段两分支三闸门）")
+    print(f"- 断言总数：{CHECKS[0]}（8 Agent / 12 个 mode，覆盖 12 阶段两分支三闸门）")
     if FAILURES:
         print(f"\n结果：FAIL {len(FAILURES)} 项")
         for f in FAILURES:
