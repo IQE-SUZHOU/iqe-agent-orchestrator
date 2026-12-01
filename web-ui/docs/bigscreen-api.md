@@ -1,12 +1,21 @@
 # 大屏后端接口契约（`GET /api/bus/queues` + `WS /ws/bigscreen`）
 
-> **状态：后端未实现；本分支上的 canvas 版大屏已移除（2026-12-01）。** 2026-11-30 实测：
-> `GET /api/bus/queues` → `HTTP 404 {"detail":"Not Found"}`；`ws://…/ws/bigscreen` → 握手失败（无该路由）。
+> **状态（2026-12-01 复核）：后端已实现，但实现不在这两条大屏/web 分支上，而且大屏前端没有去接。**
+> - 11-30 实测当时是 404 / 握手失败；12-01 实测 `:8080`（进程来自分支 `feature/jsd_bigscreen_3d_bg`）：
+>   `GET /api/bus/queues` **200**（13 条队列，含 `messages_ready/unacked/consumers/deliver_rate`）、
+>   `GET /api/bigscreen/snapshot` **200**（12 agents + totals + `e2e_avg_ms`）、`WS /ws/bigscreen` **握手成功**
+>   （首帧 `snapshot`，`agent_metrics`/`node_status` 每 2s，15s `ping`）。逐条证据见 [backend-api-gaps.md §13](backend-api-gaps.md)。
+> - 两个没变的事实：本分支 orchestrator 里**没有** `bus_api.py`/`bigscreen.py`（用本分支起后端仍是 404）；
+>   `bigscreen3d/js/` **零** `fetch`/`WebSocket`，所以大屏显示的仍是 `sim.js` 的模拟数。
 > 本文保留成**大屏共用的接口契约**。现役实现是分支 `feature/jsd_bigscreen_3d` 里的 `bigscreen3d/`
 > （Three.js 场景 + 纯静态托管，挂在 IQE 同源子路径 `/bigscreen3d/`；它自己的 `bigscreen3d/docs/backend-api.md` 明确写了「复用本文的 WS 协议骨架」）。
 > 被移除的 canvas 版（`web-ui/bigscreen/`，提交 `d374bfb` → `1a40757`）当年就是照本文写的；后端按本文实现，两份前端都不用改形状。
 
 ## 0. 一页速览：哪些数据已经有，哪些缺
+
+> ⚠️ 下表「状态」列写的是**本分支**能用到的东西。「另一分支」= `feature/jsd_bigscreen_3d_bg`（当前 `:8080` 的进程）。
+> 两份大屏前端（3D `bigscreen3d/`）都没有网络代码，所以无论哪条后端分支就绪，3D 大屏显示的仍是 `sim.js` 的数。
+
 
 | 大屏上的内容 | 现在的真数据源 | 状态 |
 |---|---|---|
@@ -16,8 +25,8 @@
 | 已下发累计 / 死信累计 | `ci_dispatch_total`、`ci_dlq_total{stage}` | ✅ 真数据 |
 | 案例 / 阶段执行 / 证据 / 死信总数 | `GET /api/totals` | ✅ 真数据 |
 | 死信明细（stage / reason / case） | `GET /api/dlq` | ✅ 真数据 |
-| **agent 间逐条实时流转**（哪条 case 从谁到谁、耗时多少） | 无 | ⛔ 需要 **`WS /ws/bigscreen`**（§2）。现在只有计数器增量，且**只在唯一前驱时才敢说「从谁过来」**，多前驱（`7b`、`9`）一律标成「编排层 → 该 agent」 |
-| **每个 agent 等待处理数据量**（队列深度 / unacked / consumers） | 无（`GET /api/config` 里没有任何 broker 字段） | ⛔ 需要 **`GET /api/bus/queues`**（§3）。现在显示「未接入」，除非开着「演示补位」——演示值一律带**「演示」标记 + 斜纹虚线仪表环**，不会被当成 broker 真值 |
+| **agent 间逐条实时流转**（哪条 case 从谁到谁、耗时多少） | 另一分支已提供 `WS /ws/bigscreen` 的 `flow` 帧（本机空闲时收不到 flow 帧 = 没有流量） | ⚠️ 后端已实现、**前端未接**（§2）。现在只有计数器增量，且**只在唯一前驱时才敢说「从谁过来」**，多前驱（`7b`、`9`）一律标成「编排层 → 该 agent」 |
+| **每个 agent 等待处理数据量**（队列深度 / unacked / consumers） | 另一分支的 `GET /api/bus/queues`（13 条队列真值，本机实测 ready=4 / unacked=0 / consumers=0） | ⚠️ 后端已实现、**前端未接**（§3）。现在显示「未接入」，除非开着「演示补位」——演示值一律带**「演示」标记 + 斜纹虚线仪表环**，不会被当成 broker 真值 |
 
 ## 1. 这份契约是怎么被前端消费的（原 canvas 载体已移除，留作对照）
 
