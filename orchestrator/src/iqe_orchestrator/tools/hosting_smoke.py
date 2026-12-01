@@ -119,6 +119,13 @@ async def main() -> None:
                   r.status_code == 200 and "text/javascript" in r.headers.get("content-type", ""),
                   f"({r.status_code} {r.headers.get('content-type')})")
 
+            # 大屏吃真数据靠这一个模块；它没被托管出去，屏上就还是模拟数
+            r = await c.get("/bigscreen3d/js/live.js")
+            check("实时层 live.js 在托管范围内（且真带着接口地址）",
+                  r.status_code == 200 and "text/javascript" in r.headers.get("content-type", "")
+                  and "/ws/bigscreen" in r.text and "/api/bigscreen/snapshot" in r.text,
+                  f"({r.status_code})")
+
             r = await c.get("/bigscreen3d/不存在.js")
             check("大屏路径不做 SPA 回落（缺失文件 404 而不是 HTML 壳）",
                   r.status_code == 404 and "id=\"app\"" not in r.text, f"({r.status_code})")

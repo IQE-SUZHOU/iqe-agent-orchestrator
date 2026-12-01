@@ -1,6 +1,7 @@
 # 星际驿站 3D 大屏（bigscreen3d）· 后端接口需求文档
 
-> 版本：v1.0（2026-12-01）　状态：**前端已收尾、接口待实现**
+> 版本：v1.1（2026-12-01）　状态：**后端已实现（在 `feature/jsd_bigscreen_3d_bg` 上），3D 前端已接（`js/live.js`）**
+> 徽章四态与「无真值不编造」的实测口径见 `web-ui/docs/bigscreen-api.md`；帧解析自测：`make bs3d-live`。
 > 读者：后端实现者。本文自包含：要实现哪些接口、每个字段什么口径、做完怎么验收，照做即可。
 > 3D 大屏源码：`bigscreen3d/`（纯静态，Three.js r160 + 模拟引擎 `js/sim.js`，无构建步骤）。
 > 2D 版大屏契约：`web-ui/docs/bigscreen-api.md`（先写的姊妹文档，本文与其复用同一套 WS 协议骨架，差异见 §11）。

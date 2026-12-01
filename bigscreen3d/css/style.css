@@ -80,6 +80,12 @@ body {
 }
 .src-badge.live { color: var(--cyan); background: rgba(55, 230, 255, 0.08); }
 .src-badge.warn { color: var(--amber); background: rgba(255, 179, 71, 0.08); }
+/* 数据源的「多久前」「12/12 agent」这类附注：小、灰、不参与视觉主角 */
+.src-note { font-family: var(--mono); font-size: 11px; color: var(--ink-faint); letter-spacing: 0.5px; }
+/* 实时数据源下不可用的注入入口：灰掉但保留位置，别让人以为控件消失了 */
+.dock-btn:disabled { opacity: 0.38; cursor: not-allowed; }
+.dock-btn:disabled:hover { transform: none; box-shadow: none; border-color: var(--line); }
+.dock-ctl input:disabled, .dock-ctl select:disabled { opacity: 0.4; cursor: not-allowed; }
 .clock { font-family: var(--mono); font-size: 15px; color: var(--ink-dim); letter-spacing: 1px; }
 .icon-btn {
   width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 4px;
@@ -200,6 +206,7 @@ body {
 }
 .queue-card.in { border-left: 3px solid var(--cyan); }
 .queue-card.out { border-left: 3px solid var(--amber); }
+.queue-card.broker { border-left: 3px solid var(--green); }
 .q-label { font-size: 11px; letter-spacing: 2px; color: var(--ink-dim); }
 .queue-card code { font-family: var(--mono); font-size: 12px; color: var(--ink); }
 .q-depth { font-size: 11px; color: var(--ink-faint); font-family: var(--mono); }

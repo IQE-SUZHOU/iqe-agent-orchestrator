@@ -1,6 +1,10 @@
 /**
  * 数据层：12 agent 拓扑镜像（抄自 GET /api/workflows/modes 实测快照）+ 世界坐标 + 场景定义。
- * 与 web-ui/bigscreen/src/topology.ts 的 MIRROR_TOPOLOGY 同源；接口可用时由 live 层覆盖版本号。
+ * 与 web-ui/bigscreen/src/topology.ts 的 MIRROR_TOPOLOGY 同源。
+ *
+ * 这份镜像会不会过期，不靠人记得去核对：`js/live.js` 每次启动都 GET /api/workflows/modes 比对
+ * mode_key / 楼位 / 边数，不一致就把差异写进事件流并把徽章标出来。数值本身（队列深度、
+ * 下发与完成计数、耗时）一律由 live 层从后端取，本文件里**没有**任何运行时数字。
  */
 
 export const NODES = [

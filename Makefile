@@ -4,7 +4,7 @@ PY    ?= $(shell test -x .venv/bin/python && echo .venv/bin/python || echo ../.v
 NS     = ci-triage
 PKGS   = orchestrator agents
 
-.PHONY: help install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check ui-hosting web-ui run-local deploy sync-common clean
+.PHONY: help install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check ui-hosting bs3d-live web-ui run-local deploy sync-common clean
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -69,6 +69,10 @@ ui-check:
 # 需要先 `make web-ui` 或设置 IQE_WEB_DIST 指向已构建的 dist。
 ui-hosting:
 	$(PY) -m iqe_orchestrator.tools.hosting_smoke
+
+# 大屏实时层（live.js）的离线契约自测：不连后端、不碰 broker，只验帧解析与「无真值不编造」。
+bs3d-live:
+	node bigscreen3d/tests/live_frames.test.mjs
 
 web-ui:
 	cd web-ui && npm install && npm run build

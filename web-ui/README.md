@@ -51,6 +51,10 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
 前端可以连同源 `ws://127.0.0.1:5173/ws/bigscreen`，不必硬编码 `:8080`。实测（2026-12-01）经代理订阅后 10 秒收到
 `snapshot 1 / subscribed 1 / agent_metrics 5 / node_status 5 / ping 1`。换后端地址：`BACKEND_ORIGIN=http://127.0.0.1:8081 npm run dev`。
 
+**大屏吃的是真数据**（`bigscreen3d/js/live.js`）：同源轮询 `GET /api/bigscreen/snapshot` + `GET /api/workflows/modes`，加 `WS /ws/bigscreen`（订阅 `flow / agent_metrics / node_status / dlq`）。
+顶栏徽章只有四种说法，且说的就是屏上数字的来源：**实时接口**（帧新鲜）／**本机镜像**（接口断了，显示最后一次真值并写明「多少秒前」）／**接口异常**（读不到，不补 0）／**演示模拟**（后端没接上，`sim.js` 在驱动）。
+实时模式下「注入案件」「毒消息」「注入率」「场景」四个入口是灰的——大屏不往真环境里造案件，要注入请走 IQE 调试页或后端 `POST /api/ops/inject`。离线自测：`make bs3d-live`。
+
 入口只有一处：**设置页左侧分区里，「接口入口」下面多了一个同级项「大屏」**（`src/pages/SettingsPage.vue`），
 点击在**新标签**打开 `/bigscreen3d/`，不离开 SPA、不切换分区；SPA 其它页面与侧栏都没有大屏入口，
 根路径 `/` 也不会落到大屏。要指向别处用 `VITE_BIGSCREEN_URL` 覆盖（构建期变量，改了要重新 `npm run build`）。

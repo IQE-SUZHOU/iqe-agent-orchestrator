@@ -1,0 +1,540 @@
+/**
+ * 实时层：连本机后端的真接口（同源 `/api/*` + `WS /ws/bigscreen`），把真数据喂给同一套 HUD 与 3D 场景。
+ *
+ * 对外形状刻意与 `sim.js` 的 `Sim` 一致（`nodes` / `couriers` / `stats` / `flight` / `ratePerMin`
+ * / `avgLatency` / `tick` / `reset`），所以 `scene.js` 与 `hud.js` 不需要为「真数据」另写一套渲染。
+ *
+ * 数据源四态（`onSource` 回调 → HUD 顶栏徽章），口径与后端裁决文档 §7 一致：
+ *   live    实时接口 —— WS 连着且帧新鲜（< 6s）
+ *   mirror  本机镜像 —— 接口断了，屏上保留最后一次真值（明确标出「多久前」）
+ *   error   接口异常 —— 连不上且没有可用缓存，屏上不补 0
+ *   （`sim` 演示模拟由 main.js 决定何时启用，徽章写「演示模拟」，本模块不会自己切到模拟）
+ *
+ * 不许装成真数据的三条硬规矩：
+ *   1. 后端给 null 的字段（如 `progress`，见裁决 D6）不编造，只在抽屉里标「无真值」；
+ *   2. 本层不生成任何案件：`inject` / `injectPoison` / `spawnRate` 在这里是**禁用**的；
+ *   3. 驿使的**几何**（走哪条马路、走多快）是本机的装饰，**事件本身**（哪件 case 从谁到谁）来自后端 flow 帧。
+ */
+
+import {
+  NODES, BY_ID, EDGES, PATHS, SCENARIOS, WORLD, queueIn, ports, dlqPoints, makePath, WALK_SPEED,
+} from "./data.js";
+
+const ORCH = "orchestrator"; // 保留字：result 帧的落点不是 agent
+const DLQ_NODE = "q.dlq";    // 保留字：死信井（与后端常量同名）
+
+const API = {
+  snapshot: "/api/bigscreen/snapshot",
+  queues: "/api/bus/queues",
+  modes: "/api/workflows/modes",
+};
+
+const FRESH_MS = 6000;      // 超过这个时长没收到帧 → 转「本机镜像」
+const RECONNECT_MS = 8000;  // WS 断开后的重连间隔
+const POLL_MS = 5000;       // WS 没开时，轮询快照的间隔
+const COURIER_TTL_MS = 30000; // 驿使飞太久没落地（丢帧/时钟不同步）就收掉，别挂死
+
+const MODE_TO_ID = Object.fromEntries(NODES.map((n) => [n.modeKey, n.id]));
+
+/* 后端的首跳 from_mode 恒为 "orchestrator"（上一跳没有 mode 时），而 3D 里没有「编排层」这栋楼。
+   所以入口驿使从街尾西侧画面外进来 —— 几何是本机的约定，事件本身（哪件 case 落到哪个收件室）来自后端 flow 帧。 */
+const ORCH_ENTRY = { x: -74, z: 0 };
+
+function entryPath(toId) {
+  const n = BY_ID[toId];
+  const p = ports(n).in;
+  const laneZ = n.lane === "internal" ? WORLD.laneZ.north : WORLD.laneZ.south;
+  return makePath([ORCH_ENTRY, { x: ORCH_ENTRY.x, y: 0, z: laneZ }, { x: p.x, y: 0, z: laneZ }, p]);
+}
+
+/** 驿使回巢：从发件室走到马路口就退场。编排层不是一栋楼，硬给它画个终点反而是编故事 */
+function returnPath(fromId) {
+  const n = BY_ID[fromId];
+  const p = ports(n).out;
+  const laneZ = n.lane === "internal" ? WORLD.laneZ.north : WORLD.laneZ.south;
+  return makePath([p, { x: p.x, y: 0, z: laneZ }]);
+}
+
+/** 按 (from_mode → to_mode) 找几何路径；后端 edge_id 只做兜底 */
+const EDGE_BY_MODE = new Map();
+for (const e of EDGES) {
+  const a = BY_ID[e.from], b = BY_ID[e.to];
+  if (a && b) EDGE_BY_MODE.set(`${a.modeKey}→${b.modeKey}`, e);
+}
+
+/** flow 里的 outcome → 办公室状态灯（与后端 OUTCOME_TO_NODE 同名同值） */
+const OUTCOME_TO_NODE = { ok: "idle", blocked: "blocked", retryable: "idle", expired: "error", dlq: "error" };
+
+/** scenario_hint → 场景 key（照后端裁决文档 §7 给的映射表，不自创） */
+function scenarioOf(hint, fromMode, outcome) {
+  if (outcome === "dlq") return "poison";
+  const h = String(hint ?? "").toLowerCase();
+  if (/duplicate|known|noise|warming|insufficient/.test(h)) return "known";
+  if (/infra|aborted|blocked_no_machine/.test(h)) return "infra";
+  if (fromMode === "reviewer.gate1" && /internal/.test(h)) return "internal";
+  return "external";
+}
+
+const nowMs = () => Date.now();
+const num = (v, fallback = 0) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+
+export class Live {
+  /**
+   * @param emit (event) => void  与 Sim 同一个出口：HUD 日志 / 场景脉冲 / 音效
+   */
+  constructor(emit) {
+    this.emit = emit;
+    this.running = true;      // 只影响驿使动画，不影响数据接收
+    this.speed = 1;           // 只影响驿使动画速度
+    this.spawnRate = 0;       // 实时层不造案件：滑块写进来也不生效（main.js 会禁用滑块）
+    this.scenarioMode = "live";
+    this.onSource = null;     // (state) => void，state = {source, note, detail}
+    this.isLive = true;       // HUD 靠它区分「真值」与「模拟值」，两者不能混着显示
+
+    this.nodes = Object.fromEntries(NODES.map((n) => [n.id, {
+      id: n.id,
+      inQueue: [],            // 实时层不假装排队：等待量看 depth
+      outCount: 0, processed: 0,
+      status: "idle", progress: 0, progressReal: null, current: null, recentEvents: [],
+      depth: null, unacked: null, consumers: null,
+      dispatchTotal: null, doneN: null, lateN: null, blockedN: null, dlqTotal: null,
+      avgMs: null, ratePerMin: null, startedAt: null, lastDecision: null,
+      backendLabel: null,
+    }]));
+    this.couriers = [];
+    this.stats = { done: 0, dlq: 0, rejected: 0, spawned: 0, latencies: [], deliveries: [] };
+
+    this.source = "connecting";
+    this.lastFrameAt = 0;
+    this.lastError = "";
+    this.everConnected = false;
+    this.topologyVersion = "";
+    this.topoDiff = [];           // 本机镜像与后端拓扑不一致的地方（要如实报出来）
+    this.totals = null;           // snapshot.totals（真实累计）
+    this.e2e = null;              // {avg_ms, n}
+    this.broker = { reachable: null, vhost: "", collectedAt: 0 };
+    this.cycles = { flowMs: 1000, agentMetricsMs: 2000, pingMs: 15000 };
+    this.agentCount = { got: 0, want: NODES.length };
+
+    this._ws = null;
+    this._seenFlow = new Set();
+    this._seenProcess = new Set();
+    this._courierSeq = 0;
+    this._pollTimer = null;
+    this._retryTimer = null;
+    this._freshTimer = null;
+    this._started = false;
+  }
+
+  /* ---------- 生命周期 ---------- */
+
+  start() {
+    if (this._started) return;
+    this._started = true;
+    this._checkTopology();
+    this._pollSnapshot();
+    this._openWs();
+    this._freshTimer = setInterval(() => {
+      if (this.source === "live" && nowMs() - this.lastFrameAt > FRESH_MS) {
+        this._setSource("mirror", `接口 ${((nowMs() - this.lastFrameAt) / 1000).toFixed(0)}s 没来帧`, "帧超时");
+      }
+    }, 1000);
+  }
+
+  stop() {
+    if (this._pollTimer) clearInterval(this._pollTimer);
+    if (this._retryTimer) clearTimeout(this._retryTimer);
+    if (this._freshTimer) clearInterval(this._freshTimer);
+    try { this._ws?.close(); } catch { /* 已经断了 */ }
+  }
+
+  get connected() { return !!this._ws && this._ws.readyState === 1; }
+
+  _openWs() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    let ws;
+    try {
+      // 同源：dev 由 vite 的 /ws 代理（ws:true）转发到 :8080，生产由同一个 orchestrator 直接接
+      ws = new WebSocket(`${proto}//${location.host}${"/ws/bigscreen"}`);
+    } catch (err) {
+      this.lastError = String(err?.message ?? err);
+      this._retry();
+      return;
+    }
+    this._ws = ws;
+
+    ws.onopen = () => {
+      this.everConnected = true;
+      this._send({ type: "subscribe", topics: ["topology", "agent_metrics", "flow", "node_status", "dlq"], interval_ms: 1000 });
+      this._setSource("live", "WebSocket 已连接", "");
+      if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
+    };
+    ws.onmessage = (e) => {
+      let frame;
+      try { frame = JSON.parse(e.data); } catch { return; }
+      this.lastFrameAt = nowMs();
+      this._frame(frame);
+      if (frame.type === "ping") this._send({ type: "pong" });
+    };
+    ws.onclose = () => {
+      this._ws = null;
+      if (this.source === "live") {
+        this._setSource("mirror", `WebSocket 断开 · 显示 ${((nowMs() - this.lastFrameAt) / 1000).toFixed(0)}s 前的真值`, "重连中");
+      }
+      this._retry();
+    };
+    ws.onerror = () => {
+      this.lastError = "WS /ws/bigscreen 连接失败";
+      if (!this.everConnected) this._setSource("error", "接口连不上", "本页面在演示模拟下不会自动启用真数据");
+    };
+  }
+
+  _retry() {
+    if (this._retryTimer) clearTimeout(this._retryTimer);
+    this._retryTimer = setTimeout(() => this._openWs(), RECONNECT_MS);
+    if (!this._pollTimer) this._pollTimer = setInterval(() => this._pollSnapshot(), POLL_MS);
+  }
+
+  _send(obj) {
+    if (!this.connected) return;
+    try { this._ws.send(JSON.stringify(obj)); } catch { /* 发送失败由 onclose 兜底 */ }
+  }
+
+  /* ---------- 轮询兜底（WS 不通时仍然有真值） ---------- */
+
+  async _pollSnapshot() {
+    try {
+      const r = await fetch(API.snapshot, { headers: { accept: "application/json" } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      this.lastFrameAt = nowMs();
+      this._snapshot(d);
+      if (!this.connected) {
+        this._setSource("mirror", `轮询快照 · 每 ${(POLL_MS / 1000)}s`, "WS 未连接");
+      }
+    } catch (err) {
+      this.lastError = `GET /api/bigscreen/snapshot 失败：${err?.message ?? err}`;
+      if (!this.everConnected) this._setSource("error", "接口读不到", this.lastError);
+    }
+  }
+
+  async _checkTopology() {
+    // data.js 是后端拓扑的镜像；不一致必须说出来，不能默默按旧的画
+    try {
+      const r = await fetch(API.modes, { headers: { accept: "application/json" } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      const nodes = d?.default_flow?.nodes ?? [];
+      const flowEdges = d?.default_flow?.edges ?? [];
+      const remote = new Map(nodes.map((n) => [n.mode, n]));
+      const diff = [];
+      for (const n of NODES) {
+        const m = remote.get(n.modeKey);
+        if (!m) { diff.push(`后端没有 ${n.modeKey}`); continue; }
+        if (m.x !== n.x || m.y !== n.y) diff.push(`${n.modeKey} 楼位不同（后端 ${m.x},${m.y} / 本机 ${n.x},${n.y}）`);
+      }
+      for (const m of remote.keys()) if (!MODE_TO_ID[m]) diff.push(`后端多出的 mode：${m}`);
+      if (flowEdges.length && flowEdges.length !== EDGES.filter((e) => !e.rework).length) {
+        diff.push(`边数不同（后端 ${flowEdges.length} / 本机 ${EDGES.filter((e) => !e.rework).length}）`);
+      }
+      this.topoDiff = diff;
+      if (diff.length) {
+        this.pushEvent("source", "a1", `拓扑与后端有 ${diff.length} 处不同：${diff[0]}`, null);
+        this._setSource(this.source, `拓扑差异 ${diff.length} 处`, diff.slice(0, 3).join("；"));
+      }
+    } catch (err) {
+      this.lastError = `GET /api/workflows/modes 失败：${err?.message ?? err}`;
+    }
+  }
+
+  /* ---------- 帧分发 ---------- */
+
+  _frame(f) {
+    switch (f.type) {
+      case "snapshot": this._snapshot(f); break;
+      case "agent_metrics": this._agents(f.agents); break;
+      case "node_status": this._nodeStatus(f.items); break;
+      case "flow": this._flow(f.items); break;
+      case "dlq": this._dlq(f.items); break;
+      case "subscribed":
+        this.cycles = {
+          flowMs: num(f.server_cycles?.flow_ms, 1000),
+          agentMetricsMs: num(f.server_cycles?.agent_metrics_ms, 2000),
+          pingMs: num(f.server_cycles?.ping_ms, 15000),
+        };
+        break;
+      case "topology": break; // 拓扑用 GET /api/workflows/modes 校验，这里不重复消费
+      case "error":
+        this.lastError = `${f.code ?? "error"}: ${f.detail ?? ""}`;
+        this.pushEvent("error", "a1", `后端拒绝：${this.lastError}`, null);
+        break;
+      default: break;
+    }
+  }
+
+  _snapshot(s) {
+    if (s.topology_version) this.topologyVersion = String(s.topology_version);
+    if (s.broker_reachable != null) this.broker.reachable = !!s.broker_reachable;
+    if (s.totals) {
+      this.totals = s.totals;
+      // 顶栏「死信」直接吃后端累计真值；「已投递」用 dispatch_total 之和（见 _agents），
+      // 不吃 stage_runs——那是「执行记录数」，和「投递」不是一回事
+      this.stats.dlq = num(s.totals.dlq, this.stats.dlq);
+    }
+    if (s.e2e_avg_ms != null) this.e2e = { avgMs: s.e2e_avg_ms, n: num(s.e2e_n, 0) };
+    if (Array.isArray(s.agents)) this._agents(s.agents);
+  }
+
+  _agents(agents) {
+    if (!Array.isArray(agents)) return;
+    this.agentCount.got = 0;
+    let dispatchSum = 0;
+    for (const a of agents) {
+      const id = MODE_TO_ID[a.mode_key];
+      if (!id) continue; // 后端有、本机没画的 mode：_checkTopology 已经报了
+      const st = this.nodes[id];
+      this.agentCount.got++;
+      st.backendLabel = a.label ?? st.backendLabel;
+      st.depth = a.queue_depth ?? null;
+      st.unacked = a.unacked ?? null;
+      st.consumers = a.consumers ?? null;
+      st.dispatchTotal = a.dispatch_total ?? null;
+      st.doneN = a.done_n ?? null;
+      st.lateN = a.late_n ?? null;
+      st.blockedN = a.blocked_n ?? null;
+      st.dlqTotal = a.dlq_total ?? null;
+      st.avgMs = a.avg_ms ?? null;
+      st.ratePerMin = a.rate_per_min ?? null;
+      st.outCount = st.dispatchTotal ?? st.outCount;
+      st.processed = st.doneN ?? st.processed;
+      if (typeof st.dispatchTotal === "number") dispatchSum += st.dispatchTotal;
+      if (st.status !== "processing") {
+        st.status = a.status ?? "idle";
+        st.progress = 0;
+        st.progressReal = null;
+      }
+    }
+    if (this.agentCount.got) this.stats.done = dispatchSum; // 「已投递」= 12 个 mode 的真实下发累计
+  }
+
+  _nodeStatus(items) {
+    if (!Array.isArray(items)) return;
+    for (const it of items) {
+      const id = MODE_TO_ID[it.mode_key];
+      if (!id) continue;
+      const st = this.nodes[id];
+      st.status = it.status ?? "idle";
+      st.startedAt = it.started_at ?? null;
+      st.caseId = it.case_id ?? null;
+      st.lastDecision = it.last_decision ?? st.lastDecision;
+      st.progressReal = it.progress ?? null; // 后端恒 null（裁决 D6）：不编造
+      st.progress = this._estimateProgress(st);
+      if (st.status === "processing" && it.case_id && !this._seenProcess.has(`${it.mode_key}|${it.case_id}`)) {
+        this._seenProcess.add(`${it.mode_key}|${it.case_id}`);
+        if (this._seenProcess.size > 2000) this._seenProcess.clear();
+        this.pushEvent("process", id, `${BY_ID[id].label} 开始处理 ${it.case_id}`, it.case_id);
+      }
+    }
+  }
+
+  /** 后端不给 progress：这里只给「画面用的估计」，抽屉里明确写「无真值」 */
+  _estimateProgress(st) {
+    if (st.progressReal != null) return Math.max(0, Math.min(1, st.progressReal));
+    if (st.status !== "processing") return 0;
+    const avg = num(st.avgMs, 0);
+    if (!st.startedAt || avg <= 0) return 0.08; // 有处理中但没有耗时素材：给个最小的可见值
+    const elapsed = nowMs() - Number(st.startedAt);
+    return Math.max(0.05, Math.min(0.95, elapsed / avg));
+  }
+
+  _flow(items) {
+    if (!Array.isArray(items)) return;
+    for (const it of items) {
+      const key = `${it.ts}|${it.case_id}|${it.kind}|${it.from_mode}|${it.to_mode}`;
+      if (this._seenFlow.has(key)) continue;
+      this._seenFlow.add(key);
+      if (this._seenFlow.size > 3000) this._seenFlow.clear();
+
+      const fromId = MODE_TO_ID[it.from_mode];
+      const kind = it.kind ?? "command";
+      const outcome = it.outcome ?? null;
+      const scenario = scenarioOf(it.scenario_hint, it.from_mode, outcome);
+      const latency = typeof it.latency_ms === "number" ? it.latency_ms : null;
+      const caseId = it.case_id ?? "（无 case_id）";
+
+      if (kind === "command") {
+        const toId = MODE_TO_ID[it.to_mode];
+        if (!toId) {
+          // 收件方都对不上 12 个 mode，就没法在街上画它：只留日志，不编位置
+          this.pushEvent("dispatch", fromId ?? "a1", `${caseId} 投递 · 收件方不认识（${it.from_mode}→${it.to_mode || "?"}）`, caseId);
+          continue;
+        }
+        const fromOrch = it.from_mode === ORCH || !fromId;
+        const edge = fromOrch ? null : (EDGE_BY_MODE.get(`${it.from_mode}→${it.to_mode}`) ?? EDGES.find((e) => e.id === it.edge_id));
+        const path = edge ? PATHS[edge.id] : entryPath(toId);
+        const tail = latency != null ? ` · 上一跳 ${Math.round(latency)}ms` : "";
+        this._spawnCourier(path, { id: caseId, scenario }, edge?.rework ? "rework" : "normal", toId);
+        const where = fromOrch ? "编排层驿站" : BY_ID[fromId].label;
+        this.pushEvent(edge?.rework ? "warn" : "dispatch", toId,
+          `${caseId} ${where} → ${BY_ID[toId].label}${edge?.tag ? ` · ${edge.tag}` : ""}${tail}`, caseId);
+        continue;
+      }
+
+      if (kind === "result") {
+        // 驿使回巢：几何是本机的，事件是真的；to_mode="orchestrator" 没有边可画，只落状态与日志
+        const light = OUTCOME_TO_NODE[outcome ?? "ok"] ?? "idle";
+        if (fromId) {
+          const st = this.nodes[fromId];
+          st.status = light;
+          st.lastDecision = outcome ?? st.lastDecision;
+        }
+        const label = outcome === "ok" ? "回传" : outcome === "blocked" ? "等待补料" : outcome === "expired" ? "超时" : outcome === "dlq" ? "拒收" : "回传";
+        if (fromId && outcome !== "dlq") this._spawnCourier(returnPath(fromId), { id: caseId, scenario }, "return", null);
+        this.pushEvent(fromId === "a9" ? "done" : "result", fromId ?? "a1",
+          `${caseId} ${BY_ID[fromId]?.label ?? it.from_mode} → 编排层 · ${label}${latency != null ? ` · ${Math.round(latency)}ms` : ""}`, caseId);
+        continue;
+      }
+
+      if (kind === "event") {
+        // 死信投递：驿使走高架弧进井
+        if (fromId) {
+          this._spawnCourier(makePath(dlqPoints(fromId)), { id: caseId, scenario: "poison" }, "dlq", "dlq");
+        }
+      }
+    }
+  }
+
+  _dlq(items) {
+    if (!Array.isArray(items)) return;
+    for (const it of items) {
+      const fromId = MODE_TO_ID[it.mode_key ?? ""] ?? NODES.find((n) => n.agent === it.stage)?.id ?? "a1";
+      this.pushEvent("dlq", fromId, `死信 ${it.case_id ?? "?"} · ${it.stage ?? "?"} · ${it.reason ?? "原因未给出"}`, it.case_id);
+      this.stats.dlq = num(it.total, this.stats.dlq + 1);
+    }
+  }
+
+  _spawnCourier(path, msg, kind, target) {
+    this.couriers.push({
+      id: `L-${++this._courierSeq}`,
+      path, dist: 0, msg, kind, target, bornAt: nowMs(),
+    });
+  }
+
+  /* ---------- 与 Sim 同形的读取口 ---------- */
+
+  get flight() { return this.couriers.length; }
+
+  /** 实时模式下顶栏这一格显示后端 totals 的案件总数（main.js 会把标签改成「案件总数」） */
+  get activeCases() { return this.totals ? num(this.totals.cases) : 0; }
+
+  get ratePerMin() {
+    let sum = 0, any = false;
+    for (const n of NODES) {
+      const v = this.nodes[n.id].ratePerMin;
+      if (typeof v === "number") { sum += v; any = true; }
+    }
+    return any ? Math.round(sum * 10) / 10 : 0;
+  }
+
+  /** 平均端到端：后端 e2e_avg_ms（真实、含样本数），没有真值就返回 null 让 HUD 显示「--」 */
+  get avgLatency() {
+    if (!this.e2e || !this.e2e.avg_ms && !this.e2e.avgMs) return null;
+    return (this.e2e.avgMs ?? this.e2e.avg_ms) / 1000;
+  }
+
+  get sourceState() {
+    const age = this.lastFrameAt ? Math.round((nowMs() - this.lastFrameAt) / 1000) : null;
+    const srcText = {
+      live: "实时接口", mirror: "本机镜像", error: "接口异常", connecting: "正在连接口",
+    }[this.source] ?? this.source;
+    const real = this.source === "live" || this.source === "mirror";
+    return {
+      source: this.source,
+      badge: srcText,
+      realCounts: real,
+      note: age == null ? "" : `${age}s 前`,
+      detail: [
+        this.lastError || "",
+        this.topoDiff.length ? `拓扑差异 ${this.topoDiff.length} 处：${this.topoDiff.join("；")}` : "",
+        `agent ${this.agentCount.got}/${this.agentCount.want}`,
+        this.totals ? `cases ${this.totals.cases} · dlq ${this.totals.dlq}` : "无 totals",
+        `topology ${this.topologyVersion || "未知"}`,
+        `broker ${this.broker.reachable == null ? "未知" : this.broker.reachable ? "可达" : "不可达"}`,
+      ].filter(Boolean).join("\n"),
+    };
+  }
+
+  _setSource(source, note, detail) {
+    this.source = source;
+    this.onSource?.({ ...this.sourceState, note: note ?? this.sourceState.note, detail: detail || this.sourceState.detail });
+  }
+
+  /* ---------- 主循环里被调（与 Sim.tick 同位） ---------- */
+
+  tick(dt) {
+    if (!this.running) return;
+    const step = dt * this.speed;
+    const speed = WALK_SPEED;
+    for (let i = this.couriers.length - 1; i >= 0; i--) {
+      const c = this.couriers[i];
+      c.dist += step * speed;
+      const stale = nowMs() - c.bornAt > COURIER_TTL_MS;
+      if (c.dist >= c.path.len || stale) {
+        this.couriers.splice(i, 1);
+        if (stale) continue; // 超时收掉：不给收件室打脉冲，免得把「没落地」演成「送到了」
+        if (c.kind === "dlq") {
+          this.emit({ type: "dlq-arrive", node: "dlq", caseId: c.msg.id });
+          this.pushEvent("dlq", "a1", `${c.msg.id} 落入死信回收井 q.dlq`, c.msg.id);
+        } else if (c.kind === "return") {
+          // 回巢驿使走到马路口就退场：不给收件室打脉冲，那会演成「送到了别的办公室」
+        } else {
+          const target = this.nodes[c.target];
+          if (target) target.inQueue.push(c.msg);
+          this.pushEvent("deliver", c.target, `${c.msg.id} 送达收件室（真实投递，动画为本机回放）`, c.msg.id);
+          this.emit({ type: "arrive", node: c.target, caseId: c.msg.id, scenario: c.msg.scenario });
+        }
+      }
+    }
+  }
+
+  /** 只清本机动画与事件流；后端的累计计数不受影响（这一点必须写进日志，别让人以为清的是系统） */
+  reset() {
+    this.couriers = [];
+    this._seenFlow.clear();
+    this._seenProcess.clear();
+    for (const n of NODES) { const st = this.nodes[n.id]; st.recentEvents = []; st.inQueue = []; }
+    this.emit({ type: "reset" });
+    this.pushEvent("source", "a1", "已清本机动画与事件流；后端累计计数不受影响", null);
+  }
+
+  pushEvent(type, nodeId, text, caseId) {
+    const ev = { type, node: nodeId, text, caseId, t: nowMs(), wall: new Date() };
+    const st = this.nodes[nodeId];
+    if (st) {
+      st.recentEvents.unshift(ev);
+      if (st.recentEvents.length > 24) st.recentEvents.pop();
+    }
+    this.emit(ev);
+  }
+
+  /* ---------- 控制台的注入入口：实时层一律拒绝 ---------- */
+
+  inject() {
+    this.pushEvent("error", "a1", "实时数据源下不注入案件：注入请走 IQE 工作台的「点我试试」或后端 /api/ops/inject", null);
+    return null;
+  }
+
+  injectPoison() {
+    this.pushEvent("error", "a1", "实时数据源下不造毒消息：真死信请让 agent 拒收一条真消息", null);
+    return null;
+  }
+
+  /** HUD 抽屉要用的真实队列信息 */
+  brokerOf(nodeId) {
+    const st = this.nodes[nodeId];
+    if (!st) return null;
+    const q = queueIn(BY_ID[nodeId]);
+    const shared = NODES.filter((n) => queueIn(n) === q).map((n) => n.modeKey);
+    return { queue: q, depth: st.depth, unacked: st.unacked, consumers: st.consumers, shared: shared.length > 1 ? shared : null };
+  }
+}

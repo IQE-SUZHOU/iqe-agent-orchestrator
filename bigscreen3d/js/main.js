@@ -1,8 +1,14 @@
 /**
- * 主控：单 RAF 循环驱动 模拟引擎 → 3D 场景 → HUD；控制台全部即时生效。
+ * 主控：单 RAF 循环驱动 **数据源** → 3D 场景 → HUD；控制台全部即时生效。
+ *
+ * 数据源两条，共用同一条 RAF：
+ *   live.js —— 本机后端真接口（同源 /api + WS /ws/bigscreen）；连上后它是唯一的 feed
+ *   sim.js  —— 演示模拟，只在后端连不上时驱动画面，徽章写「演示模拟」
+ * 两者不会同时驱动画面：切到实时层之后 sim 就此停摆，免得真假混在一屏里。
  */
 import { World } from "./scene.js";
 import { Sim } from "./sim.js";
+import { Live } from "./live.js";
 import { Hud } from "./hud.js";
 import { SoundKit } from "./audio.js";
 
@@ -24,11 +30,17 @@ try {
 
 const sound = new SoundKit();
 const hud = new Hud((id) => selectNode(id));
-const sim = new Sim((ev) => {
+
+/** 两条数据源共用同一个出口：HUD 日志 / 场景脉冲 / 音效 */
+function onEvent(ev) {
   hud.log(ev);
   world.onEvent(ev);
   if (ev.type !== "arrive" && ev.type !== "dlq-arrive" && ev.type !== "reset") sound.play(ev.type);
-});
+}
+
+const sim = new Sim(onEvent);
+const liveSrc = new Live(onEvent);
+let feed = sim; // 开局先让画面有东西；后端连上后切成实时层，模拟引擎就此停摆
 
 function selectNode(id) {
   hud.openDrawer(id);
@@ -43,6 +55,45 @@ function selectNode(id) {
 for (let i = 0; i < 3; i++) sim.inject();
 for (let i = 0; i < 150; i++) sim.tick(0.1);
 hud.update(sim, "--");
+hud.setSource({ source: "sim", badge: "演示模拟", note: "", realCounts: false, detail: "后端尚未接上：屏上数字来自 sim.js，不是真数据" });
+
+/* ---------- 数据源切换：连上就换 feed；断了就保留最后一次真值并标出「多久前」 ---------- */
+liveSrc.onSource = (state) => {
+  if (state.source === "live" || state.source === "mirror") {
+    if (feed !== liveSrc) {
+      feed = liveSrc;
+      liveSrc.reset(); // 发 reset：把模拟引擎留下的假驿使从场景里清干净
+    }
+  }
+  const displayed = feed === liveSrc
+    ? state
+    : {
+        ...state,
+        source: "sim",
+        realCounts: false,
+        badge: state.source === "connecting" ? "演示模拟（正在接后端…）" : "演示模拟（后端未接入）",
+      };
+  hud.setSource(displayed);
+  lockLiveOnlyControls();
+};
+liveSrc.start();
+
+/** 实时层不造案件：注入 / 毒消息 / 注入率 / 场景选择 一律灰掉，并说明去哪儿做真注入 */
+const LIVE_ONLY_LOCKED = ["btn-inject", "btn-poison", "ctl-spawn", "ctl-scenario"];
+function lockLiveOnlyControls() {
+  const live = feed === liveSrc;
+  for (const id of LIVE_ONLY_LOCKED) {
+    const el = $(id);
+    if (!el) continue;
+    el.disabled = live;
+    el.title = live
+      ? "实时数据源下不可用：大屏不再造案件。要真注入请走 IQE 工作台的「点我试试」或后端 POST /api/ops/inject"
+      : "";
+  }
+  $("out-spawn").textContent = live ? "不注入" : `${sim.spawnRate} /分`;
+  $("btn-reset").title = live ? "只清本机动画与事件流；后端的累计计数不受影响" : "重置模拟引擎";
+  $("btn-play").title = live ? "暂停／继续驿使动画（数据仍在接收）" : "暂停／继续模拟";
+}
 
 /* ---------- 深链：?focus=a1 直达某办公室近景，?quality=high 指定画质 ---------- */
 const qs = new URLSearchParams(location.search);
@@ -67,20 +118,22 @@ if (qs.get("view")) {
 
 /* ---------- 控制台 ---------- */
 $("btn-play").addEventListener("click", () => {
-  sim.running = !sim.running;
-  $("btn-play").textContent = sim.running ? "⏸ 暂停" : "▶ 继续";
-  $("btn-play").classList.toggle("primary", sim.running);
+  feed.running = !feed.running;
+  $("btn-play").textContent = feed.running ? "⏸ 暂停" : "▶ 继续";
+  $("btn-play").classList.toggle("primary", feed.running);
 });
-$("btn-inject").addEventListener("click", () => sim.inject());
-$("btn-poison").addEventListener("click", () => sim.injectPoison());
+$("btn-inject").addEventListener("click", () => (feed === liveSrc ? liveSrc.inject() : sim.inject()));
+$("btn-poison").addEventListener("click", () => (feed === liveSrc ? liveSrc.injectPoison() : sim.injectPoison()));
 
 $("ctl-speed").addEventListener("input", (e) => {
-  sim.speed = Number(e.target.value);
-  $("out-speed").textContent = `${sim.speed}×`;
+  // 速度滑块作用在当前 feed 上：实时模式下只改驿使动画速度，不改数据节奏
+  feed.speed = Number(e.target.value);
+  sim.speed = feed.speed;
+  $("out-speed").textContent = `${feed.speed}×${feed === liveSrc ? "（只影响动画）" : ""}`;
 });
 $("ctl-spawn").addEventListener("input", (e) => {
   sim.spawnRate = Number(e.target.value);
-  $("out-spawn").textContent = `${sim.spawnRate} /分`;
+  $("out-spawn").textContent = feed === liveSrc ? "不注入" : `${sim.spawnRate} /分`;
 });
 $("ctl-bloom").addEventListener("input", (e) => {
   const v = Number(e.target.value);
@@ -95,6 +148,11 @@ $("ctl-roads").addEventListener("change", (e) => world.setRoads(e.target.checked
 $("ctl-grid").addEventListener("change", (e) => world.setGrid(e.target.checked));
 
 $("btn-reset").addEventListener("click", () => {
+  if (feed === liveSrc) {
+    liveSrc.reset();
+    hud.update(liveSrc, "--");
+    return;
+  }
   sim.reset();
   for (let i = 0; i < 2; i++) sim.inject();
   hud.update(sim, "--");
@@ -153,8 +211,8 @@ $("stage").addEventListener("pointermove", (e) => {
 window.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
   if (e.code === "Space") { e.preventDefault(); $("btn-play").click(); }
-  else if (e.key === "n" || e.key === "N") sim.inject();
-  else if (e.key === "x" || e.key === "X") sim.injectPoison();
+  else if (e.key === "n" || e.key === "N") (feed === liveSrc ? liveSrc.inject() : sim.inject());
+  else if (e.key === "x" || e.key === "X") (feed === liveSrc ? liveSrc.injectPoison() : sim.injectPoison());
   else if (e.key === "m" || e.key === "M") $("btn-sound").click();
   else if (e.key === "f" || e.key === "F") $("btn-fullscreen").click();
   else if (e.key === "Escape") hud.closeDrawer();
@@ -170,17 +228,19 @@ function loop(now) {
   const raw = (now - last) / 1000;
   const dt = Math.min(0.1, raw);
   last = now;
-  sim.tick(dt);
-  world.update(dt, sim, Math.min(0.25, raw));
+  feed.tick(dt);
+  world.update(dt, feed, Math.min(0.25, raw));
   fpsAcc += raw; fpsN++;
   hudAcc += dt;
   if (hudAcc >= 0.2) {
     hudAcc = 0;
     if (fpsAcc > 0) { fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0; }
-    hud.update(sim, fps);
+    hud.update(feed, fps);
   }
 }
 requestAnimationFrame(loop);
 window.__bigscreenBooted = true;
 window.__world = world; // 调试钩子：控制台/自动化可查相机与场景状态
 window.__sim = sim;
+window.__live = liveSrc;      // 调试钩子：数据源状态、totals、拓扑差异都在这儿看
+window.__feed = () => feed;   // 当前驱动画面的到底是实时层还是模拟引擎

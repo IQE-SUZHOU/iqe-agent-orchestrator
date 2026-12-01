@@ -35,6 +35,7 @@
     </div>
     <div class="top-actions">
       <span class="src-badge" id="src-badge">模拟引擎</span>
+      <span class="src-note" id="src-note"></span>
       <span class="clock" id="clock">--:--:--</span>
       <button class="icon-btn" id="btn-sound" title="声音开关" aria-pressed="true">♪</button>
       <button class="icon-btn" id="btn-fullscreen" title="全屏">⛶</button>
@@ -63,7 +64,7 @@
     <div class="kpis">
       <div class="kpi"><span class="kpi-v" id="kpi-rate">0</span><span class="kpi-k">件 / 分钟</span></div>
       <div class="kpi"><span class="kpi-v" id="kpi-latency">--</span><span class="kpi-k">平均端到端</span></div>
-      <div class="kpi"><span class="kpi-v" id="kpi-cases">0</span><span class="kpi-k">活跃案件</span></div>
+      <div class="kpi"><span class="kpi-v" id="kpi-cases">0</span><span class="kpi-k" id="kpi-cases-k">活跃案件</span></div>
     </div>
     <div id="event-log" class="scroll"></div>
   </aside>
@@ -87,6 +88,11 @@
         <span class="q-label">发件室</span>
         <code id="drawer-qout">ci.result.--</code>
         <span class="q-depth" id="drawer-out-depth">0 件已发</span>
+      </div>
+      <div class="queue-card broker">
+        <span class="q-label">Broker 真值</span>
+        <code id="drawer-broker">未接入</code>
+        <span class="q-depth" id="drawer-broker-note">后端没给 broker 数据时这里不会编数</span>
       </div>
       <div class="drawer-stats">
         <div><span id="drawer-processed">0</span><em>已处理</em></div>

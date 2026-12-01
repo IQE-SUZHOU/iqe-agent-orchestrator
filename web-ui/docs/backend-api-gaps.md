@@ -381,7 +381,7 @@ curl -s localhost:8080/api/bus/queues/q.agent.triage/peek | head -c 200
 - `GET /api/bigscreen/snapshot` → **200**：`agents[12]`（22 个字段，含 `queue_depth/unacked/consumers/dispatch_total/rate_per_min/avg_ms/done_n/late_n/blocked_n/dlq_total/status/progress`）、`totals`、`e2e_avg_ms=2458 (n=1143)`、`broker_reachable=true`、`topology_version="2026.11.30.031104"`
 - `WS /ws/bigscreen` → **握手成功**：首帧 `snapshot`；发 `subscribe` 后回 `subscribed` 且带 `server_cycles={flow_ms:1000, agent_metrics_ms:2000, ping_ms:15000}`；现场每 2s 一帧 `agent_metrics` + 一帧 `node_status`，15s 一帧 `ping`；非法帧回 `{"type":"error","code":"bad_frame"}`
 - **`flow` 帧没收到**：订阅成功了但 10 秒内没有 flow 帧 —— 当时 13 条队列 `consumers` 全为 0、流水线空闲（`q.agent.monitor` 积压 4、`q.agent.triage` 积压 1）。这是**没有流量**，不是接口缺失；要看 flow 得先有 agent 在消费（他们文档给了 `POST /api/scan` / `/api/ops/inject`，并明确警告别在跑集成测试时注入——我没有注入）
-- **但大屏前端一行网络代码都没有**：`bigscreen3d/js/` 全目录零 `fetch`/`WebSocket`（唯一命中是 `data.js:2` 的一句注释），数据源仍是 `data.js` 硬编码拓扑 + `sim.js` 自模拟，徽章硬编码「模拟引擎」。所以**接口就绪 ≠ 大屏变真**，缺的是前端 `live.js`（他们 `docs/architecture/11-3D大屏后端接口实现与差异裁决.md` §1/§7 结论相同）
+- **前端已接（同日补齐）**：新增 `bigscreen3d/js/live.js` —— 同源轮询 `GET /api/bigscreen/snapshot` + `GET /api/workflows/modes`（校验 `data.js` 这份拓扑镜像有没有过期）+ `WS /ws/bigscreen`（`subscribe{topics, interval_ms:1000}`）。徽章四态「实时接口／本机镜像／接口异常／演示模拟」，`sim.js` 降级为**明确标注**的回退；实时模式下注入／毒消息／注入率／场景选择一律灰掉（大屏不再造案件）。接口就绪 ≠ 大屏变真 这句话仍然对，只是缺的那块现在补上了。
 - **本分支拿不到这些接口**：`web-worktree` 与 `bigscreen-worktree` 的 orchestrator 里没有 `bus_api.py`/`bigscreen.py`（`backend` 只有更早的 `bus_api.py`，没有 `bigscreen.py`）。用 `feature/jsd_web_ui_3d` 起后端时，上面这几条仍然是 404。
 
 
@@ -408,5 +408,6 @@ curl -s localhost:8080/api/bus/queues/q.agent.triage/peek | head -c 200
   flow/node_status/dlq 帧键集、peek 来源声明），另有 `make bigscreen-probe`（现场探针）与 `tests/test_bigscreen_hub.py` /
   `test_bigscreen_api.py`。我这边 `hosting_smoke.py` 加的是**挂载**断言：`/bigscreen3d → 302 → /bigscreen3d/`、
   `/bigscreen3d/` 返回大屏页、JS MIME 正确、缺失文件 404 且不回落 SPA 壳。
-- **还缺的是前端**：`bigscreen3d/js/live.js`（轮询 + WS）与数据源徽章四态（演示模拟／实时接口／本机镜像／异常）。
+- **前端已接**：`bigscreen3d/js/live.js`（轮询 + WS + 徽章四态）与 `bigscreen3d/tests/live_frames.test.mjs`（`make bs3d-live`，21 条：帧解析、去重、`OUTCOME_TO_NODE` 映射、`progress` 无真值不编造、拓扑镜像过期要说出来）。
+- **还证明不了的**：`flow` 帧的实盘效果。本机 `consumers=0`、空闲，10 秒只收到 `agent_metrics`/`node_status`，没有 flow 帧 —— 这是没有流量，不是接口缺失。要验 flow 得让 agent 真的消费消息（走 IQE 调试页注入，别在大屏上造）。
   在 `feature/jsd_web_ui_3d` 上照旧不能提前断言这两个接口——本分支的 orchestrator 里没有它们。
