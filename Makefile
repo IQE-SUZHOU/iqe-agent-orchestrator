@@ -6,7 +6,7 @@ PKGS   = orchestrator agents
 #: 接口审计要比对的运行实例（本机或 NodePort）
 ORCH_BASE ?= http://127.0.0.1:8080
 
-.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check ui-hosting web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
+.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check bigscreen-probe ui-hosting web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -18,6 +18,7 @@ help:
 	@echo "make test             单元 + 契约（离线，秒级）"
 	@echo "make test-integration 端到端（需要编排层 + 8 个 Agent 在跑）"
 	@echo "make ui-check         前端契约自检：页面依赖的接口形状（UI_CHECK_ARGS="--empty" 走空库边界）"
+	@echo "make bigscreen-probe  大屏 WS 现场探针：首帧 snapshot / flow 节奏 / 死信帧（需运行中的编排层）"
 	@echo "make ui-hosting       SPA 托管契约冒烟：302/深链回落/assets 直出/API 不被劫持"
 	@echo "make selfcheck        八个剧本 + 计划契约离线自检（部署前门禁）"
 	@echo "make demos            12 阶段离线 demo（两条分支跑一遍，不需要 broker/DB）"
@@ -72,6 +73,11 @@ smoke:
 
 ui-check:
 	$(PY) -m iqe_orchestrator.tools.api_contract_check
+
+# 大屏 WS 现场探针（要有一个跑着的编排层）：首帧 snapshot、flow/指标节奏、死信帧。
+# 用法：make bigscreen-probe [BS_ARGS="60 ws://127.0.0.1:8080/ws/bigscreen"]
+bigscreen-probe:
+	$(PY) -m iqe_orchestrator.tools.bigscreen_ws_probe $(BS_ARGS)
 
 # SPA 托管契约（不连 DB / 不连 broker）：根 302、/ui/* 深链回落、服务端前缀不接管。
 # 需要先 `make web-ui` 或设置 IQE_WEB_DIST 指向已构建的 dist。

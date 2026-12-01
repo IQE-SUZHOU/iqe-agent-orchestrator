@@ -55,6 +55,85 @@ DETAIL_KEYS = {
 }
 TOTALS_KEYS = {"cases", "stage_runs", "plans", "evidence", "dlq"}
 
+#: 大屏（2D/3D 共用）读的队列字段。``queue``/``unacked`` 是别名，两个速率是增量。
+#: 契约 bigscreen3d/docs/backend-api.md §3；改这些名字等于把大屏和 Event Bus 页一起弄坏。
+BUS_QUEUE_KEYS = {"name", "queue", "unacked", "consumers", "publish_rate", "deliver_rate"}
+#: 13 条队列：8 条 q.agent.* + 编排层 2 条 + 死信井 + 审计 2 条（§7 矩阵，不是 15 条）
+BUS_QUEUE_NAMES = {
+    "q.agent.monitor",
+    "q.agent.triage",
+    "q.agent.reviewer",
+    "q.agent.remediation",
+    "q.agent.reproduction",
+    "q.agent.regression",
+    "q.agent.ticketing",
+    "q.agent.reporting",
+    "q.orch.results",
+    "q.orch.events",
+    "q.dlq",
+    "q.audit.results",
+    "q.audit.events",
+}
+#: ``snapshot`` 帧 = ``GET /api/bigscreen/snapshot`` 的顶层键（§4.1）
+BS_SNAPSHOT_KEYS = {
+    "type",
+    "ts",
+    "topology_version",
+    "agents",
+    "totals",
+    "e2e_avg_ms",
+    "e2e_n",
+    "broker_reachable",
+}
+#: ``snapshot.agents[]`` 每项必填键（2D 的 normalizeAgentItem + 3D 新读的 status/progress）
+BS_AGENT_KEYS = {
+    "mode_key",
+    "agent",
+    "mode",
+    "label",
+    "order",
+    "lane",
+    "queue",
+    "queue_depth",
+    "unacked",
+    "consumers",
+    "dispatch_total",
+    "rate_per_min",
+    "avg_ms",
+    "done_n",
+    "late_n",
+    "blocked_n",
+    "dlq_total",
+    "status",
+    "progress",
+    "started_at",
+}
+#: ``flow.items[]`` 每项必填键（§4.3 + P1 的 signal/outcome）。
+#: ``from_mode``/``to_mode`` 永不为 null：2D 的 normalizeFlowItem 缺一个就整条丢掉。
+BS_FLOW_KEYS = {
+    "ts",
+    "edge_id",
+    "from_mode",
+    "to_mode",
+    "kind",
+    "case_id",
+    "count",
+    "latency_ms",
+    "queue",
+    "routing_key",
+    "signal",
+    "scenario_hint",
+    "outcome",
+    "status",
+}
+#: ``node_status.items[]``（§4.4）：3D 办公室的状态灯，只有这四种
+BS_NODE_STATUS_KEYS = {"mode_key", "status", "progress", "started_at", "case_id", "last_decision"}
+BS_NODE_STATES = {"idle", "processing", "blocked", "error"}
+#: ``dlq.items[]``（§4.5）：死信井里涨的那一格
+BS_DLQ_KEYS = {"ts", "queue", "stage", "case_id", "reason"}
+#: ``GET /api/bus/queues/{queue}/peek``（§6.1：只能读编排进程内存，不许用 mgmt /get 掏队列）
+BS_PEEK_KEYS = {"queue", "source", "collected_at", "broker_reachable", "total", "items"}
+
 #: GET /api/bus/topology 顶层键（web-ui/src/api/types.ts BusTopologyResponse）
 BUS_TOPO_KEYS = {"vhost", "exchanges", "agents", "shared_queues", "source"}
 #: topology.agents[] 每项的必填键（BusAgentDto：Event Bus 页 8 张卡片按这些渲染）
@@ -272,6 +351,46 @@ async def _bus_checks() -> None:
         )
         check("shared_queues 含 q.dlq（死信可见性）", any(q["name"] == "q.dlq" for q in topo.get("shared_queues") or []))
 
+        # ---- 大屏的队列面板：同一份 /api/bus/queues，Event Bus 页和大屏共用（§3）
+        queues = await bus_api.bus_queues(prefix=None)
+        items = queues.get("items") or []
+        names = {i.get("name") for i in items}
+        check(
+            "GET /api/bus/queues 覆盖 13 条队列（8 agent + 2 orch + dlq + 2 audit）",
+            names >= BUS_QUEUE_NAMES,
+            f"缺 {sorted(BUS_QUEUE_NAMES - names)}",
+        )
+        check(
+            "queues.items[] 键覆盖大屏要读的那几个（queue/unacked/publish_rate/deliver_rate）",
+            bool(items) and all(set(i) >= BUS_QUEUE_KEYS for i in items),
+            str(sorted(items[0])) if items else "空",
+        )
+        check(
+            "queue 是 name 的别名、unacked 是数字（大屏两条线都读，缺一个就显示空白）",
+            all(i.get("queue") == i.get("name") and isinstance(i.get("unacked"), int) for i in items),
+            str([(i.get("queue"), i.get("unacked")) for i in items][:3]),
+        )
+        check(
+            "速率是增量数字或 null，不是假 0（拿不到时必须说拿不到）",
+            all(
+                i.get("publish_rate") is None or isinstance(i.get("publish_rate"), (int, float))
+                for i in items
+            ),
+            str([i.get("publish_rate") for i in items][:3]),
+        )
+        check(
+            "顶层 collected_at 是毫秒时间戳（前端算「几秒前」）",
+            isinstance(queues.get("collected_at"), int) and queues["collected_at"] > 1_000_000_000_000,
+            str(queues.get("collected_at")),
+        )
+        cut = await bus_api.bus_queues(prefix="q.agent.")
+        check(
+            "prefix 过滤生效（只留 q.agent.* 那 8 条）",
+            all(str(i.get("name")).startswith("q.agent.") for i in cut.get("items") or [])
+            and len(cut.get("items") or []) < len(items),
+            str([i.get("name") for i in cut.get("items") or []]),
+        )
+
         # ---- dry_run：合法改动要说清会不会重建队列，且真的什么都不动
         # 直接调端点函数时两个 query 参数都要显式传：默认值是 Query 对象（真值），
         # 漏传 recreate 会让「requires_queue_recreate」被算成 False。
@@ -327,6 +446,169 @@ async def _bus_checks() -> None:
         os.environ.pop("BUS_QUEUES_PATH", None)
         bus_config._read.cache_clear()
         tmp.unlink(missing_ok=True)
+
+
+async def _bigscreen_checks() -> None:
+    """3D 大屏（``feature/jsd_bigscreen_3d``）与 2D 大屏共用的那一套接口。
+
+    契约不在本仓库，在 ``bigscreen3d/docs/backend-api.md``，改这里之前先看那份文档。
+    WS 的推流时序（首帧 snapshot、subscribe 回执、断线错误帧）由
+    ``orchestrator/tests/test_bigscreen_api.py`` 用 TestClient 覆盖；
+    这里只盯 HTTP 侧与帧的字段形状——前端是「缺一个键就整条丢掉」的写法，
+    所以键名和「null 还是 0」这类口径必须在 CI 里钉住。
+    """
+    from iqe_orchestrator import bigscreen, bigscreen_hub, bus_api
+
+    hub = bigscreen_hub.HUB
+
+    snap = await bigscreen.bigscreen_snapshot()
+    check(
+        "GET /api/bigscreen/snapshot 顶层键齐全（§4.1）",
+        set(snap) >= BS_SNAPSHOT_KEYS,
+        str(sorted(snap)),
+    )
+    check(
+        "snapshot.type=snapshot 且 ts 是毫秒（前端用 Date.now()-ts 算新旧）",
+        snap.get("type") == "snapshot"
+        and isinstance(snap.get("ts"), int)
+        and snap["ts"] > 1_000_000_000_000,
+        f"{snap.get('type')} {snap.get('ts')}",
+    )
+    agents = snap.get("agents") or []
+    check("snapshot.agents 是 12 个 mode（8 agent 拆出的 mode，不是 8 个）", len(agents) == 12, str(len(agents)))
+    check(
+        "agents[] 键齐全（3D 新读的 status/progress 也在里面）",
+        bool(agents) and all(set(a) >= BS_AGENT_KEYS for a in agents),
+        str(sorted(agents[0])) if agents else "空",
+    )
+    # 大屏拿 mode_key 去匹配 3D 场景里的节点：和画布对不上 = 场景里有永远不会亮的哑节点
+    doc = await A.api_workflow_modes()
+    canvas = [n.get("mode") for n in ((doc.get("default_flow") or {}).get("nodes") or [])]
+    check(
+        "agents[].mode_key 与画布 default_flow.nodes[].mode 对得上",
+        [a.get("mode_key") for a in agents] == canvas,
+        f"大屏 {str([a.get('mode_key') for a in agents])[:120]} vs 画布 {str(canvas)[:120]}",
+    )
+    check(
+        "status 只有 idle/processing/blocked/error 四种",
+        all(a.get("status") in BS_NODE_STATES for a in agents),
+        str([(a.get("mode_key"), a.get("status")) for a in agents][:4]),
+    )
+    check(
+        "progress 是 null 或 0-100，没有真值就一直是 null（不许编百分比）",
+        all(a.get("progress") is None or 0 <= a["progress"] <= 100 for a in agents),
+        str([a.get("progress") for a in agents][:4]),
+    )
+    check(
+        "队列积压拿不到时给 null 不是 0（0 在屏幕上等于「通畅」，是假消息）",
+        all(
+            a.get("queue_depth") is None or isinstance(a.get("queue_depth"), int)
+            for a in agents
+        ),
+        str([(a.get("mode_key"), a.get("queue_depth")) for a in agents][:3]),
+    )
+    check(
+        "snapshot.totals 覆盖 /api/totals 那 5 个计数（大屏右上角一排）",
+        set(snap.get("totals") or {}) >= TOTALS_KEYS,
+        str(sorted(snap.get("totals") or {})),
+    )
+    check(
+        "e2e_avg_ms 是 null 或毫秒整数（还没有闭环 case 时不许显示 0ms）",
+        snap.get("e2e_avg_ms") is None or isinstance(snap.get("e2e_avg_ms"), int),
+        f"{snap.get('e2e_avg_ms')} / n={snap.get('e2e_n')}",
+    )
+    check(
+        "broker_reachable 是布尔（断线要显式告诉前端标灰，不能靠超时猜）",
+        isinstance(snap.get("broker_reachable"), bool),
+        str(snap.get("broker_reachable")),
+    )
+
+    # ---- flow / node_status / dlq 三种推流帧的形状：直接喂事件给 hub 看它吐什么。
+    # 不连 broker、也不走 WS，所以这一段在任何环境都能跑；取缓冲不排空，别抢 WS 的帧。
+    case = "UI-BS-1"
+    hub.on_command(
+        stage="monitor",
+        mode="scan",
+        key="ui-bs-1",
+        case_id=case,
+        routing_key="ci.cmd.monitor.scan",
+        queue="q.agent.monitor",
+        signal="none",
+        scenario_hint="ui-check",
+    )
+    frames = list(hub._flow)
+    first = frames[-1] if frames else {}
+    check(
+        "flow.items[] 键齐全（§4.3，含 P1 的 signal/scenario_hint/outcome）",
+        set(first) >= BS_FLOW_KEYS,
+        str(sorted(first)),
+    )
+    check(
+        "新 case 的第一条命令 from_mode=orchestrator、to_mode=mode 全名，两个都不为 null",
+        first.get("from_mode") == "orchestrator"
+        and first.get("to_mode") == "monitor.scan"
+        and first.get("kind") == "command",
+        f"{first.get('from_mode')} -> {first.get('to_mode')}",
+    )
+    hub.on_result(stage="monitor", status="ok", key="ui-bs-1", case_id=case, latency_ms=42)
+    res = list(hub._flow)[-1] if len(list(hub._flow)) > len(frames) else {}
+    check(
+        "结果帧带 outcome=ok + latency_ms（2D 只在有 from/to 时才画，3D 按 outcome 上色）",
+        res.get("outcome") == "ok" and res.get("latency_ms") == 42 and res.get("to_mode") == "orchestrator",
+        str({k: res.get(k) for k in ("from_mode", "to_mode", "outcome", "latency_ms")}),
+    )
+    hub.on_dlq(
+        stage="monitor",
+        reason="ui-check 故意投坏消息",
+        case_id=case,
+        original_routing_key="ci.cmd.monitor.scan",
+    )
+    dead = list(hub._flow)[-1]
+    check(
+        "死信也走 flow，终点是 q.dlq（3D 的死信井靠这个节点 id 收脉冲）",
+        dead.get("to_mode") == bigscreen_hub.DLQ_NODE
+        and dead.get("kind") == "event"
+        and dead.get("outcome") == "dlq",
+        f"{dead.get('from_mode')} -> {dead.get('to_mode')} ({dead.get('kind')})",
+    )
+    rows = {r["mode_key"]: r for r in hub.node_status_rows()}
+    check(
+        "node_status.items[] 键齐全（§4.4）且覆盖 12 个 mode",
+        len(rows) == 12 and all(set(r) >= BS_NODE_STATUS_KEYS for r in rows.values()),
+        str(sorted(next(iter(rows.values())))) if rows else "空",
+    )
+    check(
+        "死信把对应 mode 的状态灯打成 error（否则屏幕上还在跑，其实是掉井了）",
+        rows.get("monitor.scan", {}).get("status") == "error",
+        str(rows.get("monitor.scan")),
+    )
+
+    # ---- peek：编排进程内存里最近投过的命令（§6.1 明确禁止 mgmt /get，会抢消费）
+    peeked = await bus_api.bus_queue_peek("q.agent.monitor", 10)
+    check(
+        "GET /api/bus/queues/{q}/peek 键齐全且声明来源是编排内存",
+        set(peeked) >= BS_PEEK_KEYS and peeked.get("source") == "orchestrator-memory",
+        str(sorted(peeked)),
+    )
+    check(
+        "peek 最新在前（刚投的那条排第一），total 等于 items 条数",
+        peeked.get("total") == len(peeked.get("items") or [])
+        and bool(peeked.get("items"))
+        and peeked["items"][0].get("case_id") == case,
+        str((peeked.get("items") or [{}])[0]),
+    )
+    if hub.broker_reachable():
+        try:
+            await bus_api.bus_queue_peek("q.not.a.queue", 5)
+            check("peek 未知队列 → 404", False, "没抛 404")
+        except HTTPException as exc:
+            check(
+                "peek 未知队列 → 404 且 detail 说清（前端好提示）",
+                exc.status_code == 404 and bool(str(exc.detail)),
+                f"{exc.status_code} {exc.detail}",
+            )
+    else:
+        skip("peek 未知队列 → 404", "broker 不可达时无法判定队列存不存在，此时不假装 404")
 
 
 async def main() -> int:
@@ -440,6 +722,7 @@ async def main() -> int:
             A.RT.db = db
 
         await _bus_checks()
+        await _bigscreen_checks()
     finally:
         await db.pool.close()
 
