@@ -194,11 +194,13 @@ harden_mq
 amqp() { printf 'amqp://%s:%s@127.0.0.1:5672/ci' "$1" "$CI_DEMO_PASS"; }
 
 PIDS=()
-D
-start_proc() { # name module amqp_url port svc
-  local name="$1" module="$2" amqp_url="$3" port="$4" svc="$5"
-  # HTTP_PORT 由调用方显式传入（当前仅编排层 :8080），不作为全局 ENV 交给所有进程。
-  runuser -u "$APP_USER" -- env AMQP_URL="$amqp_url" SVC="$svc" HTTP_PORT="$port" \
+start_proc() { # name module amqp_url port svc [agent_mode]
+  local name="$1" module="$2" amqp_url="$3" port="$4" svc="$5" mode="${6:-}" mode_env=""
+  # HTTP_PORT 与 AGENT_MODE 都必须逐进程给，不能作为全局 ENV 交给所有进程：
+  # 12 个 Agent 进程共用 8080 会 EADDRINUSE，uvicorn 启动失败后进程直接退出；
+  # AGENT_MODE 是「这个进程只消费哪条队列」的唯一依据，漏传就等于 12 个进程抢同一条队列。
+  [ -n "$mode" ] && mode_env="AGENT_MODE=$mode"
+  runuser -u "$APP_USER" -- env AMQP_URL="$amqp_url" SVC="$svc" $mode_env HTTP_PORT="$port" \
     "$PYTHON" -m "$module" >>"$LOG_DIR/$name.log" 2>&1 &
   PIDS+=("$!")
   log "启动 $name（pid ${PIDS[-1]}，HTTP_PORT=$port）"

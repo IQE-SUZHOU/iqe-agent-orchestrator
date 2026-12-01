@@ -249,6 +249,34 @@ allinone 自带 broker，`entrypoint.sh` 每次启动用 `setup_broker` 幂等�
 巡检是编排层自己只读轮询 Jenkins，**不依赖 Agent 消费**；受影响的是
 `POST /api/scan` 这类要 Agent 处置案件的链路，那条在线上会停在 `blocked`，是预期行为。
 
+### 5.5 合并手抖把线上打挂了一次（deploy #4 失败实录）
+
+推上去的 `c264536` 让 allinone 容器 **起不来**：`deploy/allinone/entrypoint.sh:197` 多出一个
+孤立的裸单词 `D`，容器走到那儿就 `D: command not found` → `exit 127` → CrashLoop，
+Jenkins `_allinone-deploy #4` 在「等就绪」5 分钟超时处失败（`3. 线上验收` 被 skip）。
+
+同一次合并还悄悄丢了 `start_proc` 的第 6 个参数：解冲突时取回了 `develop` 那份**不认 mode**
+的 `start_proc`，而调用点仍传 `"$mode"`——`RUN_MOCK_AGENTS=1` 时 12 个 mock 全部拿不到
+`AGENT_MODE`，退化成"没有 mode 的进程"，命令会在别人那条队列里过夜，且**不报任何错**。
+
+为什么 43 条契约 + 430 条单测一条都没拦住：`bash -n` 认为 `D` 是完全合法的（一个裸命令名），
+而 mode 接线只存在于 shell 里，Python 侧看不见。所以守门只能对着文件本身做，落在
+`tests/unit/test_deploy_scripts_static.py`（34 条）：
+
+| 检查 | 抓什么 |
+| --- | --- |
+| 每个 `*.sh` 过 `bash -n` | 语法级断裂 |
+| 独占一行的裸单词：只允许流程关键字 / 内建 / 本文件定义的函数 / heredoc 终止符 / `PATH` 上真存在的命令 | `D` 这种粘贴与解冲突残渣（注入 `D` 实测立刻红） |
+| `start_proc` 签名含 `[agent_mode]`、体内有 `mode="${6:-}"` 与 `mode_env="AGENT_MODE=$mode"`、调用点以 `"$mode"` 结尾 | mode 接线被回退 |
+| `RUN_MOCK_AGENTS` 默认必须是 `0`，Agent 循环必须被这个开关包住 | 「去 Agent 打包」的裁决被悄悄推翻 |
+| Dockerfile 仍 `COPY agents/src` + `pip install ./agents` + `COPY bigscreen3d …/bigscreen_dist` | 镜像内容回退（§4.2、§5.4 两次事故都长这样） |
+
+**教训写死在这里**：改了 `deploy/**` 之后，「测试全绿」不等于「容器起得来」。真正等价的验证
+只有一种——让镜像在集群里滚动一次并等 `/readyz`。这条链路的价值在本次体现出来了：
+`deploy_allinone.sh` 的等就绪阶段就是失败点，失败信息直接给了三条排障命令，没有让人猜。
+
+复跑：`bash deploy/acceptance_online.sh`（§7，20 项）。
+
 ---
 
 ## 6. 明确留下的债（知道，不是忘了）
@@ -268,36 +296,53 @@ allinone 自带 broker，`entrypoint.sh` 每次启动用 `setup_broker` 幂等�
 | L11 | 会话域（chat）后端未实现，前端默认 mock | 文档里以 PLANNED 标注，审计工具每次都会提示 |
 | L12 | `demos/` 是 8 个单文件 demo（`develop` 口径），粒度是 stage；`agents/` 是 12 个 mode 进程 | demo 不是 Agent 实现，别拿 `demos/<NN>/demo.py` 当跨团队交付物；两套口径各说各的（`make demos-check` 只验 demo） |
 | L13 | 线上 allinone 默认 `RUN_MOCK_AGENTS=0` ⇒ `POST /api/scan` 的案件停在 `blocked` | 预期行为（无 Agent 消费）；要线上演示整链路，临时把该 env 设 `1` 再滚一次 |
+| L14 | 镜像没有"构建期就能起得来"的冒烟：`entrypoint.sh` 不在任何 CI 阶段里跑 | 坏入口要等到部署任务的 5 分钟等就绪才暴露（§5.5 就是）。方向：`_allinone-image` 里 `docker run` 起来探 `/readyz`，或给 entrypoint 加 `--dry-run` 分支 |
+| L15 | 本轮加进 `_allinone-deploy` 验收阶段的 `/bigscreen3d/` 断言，**要重装 job 才生效**（Jenkinsfile 是 `install_jobs.sh` 以 base64 CDATA 内嵌进 job 配置的） | `install_jobs.sh` 需要 `JENKINS_AUTH`，本机 `deploy/secrets.env` 没有 → 现阶段线上那个 job 跑的仍是旧脚本，大屏没托管只会由 `acceptance_online.sh` 抓到 |
 
 ---
 
 ## 7. 线上验收清单（可复跑）
 
-入口用 **30680**（30099 已失效）。
+入口用 **30680**（30099 已失效）。**别手搓 curl，跑脚本**：
+
+```bash
+bash deploy/acceptance_online.sh            # 默认打 30680；20 项判定，退出码 0 = 全过
+bash deploy/acceptance_online.sh http://127.0.0.1:8080   # 本地栈同一套口径
+```
+
+七节：存活与 `nodes_version` → 前端/大屏是否真在镜像里 → Jenkins 只读连通 →
+巡检契约 → 总线拓扑（`queues_missing:[]` + 12 mode）→ 大屏快照 → 建（或复用）一条真计划跑一轮。
+覆盖的点与期望值：
 
 ```bash
 BASE=http://172.31.0.3:30680
-curl -s $BASE/healthz                                    # 期望 200
 curl -s $BASE/api/config | grep nodes_version            # 期望 2026-12-01.2（不是 2026-11-27.4）
-curl -s $BASE/api/jenkins/status                         # 期望 configured=true reachable=true jobs≈45
-curl -s "$BASE/api/jenkins/pipelines?limit=3" | head -c 300   # ok:true + items[].color
+curl -s $BASE/api/jenkins/status                         # configured=true reachable=true jobs≈45
 curl -s $BASE/api/inspections                            # strategies 5 项 + inspection_tick_s 15
-curl -s $BASE/api/bus/topology | head -c 400             # queues_missing: [] + agents 12 个
-curl -s $BASE/api/bigscreen/snapshot | head -c 300       # type:snapshot + agents[].reply_queue
+curl -s $BASE/api/bus/topology | head -c 400             # queues_missing: [] + 12 个 mode_key
 curl -s -o /dev/null -w '%{http_code}\n' $BASE/bigscreen3d/   # 200（镜像装了大屏才算过）
-curl -s -o /dev/null -w '%{http_code}\n' $BASE/ui/            # 200
 ```
 
-建一条真计划并立刻跑一轮（只读，不触发构建）：
+建一条真计划并立刻跑一轮（只读 Jenkins，不触发构建），三个坑都在这段里：
 
 ```bash
+# 坑 1：字段是 plan_id，不是 id（jq -r .id 会得到 null，后面全 404）
+# 坑 2：改计划用 PUT（PATCH 没有这个路由，返回 405 的 detail 会被当成"成功但空"）
+# 坑 3：pipelines 要挑**近两小时真有构建**的 job。挑到 color=notbuilt 的，
+#        observed 恒 0，`status:"done"` 照样绿——这轮等于什么都没测。
 ID=$(curl -s -XPOST $BASE/api/inspections -H 'content-type: application/json' -d '{
       "name":"线上验收-每小时巡检","strategy":"interval","params":{"interval_s":3600},
-      "pipelines":["<真实 job 名>"],"lookback":"1h"}' | jq -r .id)
-curl -s -XPOST "$BASE/api/inspections/$ID/run?wait=true" | jq '{status,counts}'   # status:"done"
-curl -s "$BASE/api/inspections/$ID/execs" | jq '.items[0] | {fire_reason,status,pipelines}'
+      "pipelines":["report-boot","trigger_job"],"lookback":"2h"}' | jq -r .plan_id)
+curl -s -XPOST "$BASE/api/inspections/$ID/run?wait=true" | jq '{status,counts}'
+curl -s "$BASE/api/inspections/$ID/execs" | jq '.items[0] | {fire_reason,status,counts}'
+curl -s "$BASE/api/cases?limit=12" | jq '[.items[]|{case_id,source,job}] | .[0:3]'
 ```
 
-判定：`status="done"`、`counts.observed > 0`、台账里 `fire_reason` 有 `manual`、
-`source` 是 `jenkins`（不是 `mock-jenkins`）。任何一步回 `blocked` 都要看
-`payload.error.code` 是不是 `jenkins_*`，不要靠"页面有数据"下结论。
+判定：`status="done"`、`error:null`、`counts.observed > 0`、台账里 `fire_reason` 有 `manual`。
+**`source` 不在 `run` 的响应里**——`run` 只回 `exec_id/scan_id/status/counts/error`；
+「数据是不是真 Jenkins」要看落库案件的 `source`，期望 `jenkins` 而不是 `mock-jenkins`
+（`agents/src/iqe_agents/monitor/playbook.py`：命令里带 `inspection`+`jobs_filter` 才走真
+Jenkins，只有 `scan_id/lookback` 走夹具）。实测一轮：`observed:19`、`cases_created:11`、
+案件 `source:"jenkins"`、`job:"report-boot"`。
+任何一步回 `blocked` 都要看 `payload.error.code` 是不是 `jenkins_*`，不要靠"页面有数据"下结论。
+
