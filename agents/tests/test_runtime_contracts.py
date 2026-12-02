@@ -15,8 +15,9 @@ from iqe_agents.runtime import validate_stage_contract
 
 pytestmark = pytest.mark.unit
 
-#: 8 个部署单元（monitor 只由 Scheduler 触发，但契约同样要能编译）。
-ALL_STAGES = list(STAGES)
+#: 方案 A：STAGES 是 12 个部署单元（stage.mode）；契约层 x-mode-authority 是 8 个纯 stage 键。
+#: 契约/authority 校验用 8 纯 stage（ALL_STAGES），部署单元合法性用 test_stages_are_valid_deploy_units。
+ALL_STAGES = tuple(mode_authority().keys())
 
 
 def test_stage_contract_is_loaded_from_common_data():
@@ -33,7 +34,7 @@ def test_every_stage_contract_compiles(stage):
 
 @pytest.mark.parametrize("stage", ALL_STAGES)
 def test_stage_declares_its_modes(stage):
-    """8 个 Agent × mode：每个 stage 至少一个 mode，且都能在 x-mode-authority 里查到。"""
+    """每个契约 stage 至少一个 mode，且都能在 x-mode-authority 里查到。"""
     authority = mode_authority()
     assert authority[stage], f"{stage} 没有声明 mode"
     schema = validate_stage_contract(stage, "input")
@@ -42,6 +43,16 @@ def test_stage_declares_its_modes(stage):
         assert authority[stage] == (modes["const"],)
     else:
         assert set(modes["enum"]) == set(authority[stage])
+
+
+def test_stages_are_valid_deploy_units():
+    """方案 A：12 个部署单元 STAGES（stage.mode）每个都是合法 (stage, mode)，且完整覆盖 authority 展开。"""
+    for unit in STAGES:
+        stage, _, mode = unit.partition(".")
+        assert mode, f"{unit} 缺 mode"
+        assert mode in mode_authority().get(stage, ()), f"{unit} 的 mode 不在 authority"
+    expected = {f"{s}.{m}" for s, ms in mode_authority().items() for m in ms}
+    assert set(STAGES) == expected, f"STAGES({len(STAGES)}) 与 authority 展开({len(expected)}) 不一致"
 
 
 def test_mode_authority_is_consistent_with_is_valid_mode():

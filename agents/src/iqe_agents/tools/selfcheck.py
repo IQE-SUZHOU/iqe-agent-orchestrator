@@ -1946,12 +1946,18 @@ async def selfcheck_reporting() -> None:
     db3 = FakeDB()
     seed_case(db3, "C-day-1", path="external", created_at=dt.datetime.now())
     seed_case(db3, "C-day-2", path="internal", status="closed", created_at=dt.datetime.now())
+    # 方案 A（12 agent，严格对照原图 9 Reporting 1 框）：reporting 单进程承载 case+daily，
+    # daily 走 case 通道（mode=case + input.kind=daily），与 trigger_daily 的发布方式一致。
     out = await Runner(db3).run(
-        "reporting", mode="daily", scenario="default", input_obj={"day": today}, case_id=None
+        "reporting",
+        mode="case",
+        scenario="default",
+        input_obj={"day": today, "kind": "daily"},
+        case_id=None,
     )
     md = out["report_md"]
     check(
-        "reporting/daily → 日报正文含总览/根因/终态/高频签名",
+        "reporting/daily（折叠进 case 通道，input.kind=daily）→ 日报正文含总览/根因/终态/高频签名",
         out["day"] == today
         and out["case_id"] is None
         and out["kb_writes"] == []
@@ -2087,14 +2093,14 @@ async def main() -> int:
     authority = mode_authority()
     check(
         "8 个 Agent 都对上了 stage-contracts 的 mode 归属",
-        set(HANDLERS) == set(authority) and sum(len(m) for m in authority.values()) == 13,
+        set(HANDLERS) == set(authority) and sum(len(m) for m in authority.values()) == 12,
         json.dumps({k: list(v) for k, v in authority.items()}, ensure_ascii=False),
     )
     detail_map = contracts_doc().get("modes_detail") or {}
     wanted = {(s_, m) for s_, ms in authority.items() for m in ms}
     have = {(s_, m) for s_, mm in detail_map.items() for m in mm}
     check(
-        "13 个 mode 都有单 mode 契约（modes_detail，含无 golden 覆盖的 2 个）",
+        "12 个 mode 都有单 mode 契约（modes_detail，方案 A 严格对照原图，reporting 只 case）",
         wanted <= have,
         f"缺少 {sorted(wanted - have)}",
     )
@@ -2123,7 +2129,7 @@ async def main() -> int:
         if not any(f.startswith("monitor/") for f in FAILURES)
         else "- Monitor 场景存在偏差"
     )
-    print(f"- 断言总数：{CHECKS[0]}（8 Agent / 13 个 mode，覆盖 12 阶段两分支三闸门）")
+    print(f"- 断言总数：{CHECKS[0]}（8 Agent / 12 个 mode，覆盖 12 阶段两分支三闸门，方案 A 严格对照原图）")
     if FAILURES:
         print(f"\n结果：FAIL {len(FAILURES)} 项")
         for f in FAILURES:

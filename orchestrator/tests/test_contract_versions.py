@@ -127,7 +127,7 @@ def test_stamp_requires_change_note(schemas: Path):
 def test_stamp_initial_then_compatible_then_breaking(schemas: Path):
     doc = _doc(schemas)
     ledger, report = cv.plan_stamp(doc, None, note="初始基线", at="2026-01-01T00:00:00.000Z")
-    assert len(report) == 13 and {r["level"] for r in report} == {cv.LEVEL_INITIAL}
+    assert len(report) == 12 and {r["level"] for r in report} == {cv.LEVEL_INITIAL}
     cv.write_ledger(ledger, schemas)
 
     pin = cv.pin_for("triage", "classify")
