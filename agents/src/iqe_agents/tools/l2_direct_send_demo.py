@@ -29,7 +29,6 @@ Web UI 可观测（每个 agent 通用 3 点）：
 from __future__ import annotations
 
 import argparse
-import re
 import subprocess
 import sys
 import time
@@ -100,18 +99,17 @@ def gen(runner: Runner, pairs: list[tuple[str, str]]) -> str:
         ci_arg = f" --case-id {real}" if stg == "reporting" else ""
         # ① 触发
         t_out, _ = runner.dexec(f"mock-inject-triage -n 1 --stage {stg} --action {act}{ci_arg}")
-        m = re.search(r"case_id=(\S+)", t_out)
-        cidx = m.group(1) if m else ""
         time.sleep(runner.sleep_s)  # 等 mock 处理完（150-500ms），否则 ③④ 抓不到
         L(f"## 第 {i} 个：`{sm}`")
         L("")
-        L("**① 触发命令 + 输出**")
+        L("**① 触发命令 + 输出（case_id 每次随机）**")
         L("```bash")
         L(f"sudo docker exec {runner.c} mock-inject-triage -n 1 --stage {stg} --action {act}{ci_arg}")
         L("```")
         L("```")
         L(t_out or "(无输出)")
         L("```")
+        L("> 上面 `case_id=DEMO-xxxx` 是**本次随机**的（每次运行都不同）。③④ 不写死它，用 `tail -1` 取该 agent 最新一条（= 刚发的这条），跨次复制也通。")
         L("")
         L(f"**② 队列（收 `q.agent.{stg}.{act}` + 发 `q.orch.{stg}.{act}`，agent 在线时都 drain）**")
         L("```bash")
@@ -124,18 +122,18 @@ def gen(runner: Runner, pairs: list[tuple[str, str]]) -> str:
         L("")
         L("**③ agent 日志 `result_published`**")
         L("```bash")
-        L(f'sudo docker exec {runner.c} sh -c "grep -a \'{cidx}\' /var/log/ci-triage/{log} | grep -a result_published | head -1"')
+        L(f'sudo docker exec {runner.c} sh -c "grep -a result_published /var/log/ci-triage/{log} | tail -1"')
         L("```")
-        a_out, _ = runner.dexec(f"grep -a '{cidx}' /var/log/ci-triage/{log} | grep -a result_published | head -1")
+        a_out, _ = runner.dexec(f"grep -a result_published /var/log/ci-triage/{log} | tail -1")
         L("```")
         L(a_out or "(无：可能幂等 dedup 跳过)")
         L("```")
         L("")
         L("**④ 编排层日志 `result_consumed`**")
         L("```bash")
-        L(f'sudo docker exec {runner.c} sh -c "grep -a \'{cidx}\' /var/log/ci-triage/orchestrator.log | grep -a result_consumed | head -1"')
+        L(f'sudo docker exec {runner.c} sh -c "grep -a result_consumed /var/log/ci-triage/orchestrator.log | grep -a \'{stg}\' | tail -1"')
         L("```")
-        o_out, _ = runner.dexec(f"grep -a '{cidx}' /var/log/ci-triage/orchestrator.log | grep -a result_consumed | head -1")
+        o_out, _ = runner.dexec(f"grep -a result_consumed /var/log/ci-triage/orchestrator.log | grep -a '{stg}' | tail -1")
         L("```")
         L(o_out or "(无)")
         L("```")
