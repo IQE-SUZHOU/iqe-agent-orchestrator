@@ -118,12 +118,12 @@ onMounted(() => {
     </template>
 
     <div v-if="tab === 'chat'" class="chat-body" :data-empty="!messages.length">
-      <EmptyState v-if="!messages.length" title="问我关于 Case、编排计划或异常线索的事">
+      <EmptyState v-if="!messages.length" title="问我关于子任务、编排计划或异常线索的事">
         <template #action>
           <button
             type="button"
             class="btn-secondary"
-            @click="draft = '最近哪些 Case 被 blocked？'; area?.focus()"
+            @click="draft = '最近哪些子任务被 blocked？'; area?.focus()"
           >
             试试这个提问
           </button>

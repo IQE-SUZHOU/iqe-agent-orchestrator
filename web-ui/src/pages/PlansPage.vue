@@ -131,11 +131,11 @@ onBeforeUnmount(stopAuto);
       <ListItem
         v-for="p in plans"
         :key="p.plan_id"
-        :to="p.case_id ? `/cases/${p.case_id}` : undefined"
+        :to="p.subtask_id ? `/subtasks/${p.subtask_id}` : undefined"
         icon="file"
         :tone="p.degraded ? 'warning' : 'neutral'"
         :title="p.plan_id"
-        :description="`${p.case_id ?? '-'} · ${p.source} · ${stepChainSummary(p.steps)} · ${fmtTime(p.created_at, 'md')}`"
+        :description="`${p.subtask_id ?? '-'} · ${p.source} · ${stepChainSummary(p.steps)} · ${fmtTime(p.created_at, 'md')}`"
       >
         <template #badge>
           <span v-if="p.degraded" class="pill">degraded</span>

@@ -156,7 +156,7 @@ export const TEMPLATE: { nodes: FlowNode[]; edges: FlowEdge[] } = {
       y: 480,
       branches: [br("ba8b", "verdict", "approve"), fb("ba8f")],
     },
-    { id: "a9", modeKey: "reporting.case", x: 2160, y: 270, branches: [fb("ba9")] },
+    { id: "a9", modeKey: "reporting.subtask", x: 2160, y: 270, branches: [fb("ba9")] },
   ],
   edges: [
     { id: "e1", from: "a1", branch: "ba1", to: "a2" },

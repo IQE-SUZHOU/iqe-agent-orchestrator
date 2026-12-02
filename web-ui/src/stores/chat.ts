@@ -17,7 +17,7 @@ export interface ChatSession {
   title: string;
   created_at: string;
   updated_at: string;
-  case_id?: string | null;
+  subtask_id?: string | null;
   messages: ChatMessage[];
 }
 
@@ -70,14 +70,14 @@ const active = computed(
   () => sessions.value.find((s) => s.id === activeId.value) ?? sessions.value[0] ?? null,
 );
 
-function newSession(caseId?: string | null): ChatSession {
+function newSession(subtaskId?: string | null): ChatSession {
   const now = new Date().toISOString();
   const s: ChatSession = {
     id: uid(8),
     title: "新会话",
     created_at: now,
     updated_at: now,
-    case_id: caseId ?? null,
+    subtask_id: subtaskId ?? null,
     messages: [],
   };
   sessions.value = [s, ...sessions.value].slice(0, MAX_SESSIONS);
@@ -98,7 +98,7 @@ function ensureSession(): ChatSession {
   return active.value ?? newSession();
 }
 
-async function send(input: string, caseId?: string | null): Promise<void> {
+async function send(input: string, subtaskId?: string | null): Promise<void> {
   const text = input.trim();
   if (!text || sending.value) return;
   const s = ensureSession();
@@ -116,7 +116,7 @@ async function send(input: string, caseId?: string | null): Promise<void> {
   s.updated_at = now;
   sending.value = true;
 
-  const ctx: ChatContext = { sessionId: s.id, caseId: caseId ?? s.case_id ?? null };
+  const ctx: ChatContext = { sessionId: s.id, subtaskId: subtaskId ?? s.subtask_id ?? null };
   try {
     for await (const delta of chatAdapter.send(text, ctx)) {
       if (delta.text) reply.text += delta.text;

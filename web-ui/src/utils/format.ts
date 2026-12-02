@@ -3,7 +3,7 @@
 export type Tone = "neutral" | "muted" | "success" | "warning" | "danger" | "running";
 
 const TONE_MAP: Record<string, Tone> = {
-  // case 状态
+  // 子任务状态
   closed: "success",
   closed_rejected: "warning",
   triaged: "running",
@@ -37,7 +37,7 @@ export function statusTone(v: string | null | undefined): Tone {
   return TONE_MAP[v] ?? "neutral";
 }
 
-/** trace 行「关键输出」摘要：与旧模板 case.html 的取字段逻辑一致。 */
+/** trace 行「关键输出」摘要：与旧模板详情页的取字段逻辑一致。 */
 export function outputSummary(row: {
   output?: Record<string, unknown> | null;
   error?: { code?: string; detail?: string } | null;

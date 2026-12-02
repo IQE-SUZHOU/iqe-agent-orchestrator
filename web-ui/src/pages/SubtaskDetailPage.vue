@@ -8,10 +8,11 @@ import TabsBar from "../components/ui/TabsBar.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import StatusTag from "../components/ui/StatusTag.vue";
 import { ApiError, api } from "../api/client";
-import type { CaseDetail } from "../api/types";
+import type { SubtaskDetail, TaskRow } from "../api/types";
 import { fmtTime, outputSummary, stepChainSummary, textOf } from "../utils/format";
 
-/** A 型长文页（规范 §4.1 §5.10）：Case 详情 = 一次 /detail 请求 + 4 个 Tab 分摊 680 窄列。 */
+/** A 型长文页（规范 §4.1 §5.10）：子任务详情 = 一次 /detail 请求 + 4 个 Tab 分摊 680 窄列。
+ *  头部展示 subtaskid 与所属 task（taskid + pipeline）；legacy 数据没有 task 关联时照实说。 */
 const route = useRoute();
 const message = useMessage();
 const dialog = useDialog();
@@ -24,8 +25,9 @@ const TABS = [
 ];
 const tab = ref("overview");
 
-const caseId = computed(() => String(route.params.id ?? ""));
-const detail = ref<CaseDetail | null>(null);
+const subtaskId = computed(() => String(route.params.id ?? ""));
+const detail = ref<SubtaskDetail | null>(null);
+const taskInfo = ref<TaskRow | null>(null);
 const loading = ref(false);
 const notFound = ref(false);
 const replaying = ref(false);
@@ -34,7 +36,17 @@ async function load() {
   loading.value = true;
   notFound.value = false;
   try {
-    detail.value = await api.caseDetail(caseId.value);
+    detail.value = await api.subtaskDetail(subtaskId.value);
+    taskInfo.value = null;
+    const tid = detail.value?.subtask.task_id;
+    if (tid) {
+      // 所属 task 的 pipeline 名：单独拉一次，失败不挡详情页
+      try {
+        taskInfo.value = (await api.taskDetail(tid)).task;
+      } catch {
+        /* task 台账读不到就只显示 taskid */
+      }
+    }
   } catch (e) {
     detail.value = null;
     if (e instanceof ApiError && e.status === 404) notFound.value = true;
@@ -51,15 +63,15 @@ function downloadYaml() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `${caseId.value}.plan.yaml`;
+  a.download = `${subtaskId.value}.plan.yaml`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
 function askReplay() {
-  const id = caseId.value;
+  const id = subtaskId.value;
   dialog.warning({
-    title: "重放这个 Case？",
+    title: "重放这个子任务？",
     content: `会重新投递 ${id} 的首个阶段命令（attempt 递增，历史保留）。`,
     positiveText: "重放",
     negativeText: "取消",
@@ -79,11 +91,15 @@ function askReplay() {
 }
 
 const overviewRows = computed<{ k: string; status?: string; text?: string }[]>(() => {
-  const c = detail.value?.case;
+  const c = detail.value?.subtask;
   if (!c) return [];
+  const task = c.task_id
+    ? `${c.task_id}${taskInfo.value?.pipeline ? ` · ${taskInfo.value.pipeline}` : ""}`
+    : "（legacy：无 task 关联）";
   return [
     { k: "状态", status: c.status },
     { k: "信号", status: c.signal ?? "-" },
+    { k: "所属 Task / pipeline", text: task },
     { k: "计划来源", text: c.plan_source ?? "-" },
     { k: "命中 Workflow", text: c.workflow_key ?? "（未命中注册表）" },
     { k: "场景提示", text: c.scenario_hint ?? "-" },
@@ -177,7 +193,12 @@ onMounted(load);
   <PageLayout type="A">
     <template #head>
       <div class="head-row">
-        <h1 class="title mono">{{ caseId }}</h1>
+        <div class="head-titles">
+          <h1 class="title mono">{{ subtaskId }}</h1>
+          <p v-if="taskInfo || detail?.subtask.task_id" class="task-line mono">
+            taskid {{ detail?.subtask.task_id }}<template v-if="taskInfo?.pipeline"> · {{ taskInfo.pipeline }}</template>
+          </p>
+        </div>
         <div class="controls">
           <button
             v-if="detail?.plan_yaml"
@@ -191,7 +212,7 @@ onMounted(load);
           <button
             type="button"
             class="btn-icon"
-            aria-label="重放这个 Case"
+            aria-label="重放这个子任务"
             :disabled="replaying"
             @click="askReplay"
           >
@@ -210,7 +231,7 @@ onMounted(load);
       <div class="skeleton line-60" />
     </div>
 
-    <EmptyState v-else-if="notFound" :title="`找不到 Case ${caseId}`" hint="它可能还没被编排接住，或者 id 拼错了。">
+    <EmptyState v-else-if="notFound" :title="`找不到子任务 ${subtaskId}`" hint="它可能还没被编排接住，或者 id 拼错了。">
       <template #action>
         <RouterLink to="/tasks" class="btn-secondary">去任务列表看看</RouterLink>
       </template>
@@ -219,7 +240,7 @@ onMounted(load);
     <template v-else-if="detail">
       <!-- 概览 -->
       <template v-if="tab === 'overview'">
-        <h2 class="block">这个 Case 现在到哪一步</h2>
+        <h2 class="block">这个子任务现在到哪一步</h2>
         <p class="chain mono">{{ chain }}</p>
         <div class="kv">
           <div v-for="row in overviewRows" :key="row.k" class="kv-row">
@@ -249,7 +270,7 @@ onMounted(load);
             </div>
           </details>
         </template>
-        <EmptyState v-else title="这个 Case 没有封存计划" hint="没有计划说明它还没进入编排，或计划来源被拒绝。" />
+        <EmptyState v-else title="这个子任务没有封存计划" hint="没有计划说明它还没进入编排，或计划来源被拒绝。" />
       </template>
 
       <!-- 步骤 -->
@@ -335,7 +356,7 @@ onMounted(load);
             <span class="v">{{ row.value }}</span>
           </div>
         </div>
-        <EmptyState v-if="!kbRows.length" title="这个 Case 没有写回知识库" />
+        <EmptyState v-if="!kbRows.length" title="这个子任务没有写回知识库" />
       </template>
     </template>
   </PageLayout>
@@ -349,10 +370,23 @@ onMounted(load);
   gap: var(--sp-16);
   min-height: 40px;
 }
+.head-titles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
 .title {
   font-size: var(--fs-row);
   font-weight: 600;
   color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-line {
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
