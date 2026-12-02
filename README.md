@@ -76,7 +76,7 @@ DLQ、记账**都是真的。设计与取舍见 [`docs/architecture/`](docs/arch
 ├── scripts/                          # run_local / sync_common / check_secrets
 ├── pyproject.toml                    # 工作区：统一 lint/format/test 配置 + dev 依赖
 ├── Makefile
-└── Dockerfile                        # node 阶段构建 web-ui/dist + 一个镜像装两个 Python 子项目，9 个 Deployment 换 command
+└── Dockerfile                        # node 阶段构建 web-ui/dist + 一个镜像装两个 Python 子项目，13 个 Deployment 换 command
 ```
 
 ## 快速开始
