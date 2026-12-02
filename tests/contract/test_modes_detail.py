@@ -52,7 +52,7 @@ def test_every_mode_has_a_detail_entry():
         f"{stage}.{mode}" for stage, modes in authority.items() for mode in modes if mode_detail(stage, mode) is None
     ]
     assert not missing, f"这些 mode 没有 modes_detail 条目：{missing}"
-    assert sum(len(m) for m in authority.values()) == 13, "mode 总数应为 13，多了/少了都要先看契约"
+    assert sum(len(m) for m in authority.values()) == 12, "mode 总数应为 12（方案 A 严格对照原图 12 agent），多了/少了都要先看契约"
 
 
 def test_modes_detail_is_the_generated_one():

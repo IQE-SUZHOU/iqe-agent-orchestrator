@@ -65,7 +65,6 @@ NODE_ORDER = [
     "reviewer.gate2",
     "reviewer.gate3",
     "reporting.case",
-    "reporting.daily",
     "monitor.scan",
 ]
 
@@ -219,20 +218,17 @@ INPUT_BINDINGS: dict[str, dict[str, Any]] = {
         },
     ),
     # graph.py:890-892 —— reporting.case 不合并基底，直接给两个字段
+    # 方案 A（12 agent，严格对照原图）：reporting 只 1 节点（case），daily 折叠进 case
+    # 通道（input.kind=daily），由 reporting agent 内部处理，节点注册表不再有 daily 节点。
     "reporting.case": {
         "case_id": state("case_id", required=True),
         "day": const(None),
-    },
-    # graph.py:893
-    "reporting.daily": {
-        "case_id": const(None),
-        "day": {"from": "builtin_today"},
     },
     # monitor.scan 不在 case 计划内（scan.py 自己驱动），无输入绑定
     "monitor.scan": {},
 }
 
-#: 13 个节点的裁决策略，逐条对照 graph._verb_for（graph.py:829-852）。
+#: 12 个节点的裁决策略，逐条对照 graph._verb_for（graph.py:829-852）。
 VERB_BINDINGS: dict[str, dict[str, Any]] = {
     "triage.classify": {"policy": "const", "value": "done"},
     "reviewer.gate1": {
@@ -261,11 +257,10 @@ VERB_BINDINGS: dict[str, dict[str, Any]] = {
     "regression.bisect": {"policy": "const", "value": "done"},
     "ticketing.create": {"policy": "const", "value": "done"},
     "reporting.case": {"policy": "const", "value": "done"},
-    "reporting.daily": {"policy": "const", "value": "done"},
     "monitor.scan": {"policy": "const", "value": "done"},
 }
 
-#: 13 个节点的落库动作，逐条对照 graph._store_artifacts（graph.py:757-805）。
+#: 12 个节点的落库动作，逐条对照 graph._store_artifacts（graph.py:757-805）。
 #: evidence 不在列：Agent 自己写 evidence 表（graph.py:760 注释），编排层不碰。
 ARTIFACT_BINDINGS: dict[str, list[dict[str, Any]]] = {
     "triage.classify": [],
@@ -306,9 +301,10 @@ ARTIFACT_BINDINGS: dict[str, list[dict[str, Any]]] = {
     ],
     "reporting.case": [
         {"writer": "kb_write"},
+        # 日报落库：input.kind=daily 时走 daily_report writer（折叠进 case 节点，见 reporting.py trigger_daily）
+        {"writer": "daily_report", "when": {"field": "kind", "equals": "daily"}},
         {"writer": "case_report", "args": {"truncate": 4000, "also_set_case_status": True}},
     ],
-    "reporting.daily": [{"writer": "daily_report"}],
     "monitor.scan": [],
 }
 

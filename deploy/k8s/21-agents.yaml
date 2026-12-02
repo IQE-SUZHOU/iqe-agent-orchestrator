@@ -1,727 +1,518 @@
-# 8 个 Agent（monitor / triage / reviewer / remediation / reproduction / regression /
-# ticketing / reporting）：各自独立 Deployment / 独立账号 / 独立队列，互不直连（星型拓扑，只经编排层）。
-# 一个 Agent 承载多个 mode（reviewer 三闸门、reproduction evidence|verify、regression check|bisect、
-# reporting case|daily），mode 由命令载荷里的 payload.mode 决定，队列与账号按 Agent 划分。
-# 同一个镜像不同 command —— 已在 docs/architecture/05 记录为可接受的演示偏离。
+# 方案 A（12 agent，严格对照原图「AI Agent Pipeline for IQE Validation」12 框）：
+# 12 个独立 agent，各独占 1 命令队列 + 1 结果队列 + 1 账号，互不共用、零竞争。
+# reporting 只 1 个（case，原图 9 Reporting 只 1 框；daily 折叠进 case 通道 input.kind=daily）。
+# 队列名 q.agent.<stage>.<mode> / q.orch.<stage>.<mode>，账号 ci_agent_<stage>_<mode>，绑定键精确到 mode。
+# 同一个镜像不同 command（12 个 console script，见 agents/pyproject.toml [project.scripts]）。
 #
 # ⛔ 已下线（2026-11-30，已定）：mock agent **不再由本项目部署**，后续由各业务自主对接自己的实现。
-#   集群 ci-triage 里原来的 8 个 agent-* Deployment 已 scale 0 → 删除，Namespace 现在只剩
-#   orchestrator + ci-triage-ui(30099)；没有 per-agent Service，删它们不影响任何服务发现。
-#   同时 00-infra.yaml 的 SCHEDULER_ENABLED 已置 "false"（没 agent 接活，定时扫描只会产出
-#   必然失败的 case）。业务接入后自行改回 "true"，或直接 POST /api/scan 触发。
-#   删除前的完整快照：jsd 机器 /home/amd/.backups/ci-triage-agents-20261130/*.yaml。
-#
-# ⚠ 历史现状：8 个 Agent 早已不在流水线范围内 ——
-#   deploy/deploy_image.sh 只 apply 00-infra.yaml + 20-orchestrator.yaml，
-#   既不 apply 本文件，也不滚动 / 删除集群里现存的 agent-* Deployment。
-#   这份清单留作**参考实现**（协议 / 队列 / 账号划分的样例），不要 apply 到线上：
-#   apply 会把 8 个 mock agent 重新拉起来，与业务自己的实现抢同一批队列。
-#   本地开发仍可用（scripts/run_local.sh，连同一个 broker）。
+#   集群 ci-triage 里原来的 8 个 agent-* Deployment 已 scale 0 → 删除。
+#   这份清单（方案 A 12 agent 版）留作**参考实现**（12 独立 agent 的协议 / 队列 / 账号划分样例），不要 apply 到线上：
+#   apply 会把 12 个 mock agent 重新拉起来，与业务自己的实现抢同一批队列。
+#   本地开发仍可用（deploy/allinone 全自包含镜像，或 scripts/run_local.sh，连同一个 broker）。
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-monitor
+  name: agent-monitor-scan
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: monitor
+    mode: scan
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
-      app: ci-triage-agent
-      stage: monitor
+      app: agent-monitor-scan
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
-        app: ci-triage-agent
+        app: agent-monitor-scan
         stage: monitor
-        app.kubernetes.io/part-of: ci-triage-demo
+        mode: scan
     spec:
-      imagePullSecrets:
-        - name: harbor-pull
-      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
-      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
-      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
-      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values:
-                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-monitor
+        - name: agent-monitor-scan
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-monitor"]
+          ports:
+            - containerPort: 8080
           envFrom:
             - configMapRef:
                 name: ci-triage-config
-            - secretRef:
-                name: ci-triage-credentials
           env:
-            - name: SVC
-              value: agent-monitor
-            - name: AMQP_URL
-              valueFrom:
-                secretKeyRef:
-                  name: ci-triage-credentials
-                  key: AMQP_MONITOR
-          ports:
-            - name: http
-              containerPort: 8080
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8080
-            initialDelaySeconds: 3
-            periodSeconds: 5
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 15
-            periodSeconds: 15
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_MONITOR
+              value: "amqp://ci_agent_monitor_scan:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 320Mi
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-          volumeMounts:
-            - name: work
-              mountPath: /var/lib/ci-triage
-      volumes:
-        - name: work
-          emptyDir: {}
+              memory: "64Mi"
+              cpu: "50m"
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-triage
+  name: agent-triage-classify
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: triage
-    app.kubernetes.io/part-of: ci-triage-demo
+    mode: classify
 spec:
   replicas: 1
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
-      app: ci-triage-agent
-      stage: triage
+      app: agent-triage-classify
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
-        app: ci-triage-agent
+        app: agent-triage-classify
         stage: triage
-        app.kubernetes.io/part-of: ci-triage-demo
+        mode: classify
     spec:
-      imagePullSecrets:
-        - name: harbor-pull
-      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
-      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
-      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
-      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values:
-                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-triage
+        - name: agent-triage-classify
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-triage"]
+          ports:
+            - containerPort: 8080
           envFrom:
             - configMapRef:
                 name: ci-triage-config
-            - secretRef:
-                name: ci-triage-credentials
           env:
-            - name: SVC
-              value: agent-triage
-            - name: AMQP_URL
-              valueFrom:
-                secretKeyRef:
-                  name: ci-triage-credentials
-                  key: AMQP_TRIAGE
-          ports:
-            - name: http
-              containerPort: 8080
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8080
-            initialDelaySeconds: 3
-            periodSeconds: 5
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 15
-            periodSeconds: 15
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_TRIAGE
+              value: "amqp://ci_agent_triage_classify:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 320Mi
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-          volumeMounts:
-            - name: work
-              mountPath: /var/lib/ci-triage
-      volumes:
-        - name: work
-          emptyDir: {}
+              memory: "64Mi"
+              cpu: "50m"
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-reviewer
+  name: agent-reviewer-gate1
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: reviewer
-    app.kubernetes.io/part-of: ci-triage-demo
+    mode: gate1
 spec:
   replicas: 1
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
-      app: ci-triage-agent
-      stage: reviewer
+      app: agent-reviewer-gate1
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
-        app: ci-triage-agent
+        app: agent-reviewer-gate1
         stage: reviewer
-        app.kubernetes.io/part-of: ci-triage-demo
+        mode: gate1
     spec:
-      imagePullSecrets:
-        - name: harbor-pull
-      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
-      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
-      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
-      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values:
-                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-reviewer
+        - name: agent-reviewer-gate1
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
-          command: ["ci-agent-reviewer"]
+          command: ["ci-agent-reviewer-gate1"]
+          ports:
+            - containerPort: 8080
           envFrom:
             - configMapRef:
                 name: ci-triage-config
-            - secretRef:
-                name: ci-triage-credentials
           env:
-            - name: SVC
-              value: agent-reviewer
-            - name: AMQP_URL
-              valueFrom:
-                secretKeyRef:
-                  name: ci-triage-credentials
-                  key: AMQP_REVIEWER
-          ports:
-            - name: http
-              containerPort: 8080
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8080
-            initialDelaySeconds: 3
-            periodSeconds: 5
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 15
-            periodSeconds: 15
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_REVIEWER
+              value: "amqp://ci_agent_reviewer_gate1:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 320Mi
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-          volumeMounts:
-            - name: work
-              mountPath: /var/lib/ci-triage
-      volumes:
-        - name: work
-          emptyDir: {}
+              memory: "64Mi"
+              cpu: "50m"
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-remediation
+  name: agent-reviewer-gate2
+  namespace: ci-triage
+  labels:
+    app: ci-triage-agent
+    stage: reviewer
+    mode: gate2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent-reviewer-gate2
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: agent-reviewer-gate2
+        stage: reviewer
+        mode: gate2
+    spec:
+      containers:
+        - name: agent-reviewer-gate2
+          image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
+          command: ["ci-agent-reviewer-gate2"]
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: ci-triage-config
+          env:
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_REVIEWER
+              value: "amqp://ci_agent_reviewer_gate2:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-reviewer-gate3
+  namespace: ci-triage
+  labels:
+    app: ci-triage-agent
+    stage: reviewer
+    mode: gate3
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent-reviewer-gate3
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: agent-reviewer-gate3
+        stage: reviewer
+        mode: gate3
+    spec:
+      containers:
+        - name: agent-reviewer-gate3
+          image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
+          command: ["ci-agent-reviewer-gate3"]
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: ci-triage-config
+          env:
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_REVIEWER
+              value: "amqp://ci_agent_reviewer_gate3:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-remediation-fix
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: remediation
-    app.kubernetes.io/part-of: ci-triage-demo
+    mode: fix
 spec:
   replicas: 1
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
-      app: ci-triage-agent
-      stage: remediation
+      app: agent-remediation-fix
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
-        app: ci-triage-agent
+        app: agent-remediation-fix
         stage: remediation
-        app.kubernetes.io/part-of: ci-triage-demo
+        mode: fix
     spec:
-      imagePullSecrets:
-        - name: harbor-pull
-      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
-      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
-      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
-      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values:
-                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-remediation
+        - name: agent-remediation-fix
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-remediation"]
+          ports:
+            - containerPort: 8080
           envFrom:
             - configMapRef:
                 name: ci-triage-config
-            - secretRef:
-                name: ci-triage-credentials
           env:
-            - name: SVC
-              value: agent-remediation
-            - name: AMQP_URL
-              valueFrom:
-                secretKeyRef:
-                  name: ci-triage-credentials
-                  key: AMQP_REMEDIATION
-          ports:
-            - name: http
-              containerPort: 8080
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8080
-            initialDelaySeconds: 3
-            periodSeconds: 5
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 15
-            periodSeconds: 15
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_REMEDIATION
+              value: "amqp://ci_agent_remediation_fix:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 320Mi
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-          volumeMounts:
-            - name: work
-              mountPath: /var/lib/ci-triage
-      volumes:
-        - name: work
-          emptyDir: {}
+              memory: "64Mi"
+              cpu: "50m"
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-reproduction
+  name: agent-reproduction-verify
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: reproduction
-    app.kubernetes.io/part-of: ci-triage-demo
+    mode: verify
 spec:
   replicas: 1
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
-      app: ci-triage-agent
-      stage: reproduction
+      app: agent-reproduction-verify
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
-        app: ci-triage-agent
+        app: agent-reproduction-verify
         stage: reproduction
-        app.kubernetes.io/part-of: ci-triage-demo
+        mode: verify
     spec:
-      imagePullSecrets:
-        - name: harbor-pull
-      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
-      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
-      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
-      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values:
-                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-reproduction
+        - name: agent-reproduction-verify
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
-          command: ["ci-agent-reproduction"]
+          command: ["ci-agent-reproduction-verify"]
+          ports:
+            - containerPort: 8080
           envFrom:
             - configMapRef:
                 name: ci-triage-config
-            - secretRef:
-                name: ci-triage-credentials
           env:
-            - name: SVC
-              value: agent-reproduction
-            - name: AMQP_URL
-              valueFrom:
-                secretKeyRef:
-                  name: ci-triage-credentials
-                  key: AMQP_REPRODUCTION
-            - name: REPRO_MAX_RUNS
-              value: "3"
-          ports:
-            - name: http
-              containerPort: 8080
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8080
-            initialDelaySeconds: 3
-            periodSeconds: 5
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 15
-            periodSeconds: 15
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_REPRODUCTION
+              value: "amqp://ci_agent_reproduction_verify:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 320Mi
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-          volumeMounts:
-            - name: work
-              mountPath: /var/lib/ci-triage
-      volumes:
-        - name: work
-          emptyDir: {}
+              memory: "64Mi"
+              cpu: "50m"
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-regression
+  name: agent-reproduction-evidence
+  namespace: ci-triage
+  labels:
+    app: ci-triage-agent
+    stage: reproduction
+    mode: evidence
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent-reproduction-evidence
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: agent-reproduction-evidence
+        stage: reproduction
+        mode: evidence
+    spec:
+      containers:
+        - name: agent-reproduction-evidence
+          image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
+          command: ["ci-agent-reproduction-evidence"]
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: ci-triage-config
+          env:
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_REPRODUCTION
+              value: "amqp://ci_agent_reproduction_evidence:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-regression-check
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: regression
-    app.kubernetes.io/part-of: ci-triage-demo
+    mode: check
 spec:
   replicas: 1
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
-      app: ci-triage-agent
-      stage: regression
+      app: agent-regression-check
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
-        app: ci-triage-agent
+        app: agent-regression-check
         stage: regression
-        app.kubernetes.io/part-of: ci-triage-demo
+        mode: check
     spec:
-      imagePullSecrets:
-        - name: harbor-pull
-      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
-      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
-      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
-      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values:
-                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-regression
+        - name: agent-regression-check
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
-          command: ["ci-agent-regression"]
+          command: ["ci-agent-regression-check"]
+          ports:
+            - containerPort: 8080
           envFrom:
             - configMapRef:
                 name: ci-triage-config
-            - secretRef:
-                name: ci-triage-credentials
           env:
-            - name: SVC
-              value: agent-regression
-            - name: AMQP_URL
-              valueFrom:
-                secretKeyRef:
-                  name: ci-triage-credentials
-                  key: AMQP_REGRESSION
-          ports:
-            - name: http
-              containerPort: 8080
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8080
-            initialDelaySeconds: 3
-            periodSeconds: 5
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 15
-            periodSeconds: 15
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_REGRESSION
+              value: "amqp://ci_agent_regression_check:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 320Mi
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-          volumeMounts:
-            - name: work
-              mountPath: /var/lib/ci-triage
-      volumes:
-        - name: work
-          emptyDir: {}
+              memory: "64Mi"
+              cpu: "50m"
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-ticketing
+  name: agent-regression-bisect
+  namespace: ci-triage
+  labels:
+    app: ci-triage-agent
+    stage: regression
+    mode: bisect
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent-regression-bisect
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: agent-regression-bisect
+        stage: regression
+        mode: bisect
+    spec:
+      containers:
+        - name: agent-regression-bisect
+          image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
+          command: ["ci-agent-regression-bisect"]
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: ci-triage-config
+          env:
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_REGRESSION
+              value: "amqp://ci_agent_regression_bisect:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-ticketing-create
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: ticketing
-    app.kubernetes.io/part-of: ci-triage-demo
+    mode: create
 spec:
   replicas: 1
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
-      app: ci-triage-agent
-      stage: ticketing
+      app: agent-ticketing-create
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
-        app: ci-triage-agent
+        app: agent-ticketing-create
         stage: ticketing
-        app.kubernetes.io/part-of: ci-triage-demo
+        mode: create
     spec:
-      imagePullSecrets:
-        - name: harbor-pull
-      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
-      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
-      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
-      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values:
-                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-ticketing
+        - name: agent-ticketing-create
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-ticketing"]
+          ports:
+            - containerPort: 8080
           envFrom:
             - configMapRef:
                 name: ci-triage-config
-            - secretRef:
-                name: ci-triage-credentials
           env:
-            - name: SVC
-              value: agent-ticketing
-            - name: AMQP_URL
-              valueFrom:
-                secretKeyRef:
-                  name: ci-triage-credentials
-                  key: AMQP_TICKETING
-            - name: TICKET_BACKEND
-              value: "jira-mock"
-          ports:
-            - name: http
-              containerPort: 8080
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8080
-            initialDelaySeconds: 3
-            periodSeconds: 5
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 15
-            periodSeconds: 15
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_TICKETING
+              value: "amqp://ci_agent_ticketing_create:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 320Mi
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-          volumeMounts:
-            - name: work
-              mountPath: /var/lib/ci-triage
-      volumes:
-        - name: work
-          emptyDir: {}
+              memory: "64Mi"
+              cpu: "50m"
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-reporting
+  name: agent-reporting-case
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: reporting
-    app.kubernetes.io/part-of: ci-triage-demo
+    mode: case
 spec:
   replicas: 1
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
-      app: ci-triage-agent
-      stage: reporting
+      app: agent-reporting-case
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
-        app: ci-triage-agent
+        app: agent-reporting-case
         stage: reporting
-        app.kubernetes.io/part-of: ci-triage-demo
+        mode: case
     spec:
-      imagePullSecrets:
-        - name: harbor-pull
-      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
-      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
-      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
-      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values:
-                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-reporting
+        - name: agent-reporting-case
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
-          command: ["ci-agent-reporting"]
+          command: ["ci-agent-reporting-case"]
+          # 方案 A（12 agent）：reporting 只 1 个 agent，case+daily 同进程承载（daily 走 case 通道 input.kind=daily）
+          ports:
+            - containerPort: 8080
           envFrom:
             - configMapRef:
                 name: ci-triage-config
-            - secretRef:
-                name: ci-triage-credentials
           env:
-            - name: SVC
-              value: agent-reporting
-            - name: AMQP_URL
-              valueFrom:
-                secretKeyRef:
-                  name: ci-triage-credentials
-                  key: AMQP_REPORTING
-          ports:
-            - name: http
-              containerPort: 8080
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8080
-            initialDelaySeconds: 3
-            periodSeconds: 5
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 15
-            periodSeconds: 15
+            - name: HTTP_PORT
+              value: "8080"
+            - name: AMQP_REPORTING
+              value: "amqp://ci_agent_reporting_case:PASSWORD@rabbitmq.infra-database.svc.cluster.local:5672/ci"
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 320Mi
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-          volumeMounts:
-            - name: work
-              mountPath: /var/lib/ci-triage
-      volumes:
-        - name: work
-          emptyDir: {}
+              memory: "64Mi"
+              cpu: "50m"
+

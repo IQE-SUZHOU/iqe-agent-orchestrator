@@ -129,7 +129,7 @@
     },
     "nodes": {
       "type": "object",
-      "minProperties": 13,
+      "minProperties": 12,
       "patternProperties": {
         "^[a-z]+\\.[a-z][a-z0-9_]*$": { "$ref": "#/definitions/node" }
       },

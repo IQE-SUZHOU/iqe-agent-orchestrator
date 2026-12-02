@@ -39,7 +39,6 @@ STATUS_AFTER: dict[tuple[str, str], str] = {
     ("ticketing", "create"): "ticketed",
     ("reviewer", "gate3"): "ticket_approved",
     ("reporting", "case"): "reported",
-    ("reporting", "daily"): "reported",
 }
 
 Latest = Callable[[str, "str | None"], dict[str, Any]]
@@ -188,7 +187,12 @@ async def store_artifacts(
                 output=output,
             )
     elif stage == "reporting":
-        if mode == "daily":
+        # 方案 A（12 agent）：reporting 单节点（case），daily 折叠进 case 通道。
+        # 落库按 input.kind 区分：kind=daily → save_daily_report；否则 case 报告 + kb 回写。
+        # legacy 是 P3 前冻结的逐字实现，kind 字段在 12-agent 方案才引入，legacy 路径无此字段，
+        # 这里取 kind=None 走 case 分支（daily 落库实际走 P3+ 的 graph._store_artifacts，见下）。
+        kind = None
+        if kind == "daily":
             day = output.get("day") or today()
             metrics = output.get("metrics") or {}
             await db.save_daily_report(

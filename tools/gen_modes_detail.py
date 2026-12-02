@@ -14,7 +14,7 @@ modes_detail 把每个 mode 的输入/输出契约拆开写清，顶层并集保
   纯可选上下文（requested_focus / day 等）不进 required，避免误伤。
 - output.required = stage 级 required ∪（该 mode 观测恒出现 ∩ stage 级已声明字段）。
   只收已声明字段，不给契约凭空加长。
-- 没有 golden 覆盖的 mode（monitor.scan / reporting.daily 由调度触发，不在 case 计划内）
+- 没有 golden 覆盖的 mode（monitor.scan 由调度触发，不在 case 计划内）
   标记 ``x-observed: false``，其 required 沿用 stage 级，不做无据收紧。
 
 用法::

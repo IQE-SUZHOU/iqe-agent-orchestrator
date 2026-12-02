@@ -18,7 +18,25 @@ MGMT_PORT="${MGMT_PORT:-15672}"
 # vhost 名就是 ci：AMQP URI amqp://user:pw@host/ci 里的路径首段是分隔符，
 # 带斜杠的 "/ci" 是另一个 vhost 名字（不存在）。rabbitmqctl -p 要用不带斜杠的这个。
 VHOST="${MQ_VHOST:-ci}"
-STAGES=(monitor triage reviewer remediation reproduction regression ticketing reporting)
+# 方案 A：12 个独立 agent（stage.mode 粒度，严格对照原图「AI Agent Pipeline for IQE
+# Validation」12 框）。每项 "module|agent_key"，agent_key 用于
+# AMQP 账号（ci_agent_<stage>_<mode>，点号转下划线）与 81xx 端口。
+# 注：reporting 只 1 个 agent（case+daily 同进程，daily 是 case 报告的一种触发）；
+# 原图 9 Reporting 含 daily report 子项但非独立 agent。
+STAGES=(
+  "iqe_agents.monitor.main|monitor.scan"
+  "iqe_agents.triage.main|triage.classify"
+  "iqe_agents.reviewer.main|reviewer.gate1"
+  "iqe_agents.reviewer_gate2.main|reviewer.gate2"
+  "iqe_agents.reviewer_gate3.main|reviewer.gate3"
+  "iqe_agents.remediation.main|remediation.fix"
+  "iqe_agents.reproduction.main|reproduction.verify"
+  "iqe_agents.reproduction_evidence.main|reproduction.evidence"
+  "iqe_agents.regression.main|regression.check"
+  "iqe_agents.regression_bisect.main|regression.bisect"
+  "iqe_agents.ticketing.main|ticketing.create"
+  "iqe_agents.reporting.main|reporting.case"
+)
 
 log() { printf '[entrypoint] %s\n' "$*"; }
 die() {
@@ -186,20 +204,25 @@ done
 curl -fsS -m 2 "http://127.0.0.1:${HTTP_PORT}/readyz" >/dev/null 2>&1 \
   || die "编排层 /readyz 未就绪（拓扑没声明成功）"
 
-# ------------------------------------------------------------------ 4) 8 个 Agent（端口与 scripts/run_local.sh 的 8101..8108 一致）
-agent_port() {
-  local i=8100 s
-  for s in "${STAGES[@]}"; do
+# ------------------------------------------------------------------ 4) 12 个 Agent（方案 A，严格对照原图 12 框，端口 8101..8112）
+# 端口 8101..8112 按 STAGES 下标（+8101）；STAGES 是 12 个 "module|agent_key" 项（严格对照原图 12 框）
+agent_port() { # $1 = agent_key（如 "reviewer.gate1"）
+  local i=0 entry
+  for entry in "${STAGES[@]}"; do
     i=$((i + 1))
-    [ "$s" = "$1" ] && { printf '%s' "$i"; return; }
+    [ "${entry#*|}" = "$1" ] && { printf '%s' "$((8100 + i))"; return; }
   done
   return 1
 }
-for s in "${STAGES[@]}"; do
-  start_proc "agent-$s" "iqe_agents.$s.main" "$(amqp "ci_agent_$s")" "$(agent_port "$s")" "agent-$s"
+for entry in "${STAGES[@]}"; do
+  module="${entry%|*}"
+  s="${entry#*|}"
+  acc="ci_agent_$(echo "$s" | tr '.' '_')"
+  start_proc "agent-$(echo "$s" | tr '.' '-')" "$module" "$(amqp "$acc")" "$(agent_port "$s")" "agent-$(echo "$s" | tr '.' '-')"
 done
 
-for s in "${STAGES[@]}"; do
+for entry in "${STAGES[@]}"; do
+  s="${entry#*|}"
   port="$(agent_port "$s")"
   for _ in $(seq 1 60); do
     curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1 && break
