@@ -6,8 +6,8 @@
 
 export interface ChatContext {
   sessionId: string;
-  /** 可选上下文：把某个 Case 带进对话（mock 阶段仅作提示用） */
-  caseId?: string | null;
+  /** 可选上下文：把某个子任务带进对话（mock 阶段仅作提示用） */
+  subtaskId?: string | null;
 }
 
 export interface ChatDelta {
@@ -50,19 +50,21 @@ function draftReply(input: string, ctx: ChatContext): string {
     lines.push("");
   }
 
-  if (ctx.caseId) {
-    lines.push(`当前会话绑定了 Case \`${ctx.caseId}\`，可直接查看 [Case 详情](/cases/${ctx.caseId})。`);
+  if (ctx.subtaskId) {
+    lines.push(
+      `当前会话绑定了子任务 \`${ctx.subtaskId}\`，可直接查看 [子任务详情](/subtasks/${ctx.subtaskId})。`,
+    );
     lines.push("");
   }
 
   lines.push("我在这个控制台里可以帮你做这些事（都只读，不会改动数据）：");
   lines.push("");
-  lines.push("1. 按 Case 汇总分诊进展——状态、信号、计划来源与步骤链。");
+  lines.push("1. 按子任务汇总分诊进展——状态、信号、计划来源与步骤链。");
   lines.push("2. 解释编排计划：Workflow 注册表命中了哪条规则、步骤如何串。");
-  lines.push("3. 找出异常线索：DLQ 条目、`blocked` 的 Case、超时与重试。");
-  lines.push("4. 给出下一步动作建议：重放某个 Case、触发一轮扫描、查看某天日报。");
+  lines.push("3. 找出异常线索：DLQ 条目、`blocked` 的子任务、超时与重试。");
+  lines.push("4. 给出下一步动作建议：重放某个子任务、触发一轮扫描、查看某天日报。");
   lines.push("");
-  lines.push("接入后端后（`POST /api/chat`，SSE 流式），这里会换成真实模型回答，并把结论落到具体 Case / 计划上。");
+  lines.push("接入后端后（`POST /api/chat`，SSE 流式），这里会换成真实模型回答，并把结论落到具体子任务 / 计划上。");
 
   return lines.join("\n");
 }
@@ -98,7 +100,11 @@ const httpAdapter: ChatAdapter = {
       res = await fetch("/api/chat", {
         method: "POST",
         headers: { "content-type": "application/json", accept: "text/event-stream" },
-        body: JSON.stringify({ session_id: ctx.sessionId, message: input, case_id: ctx.caseId ?? null }),
+        body: JSON.stringify({
+          session_id: ctx.sessionId,
+          message: input,
+          subtask_id: ctx.subtaskId ?? null,
+        }),
         signal,
       });
     } catch (e) {

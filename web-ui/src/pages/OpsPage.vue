@@ -59,7 +59,7 @@ const mode = ref("classify");
 const stepId = ref("s1");
 const attempt = ref(1);
 const publishTimes = ref(2);
-const caseId = ref("");
+const subtaskId = ref("");
 const injecting = ref(false);
 const injectResult = ref<InjectResult | null>(null);
 
@@ -73,7 +73,7 @@ async function inject() {
       kind: kind.value,
       stage: stage.value.trim() || "triage",
       mode: mode.value.trim() || "classify",
-      case_id: caseId.value.trim() || null,
+      subtask_id: subtaskId.value.trim() || null,
       step_id: stepId.value.trim() || "s1",
       attempt: Number(attempt.value) || 1,
       publish_times: Number(publishTimes.value) || 1,
@@ -81,9 +81,11 @@ async function inject() {
     const r = injectResult.value;
     if (kind.value === "bad_command" && r.dlq_rows === 0) {
       // 幂等层（claim / has_result）先命中就 ack 了，消息根本走不到契约校验，自然不进 DLQ
-      message.warning(`已发布但没进 DLQ：幂等键 ${r.idempotency_key} 已被消费过，换 case_id / step / attempt 再试`);
+      message.warning(
+        `已发布但没进 DLQ：幂等键 ${r.idempotency_key} 已被消费过，换 subtask_id / step / attempt 再试`,
+      );
     } else {
-      message.success(`注入完成：${r.case_id}`);
+      message.success(`注入完成：${r.subtask_id}`);
     }
     await load();
   } catch (e) {
@@ -173,7 +175,7 @@ onBeforeUnmount(stopAuto);
         icon="inbox"
         tone="danger"
         :title="d.reason ?? d.idempotency_key ?? `#${d.id}`"
-        :description="`${d.stage ?? '-'} · ${d.case_id ?? '-'} · ${textOf(d.body, 120)}`"
+        :description="`${d.stage ?? '-'} · ${d.subtask_id ?? '-'} · ${textOf(d.body, 120)}`"
       >
         <template #control>
           <span class="tnum muted">{{ relTime(d.created_at) }}</span>
@@ -202,7 +204,7 @@ onBeforeUnmount(stopAuto);
         故障注入演练（POST /api/ops/inject）
       </summary>
       <div class="fold-body">
-        <p class="warn">这会<strong>真的往总线发命令</strong>，用来验证幂等去重与 DLQ 落库；请先确认当前环境可以接收测试 Case。</p>
+        <p class="warn">这会<strong>真的往总线发命令</strong>，用来验证幂等去重与 DLQ 落库；请先确认当前环境可以接收测试子任务。</p>
 
         <div class="chips" role="group" aria-label="注入类型">
           <button
@@ -240,8 +242,8 @@ onBeforeUnmount(stopAuto);
             <input v-model.number="publishTimes" class="input tnum" type="number" min="1" />
           </label>
           <label>
-            <span>case_id（留空自动生成）</span>
-            <input v-model="caseId" class="input" type="text" placeholder="inject-xxxxxxxxxxxx" />
+            <span>subtask_id（留空自动生成）</span>
+            <input v-model="subtaskId" class="input" type="text" placeholder="inject-xxxxxxxxxxxx" />
           </label>
         </div>
 
@@ -255,8 +257,8 @@ onBeforeUnmount(stopAuto);
             <span class="v mono">{{ injectResult.idempotency_key }}</span>
           </div>
           <div class="kv-row">
-            <span class="k">case_id</span>
-            <span class="v mono">{{ injectResult.case_id }}</span>
+            <span class="k">subtask_id</span>
+            <span class="v mono">{{ injectResult.subtask_id }}</span>
           </div>
           <div class="kv-row">
             <span class="k">已发命令</span>

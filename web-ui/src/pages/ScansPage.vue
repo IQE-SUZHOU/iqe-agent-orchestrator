@@ -17,6 +17,7 @@ import type {
   JenkinsPipelines,
   Scan,
   ScanResult,
+  TaskRow,
 } from "../api/types";
 import { fmtTime, statusTone, textOf } from "../utils/format";
 
@@ -185,10 +186,11 @@ function planDesc(p: InspectionPlan): string {
 }
 
 const COUNT_LABELS: Record<string, string> = {
+  tasks: "task",
   observed: "观察",
   promoted: "立案",
   suppressed: "抑制",
-  cases_created: "建案",
+  subtasks_created: "建子任务",
   errors_promoted: "错误立案",
   observed_only: "仅观察",
 };
@@ -218,6 +220,30 @@ function pipelineSummary(p: InspectionPlan): string {
   const names = p.pipelines.slice(0, 3).join(" · ");
   const more = p.pipelines.length > 3 ? ` 等 ${p.pipelines.length} 条` : "";
   return names + more;
+}
+
+/* ── 扫描台账：点行展开该轮 task 拆分（懒加载） ── */
+const expandedScanId = ref<string | null>(null);
+const scanTasks = ref<TaskRow[]>([]);
+const scanTasksLoading = ref(false);
+
+async function toggleScan(scanId: string) {
+  if (expandedScanId.value === scanId) {
+    expandedScanId.value = null;
+    scanTasks.value = [];
+    return;
+  }
+  expandedScanId.value = scanId;
+  scanTasksLoading.value = true;
+  scanTasks.value = [];
+  try {
+    const res = await api.tasks({ scan_id: scanId, limit: 100 });
+    scanTasks.value = res.items;
+  } catch (e) {
+    message.error((e as Error).message);
+  } finally {
+    scanTasksLoading.value = false;
+  }
 }
 
 let seq = 0;
@@ -327,25 +353,55 @@ async function removePlan(p: InspectionPlan) {
   }
 }
 
-/* ── 一次性巡检（不建计划）：走夹具，来源写清楚 ── */
-const manualJobs = ref("");
+/* ── 一次性巡检（不建计划）：pipeline 多选 + 手填 URL，每个 pipeline 一个 task ── */
+const manualPipelines = ref<string[]>([]);
+const manualPipelineQuery = ref("");
+const manualUrls = ref("");
 const manualLookback = ref("24h");
 const manualRunning = ref(false);
+
+const manualPipelineChoices = computed(() => {
+  const all = pipelines.value?.items ?? [];
+  const q = manualPipelineQuery.value.trim().toLowerCase();
+  const hit = q ? all.filter((p) => p.name.toLowerCase().includes(q)) : all;
+  return hit.slice(0, 40);
+});
+
+function toggleManualPipeline(name: string) {
+  const i = manualPipelines.value.indexOf(name);
+  if (i >= 0) manualPipelines.value.splice(i, 1);
+  else manualPipelines.value.push(name);
+}
+
+/** 选中（含 url）+ 手填行（URL 或名字原样透传，不校验）合并成 pipelines 参数 */
+const manualPipelinePayload = computed(() => {
+  const out: { name: string; url?: string | null }[] = [];
+  const all = pipelines.value?.items ?? [];
+  for (const name of manualPipelines.value) {
+    const hit = all.find((p) => p.name === name);
+    out.push({ name, url: hit?.url ?? null });
+  }
+  for (const line of manualUrls.value.split("\n")) {
+    const s = line.trim();
+    if (!s) continue;
+    // 完整 URL 就带 url 字段；名字按 Jenkins 路径处理（编排层原样透传）
+    out.push(/^https?:\/\//.test(s) ? { name: s, url: s } : { name: s });
+  }
+  return out;
+});
 
 async function runOnce() {
   if (manualRunning.value) return;
   manualRunning.value = true;
   try {
-    const jobs = manualJobs.value
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const pipelinesArg = manualPipelinePayload.value;
     const r = await api.runScan({
       lookback: manualLookback.value,
-      jobs_filter: jobs.length ? jobs : undefined,
+      pipelines: pipelinesArg.length ? pipelinesArg : undefined,
       wait: true,
     });
-    message.success(`一轮扫描 ${r.scan_id} · ${r.status} · ${countsText(r.counts)}`);
+    const split = r.tasks?.length ? ` · 拆 ${r.tasks.length} 个 task / ${r.subtasks?.length ?? 0} 个子任务` : "";
+    message.success(`一轮扫描 ${r.scan_id} · ${r.status} · ${countsText(r.counts)}${split}`);
     await loadAll();
   } catch (e) {
     message.error((e as Error).message);
@@ -418,7 +474,7 @@ onBeforeUnmount(() => {
       <div class="field column">
         <span class="field-label">巡检哪些 pipeline</span>
         <input v-model="pipelineQuery" class="input jobs" placeholder="搜索 pipeline 名（从 Jenkins 读来的）" />
-        <div v-if="pipelines?.ok" class="chips">
+        <div v-if="pipelines?.configured && pipelines.items.length" class="chips">
           <button
             v-for="p in pipelineChoices"
             :key="p.name"
@@ -433,7 +489,11 @@ onBeforeUnmount(() => {
         </div>
         <p v-else class="field-note">
           <Icon name="warning" :size="13" />
-          {{ pipelines ? `读不到 pipeline 列表：${pipelines.code} · ${pipelines.detail}` : "读取 pipeline 列表…" }}
+          {{
+            pipelines
+              ? `读不到 pipeline 列表：${pipelines.error ?? pipelines.message ?? "未配置 Jenkins"}`
+              : "读取 pipeline 列表…"
+          }}
           —— 也可以直接写全名（Jenkins 上的路径，例如 CI_Infra/deploy-linux-os）
         </p>
         <div v-if="selectedPipelines.length" class="chips">
@@ -614,34 +674,94 @@ onBeforeUnmount(() => {
       </p>
     </div>
 
-    <!-- 扫描台账（含夹具那类） -->
+    <!-- 扫描台账（含夹具那类）：点行展开该轮的 task 拆分明细 -->
     <SectionHeader title="扫描台账" :count="scans.length" />
     <EmptyState v-if="!scans.length" title="还没有扫描记录" hint="巡检计划跑一轮，或下面手动跑一轮，都会留下记录。" />
     <div v-else class="list">
-      <ListItem
-        v-for="s in scans"
-        :key="s.scan_id"
-        :title="s.scan_id"
-        :description="[s.scenario, s.status, countsText(s.counts), fmtTime(s.started_at, 'md')].join(' · ')"
-        :tile-text="s.status"
-        :tone="tileTone(s.status)"
-      >
-        <template #control>
-          <StatusTag :value="s.status" />
-        </template>
-      </ListItem>
+      <template v-for="s in scans" :key="s.scan_id">
+        <ListItem
+          :title="s.scan_id"
+          :description="[s.scenario, s.status, countsText(s.counts), fmtTime(s.started_at, 'md')].join(' · ')"
+          :tile-text="s.status"
+          :tone="tileTone(s.status)"
+          @click="toggleScan(s.scan_id)"
+        >
+          <template #control>
+            <span class="scan-expand" aria-hidden="true">{{ expandedScanId === s.scan_id ? "收起" : "拆分" }}</span>
+            <StatusTag :value="s.status" />
+          </template>
+        </ListItem>
+        <div v-if="expandedScanId === s.scan_id" class="scan-tasks">
+          <p v-if="scanTasksLoading" class="field-note">读取 task 拆分…</p>
+          <template v-else-if="scanTasks.length">
+            <p v-for="t in scanTasks" :key="t.task_id" class="scan-task mono">
+              <StatusTag :value="t.status" />
+              <span class="scan-task-pipeline">{{ t.pipeline }}</span>
+              <span class="scan-task-meta">
+                {{ t.source }} · 子任务 {{ t.subtask_closed ?? 0 }}/{{ t.subtask_count ?? 0 }}
+              </span>
+              <span class="scan-task-id">{{ t.task_id }}</span>
+            </p>
+            <p class="field-note">每个 pipeline 一个 task；subtask 明细在「任务」页点开这条 task 看。</p>
+          </template>
+          <p v-else class="field-note">这一轮没有拆出 task（可能被 blocked 在数据源检查）。</p>
+        </div>
+      </template>
     </div>
 
-    <!-- 一次性巡检：明确标注夹具来源 -->
+    <!-- 一次性巡检：选 pipeline 或手填 URL，每个 pipeline 拆一个 task -->
     <section class="form manual">
       <SectionHeader title="一次性巡检（不建计划）" />
       <p class="field-note">
-        这条路径读的是演示夹具（观测会标 <code>mock-jenkins</code>），用来自检链路通不通，
-        <strong>不是 Jenkins 真值</strong>。要看真值就建一条巡检计划。
+        每个 pipeline 拆一个 task 进 Monitor 队列；只选/填 pipeline 不选场景时，读的是演示夹具
+        （观测会标 <code>mock-jenkins</code>），<strong>不是 Jenkins 真值</strong>。要看真值就建一条巡检计划。
       </p>
-      <div class="field">
-        <span class="field-label">pipeline</span>
-        <input v-model="manualJobs" class="input jobs" placeholder="留空 = 夹具默认范围" />
+      <div class="field column">
+        <span class="field-label">从 Jenkins 拉取</span>
+        <input v-model="manualPipelineQuery" class="input jobs" placeholder="搜索 pipeline 名" />
+        <div v-if="pipelines?.configured && pipelines.items.length" class="chips">
+          <button
+            v-for="p in manualPipelineChoices"
+            :key="p.name"
+            class="chip"
+            type="button"
+            :aria-pressed="manualPipelines.includes(p.name)"
+            @click="toggleManualPipeline(p.name)"
+          >
+            {{ p.name }}
+          </button>
+          <span v-if="!manualPipelineChoices.length" class="field-note">没有匹配的，换个关键词</span>
+        </div>
+        <p v-else class="field-note">
+          <Icon name="warning" :size="13" />
+          {{
+            pipelines
+              ? `拉取不了 pipeline 列表：${pipelines.error ?? pipelines.message ?? "未配置 Jenkins"}`
+              : "读取 pipeline 列表…"
+          }}
+          —— 可以直接在下面手填 URL
+        </p>
+        <div v-if="manualPipelines.length" class="chips">
+          <button
+            v-for="name in manualPipelines"
+            :key="name"
+            class="chip picked"
+            type="button"
+            @click="toggleManualPipeline(name)"
+          >
+            {{ name }} <Icon name="close" :size="13" label="移除" />
+          </button>
+        </div>
+      </div>
+      <div class="field column">
+        <label class="field-label" for="manual-urls">手填 pipeline URL</label>
+        <textarea
+          id="manual-urls"
+          v-model="manualUrls"
+          class="input jobs urls"
+          rows="3"
+          placeholder="每行一条：完整 Jenkins pipeline URL 或名字，不校验合法性，请求失败会明确回 blocked"
+        />
       </div>
       <div class="field">
         <span class="field-label">回看窗口</span>
@@ -658,7 +778,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <button class="btn-secondary" type="button" @click="runOnce" :disabled="manualRunning">
-          {{ manualRunning ? "跑其中…" : "手动跑一轮" }}
+          {{ manualRunning ? "巡检中…" : "手动跑一轮" }}
         </button>
       </div>
     </section>
@@ -779,5 +899,54 @@ onBeforeUnmount(() => {
 .row-skeleton {
   height: var(--row-h);
   border-radius: var(--r-nav);
+}
+
+/* 一次性巡检的手填 URL 多行框 */
+.urls {
+  width: min(560px, 100%);
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: var(--fs-secondary);
+  line-height: 1.5;
+}
+
+/* 扫描台账行右侧的展开提示 */
+.scan-expand {
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+  margin-right: var(--sp-8);
+}
+
+/* task 拆分明细：缩进小行，不画卡片 */
+.scan-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  padding: var(--sp-8) var(--sp-16) var(--sp-12);
+  border-left: 2px solid var(--border-subtle);
+  margin: calc(var(--sp-8) * -1) 0 var(--sp-8) var(--sp-16);
+}
+.scan-task {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  font-size: var(--fs-secondary);
+  color: var(--text-secondary);
+}
+.scan-task-pipeline {
+  color: var(--text);
+  font-weight: 600;
+}
+.scan-task-meta {
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+}
+.scan-task-id {
+  margin-left: auto;
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

@@ -18,6 +18,7 @@ from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common import jenkins
 from iqe_orchestrator.common.config import cfg
+from iqe_orchestrator.common import jenkins
 from iqe_orchestrator.common.contracts import (
     STAGES,
     is_valid_mode,

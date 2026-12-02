@@ -93,7 +93,7 @@ async def main() -> None:
             r = await c.get(css.group(1))
             check("真实 CSS 资产直出", r.status_code == 200, f"({r.status_code})")
 
-        # /ui/bus（Event Bus 配置页）、/ui/debug（「点我试试」）、/ui/scans（巡检计划页）也在名单里：
+        # /ui/bus（Event Bus 配置页）与 /ui/debug（「点我试试」）也在名单里：
         # 页面在接口缺失时用本机兜底数据渲染，所以刷新必须落回 SPA 壳而不是 404。
         for deep in [
             "/ui/tasks",

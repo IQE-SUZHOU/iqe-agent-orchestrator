@@ -200,7 +200,7 @@ export const BUS_AGENTS: BusAgent[] = [
     dlqBindingKey: "ci.dlq.reporting",
     account: "ci_agent_reporting",
     httpPort: 8108,
-    modes: ["reporting.case"],
+    modes: ["reporting.subtask"],
   },
 ];
 

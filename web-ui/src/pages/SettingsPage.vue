@@ -39,9 +39,11 @@ const APPEARANCE = [
 ];
 
 const LINKS = [
-  { path: "/api/cases", note: "Case 台账（status / signal / plan_source / limit 过滤）" },
-  { path: "/api/cases/{id}/detail", note: "单个 Case 的聚合详情（前端详情页用的就是它）" },
-  { path: "/api/stats", note: "按维度分组的计数（cases / stages / tickets / reviews / …）" },
+  { path: "/api/tasks", note: "task 台账（pipeline 级巡检任务，scan_id / status / limit 过滤）" },
+  { path: "/api/subtasks", note: "子任务台账（status / signal / plan_source / limit 过滤）" },
+  { path: "/api/subtasks/{id}/detail", note: "单个子任务的聚合详情（前端详情页用的就是它）" },
+  { path: "/api/jenkins/pipelines", note: "从 Jenkins 拉 pipeline 清单（未配置时回 configured=false）" },
+  { path: "/api/stats", note: "按维度分组的计数（subtasks / stages / tickets / reviews / …）" },
   { path: "/api/totals", note: "总量指标（工作台顶部数字）" },
   { path: "/api/plans", note: "已封存计划" },
   { path: "/api/workflows", note: "Workflow 注册表 + 模式权威 + 路径矩阵" },

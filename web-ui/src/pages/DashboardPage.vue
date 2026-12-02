@@ -55,7 +55,7 @@ const statItems = computed(() => {
   const t = totals.value;
   if (!t) return [];
   return [
-    { label: "Case", value: fmtNum(t.cases) },
+    { label: "子任务", value: fmtNum(t.subtasks) },
     { label: "Stage 执行", value: fmtNum(t.stage_runs) },
     { label: "计划", value: fmtNum(t.plans) },
     { label: "证据", value: fmtNum(t.evidence) },
@@ -70,7 +70,7 @@ const attention = computed<Attention[]>(() => {
   const s = stats.value;
   const dlq = t?.dlq ?? 0;
   const blocked = s
-    ? s.cases.filter((c) => c.status === "blocked").reduce((acc, c) => acc + c.n, 0)
+    ? s.subtasks.filter((c) => c.status === "blocked").reduce((acc, c) => acc + c.n, 0)
     : 0;
   const degraded = s
     ? s.plans.filter((p) => p.degraded).reduce((acc, p) => acc + p.n, 0)
@@ -92,7 +92,7 @@ const attention = computed<Attention[]>(() => {
       to: "/tasks",
       icon: "warning",
       tone: "warning",
-      title: `${blocked} 个 Case 处于 blocked`,
+      title: `${blocked} 个子任务处于 blocked`,
       description: "编排被阻断 · 到任务台账按 blocked 筛选定位",
     });
   }
@@ -109,8 +109,8 @@ const attention = computed<Attention[]>(() => {
   return out;
 });
 
-const caseRows = computed<KVRow[]>(() =>
-  (stats.value?.cases ?? []).map((c) => ({
+const subtaskRows = computed<KVRow[]>(() =>
+  (stats.value?.subtasks ?? []).map((c) => ({
     k: `${c.status} · ${c.signal} · ${c.plan_source ?? "-"}`,
     v: String(c.n),
   })),
@@ -238,16 +238,16 @@ onBeforeUnmount(stopTimer);
         :description="a.description"
       />
     </div>
-    <EmptyState v-else title="没有需要注意的异常" hint="DLQ、blocked Case 与降级计划都为 0。" />
+    <EmptyState v-else title="没有需要注意的异常" hint="DLQ、blocked 子任务与降级计划都为 0。" />
 
-    <SectionHeader title="Case 分布" :count="caseRows.length" />
-    <div v-if="caseRows.length" class="kv">
-      <div v-for="row in caseRows" :key="row.k" class="kv-row">
+    <SectionHeader title="子任务分布" :count="subtaskRows.length" />
+    <div v-if="subtaskRows.length" class="kv">
+      <div v-for="row in subtaskRows" :key="row.k" class="kv-row">
         <span class="k">{{ row.k }}</span>
         <span class="v tnum">{{ row.v }}</span>
       </div>
     </div>
-    <p v-else class="none">暂无 Case 分布</p>
+    <p v-else class="none">暂无子任务分布</p>
 
     <SectionHeader title="工单与评审" :count="ticketReviewRows.length" />
     <div v-if="ticketReviewRows.length" class="kv">

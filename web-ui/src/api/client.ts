@@ -58,6 +58,8 @@ export const api = {
     scenario?: string;
     lookback?: string;
     jobs_filter?: string[];
+    /** 手填/拉取的 pipeline 清单：[{name, url?}]，不校验 URL 合法性（每个 pipeline 一个 task） */
+    pipelines?: { name: string; url?: string | null }[];
     wait?: boolean;
   }) => request<T.ScanResult>("/api/scan", { method: "POST", body: JSON.stringify(body) }),
 
@@ -72,7 +74,7 @@ export const api = {
     }),
   deleteInspection: (planId: string) =>
     request<{ deleted: string }>(`/api/inspections/${encodeURIComponent(planId)}`, { method: "DELETE" }),
-  /** 人工立刻跑一轮：不挪计划自己的下次时刻。wait=true 会等案件跑完，慢。 */
+  /** 人工立刻跑一轮：不挪计划自己的下次时刻。wait=true 会等子任务跑完，慢。 */
   runInspection: (planId: string, wait = false) =>
     request<T.ScanResult>(
       `/api/inspections/${encodeURIComponent(planId)}/run${wait ? "?wait=true" : ""}`,
@@ -91,18 +93,28 @@ export const api = {
   triggerDaily: (day?: string) =>
     request<T.DailyResult>("/api/report/daily", { method: "POST", body: JSON.stringify({ day }) }),
 
-  cases: (f: {
+  /** task 台账：pipeline 级巡检任务，每个 pipeline 一条（GET /api/tasks） */
+  tasks: (f: { scan_id?: string; status?: string; limit?: number } = {}) =>
+    request<{ items: T.TaskRow[]; count: number }>(`/api/tasks${q(f)}`),
+  /** task 详情 + 其 subtask 列表（GET /api/tasks/{id}） */
+  taskDetail: (id: string) =>
+    request<{ task: T.TaskRow; subtasks: T.SubtaskRow[]; count: number }>(
+      `/api/tasks/${encodeURIComponent(id)}`,
+    ),
+
+  subtasks: (f: {
     status?: string;
     signal?: string;
     plan_source?: string;
     limit?: number;
-  } = {}) => request<{ items: T.CaseRow[]; count: number }>(`/api/cases${q(f)}`),
-  caseDetail: (id: string) => request<T.CaseDetail>(`/api/cases/${encodeURIComponent(id)}/detail`),
+  } = {}) => request<{ items: T.SubtaskRow[]; count: number }>(`/api/subtasks${q(f)}`),
+  subtaskDetail: (id: string) =>
+    request<T.SubtaskDetail>(`/api/subtasks/${encodeURIComponent(id)}/detail`),
   replay: (id: string) =>
-    request<{ ok: boolean; gen?: number }>(`/api/cases/${encodeURIComponent(id)}/replay`, {
+    request<{ ok: boolean; gen?: number }>(`/api/subtasks/${encodeURIComponent(id)}/replay`, {
       method: "POST",
     }),
-  planUrl: (id: string) => `/api/cases/${encodeURIComponent(id)}/plan.yaml`,
+  planUrl: (id: string) => `/api/subtasks/${encodeURIComponent(id)}/plan.yaml`,
 
   plans: (limit = 60) => request<{ items: T.PlanRow[] }>(`/api/plans${q({ limit })}`),
   workflows: () =>

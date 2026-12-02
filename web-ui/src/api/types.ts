@@ -18,8 +18,28 @@ export interface Progress {
   [k: string]: unknown;
 }
 
-export interface CaseRow {
-  case_id: string;
+/** pipeline 级巡检任务：taskid = task_<ts32>_<rand16>，每个 pipeline 一条（GET /api/tasks）。 */
+export interface TaskRow {
+  task_id: string;
+  scan_id?: string | null;
+  pipeline: string;
+  pipeline_url?: string | null;
+  /** jenkins | mock */
+  source: string;
+  status: string;
+  counts?: Record<string, number> | null;
+  error?: Record<string, unknown> | null;
+  created_at: string;
+  updated_at?: string | null;
+  /** 后端聚合附带：该 task 下 subtask 总数与完成数 */
+  subtask_count?: number;
+  subtask_closed?: number;
+}
+
+/** job 级分诊任务（原 Case）：subtaskid = <taskid>_<rand16>，与所属 task 天然关联。 */
+export interface SubtaskRow {
+  subtask_id: string;
+  task_id?: string | null;
   run_id?: string | null;
   scan_id?: string | null;
   source?: string | null;
@@ -116,13 +136,13 @@ export interface JenkinsStatus {
   error?: { code?: string; detail?: string } | null;
 }
 
-/** GET /api/jenkins/pipelines：失败也回 200，把原因带回来（选择器要能显示原因）。 */
+/** GET /api/jenkins/pipelines：未配置/拉取失败也回 200，原因原样带回来（选择器要能显示）。 */
 export interface JenkinsPipelines {
-  ok: boolean;
-  code?: string;
-  detail?: string | null;
+  configured: boolean;
+  message?: string | null;
   items: { name: string; url?: string | null; color?: string | null }[];
-  server: string;
+  count?: number;
+  error?: string | null;
 }
 
 export interface WorkflowStep {
@@ -147,7 +167,7 @@ export interface Workflow {
 
 export interface PlanRow {
   plan_id: string;
-  case_id?: string | null;
+  subtask_id?: string | null;
   workflow_key?: string | null;
   source: string;
   degraded: boolean;
@@ -163,7 +183,7 @@ export interface PlanRow {
 
 export interface StageRun {
   id?: number;
-  case_id?: string | null;
+  subtask_id?: string | null;
   scan_id?: string | null;
   run_id?: string | null;
   step_id?: string | null;
@@ -181,7 +201,7 @@ export interface StageRun {
 
 export interface EvidenceItem {
   id: number;
-  case_id: string;
+  subtask_id: string;
   scan_id?: string | null;
   stage: string;
   kind: string;
@@ -256,9 +276,9 @@ export interface KbEntry {
   [k: string]: unknown;
 }
 
-/** GET /api/cases/{id}/detail 聚合响应（详情页一次请求取全部区块） */
-export interface CaseDetail {
-  case: CaseRow;
+/** GET /api/subtasks/{id}/detail 聚合响应（详情页一次请求取全部区块） */
+export interface SubtaskDetail {
+  subtask: SubtaskRow;
   plan: PlanRow | null;
   plan_yaml: string | null;
   trace: StageRun[];
@@ -272,7 +292,7 @@ export interface CaseDetail {
 }
 
 export interface Stats {
-  cases: { status: string; signal: string; plan_source: string | null; n: number }[];
+  subtasks: { status: string; signal: string; plan_source: string | null; n: number }[];
   stages: { stage: string; status: string; n: number; avg_ms: number | null }[];
   tickets: { ticket_status: string; n: number }[];
   reviews: { gate: string; verdict: string; n: number }[];
@@ -285,7 +305,7 @@ export interface Stats {
 
 /** 兼容旧首页 KPI 形状 */
 export interface Totals {
-  cases: number;
+  subtasks: number;
   stage_runs: number;
   plans: number;
   evidence: number;
@@ -303,7 +323,10 @@ export interface ScanResult {
   scan_id: string;
   status: string;
   counts?: Record<string, number>;
-  cases?: CaseRow[];
+  /** 拆分出的 task 清单（每个 pipeline 一条命令 → 一个 taskid） */
+  tasks?: string[];
+  /** 提升生成的 subtask 清单（subtaskid = <taskid>_<rand16>） */
+  subtasks?: string[];
   error?: Record<string, unknown>;
 }
 
@@ -322,12 +345,12 @@ export interface HealthStatus {
   workflows?: number;
 }
 
-/** GET /api/daily-report 的行（daily_reports 表；cases 列存的是 case_id 字符串数组） */
+/** GET /api/daily-report 的行（daily_reports 表；subtasks 列存的是 subtask_id 字符串数组） */
 export interface DailyReport {
   day: string;
   report_md: string;
   metrics: Record<string, unknown>;
-  cases: string[];
+  subtasks: string[];
   published_at: string | null;
 }
 
@@ -348,7 +371,7 @@ export interface DlqItem {
   id: number;
   stage: string | null;
   idempotency_key: string | null;
-  case_id: string | null;
+  subtask_id: string | null;
   reason: string | null;
   body: string | null;
   created_at: string | null;
@@ -359,7 +382,7 @@ export interface InjectRequest {
   kind: "bad_command" | "duplicate_command";
   stage?: string;
   mode?: string;
-  case_id?: string | null;
+  subtask_id?: string | null;
   step_id?: string;
   attempt?: number;
   publish_times?: number;
@@ -367,7 +390,7 @@ export interface InjectRequest {
 
 export interface InjectResult {
   idempotency_key: string;
-  case_id: string;
+  subtask_id: string;
   published: number;
   evidence_rows: number;
   dlq_rows: number;
@@ -507,7 +530,7 @@ export interface MockSendRequest {
   /** 页面编辑的模拟输入 */
   input: Record<string, unknown>;
   /** 省略则由后端生成（建议以 mock- 开头，方便在台账里认出来） */
-  case_id?: string;
+  subtask_id?: string;
   scenario?: string;
   /** true = 跳过服务端契约校验直接投，用来演练 DLQ 路径 */
   skip_validation?: boolean;
@@ -515,12 +538,12 @@ export interface MockSendRequest {
 
 /** 发送回执（接口实现后按此形状返回） */
 export interface MockSendResult {
-  case_id: string;
+  subtask_id: string;
   idempotency_key: string;
   mode: string;
   stage: string;
   published: number;
-  /** 该 case 产出的证据行数：> 0 说明 agent 真的处理了 */
+  /** 该子任务产出的证据行数：> 0 说明 agent 真的处理了 */
   evidence_rows: number;
   /** > 0 说明消息被 agent 拒收进了 DLQ */
   dlq_rows: number;

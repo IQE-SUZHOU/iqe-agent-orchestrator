@@ -1,7 +1,7 @@
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 
-/** Markdown → 安全 HTML（聊天正文 / 日报正文 / Case 详情共用 `.md-body` 样式，规范 §5.10）。 */
+/** Markdown → 安全 HTML（聊天正文 / 日报正文 / 子任务详情共用 `.md-body` 样式，规范 §5.10）。 */
 marked.setOptions({ gfm: true, breaks: false });
 
 export function renderMarkdown(src: string | null | undefined): string {
