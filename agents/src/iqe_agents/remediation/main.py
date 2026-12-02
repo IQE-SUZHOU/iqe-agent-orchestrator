@@ -16,7 +16,7 @@ log = logging.getLogger("agent.remediation")
 def main() -> int:
     cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-remediation"
     log.info("agent_main stage=remediation svc=" + cfg.svc)
-    asyncio.run(AgentRuntime("remediation", handler).run())
+    asyncio.run(AgentRuntime("remediation", handler, modes=["fix"]).run())
     return 0
 
 

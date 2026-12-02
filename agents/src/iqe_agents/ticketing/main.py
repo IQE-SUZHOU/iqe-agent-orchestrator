@@ -16,7 +16,7 @@ log = logging.getLogger("agent.ticketing")
 def main() -> int:
     cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-ticketing"
     log.info("agent_main stage=ticketing svc=" + cfg.svc)
-    asyncio.run(AgentRuntime("ticketing", handler).run())
+    asyncio.run(AgentRuntime("ticketing", handler, modes=["create"]).run())
     return 0
 
 

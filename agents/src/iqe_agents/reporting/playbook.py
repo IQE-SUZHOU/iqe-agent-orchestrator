@@ -439,13 +439,18 @@ async def _daily_report(ctx: Ctx, day: str) -> dict[str, Any]:
 
 async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
+    # 方案 A（12 agent）：reporting 只 1 个 agent，commands 统一 mode=case（q.agent.reporting.case）。
+    # payload.mode 与 payload.input.kind 两个字段都要认：
+    #   - payload.mode=="daily"：旧契约（保留兼容，万一有历史消息）；
+    #   - payload.input.kind=="daily"：新契约（trigger_daily 把 daily 折叠进 case 通道）。
     mode = str(payload.get("mode") or "case")
     src = payload.get("input", {}) or {}
-    if mode == "daily":
+    kind = str(src.get("kind") or "")
+    if mode == "daily" or kind == "daily":
         day = str(src.get("day") or _today())
         return await _daily_report(ctx, day)
-    if mode != "case":
-        raise Blocked("schema_invalid", f"reporting 不支持的 mode={mode}")
+    if mode != "case" and kind != "case":
+        raise Blocked("schema_invalid", f"reporting 不支持的 mode={mode} kind={kind}")
     case_id = src.get("case_id") or ctx.env.get("case_id")
     if not case_id:
         raise Blocked("schema_invalid", "reporting(case) 输入缺少 case_id")

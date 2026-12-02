@@ -1,4 +1,4 @@
-"""regression Agent 入口（Mock）。运行方式：ci-agent-regression（console script）或 python -m iqe_agents.regression.main"""
+"""regression check Agent 入口（Mock）。运行方式：ci-agent-regression-check（console script）或 python -m iqe_agents.regression.main"""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ log = logging.getLogger("agent.regression")
 
 
 def main() -> int:
-    cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-regression"
-    log.info("agent_main stage=regression svc=" + cfg.svc)
-    asyncio.run(AgentRuntime("regression", handler).run())
+    cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-regression-check"
+    log.info("agent_main stage=regression mode=check svc=" + cfg.svc)
+    asyncio.run(AgentRuntime("regression", handler, modes=["check"]).run())
     return 0
 
 

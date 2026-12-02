@@ -1,4 +1,4 @@
-"""reproduction Agent 入口（Mock）。运行方式：ci-agent-reproduction（console script）或 python -m iqe_agents.reproduction.main"""
+"""reproduction verify Agent 入口（Mock）。运行方式：ci-agent-reproduction-verify（console script）或 python -m iqe_agents.reproduction.main"""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ log = logging.getLogger("agent.reproduction")
 
 
 def main() -> int:
-    cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-reproduction"
-    log.info("agent_main stage=reproduction svc=" + cfg.svc)
-    asyncio.run(AgentRuntime("reproduction", handler).run())
+    cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-reproduction-verify"
+    log.info("agent_main stage=reproduction mode=verify svc=" + cfg.svc)
+    asyncio.run(AgentRuntime("reproduction", handler, modes=["verify"]).run())
     return 0
 
 

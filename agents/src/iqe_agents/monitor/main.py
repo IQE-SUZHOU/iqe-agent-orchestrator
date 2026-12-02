@@ -16,7 +16,7 @@ log = logging.getLogger("agent.monitor")
 def main() -> int:
     cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-monitor"
     log.info("agent_main stage=monitor svc=" + cfg.svc)
-    asyncio.run(AgentRuntime("monitor", handler).run())
+    asyncio.run(AgentRuntime("monitor", handler, modes=["scan"]).run())
     return 0
 
 

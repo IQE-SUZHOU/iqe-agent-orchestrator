@@ -1,4 +1,4 @@
-"""reviewer Agent 入口（Mock）。运行方式：ci-agent-reviewer（console script）或 python -m iqe_agents.reviewer.main"""
+"""reviewer gate1 Agent 入口（Mock）。运行方式：ci-agent-reviewer-gate1（console script）或 python -m iqe_agents.reviewer.main"""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ log = logging.getLogger("agent.reviewer")
 
 
 def main() -> int:
-    cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-reviewer"
-    log.info("agent_main stage=reviewer svc=" + cfg.svc)
-    asyncio.run(AgentRuntime("reviewer", handler).run())
+    cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-reviewer-gate1"
+    log.info("agent_main stage=reviewer mode=gate1 svc=" + cfg.svc)
+    asyncio.run(AgentRuntime("reviewer", handler, modes=["gate1"]).run())
     return 0
 
 

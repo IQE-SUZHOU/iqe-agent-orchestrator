@@ -16,7 +16,7 @@ log = logging.getLogger("agent.triage")
 def main() -> int:
     cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-triage"
     log.info("agent_main stage=triage svc=" + cfg.svc)
-    asyncio.run(AgentRuntime("triage", handler).run())
+    asyncio.run(AgentRuntime("triage", handler, modes=["classify"]).run())
     return 0
 
 
