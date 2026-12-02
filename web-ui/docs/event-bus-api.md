@@ -1,9 +1,13 @@
-# Event Bus 配置接口契约（前端已按此写好，后端待补）
+# Event Bus 配置接口契约（已实现，页面已接真数据）
 
-> **状态：后端未实现。** `GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}` 现在都返回 404
-> （实测：`curl http://127.0.0.1:8080/api/bus/topology` → `{"detail":"Not Found"}`）。
-> 前端页面 `/ui/bus`（侧栏「Event Bus」）已经做完：读不到接口就退回本机镜像，写不出去就只存本机草稿，
-> 两处都在页面上标出来，不伪装成 broker 现值。缺口登记在 [backend-api-gaps.md](backend-api-gaps.md) §13。
+> **状态（2026-12-02 更新）：后端已实现并上线 dev 集群。** `bus_api.py` 提供
+> `GET /api/bus/topology`（12 个 mode、命令/回程双队列实时态）、`GET /api/bus/queues[?prefix=]`、
+> `GET /api/bus/queues/{queue}/peek`、`PUT /api/bus/agents/{key}`（key 可为 `stage.mode` 或裸 stage，
+> 支持 `dry_run` / `recreate`，422 带 `contract_errors`）与 `GET /api/bus/changes`（改动台账）。
+> 前端 `/ui/bus` 已重写为 **Agent 队列列表**（一行 = 一个 mode，每行两条队列可点）+
+> **配置弹层**（BusQueueDialog）：数据全部来自上述接口，不再退回本机镜像——
+> 本文早期版本描述的 `src/data/bus-topology.ts` 镜像与 `src/utils/busConfig.ts` 已删除。
+> 下文是拆分前的契约设计稿，与实现有出入处以 `orchestrator/src/iqe_orchestrator/bus_api.py` 为准。
 
 ---
 

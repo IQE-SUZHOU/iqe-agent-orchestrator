@@ -554,15 +554,24 @@ export interface MockSendResult {
 }
 
 /**
- * Event Bus 配置：每个 agent 对接消息队列的参数（队列、绑定键、并发度、TTL、死信、账号）。
- * 契约见 web-ui/docs/event-bus-api.md —— **后端尚未实现**，现在两个接口都返回 404，
- * BusPage 据此退回「本机镜像」（src/data/bus-topology.ts 抄自仓库现有配置）并照常允许编辑。
+ * Event Bus：一行 = 一个 mode 进程（拆分后 12 个），每个进程有一对队列——
+ * 命令队列 q.agent.<mode_key> 与回程队列 q.reply.<mode_key>。
+ * 两条队列的声明参数同源（TTL / 死信指向同一个 mode 配置），配置按 mode 下发。
+ * 后端 GET /api/bus/topology 已实现：broker 实时态 + 仓库/覆盖文件配置一起回。
  */
 export interface BusAgentDto {
   stage: string;
+  mode: string;
+  mode_key: string;
+  /** 命令队列（= cmd_queue，兼容旧字段名） */
   queue: string;
+  cmd_queue: string;
+  /** 回程队列，与命令队列同参数源 */
+  reply_queue: string;
   exchange: string;
+  reply_exchange: string;
   binding_key: string;
+  reply_binding_key: string;
   prefetch: number;
   message_ttl_ms: number;
   dlq_exchange: string;
@@ -570,9 +579,20 @@ export interface BusAgentDto {
   account: string;
   http_port?: number;
   modes?: string[];
+  all_modes?: string[];
+  /** —— broker 实时态（agent 没起来时这些退回配置值 / 0，consumers=0 即是信号） —— */
+  queue_exists?: boolean;
+  reply_queue_exists?: boolean;
+  state?: string;
+  messages?: number;
+  messages_unacknowledged?: number;
+  consumers?: number;
+  binding_keys?: string[];
+  reply_messages?: number;
+  reply_consumers?: number;
 }
 
-/** GET /api/bus/topology 的预期响应（拓扑真值应来自运行中的 broker，不是仓库常量） */
+/** GET /api/bus/topology 的响应（broker 实时 + 配置源合并） */
 export interface BusTopologyResponse {
   vhost: string;
   exchanges: { name: string; type: string; writers: string; consumed_by: string }[];
@@ -584,11 +604,15 @@ export interface BusTopologyResponse {
     ttl_ms: number | null;
     max_length: number | null;
   }[];
-  /** 这批值的出处（broker 实时读取 / stage-contracts 常量 …），页面按它标注来源 */
+  /** 这批值的出处（broker 实时读取 / 仓库默认值 / 覆盖文件），页面按它标注来源 */
   source?: string;
+  /** 信封 TTL（消息体内字段，与队列 TTL 独立，只读展示） */
+  envelope_ttl_ms?: number;
+  /** 配置里应有、但 broker 上没找到的队列名 */
+  queues_missing?: string[];
 }
 
-/** PUT /api/bus/agents/{stage} 的请求体 */
+/** PUT /api/bus/agents/{key} 的请求体（key 写 "stage.mode" 只改一条边界；裸 stage 改该 stage 全部 mode） */
 export interface BusUpdateRequest {
   queue: string;
   exchange: string;
@@ -605,9 +629,79 @@ export interface BusUpdateRequest {
 /** 下发回执：关键在「要不要重启 / 要不要重建队列」，这决定改完是否真的生效 */
 export interface BusUpdateResult {
   stage: string;
+  /** 请求里的 key（stage 或 stage.mode） */
+  key: string;
+  /** key 精确到单 mode 时回 mode 名 */
+  mode?: string | null;
+  /** 实际触达的 mode_key 列表 */
+  targets?: string[];
   changed: string[];
   restart_required: boolean;
   /** true = 改了队列声明参数，必须先删旧队列（RabbitMQ 队列参数不可变） */
   requires_queue_recreate: boolean;
   broker_error?: string | null;
+  /** noop = 无字段变化；其余值说明写到了哪一层（config / broker） */
+  applied?: string;
+  dry_run?: boolean;
+  /** 给运维的补充说明（哪些边界没动、为什么要重建等） */
+  notes?: string[];
+  config_path?: string;
+}
+
+/** GET /api/bus/queues 的单条队列运行状况（大屏别名 queue/unacked 也在里面） */
+export interface BusQueueItem {
+  name: string;
+  queue: string;
+  state?: string;
+  durable?: boolean;
+  messages: number;
+  messages_ready?: number;
+  messages_unacknowledged?: number;
+  unacked?: number | null;
+  consumers?: number;
+  consumer_users?: string[];
+  prefetch?: number | null;
+  arguments?: Record<string, unknown>;
+  bindings?: { exchange: string; routing_key: string }[];
+  memory_bytes?: number;
+  deliver?: number;
+  ack?: number;
+  redeliver?: number;
+  publish_rate?: number | null;
+  deliver_rate?: number | null;
+}
+
+/** GET /api/bus/queues?prefix= 的响应 */
+export interface BusQueuesResponse {
+  vhost: string;
+  collected_at: number;
+  items: BusQueueItem[];
+}
+
+/** GET /api/bus/queues/{queue}/peek 的响应（编排层内存环形缓冲，不是 broker 现值） */
+export interface BusPeekResponse {
+  queue: string;
+  source: string;
+  collected_at: number;
+  broker_reachable?: boolean;
+  total: number;
+  items: Record<string, unknown>[];
+}
+
+/** GET /api/bus/changes 的响应（bus_config_changes 台账，PG 没连时 storage=none） */
+export interface BusChangesResponse {
+  items: {
+    id?: number;
+    created_at?: string;
+    stage: string;
+    changed?: string[] | string;
+    before?: Record<string, unknown>;
+    after?: Record<string, unknown>;
+    note?: string | null;
+    actor?: string | null;
+    applied?: string | null;
+    detail?: string | null;
+  }[];
+  storage: string;
+  note?: string;
 }

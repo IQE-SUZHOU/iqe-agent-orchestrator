@@ -27,7 +27,7 @@ export const router = createRouter({
     { path: "/debug", name: "debug", component: () => import("./pages/DebugPage.vue") },
     // Event Bus 配置页：每个 agent 的队列 / 绑定键 / 并发度（读写接口待补，见 docs/event-bus-api.md）
     { path: "/bus", name: "bus", component: () => import("./pages/BusPage.vue") },
-    { path: "/settings", name: "settings", component: () => import("./pages/SettingsPage.vue") },
+    { path: "/settings", name: "settings", component: () => import("./pages/SettingsLauncher.vue") },
 
     // 旧路由保留可访问（书签/文档链接）：总览 → 工作台，探活 → 运行状态
     { path: "/overview", redirect: "/dashboard" },

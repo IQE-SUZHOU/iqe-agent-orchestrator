@@ -4,6 +4,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** 后端随错误返回的附加结构（如 422 的 contract_errors 逐字段清单），没有则为 undefined */
+    public payload?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ApiError";
@@ -22,13 +24,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     let detail = "";
+    let payload: Record<string, unknown> | undefined;
     try {
       const body = await res.json();
+      if (body && typeof body === "object") payload = body as Record<string, unknown>;
       detail = typeof body?.detail === "string" ? body.detail : JSON.stringify(body);
     } catch {
       detail = await res.text().catch(() => "");
     }
-    throw new ApiError(res.status, detail || `HTTP ${res.status}`);
+    throw new ApiError(res.status, detail || `HTTP ${res.status}`, payload);
   }
   const ct = res.headers.get("content-type") || "";
   if (ct.includes("application/json")) return (await res.json()) as T;
@@ -182,19 +186,37 @@ export const api = {
     }),
 
   /**
-   * Event Bus 现值（GET /api/bus/topology）。
-   * 接口未实现：现在拿到 404，BusPage 退回 src/data/bus-topology.ts 的本机镜像并标注来源。
+   * Event Bus 现值（GET /api/bus/topology）：12 个 mode 的双队列配置 + broker 实时态。
+   * broker 不可达时后端回 502/503，页面显示错误横幅并提供重试，不再退回本机镜像。
    */
   busTopology: () => request<T.BusTopologyResponse>("/api/bus/topology"),
 
   /**
-   * 下发某个 agent 的队列配置（PUT /api/bus/agents/{stage}）。
-   * 接口未实现：现在拿到 404，页面把它当「接口未接入」，改动只存本机草稿并给出请求预览。
-   * 校验语义、生效条件与待办见 web-ui/docs/event-bus-api.md 与 docs/backend-api-gaps.md §12。
+   * 下发某个 mode 的队列配置（PUT /api/bus/agents/{key}）。
+   * key 写 "stage.mode" 只改那一条边界；裸 stage 会一次改该 stage 名下全部 mode。
+   * 422 时响应带 contract_errors（页面按字段显示，不吞掉）。
    */
-  busUpdate: (stage: string, body: T.BusUpdateRequest) =>
-    request<T.BusUpdateResult>(`/api/bus/agents/${encodeURIComponent(stage)}`, {
+  busUpdate: (key: string, body: T.BusUpdateRequest) =>
+    request<T.BusUpdateResult>(`/api/bus/agents/${encodeURIComponent(key)}`, {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+
+  /** 每条队列的运行状况（GET /api/bus/queues）：积压 / 未 ack / 消费者 / 绑定 */
+  busQueues: (prefix?: string) =>
+    request<T.BusQueuesResponse>(
+      `/api/bus/queues${prefix ? `?prefix=${encodeURIComponent(prefix)}` : ""}`,
+    ),
+
+  /** 队列最近消息摘要（GET /api/bus/queues/{queue}/peek，编排层内存环形缓冲） */
+  busQueuePeek: (queue: string, limit = 10) =>
+    request<T.BusPeekResponse>(
+      `/api/bus/queues/${encodeURIComponent(queue)}/peek?limit=${limit}`,
+    ),
+
+  /** Event Bus 改动台账（GET /api/bus/changes） */
+  busChanges: (limit = 20, stage?: string) =>
+    request<T.BusChangesResponse>(
+      `/api/bus/changes?limit=${limit}${stage ? `&stage=${encodeURIComponent(stage)}` : ""}`,
+    ),
 };

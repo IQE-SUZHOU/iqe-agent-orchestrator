@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useDialog, useMessage } from "naive-ui";
 import Icon from "../components/ui/Icon.vue";
 import { ApiError, api } from "../api/client";
@@ -66,7 +65,6 @@ function readStore(): Record<string, string> {
   }
 }
 
-const router = useRouter();
 const message = useMessage();
 const dialog = useDialog();
 
@@ -343,6 +341,7 @@ function validateAll() {
   const target = AGENTS.value.find((a) => a.key === first.key);
   activeKey.value = first.key;
   dir.value = first.dir;
+  dlgOpen.value = true;
   message.warning(`发现 ${bad.length} 处问题，已跳到第一处：${target?.label ?? first.key}`);
   nextTick(gotoIssue);
 }
@@ -364,10 +363,20 @@ function gotoIssue() {
 
 onMounted(loadContracts);
 
-function close() {
-  if (window.history.state && window.history.state.back) router.back();
-  else router.push("/");
+// ---------- 配置弹层（版式对齐 Event Bus 页：列表 → 点队列 → 弹层） ----------
+const dlgOpen = ref(false);
+
+function openDlg(key: string, d: ContractDirection) {
+  activeKey.value = key;
+  dir.value = d;
+  dlgOpen.value = true;
 }
+
+function onDlgKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && dlgOpen.value) dlgOpen.value = false;
+}
+onMounted(() => window.addEventListener("keydown", onDlgKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
 </script>
 
 <template>
@@ -375,10 +384,9 @@ function close() {
     <section class="card" aria-label="Agent 契约设置">
       <header class="card-head">
         <div class="head-title">
-          <h1 class="card-title">Agent 契约</h1>
+          <h1 class="card-title">Agent 设置</h1>
           <p class="card-sub">
-            12 个 agent 按职能给出默认输入 / 输出字段 · 字段表由
-            <code>stage-contracts.json</code> + <code>nodes.json</code> 合出 ·
+            12 个 agent 契约列表：每个 agent 两份可编辑格式（输入 / 输出），点格式弹出层编辑 ·
             <code>GET/PUT /api/agents/contracts</code>
           </p>
         </div>
@@ -398,46 +406,58 @@ function close() {
             全部校验
           </button>
           <button type="button" class="btn-secondary" @click="resetAll">恢复全部默认</button>
-          <button type="button" class="close" aria-label="关闭" title="关闭" @click="close">
-            <Icon name="close" :size="18" />
-          </button>
         </div>
       </header>
 
-      <div class="card-body">
-        <nav class="nav" aria-label="Agent 模式">
-          <button
-            v-for="a in AGENTS"
-            :key="a.key"
-            type="button"
-            class="nav-item"
-            :data-active="a.key === activeKey"
-            :aria-current="a.key === activeKey ? 'true' : undefined"
-            @click="activeKey = a.key"
-          >
-            <Icon :name="a.icon" :size="18" />
-            <span class="nav-text">
-              <span class="nav-label">
-                <span v-if="a.order" class="nav-order mono">{{ a.order }}</span>
-                {{ a.label }}
+      <div class="card-body list">
+        <div v-for="a in AGENTS" :key="a.key" class="agent-row">
+          <div class="who">
+            <div class="name-line">
+              <Icon :name="a.icon" :size="16" />
+              <span v-if="a.order" class="order mono">{{ a.order }}</span>
+              <span class="label">{{ a.label }}</span>
+              <code class="mode mono">{{ a.key }}</code>
+              <span
+                v-if="levels[a.key] !== 'ok'"
+                class="state"
+                :data-level="levels[a.key]"
+                :title="levels[a.key] === 'error' ? 'JSON 语法错误' : '缺少契约字段'"
+              ></span>
+            </div>
+            <p class="summary aux">{{ a.summary }}</p>
+          </div>
+          <div class="queues">
+            <button type="button" class="qbtn" @click="openDlg(a.key, 'input')">
+              <span class="qside">输入格式 · 收</span>
+              <span class="qname mono">{{ requiredOf(a, "input").slice(0, 3).join(" / ") || "无必填字段" }}</span>
+              <span class="qstat tnum">
+                必填 {{ requiredOf(a, "input").length }} · demos/{{ a.source }}
+                <template v-if="a.sourceKind === 'custom'"> · 已定制</template>
               </span>
-              <span class="nav-mode mono">{{ a.mode }}</span>
-            </span>
-            <span
-              v-if="levels[a.key] !== 'ok'"
-              class="state"
-              :data-level="levels[a.key]"
-              :title="levels[a.key] === 'error' ? 'JSON 语法错误' : '缺少契约字段'"
-            />
-          </button>
-        </nav>
+            </button>
+            <button type="button" class="qbtn" @click="openDlg(a.key, 'output')">
+              <span class="qside">输出格式 · 发</span>
+              <span class="qname mono">{{ requiredOf(a, "output").slice(0, 3).join(" / ") || "无必填字段" }}</span>
+              <span class="qstat tnum">
+                必填 {{ requiredOf(a, "output").length }}
+                <template v-if="a.sourceKind === 'custom'"> · 已定制</template>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
 
+    <!-- 契约编辑弹层：版式对齐 Event Bus 的队列配置弹层 -->
+    <div v-if="dlgOpen" class="overlay" @click.self="dlgOpen = false">
+      <section class="dlg-card" role="dialog" aria-modal="true" :aria-label="`编辑 ${active.key} 的契约`">
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">
               <h2>
                 <span v-if="active.order" class="h2-order mono">{{ active.order }}</span>
                 {{ active.label }}
+                <button type="button" class="x" aria-label="关闭" @click="dlgOpen = false">×</button>
               </h2>
               <p class="desc">{{ active.summary }}</p>
               <ul v-if="active.duties?.length" class="duties">
@@ -525,7 +545,7 @@ function close() {
           </div>
 
           <div class="panel-foot">
-            <span class="hint">⌘/Ctrl + S 保存 · Tab 缩进两格</span>
+            <span class="hint">⌘/Ctrl + S 保存 · Tab 缩进两格 · Esc 关闭</span>
             <span class="spacer" />
             <span v-if="dirty" class="hint dirty">未保存</span>
             <button type="button" class="btn-secondary" @click="format">格式化</button>
@@ -540,8 +560,8 @@ function close() {
             </button>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -1017,5 +1037,140 @@ function close() {
   .tabs-note {
     display: none;
   }
+}
+
+/* ---- 列表 + 弹层（版式对齐 Event Bus 页） ---- */
+.card-body.list {
+  display: block;
+  padding-top: var(--sp-8);
+}
+.agent-row {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 1.5fr);
+  gap: var(--sp-16);
+  align-items: center;
+  padding: var(--sp-12) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.agent-row:last-child {
+  border-bottom: none;
+}
+.agent-row .name-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+.agent-row .order {
+  color: var(--text-secondary);
+  font-size: var(--fs-aux);
+}
+.agent-row .label {
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+.agent-row .mode {
+  font-size: var(--fs-aux);
+  color: var(--text-secondary);
+}
+.agent-row .state {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.agent-row .state[data-level="warn"] {
+  background: #d99a2b;
+}
+.agent-row .state[data-level="error"] {
+  background: var(--danger);
+}
+.agent-row .summary {
+  margin: var(--sp-4) 0 0;
+}
+.queues {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-10);
+}
+.qbtn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--r-tile);
+  background: var(--bg);
+  padding: var(--sp-10) var(--sp-12);
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.qbtn:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-weak);
+}
+.qbtn .qside {
+  font-size: var(--fs-min);
+  color: var(--text-secondary);
+}
+.qbtn .qname {
+  font-size: var(--fs-aux);
+  word-break: break-all;
+}
+.qbtn .qstat {
+  font-size: var(--fs-min);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-32) var(--sp-24);
+  background: rgba(15, 17, 21, 0.35);
+  backdrop-filter: blur(8px);
+  animation: overlay-in 0.16s ease-out;
+}
+.dlg-card {
+  width: 100%;
+  max-width: 980px;
+  max-height: calc(100vh - 64px);
+  overflow: auto;
+  background: var(--bg);
+  border-radius: 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.08);
+  animation: card-in 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+@keyframes overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+.dlg-card .panel {
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+  background: transparent;
+}
+.dlg-card .x {
+  border: none;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: var(--sp-2) var(--sp-8);
+  border-radius: var(--r-btn);
+  vertical-align: middle;
+  margin-left: var(--sp-8);
+}
+.dlg-card .x:hover {
+  background: var(--elev-selected);
+  color: var(--text);
 }
 </style>
