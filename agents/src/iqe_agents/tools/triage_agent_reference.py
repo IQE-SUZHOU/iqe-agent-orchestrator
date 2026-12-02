@@ -186,6 +186,8 @@ async def run(count: int = 1) -> None:
             case_id = cmd["case_id"]
             print(f"[收] {RECV_QUEUE}：case={case_id}（新）input={json.dumps(cmd['payload']['input'], ensure_ascii=False)}")
             output = process(cmd["payload"]["input"])          # 处理（替换点=真实推理）
+            print(f"[处理] case={case_id}  读 input(component={output['component']}) → 判别 rca={output['rca']}、"
+                  f"路由 {output['path']}、置信 {output['confidence']}（agent 内部，可换成真实推理/取证）")
             res = result_envelope(cmd, output)
             await res_ex.publish(                              # 推送结果到 q.orch（结果面）
                 aio_pika.Message(
@@ -235,6 +237,8 @@ def run_offline() -> None:
     print(f"[收·离线] {RECV_QUEUE} 的 command（输入）：")
     print(json.dumps(cmd, ensure_ascii=False, indent=2))
     out = process(cmd["payload"]["input"])
+    print(f"[处理·离线] case={cid}  读 input(component={out['component']}) → 判别 rca={out['rca']}、"
+          f"路由 {out['path']}、置信 {out['confidence']}（agent 内部，可换成真实推理/取证）")
     res = result_envelope(cmd, out)
     print(f"[发·离线] {SEND_QUEUE} 的 result（输出）：")
     print(json.dumps(res, ensure_ascii=False, indent=2))
