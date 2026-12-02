@@ -243,18 +243,20 @@ def run_offline() -> None:
     res = result_envelope(cmd, out)
     print(f"[发·离线] {SEND_QUEUE} 的 result（输出）：")
     print(json.dumps(res, ensure_ascii=False, indent=2))
-    print_webui_note(1)
+    print_webui_note(1, live=False)
 
 
-def print_webui_note(processed: int) -> None:
+def print_webui_note(processed: int, *, live: bool = True) -> None:
     """本次 L2 直发在 Web UI 上的反映（加深理解：L2 逐 agent 直发、不建 case，case 级视图基本不可见）。"""
+    if not live:
+        print("（--dry 离线模式：以下为 L2 直发在 Web UI 上「会怎么反映」的说明，本次并未真正收发）")
     print(f"[Web UI] 本次 L2 直发（本脚本消费 {processed} 条）在 Web UI 上的反映：")
     print("  · /ui/ops counters → ci_results_inbound_total{stage=\"triage\",status=\"ok\"} +N"
           "（编排层收到并消费的 triage 结果；Prometheus /metrics 同值，累计）")
     print("  · /ui/agents → triage.classify 契约（输入/输出形状），静态参考，一直可见")
     print("  · /ui/tasks、/ui/ops stats、/ui/reports → 这些是「case 级」视图，看不到本次 L2：")
     print("      因为 L2 直发走 result_without_pending（不建 case、不建 stage_run，NEW-* case 数=0）")
-    print("      → 要看 case 台账 / 各 stage 计数 / 日报，走 L3 /api/scan（编排层驱动建 case），12 agent 全跑后全亮")
+    print("      → 要看 case 台账 / 各 stage 计数 / 日报，走 /api/scan（编排层驱动建 case，见第一部分⑥），12 agent 全跑后全亮")
 
 
 def main() -> int:
