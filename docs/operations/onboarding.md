@@ -1,7 +1,7 @@
 # 团队入门 · IQE CI 分诊编排系统
 
 > 给刚接触本项目的同事。读完你能：① 说清这是什么系统 ② 在本地把它跑起来 ③ 接入自己的 agent 并**按三层测试验证**它正确。
-> 所有命令都已在 `local/iqe-allinone:plan-a8` 容器实跑过（12/12 agent、`/api/scan` 3 case closed、`/trace` 200）。
+> 所有命令都已在 `local/iqe-allinone:demo` 容器实跑过（12/12 agent、`/api/scan` 3 case closed、`/trace` 200）。
 
 ---
 
@@ -51,12 +51,13 @@
 cd LAIC/iqe-agent-orchestrator
 
 # ① 构建 allinone 镜像（编排层 + 12 agent + PG + RabbitMQ 全塞一个镜像）
-PUSH=0 ./deploy/build_image.sh
-#    产物：local/iqe-allinone:plan-a8（本地，不推 Harbor）
+#    注意：是 build_allinone.sh（一体镜像），不是 build_image.sh（生产主镜像）
+PUSH=0 ALLINONE_REPO=local/iqe-allinone TAG=demo bash deploy/build_allinone.sh
+#    产物：local/iqe-allinone:demo（本地，不推 Harbor；tag 可自取，本文示例用 demo）
 
 # ② 起容器（PG:5432 / RabbitMQ:5672+15672 / 编排层 8080→18080 / agent 8101-8112）
 sudo docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
-  local/iqe-allinone:plan-a8
+  local/iqe-allinone:demo
 
 # ③ 等 ~20s 后验活
 sudo docker exec ci-allinone curl -s http://127.0.0.1:8080/readyz | head -c 120; echo
@@ -96,6 +97,7 @@ AgentRuntime("<stage>", handler, modes=["<mode>"]).run()
 
 > 三层递进：**L1 不连 infra（秒级）→ L2 单 stage 直发（12 agent 在跑）→ L3 全链路（交付前）**。
 > 改一行 handler 不该拉 12 个 agent，所以**先 L1**；只有 L1 绿了才进 L2/L3。
+> **本文只给三层判定口径；L1/L2 的详细命令 + 全 12 逐个 + 底层代码链路 + 代码级 mock agent（triage 参考）+ /ui/ops 计数器读法 + RabbitMQ 账号，全在 [agent-验证实操.md](agent-验证实操.md)。**
 
 ### L1 · handler 单测（无 MQ/PG，离线秒级）
 
@@ -211,7 +213,7 @@ make lint && make typecheck   # ruff 干净；mypy 不超存量（94）
 | PG 直连账号 | `ci_orch` 角色 peer 认证失败，连不上 | 用 `psql -h 127.0.0.1 -U postgres` + `PGPASSWORD=ci-demo-pass`（与编排层同账号） |
 | 编排层日志路径 | 真实在 `/var/log/ci-triage/orchestrator.log` | 别找 `/opt/iqe/logs`（不存在） |
 | `stage_runs` 无 `created_at` | 该表排序列不是 created_at | 用 `group by case_id` 或 `order by stage,mode` |
-| demo-pipeline/ci-selfcheck | 只在 `plan-a8` 镜像注册；老容器（13h+）可能没有 | 跑 `command -v demo-pipeline` 没有就重建镜像 |
+| demo-pipeline/ci-selfcheck 命令不存在 | allinone 镜像**已内置**这两个 console script；若你的容器是早期 build（脚本加入前）没有 | `command -v demo-pipeline` 没有就 `deploy/build_allinone.sh` 重建镜像再起容器 |
 | `/ui/agents` 页 | 是**契约设置页**（`GET /api/agents/contracts`，12 条），不是实时队列 | 实时队列看 RabbitMQ 管理台 15672（ci_integration/ci-demo-pass）或 `rabbitmqctl` |
 
 ---

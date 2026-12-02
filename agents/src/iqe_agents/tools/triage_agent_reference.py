@@ -17,7 +17,7 @@ on_command()（内 publish_result）里，注释已标出。
 
 ⚠ 与在跑的 mock triage agent 共用 q.agent.triage.classify（同一命令队列）：命令会被
 在线的某个消费者吃掉。本脚本「触发新 + 消费 + 推送」要独占处理，需先停 mock triage
-（allinone 因 wait -n 不能单停，见 docs/operations/three-stage-verification.md），或换独立 vhost/账号。
+（allinone 因 wait -n 不能单停，见 docs/operations/agent-验证实操.md §6），或换独立 vhost/账号。
 """
 
 from __future__ import annotations

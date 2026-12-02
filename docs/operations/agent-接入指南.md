@@ -16,18 +16,8 @@
 
 ## 1. 启动项目（本地 allinone 容器）
 
-```bash
-cd LAIC/iqe-agent-orchestrator
-# 构建镜像（PG+RabbitMQ+编排层+12 agent 全在一个容器；首次约几分钟）
-sudo -n docker build -f deploy/allinone/Dockerfile -t local/iqe-allinone:dev .
-# 启动（带数据卷，避免 docker rm 清空 PG/MQ）
-sudo -n docker run -d --name ci-allinone -p 18080:8080 \
-  -v ci-pg:/var/lib/postgresql -v ci-mq:/var/lib/rabbitmq local/iqe-allinone:dev
-# 验证
-curl -s http://127.0.0.1:18080/readyz          # 200 = 全就绪
-curl -s http://127.0.0.1:18080/api/config | grep -o '"mode": "plan"'   # 12 agent
-```
-UI：`http://127.0.0.1:18080/ui/`；RabbitMQ 管理台 `:15672`（`ci_integration / ci-demo-pass`，**排障才要，非必需**）。
+> **起容器/验活命令见 [onboarding.md §2](onboarding.md)**（build `deploy/build_allinone.sh` + `docker run` + `/readyz`）。
+> 本文假设容器 `ci-allinone` 已起、`/readyz` 200。UI `http://127.0.0.1:18080/ui/`；RabbitMQ 管理台 `:15672`（`ci_integration / ci-demo-pass`，排障才要）。
 
 ## 2. 接入你的 agent
 
@@ -98,65 +88,28 @@ AgentRuntime("triage", handler, modes=["classify"]).run()
 > 最小权限：你的账号只能 read+consume 自己的 `q.agent.<stage>.<mode>`、write 自己的 `q.orch.<stage>.<mode>`。
 
 > **逐个触发任意 agent**：`mock-inject-triage -n 1 --stage <stage> --action <mode>`（stage/action 取自上表 `stage.mode` 列，如 `--stage reviewer --action gate2`）。
-> 全部 12 个的逐个触发 + 一键演示脚本与预期输出，见 `docs/operations/three-stage-verification.md` 的 L2「全部 12 个 agent」小节。
+> 全部 12 个的逐个触发 + 一键演示脚本与预期输出，见 [agent-验证实操.md](agent-验证实操.md) §4（`l2_direct_send_demo.py` 生成）。
 > 特例 `reporting.case`：handler 要查 PG 里该 case 的数据，需补 `--case-id <已存在的 case>`，否则 `blocked`（合法契约行为）。
 
 ## 3. 验证（L2 为主 / L1 可选）
 
 > 读者定位：**业务方把自己 agent 接进来，要验证的是「我那个 stage.mode 接对没」= L2**。
-> L1 是你自己 handler 的离线单测（可选，照模板抄）。
-
-### 3.1 L2（必须）单 stage 直发 —— 证明你的 agent 接上了
-
-只发**一条**命令到你 stage 的收队列，看它「收 → 处理 → 发结果 → PG 落 evidence → 编排层收到」这条线通没通。
-`mock-inject-triage` 可参数化到任意 stage（`--stage/--action` 改成你负责的那个即可；`--payload-json` 缺省按 stage 给最小合法 input）。
-
-```bash
-# ① 直发 1 条到你 stage（示例 triage.classify；换成你的 stage.mode）
-sudo docker exec ci-allinone mock-inject-triage -n 1 --stage triage --action classify
-#    输出：sent #1/1 case_id=DEMO-xxxx  routing_key=ci.cmd.triage.classify
-
-# ② 看你 stage 的收/发队列：每个 q.agent 应 consumers=1（你的 agent 在线）、messages=0（已 drain）
-sudo docker exec ci-allinone rabbitmqctl -p ci list_queues name messages consumers | grep '<stage>.<mode>'
-
-# ③ PG evidence 落地（DEMO-xxxx 是你那条命令产出的证据）
-sudo docker exec -e PGPASSWORD=ci-demo-pass ci-allinone \
-  psql -h 127.0.0.1 -U postgres ci_triage \
-  -c "select stage,count(*) from evidence where case_id='DEMO-xxxx' group by stage;"
-
-# ④ 编排层日志确认收到该 stage 结果（status=ok 即被收齐）
-sudo docker exec ci-allinone grep 'result_consumed' /var/log/ci-triage/orchestrator.log | grep DEMO-xxxx | tail -1
-```
-判定：② `q.agent.<stage>.<mode>` consumers=1 + ③ evidence 有行 + ④ `result_consumed stage=<你> status=ok` = L2 过。
-> 说明：`messages=0` 不是「没发」，是在线 agent（prefetch=1）立刻取走处理了（150–500ms）；`consumers=1` 才是「你的 agent 真连着」的铁证。
-> Web UI：队列实时（agent 在线/积压）看 **RabbitMQ 管理台 :15672** 或 `rabbitmqctl`；编排层收到计数看 **`/ui/ops`** 的 `ci_results_inbound_total{stage="<你>"}`。
-
-> **幂等（重跑不递增是设计如此，不是 bug）**：`mock-inject-triage` 的 `idempotency_key=<case_id>:<step>:<attempt>` 在固定 `--case-id` 时是**确定的**；第二次同 key，agent 命中 `msg_dedup`（`on conflict do nothing`）记 `dedup_skip`（layer=claim）并**跳过 handler、不写 evidence**，所以 PG 行数不涨。这与真实 CI 语义一致（同一逻辑命令重发不应再产证据/再建单）。**想看递增就别固定 case_id**（缺省每次生成新随机 `DEMO-xxxx`，每跑一次 evidence +3 行）。代码：`agents/common/db.py:99-107`（claim）+ `save_evidence` 纯 INSERT 本应追加、被 dedup 拦在门外。
-
-### 3.2 L1（可选）你的 handler 离线单测
-
-`agents/tests/test_l1_my_handler.py` 是**模板**（测的是 mock triage handler）：用 `MagicMock` 的 Ctx 调你的 handler，
-`validate_stage_contract("<stage>","output")` 验 output 形状 + 缺字段时 `raise Blocked`。
-你要给「自己」的 handler 写离线单测，照此模板抄（不起 broker/PG，秒级）：
-
-```bash
-.venv/bin/python -m pytest agents/tests/test_l1_my_handler.py -v   # 2 passed = 契约形状对
-```
+> **L2 单 stage 直发 4 步命令 + 全 12 逐个 + 幂等说明 + 代码级 mock agent（triage 参考）+ /ui/ops 计数器读法，全在 [agent-验证实操.md](agent-验证实操.md)。**
+> L1 是你自己 handler 的离线单测（可选，模板 `agents/tests/test_l1_my_handler.py`，照抄换 stage/mode）。
 
 ## 4. 给同事 4 条命令（最小动作清单，L2 口径）
 
+> 完整可复制版（含 PG evidence 查询 + Web UI 可观测）见 [agent-验证实操.md](agent-验证实操.md) §8 一键复现清单。最简 4 条：
+
 ```bash
 # 1. 进容器
-sudo -n docker exec -it ci-allinone sh
-
+sudo docker exec -it ci-allinone sh
 # 2. 直发 1 条到你 stage（换成你的 stage.mode）
 mock-inject-triage -n 1 --stage triage --action classify
-
 # 3. 看你 stage 队列 consumers=1（agent 在线）
-rabbitmqctl -p ci list_queues name messages consumers | grep '<stage>.<mode>'
-
+rabbitmqctl -p ci list_queues -q name messages_ready messages_unacknowledged consumers | grep '<stage>.<mode>'
 # 4. 编排层日志确认收到（status=ok）
-grep result_consumed /var/log/ci-triage/orchestrator.log | tail -3
+grep 'result_consumed' /var/log/ci-triage/orchestrator.log | grep triage | tail -1
 ```
 
 ## 5. 踩坑（极简版）
