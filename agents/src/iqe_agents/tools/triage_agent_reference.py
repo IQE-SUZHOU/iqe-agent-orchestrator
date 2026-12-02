@@ -225,6 +225,7 @@ async def run(count: int = 1) -> None:
         await asyncio.sleep(0.5)
         print(f"完成：触发 {count} 个新 case，本脚本 agent 消费处理并推送结果 {processed} 条")
         print("（processed < count = 有别的在线消费者如 mock triage 抢走了部分命令；结果仍会落到 q.orch）")
+        print_webui_note(processed)
     finally:
         await orch_conn.close()
         await agent_conn.close()
@@ -242,6 +243,18 @@ def run_offline() -> None:
     res = result_envelope(cmd, out)
     print(f"[发·离线] {SEND_QUEUE} 的 result（输出）：")
     print(json.dumps(res, ensure_ascii=False, indent=2))
+    print_webui_note(1)
+
+
+def print_webui_note(processed: int) -> None:
+    """本次 L2 直发在 Web UI 上的反映（加深理解：L2 逐 agent 直发、不建 case，case 级视图基本不可见）。"""
+    print(f"[Web UI] 本次 L2 直发（本脚本消费 {processed} 条）在 Web UI 上的反映：")
+    print("  · /ui/ops counters → ci_results_inbound_total{stage=\"triage\",status=\"ok\"} +N"
+          "（编排层收到并消费的 triage 结果；Prometheus /metrics 同值，累计）")
+    print("  · /ui/agents → triage.classify 契约（输入/输出形状），静态参考，一直可见")
+    print("  · /ui/tasks、/ui/ops stats、/ui/reports → 这些是「case 级」视图，看不到本次 L2：")
+    print("      因为 L2 直发走 result_without_pending（不建 case、不建 stage_run，NEW-* case 数=0）")
+    print("      → 要看 case 台账 / 各 stage 计数 / 日报，走 L3 /api/scan（编排层驱动建 case），12 agent 全跑后全亮")
 
 
 def main() -> int:
