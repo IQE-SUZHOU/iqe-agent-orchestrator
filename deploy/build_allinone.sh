@@ -34,6 +34,12 @@ echo "== 镜像：$REPO:$TAG"
 echo "== 1) 构建（约 3-6 分钟：apt 装 postgresql + rabbitmq-server 是主要耗时）"
 docker build -f deploy/allinone/Dockerfile -t "$REPO:$TAG" .
 
+# 镜像自检门禁（与 build_image.sh 同）：起一次镜像跑 145 断言 ci-selfcheck，全过才放行。
+# 演示 PUSH=0 也照跑——保证交付/演示的 allinone 镜像代码是好的，不静默带病。
+echo "== 1b) 镜像自检 ci-selfcheck（145 断言，全过才放行）"
+docker run --rm --entrypoint python -w /tmp -e HOME=/tmp "$REPO:$TAG" -m iqe_agents.tools.selfcheck \
+  || { echo "✗ 镜像自检失败（145 断言未全过）→ 不放行"; exit 1; }
+
 if [ "$PUSH" = "0" ]; then
   echo "== 跳过推送（PUSH=0）"
   exit 0
