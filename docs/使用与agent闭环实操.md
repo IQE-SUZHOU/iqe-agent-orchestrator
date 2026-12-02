@@ -17,11 +17,13 @@ git checkout dev_red_yzh
 - 脚本：`deploy/build_allinone.sh`（`docker build -f deploy/allinone/Dockerfile`；**构建后跑一次镜像自检 `ci-selfcheck`（145 断言，全过才放行，与生产 `build_image.sh` 同）**）。
 - **演示（本地不推 Harbor）**：
   ```bash
-  sudo -n env ALLINONE_REPO=local/iqe-allinone PUSH=0 TAG=plan-a10 bash deploy/build_allinone.sh
-  # → 本地镜像 local/iqe-allinone:plan-a10
+  sudo -n env ALLINONE_REPO=local/iqe-allinone PUSH=0 TAG=demo bash deploy/build_allinone.sh
+  # → 本地镜像 local/iqe-allinone:demo
   ```
 - **推生产 Harbor（默认行为，慎用）**：`bash deploy/build_allinone.sh`（`REGISTRY=172.31.0.3:7777`、`REPO=…/iqe-agent-orchestrator-allinone`，默认 `TAG=日期-时间-git短sha`、`PUSH=1`）。`PUSH=0` + `ALLINONE_REPO=local/…` 是演示安全档（脚本有门禁：`REPO` 必须 `*-allinone`，否则会拒绝覆盖生产主镜像）。
-- **权限前置**：`sudo -n` 要求**免密 sudo**（本机已配；需输密码的机器去掉 `-n`）；`docker build/run/exec` 需要 **root 或 docker group** 权限，否则 `docker.sock` permission denied。TAG 是随便起的名字（示例 `plan-a10`，你也可以 `demo`/`dev` 等）。
+- **权限前置**：`sudo -n` 要求**免密 sudo**（本机已配；需输密码的机器去掉 `-n`）；`docker build/run/exec` 需要 **root 或 docker group** 权限，否则 `docker.sock` permission denied。
+
+> **镜像 tag 说明（重要）**：下文命令里的 tag 全文统一写 `demo`（**示例占位名**），容器名统一 `ci-allinone`。**你实际 build 出来的 tag 若不是 `demo`（比如你之前建的 `plan-b1`），把下面命令里所有 `demo` 替换成你的 tag 即可，命令逻辑不变。** 想完全照文档：§1.2 用 `TAG=demo` 重新 build 一次就有了 `local/iqe-allinone:demo`。
 
 ### 1.3 起容器
 ```bash
@@ -29,7 +31,7 @@ CID=ci-allinone
 sudo docker run -d --name "$CID" \
   -p 18080:8080 -p 15672:15672 \
   -e CI_DEMO_PASS=ci-demo-pass \
-  local/iqe-allinone:plan-a10
+  local/iqe-allinone:demo
 ```
 - `-p 18080:8080`：编排层 HTTP + Web UI（浏览器 `http://localhost:18080/ui/`）。
 - `-p 15672`：RabbitMQ 管理台（`http://localhost:15672`）。
