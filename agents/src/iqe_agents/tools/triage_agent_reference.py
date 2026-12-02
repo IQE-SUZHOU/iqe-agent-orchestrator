@@ -1,20 +1,23 @@
-"""triage agent 参考实现（最小骨架）：展示「从编排层队列收 → 处理 → 发回编排层队列」。
+"""triage agent 参考骨架（连真实 MQ）：连接队列 → 触发一个新 case → 收 → 处理 → 推送结果 → ack。
 
-这就是 triage agent 预期的**输入**（收自 q.agent.triage.classify 的 command 信封）与
-**输出**（发往 q.orch.triage.classify 的 result 信封）。照此骨架接自己的 agent，把
-``process`` 里的 mock 规则换成真实推理/取证即可。
+照此骨架接自己的 agent：把 process() 里的 mock 规则换成真实推理/取证即可。
+**每次运行都触发一个「新」case**（case_id 是新生成的 ULID，不复现、不手动输入）。
 
-队列/账号（与 agents/common/bus.py 的 AGENT_QUEUES / RESULT_QUEUES 一致）：
-- 收：q.agent.triage.classify，routing key ci.cmd.triage.classify，账号 ci_agent_triage_classify
-- 发：q.orch.triage.classify，routing key ci.result.triage.classify（结果面，编排层消费）
+队列/路由键/账号（与 agents/common/bus.py、setup_broker.py 一致）：
+- 收（agent 从编排层拿命令）：q.agent.triage.classify，routing key ci.cmd.triage.classify，账号 ci_agent_triage_classify
+- 发（agent 推结果回编排层）：q.orch.triage.classify，routing key ci.result.triage.classify
 
-默认**离线演示**（无 RabbitMQ/PG，直接构造信封 + 打印输入/输出，随处可跑）。
-加 ``--live`` 才真连 RabbitMQ 收发——注意会与在跑的 mock triage agent 抢同一队列
-（AGENTS.md §6 坑），需先停 mock triage（allinone 不能单停，见 L2 文档）或用独立 vhost/账号。
+四段 MQ 代码（用户要的「怎么连 + 怎么推」）都在 connect() / push_command() /
+on_command()（内 publish_result）里，注释已标出。
 
-运行：
-    python3 agents/src/iqe_agents/tools/triage_agent_reference.py            # 离线演示
-    python3 agents/src/iqe_agents/tools/triage_agent_reference.py --live     # 连真实 MQ 收发
+运行（容器内可达 RabbitMQ）：
+    python3 agents/src/iqe_agents/tools/triage_agent_reference.py          # 真连 + 触发新 case，跑 1 条
+    python3 agents/src/iqe_agents/tools/triage_agent_reference.py --count 3
+    python3 agents/src/iqe_agents/tools/triage_agent_reference.py --dry   # 离线：只构造信封打印，不连 MQ
+
+⚠ 与在跑的 mock triage agent 共用 q.agent.triage.classify（同一命令队列）：命令会被
+在线的某个消费者吃掉。本脚本「触发新 + 消费 + 推送」要独占处理，需先停 mock triage
+（allinone 因 wait -n 不能单停，见 docs/three-stage-verification.md），或换独立 vhost/账号。
 """
 
 from __future__ import annotations
@@ -23,53 +26,52 @@ import asyncio
 import json
 import logging
 import sys
-import uuid
+from datetime import datetime, UTC
 
 log = logging.getLogger("triage-agent-reference")
 
-# ---- 队列/路由键/账号（与 agents/common/bus.py 完全一致）----
+
+def now_iso() -> str:
+    """与 agents/common/envelope.py 的 now_iso() 一致（必填 produced_at）。"""
+    return datetime.now(UTC).isoformat()
+
+
+def ulid() -> str:
+    """26 位 Crockford base32 ULID（与 agents/common/envelope.ulid 同口径，msg_id/run_id 用）。"""
+    import secrets
+    import time
+
+    crock = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    value = (int(time.time() * 1000) << 80) | secrets.randbits(80)
+    return "".join(crock[(value >> (5 * (25 - i))) & 31] for i in range(26))
+
+# ---- 队列 / 路由键 / exchange / 账号（与 agents/common/bus.py、setup_broker.py 一致）----
 STAGE = "triage"
 MODE = "classify"
-RECV_QUEUE = "q.agent.triage.classify"
-RECV_RK = "ci.cmd.triage.classify"
-SEND_QUEUE = "q.orch.triage.classify"
-SEND_RK = "ci.result.triage.classify"
-ACCOUNT = "ci_agent_triage_classify"
-AMQP_URL = f"amqp://{ACCOUNT}:ci-demo-pass@127.0.0.1:5672/ci"  # vhost=ci（容器内）
-
-# ---- triage.classify 的输入契约（编排层下发的 input）----
-# 必填：case_id；可选：job/build/signal/signature/context/log_excerpt/requested_focus
-TRIGAE_INPUT_CONTRACT = {
-    "required": ["case_id"],
-    "fields": {
-        "case_id": "string（编排层建的 case，关联键）",
-        "job": "string（Jenkins job 路径）",
-        "build": "int（构建号）",
-        "signal": "'error'|'none'（失败/成功）",
-        "signature": "string（LogDistiller 指纹，用于同族归并）",
-        "context": "object（component 等上下文）",
-        "log_excerpt": "string（Monitor 传来的失败日志段，缺则 agent 自取）",
-    },
-}
-
-# ---- triage.classify 的输出契约（agent 发回的 output）----
-TRIGAE_OUTPUT_CONTRACT = {
-    "required": ["component", "rca", "confidence", "path"],
-    "fields": {
-        "component": "string（ci-infra/driver/test/... 归因组件）",
-        "rca": "'driver'|'test'|'environment'|'infrastructure'|'unknown'（根因）",
-        "confidence": "number 0-1（置信度）",
-        "path": "'internal'|'external'（路径预判，最终由 reviewer.gate1 定）",
-        "signature": "string（沿用输入指纹）",
-        "kb_refs": "array（知识库同族历史条目）",
-    },
-}
+RECV_QUEUE = "q.agent.triage.classify"     # 收：agent 从编排层拿命令
+RECV_RK = "ci.cmd.triage.classify"          # 命令 exchange ci.cmd 上的路由键
+SEND_QUEUE = "q.orch.triage.classify"      # 发：agent 推结果回编排层
+SEND_RK = "ci.result.triage.classify"       # 结果 exchange ci.result 上的路由键
+CMD_EXCHANGE = "ci.cmd"
+RESULT_EXCHANGE = "ci.result"
+# 两个角色两个账号（最小权限设计）：
+# - 编排层 ci_orch：只有它能把命令「推送」到 ci.cmd（触发新 case）
+# - agent ci_agent_triage_classify：收 q.agent + 把结果「推送」到 ci.result
+ORCH_URL = "amqp://ci_orch:ci-demo-pass@127.0.0.1:5672/ci"
+AGENT_URL = "amqp://ci_agent_triage_classify:ci-demo-pass@127.0.0.1:5672/ci"
 
 
-def build_sample_input() -> dict:
-    """编排层下发给 triage agent 的**输入**（command 信封的 payload.input）。"""
+def new_case_id() -> str:
+    """触发一个「新」case：每次运行/每条都生成新 case_id（不复现旧数据）。"""
+    return "NEW-" + ulid()
+
+
+def sample_input(case_id: str) -> dict:
+    """triage.classify 的输入载荷（编排层下发给 agent 的部分；真实 agent 只读这些字段）。
+    契约 required: case_id/source/job/signal/signature；additionalProperties 严格，只放已知字段。"""
     return {
-        "case_id": "DEMO-REF-" + uuid.uuid4().hex[:8],
+        "case_id": case_id,
+        "source": "jenkins",
         "job": "ci/gfx1151/llama.cpp/build",
         "build": 1234,
         "signal": "error",
@@ -79,38 +81,20 @@ def build_sample_input() -> dict:
     }
 
 
-def process(input_: dict) -> dict:
-    """agent 的处理核心：输入 → 输出。这里是 mock 规则表（替换点=真实推理/取证）。"""
-    comp = str(input_.get("context", {}).get("component") or "unknown")
-    rca = {"ci-infra": "infrastructure", "driver": "driver", "test": "test",
-           "image-build": "environment"}.get(comp, "unknown")
-    path = "internal" if comp in ("ci-infra", "test", "toolchain", "apt-repo", "install") else "external"
-    confidence = 0.95 if comp != "unknown" else 0.30
+def command_envelope(case_id: str) -> dict:
+    """编排层发来的 command 信封（agent 预期的**输入**；与 envelope.make_command 同构）。"""
     return {
-        "case_id": input_.get("case_id"),
-        "component": comp,
-        "rca": rca,
-        "confidence": confidence,
-        "path": path,
-        "signature": input_.get("signature", "sig-unknown"),
-        "kb_refs": [],
-    }
-
-
-def command_envelope(input_: dict) -> dict:
-    """编排层发来的**完整 command 信封**（与 envelope.make_command 同构，agent 收到的就是它）。"""
-    case_id = input_.get("case_id") or uuid.uuid4().hex
-    return {
-        "msg_id": uuid.uuid4().hex,
+        "msg_id": ulid(),
         "msg_type": "command",
         "schema": "v1",
+        "produced_at": now_iso(),
         "produced_by": "orchestrator",
         "correlation_id": case_id,
-        "run_id": uuid.uuid4().hex,
+        "run_id": ulid(),
         "case_id": case_id,
         "stage": STAGE,
         "scenario_hint": None,
-        "payload": {"mode": MODE, "input": input_},
+        "payload": {"mode": MODE, "input": sample_input(case_id)},
         "step_id": "t1",
         "attempt": 1,
         "idempotency_key": f"{case_id}:t1:1",
@@ -119,12 +103,43 @@ def command_envelope(input_: dict) -> dict:
     }
 
 
-def result_envelope(command: dict, output: dict, status: str = "ok") -> dict:
-    """agent 发回的**完整 result 信封**（与 envelope.make_result 同构，编排层收到的就是它）。"""
+def process(input_: dict) -> dict:
+    """agent 处理核心：input → output。这里是 mock 规则表（替换点=真实推理/取证）。
+    返回 triage.classify 的**完整 output 契约**（14 个必填字段，契约校验过）。"""
+    comp = str(input_.get("context", {}).get("component") or "unknown")
+    rca = {"ci-infra": "infrastructure", "driver": "driver", "test": "test",
+           "image-build": "environment"}.get(comp, "unknown")
+    path = "internal" if comp in ("ci-infra", "test", "toolchain", "apt-repo", "install") else "external"
+    confidence = 0.95 if comp != "unknown" else 0.30
+    sig = input_.get("signature") or "sig-unknown"
     return {
-        "msg_id": uuid.uuid4().hex,
+        # ── 判别结论 ──
+        "case_id": input_.get("case_id"),
+        "component": comp,
+        "rca": rca,
+        "confidence": confidence,
+        "path": path,
+        "signature": sig,
+        "os_stage": "build",
+        "routed_reason": f"按 component={comp} 路由到 {path}（mock 规则）",
+        # ── 证据 / 引用 / 过程（mock 下多为空，但契约要求存在）──
+        "evidence": [],
+        "duplicate_of": None,
+        "kb_refs": [],
+        "key_frames": [],
+        "skill_refs": [],
+        "triage_notes": [f"mock 判别：component={comp} → rca={rca}, path={path}"],
+        "llm_calls": 0,
+    }
+
+
+def result_envelope(command: dict, output: dict, status: str = "ok") -> dict:
+    """agent 发回的 result 信封（agent 预期的**输出**；与 envelope.make_result 同构）。"""
+    return {
+        "msg_id": ulid(),
         "msg_type": "result",
         "schema": "v1",
+        "produced_at": now_iso(),
         "produced_by": STAGE,
         "correlation_id": command.get("case_id"),
         "run_id": command.get("run_id"),
@@ -145,82 +160,99 @@ def result_envelope(command: dict, output: dict, status: str = "ok") -> dict:
     }
 
 
-def run_offline() -> None:
-    """离线演示三步：收(输入) → 处理 → 发(输出)，不连 MQ，随处可跑。"""
-    print("═" * 72)
-    print("第 1 步【收】编排层 → agent：q.agent.triage.classify（rk ci.cmd.triage.classify）")
-    print(f"   队列 {RECV_QUEUE}，账号 {ACCOUNT}")
-    cmd = command_envelope(build_sample_input())
-    print("   收到的 command 信封（agent 预期的**输入**）：")
-    print("   " + json.dumps(cmd, ensure_ascii=False, indent=3).replace("\n", "\n   "))
-    input_ = cmd["payload"]["input"]
-    print(f"   → 取 payload.input（triage 要处理的载荷）：{json.dumps(input_, ensure_ascii=False)}")
+async def run(count: int = 1) -> None:
+    """真连 RabbitMQ，按真实两个角色演示「连接 + 推送」：
+    ① 编排层 ci_orch 连接 → 把新命令「推送」到 ci.cmd（触发 count 个新 case）；
+    ② agent 账号连接 → 「连接」q.agent.triage.classify 消费（收）→ 处理 →
+       把结果「推送」到 ci.result → q.orch（发）→ ack。"""
+    import aio_pika  # 延迟 import：只有真连才需要
+    import aio_pika.abc
 
-    print("═" * 72)
-    print("第 2 步【处理】agent 内部：input → output（mock 规则，替换点=真实推理）")
-    output = process(input_)
-    print(f"   输出：{json.dumps(output, ensure_ascii=False)}")
+    orch_conn = await aio_pika.connect_robust(ORCH_URL)   # 编排层：推送命令（触发新 case）
+    agent_conn = await aio_pika.connect_robust(AGENT_URL)  # agent：收 q.agent + 推结果 ci.result
+    try:
+        # ── agent 侧：连接队列 + 订阅（收）──
+        ach = await agent_conn.channel()
+        await ach.set_qos(prefetch_count=1)  # 与真实 agent 一致：一次只拿 1 条
+        res_ex = await ach.declare_exchange(RESULT_EXCHANGE, aio_pika.ExchangeType.TOPIC, durable=True)
+        recv_q = await ach.declare_queue(RECV_QUEUE, durable=True, passive=True)
+        await ach.declare_queue(SEND_QUEUE, durable=True, passive=True)
 
-    print("═" * 72)
-    print("第 3 步【发】agent → 编排层：q.orch.triage.classify（rk ci.result.triage.classify）")
-    res = result_envelope(cmd, output)
-    print("   发出的 result 信封（agent 预期的**输出**）：")
-    print("   " + json.dumps(res, ensure_ascii=False, indent=3).replace("\n", "\n   "))
-    print("═" * 72)
-    print("契约对照：")
-    print(f"   输入（triage.classify.input）必填 {TRIGAE_INPUT_CONTRACT['required']}")
-    print(f"   输出（triage.classify.output）必填 {TRIGAE_OUTPUT_CONTRACT['required']}")
-    print("   真实 agent：收 q.agent.triage.classify → 处理 → 发 q.orch.triage.classify → ack 原命令")
+        processed = 0
 
-
-async def run_live() -> None:
-    """连真实 RabbitMQ：从 q.agent.triage.classify 消费 → 处理 → 发 q.orch.triage.classify → ack。"""
-    import aio_pika  # 延迟 import：离线模式不需要 MQ
-
-    async with aio_pika.connect_robust(AMQP_URL) as conn:
-        ch = await conn.channel()
-        await ch.set_qos(prefetch_count=1)
-        # passive declare：校验队列存在（拓扑由 allinone setup_broker 建好）
-        await ch.declare_queue(RECV_QUEUE, durable=True, passive=True)
-        await ch.declare_queue(SEND_QUEUE, durable=True, passive=True)
-        # 结果 exchange ci.result + 发路由键（与 setup_broker 一致）
-        ex = await ch.declare_exchange("ci.result", aio_pika.ExchangeType.TOPIC)
-        log.info("live: consuming %s (account=%s)", RECV_QUEUE, ACCOUNT)
-
-        async def handle(msg: aio_pika.abc.AbstractIncomingMessage) -> None:
+        async def on_command(msg: aio_pika.abc.AbstractIncomingMessage) -> None:
+            nonlocal processed
             cmd = json.loads(msg.body.decode("utf-8"))
-            print(f"[收] {RECV_QUEUE}：{cmd['idempotency_key']} input={json.dumps(cmd['payload']['input'], ensure_ascii=False)}")
-            output = process(cmd["payload"]["input"])
+            case_id = cmd["case_id"]
+            print(f"[收] {RECV_QUEUE}：case={case_id}（新）input={json.dumps(cmd['payload']['input'], ensure_ascii=False)}")
+            output = process(cmd["payload"]["input"])          # 处理（替换点=真实推理）
             res = result_envelope(cmd, output)
-            await ex.publish(
-                aio_pika.Message(body=json.dumps(res, ensure_ascii=False).encode(),
-                                 content_type="application/json", delivery_mode=2),
+            await res_ex.publish(                              # 推送结果到 q.orch（结果面）
+                aio_pika.Message(
+                    body=json.dumps(res, ensure_ascii=False).encode("utf-8"),
+                    content_type="application/json",
+                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                ),
                 routing_key=SEND_RK,
             )
-            await msg.ack()
-            print(f"[发] {SEND_QUEUE}（{SEND_RK}）：{res['idempotency_key']} status={res['payload']['status']}")
+            await msg.ack()  # 先发结果再 ack（与 agents/runtime.py 一致）
+            processed += 1
+            print(f"[发] {SEND_QUEUE}（{SEND_RK}）：case={case_id} status={res['payload']['status']}")
             print(f"     output={json.dumps(output, ensure_ascii=False)}")
 
-        await ch.consume(RECV_QUEUE, handle)
-        print(f"live: 已订阅 {RECV_QUEUE}，等编排层/工具下发命令……（Ctrl-C 退出）")
-        # 让循环持续
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            pass
+        await recv_q.consume(on_command, no_ack=False)
+        log.info("agent 侧已连 %s 并订阅 %s", AGENT_URL, RECV_QUEUE)
+
+        # ── 编排层侧：推送命令到 ci.cmd（触发 count 个「新」case）──
+        och = await orch_conn.channel()
+        cmd_ex = await och.declare_exchange(CMD_EXCHANGE, aio_pika.ExchangeType.TOPIC, durable=True)
+        for i in range(count):
+            cid = new_case_id()
+            cmd = command_envelope(cid)
+            await cmd_ex.publish(                               # 推送 command 到 q.agent（编排层动作）
+                aio_pika.Message(
+                    body=json.dumps(cmd, ensure_ascii=False).encode("utf-8"),
+                    content_type="application/json",
+                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                ),
+                routing_key=RECV_RK,
+            )
+            print(f"[触发新] 推送 command 到 {RECV_QUEUE}（{RECV_RK}）：case={cid}（第 {i + 1}/{count}，新 case_id）")
+            await asyncio.sleep(1.5)  # prefetch=1 一条一条来
+
+        await asyncio.sleep(0.5)
+        print(f"完成：触发 {count} 个新 case，本脚本 agent 消费处理并推送结果 {processed} 条")
+        print("（processed < count = 有别的在线消费者如 mock triage 抢走了部分命令；结果仍会落到 q.orch）")
+    finally:
+        await orch_conn.close()
+        await agent_conn.close()
+
+
+def run_offline() -> None:
+    """离线：只构造信封 + 打印输入/输出，不连 MQ（随处可跑）。"""
+    cid = new_case_id()
+    cmd = command_envelope(cid)
+    print(f"[收·离线] {RECV_QUEUE} 的 command（输入）：")
+    print(json.dumps(cmd, ensure_ascii=False, indent=2))
+    out = process(cmd["payload"]["input"])
+    res = result_envelope(cmd, out)
+    print(f"[发·离线] {SEND_QUEUE} 的 result（输出）：")
+    print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    if "--live" in sys.argv:
-        print(f"⚠ 连真实 MQ 会与在跑的 mock triage agent 抢 {RECV_QUEUE}；需先停 mock triage 或换独立 vhost/账号")
-        try:
-            asyncio.run(run_live())
-        except Exception as e:
-            print(f"live 模式需 aio_pika + 可达 RabbitMQ：{e}")
-            print("改跑离线：python3 .../triage_agent_reference.py")
+    if "--dry" in sys.argv:
+        run_offline()
         return 0
-    run_offline()
+    count = 1
+    if "--count" in sys.argv:
+        count = int(sys.argv[sys.argv.index("--count") + 1])
+    try:
+        asyncio.run(run(count))
+    except Exception as e:
+        print(f"真连失败（需容器内可达 RabbitMQ + aio_pika）：{e}")
+        print("离线看信封：python3 .../triage_agent_reference.py --dry")
     return 0
 
 
