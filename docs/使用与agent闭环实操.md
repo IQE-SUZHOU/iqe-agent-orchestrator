@@ -21,6 +21,7 @@ git checkout dev_red_yzh
   # → 本地镜像 local/iqe-allinone:plan-a10
   ```
 - **推生产 Harbor（默认行为，慎用）**：`bash deploy/build_allinone.sh`（`REGISTRY=172.31.0.3:7777`、`REPO=…/iqe-agent-orchestrator-allinone`，默认 `TAG=日期-时间-git短sha`、`PUSH=1`）。`PUSH=0` + `ALLINONE_REPO=local/…` 是演示安全档（脚本有门禁：`REPO` 必须 `*-allinone`，否则会拒绝覆盖生产主镜像）。
+- **权限前置**：`sudo -n` 要求**免密 sudo**（本机已配；需输密码的机器去掉 `-n`）；`docker build/run/exec` 需要 **root 或 docker group** 权限，否则 `docker.sock` permission denied。TAG 是随便起的名字（示例 `plan-a10`，你也可以 `demo`/`dev` 等）。
 
 ### 1.3 起容器
 ```bash
