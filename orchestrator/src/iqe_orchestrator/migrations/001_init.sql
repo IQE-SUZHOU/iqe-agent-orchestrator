@@ -1,29 +1,39 @@
 -- CI Triage Agent Pipeline：编排层状态库（幂等，可重复执行）
-create table if not exists subtasks (
-  subtask_id       text primary key,
-  run_id        text not null,
-  scan_id       text,
-  source        text not null default 'mock',
-  job           text not null,
-  build         integer,
-  signal        text not null check (signal in ('none','error')),
-  signature     text,
-  status        text not null,
-  workflow_key  text,
-  plan_id       text,
-  plan_source   text,
-  priority      integer not null default 1,
-  scenario_hint text,
-  progress      jsonb not null default '{}'::jsonb,
-  payload       jsonb not null default '{}'::jsonb,
-  blocked_reason text,
-  created_at    timestamptz not null default now(),
-  updated_at    timestamptz not null default now()
-);
-create index if not exists idx_subtasks_status on subtasks(status);
-create index if not exists idx_subtasks_created on subtasks(created_at desc);
-
-alter table subtasks add column if not exists subtask_report jsonb;
+-- 存量 cases 时代的库：subtasks 由 004 把 cases rename 而来，001 不能抢建空表挡住 rename；
+-- 引用 subtask_id（或依赖 subtasks 表）的语句一律 DO 块保护——否则每轮启动重跑 001
+-- 会在老列名（stage_runs.case_id 等）上炸掉整个隐式事务，编排层起不来。
+DO $$ BEGIN
+  IF to_regclass('subtasks') IS NULL AND to_regclass('cases') IS NULL THEN
+    create table subtasks (
+      subtask_id       text primary key,
+      run_id        text not null,
+      scan_id       text,
+      source        text not null default 'mock',
+      job           text not null,
+      build         integer,
+      signal        text not null check (signal in ('none','error')),
+      signature     text,
+      status        text not null,
+      workflow_key  text,
+      plan_id       text,
+      plan_source   text,
+      priority      integer not null default 1,
+      scenario_hint text,
+      progress      jsonb not null default '{}'::jsonb,
+      payload       jsonb not null default '{}'::jsonb,
+      blocked_reason text,
+      created_at    timestamptz not null default now(),
+      updated_at    timestamptz not null default now()
+    );
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF to_regclass('subtasks') IS NOT NULL THEN
+    create index if not exists idx_subtasks_status on subtasks(status);
+    create index if not exists idx_subtasks_created on subtasks(created_at desc);
+    alter table subtasks add column if not exists subtask_report jsonb;
+  END IF;
+END $$;
 
 create table if not exists scans (
   scan_id     text primary key,
@@ -53,7 +63,12 @@ create table if not exists stage_runs (
   output          jsonb,
   error           jsonb
 );
-create index if not exists idx_stage_runs_subtask on stage_runs(subtask_id, started_at);
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'stage_runs' AND column_name = 'subtask_id') THEN
+    create index if not exists idx_stage_runs_subtask on stage_runs(subtask_id, started_at);
+  END IF;
+END $$;
 create index if not exists idx_stage_runs_stage on stage_runs(stage, started_at desc);
 
 create table if not exists evidence (
@@ -67,7 +82,12 @@ create table if not exists evidence (
   body       text,
   created_at timestamptz not null default now()
 );
-create index if not exists idx_evidence_subtask on evidence(subtask_id, id);
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'evidence' AND column_name = 'subtask_id') THEN
+    create index if not exists idx_evidence_subtask on evidence(subtask_id, id);
+  END IF;
+END $$;
 create index if not exists idx_evidence_scan on evidence(scan_id, id);
 
 create table if not exists tickets (
@@ -82,7 +102,12 @@ create table if not exists tickets (
   payload        jsonb not null default '{}'::jsonb,
   created_at     timestamptz not null default now()
 );
-create unique index if not exists uniq_tickets_subtask_backend on tickets(subtask_id, backend);
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'tickets' AND column_name = 'subtask_id') THEN
+    create unique index if not exists uniq_tickets_subtask_backend on tickets(subtask_id, backend);
+  END IF;
+END $$;
 
 create table if not exists reviews (
   id             bigserial primary key,
@@ -95,7 +120,12 @@ create table if not exists reviews (
   loop_seq       integer not null default 1,
   created_at     timestamptz not null default now()
 );
-create index if not exists idx_reviews_subtask on reviews(subtask_id, loop_seq);
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'reviews' AND column_name = 'subtask_id') THEN
+    create index if not exists idx_reviews_subtask on reviews(subtask_id, loop_seq);
+  END IF;
+END $$;
 
 create table if not exists daily_reports (
   day         date primary key,

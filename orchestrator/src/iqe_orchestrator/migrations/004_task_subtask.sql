@@ -23,6 +23,13 @@ create index if not exists idx_tasks_created on tasks(created_at desc);
 -- rename 没有 IF NOT EXISTS，用 DO 块保证幂等。
 DO $$ BEGIN
   IF to_regclass('cases') IS NOT NULL THEN
+    IF to_regclass('subtasks') IS NOT NULL THEN
+      -- 防御：001 若在 cases 时代的库上抢建过空 subtasks 表会挡住 rename；确认是空的才清掉
+      IF EXISTS (SELECT 1 FROM subtasks LIMIT 1) THEN
+        RAISE EXCEPTION 'cases 与 subtasks 并存且 subtasks 非空，无法自动迁移（请人工确认数据）';
+      END IF;
+      DROP TABLE subtasks;
+    END IF;
     ALTER TABLE cases RENAME TO subtasks;
   END IF;
 END $$;
@@ -119,5 +126,38 @@ DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_name = 'daily_reports' AND column_name = 'cases') THEN
     ALTER TABLE daily_reports RENAME COLUMN cases TO subtasks;
+  END IF;
+END $$;
+
+-- 索引收口：rename 只改表/列名，索引名不跟随——001 的 DO 块又在 rename 前跳过了
+-- 新名索引（当时列还叫 case_id），存量库迁移后必须在这里补齐新名索引、
+-- 清掉跟随 rename 的旧名冗余索引，并把主键索引名对齐。
+DO $$ BEGIN
+  IF to_regclass('subtasks') IS NOT NULL THEN
+    create index if not exists idx_subtasks_status on subtasks(status);
+    create index if not exists idx_subtasks_created on subtasks(created_at desc);
+    ALTER INDEX IF EXISTS cases_pkey RENAME TO subtasks_pkey;
+    drop index if exists idx_cases_status;
+    drop index if exists idx_cases_created;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'stage_runs' AND column_name = 'subtask_id') THEN
+    create index if not exists idx_stage_runs_subtask on stage_runs(subtask_id, started_at);
+    drop index if exists idx_stage_runs_case;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'evidence' AND column_name = 'subtask_id') THEN
+    create index if not exists idx_evidence_subtask on evidence(subtask_id, id);
+    drop index if exists idx_evidence_case;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'tickets' AND column_name = 'subtask_id') THEN
+    create unique index if not exists uniq_tickets_subtask_backend on tickets(subtask_id, backend);
+    drop index if exists uniq_tickets_case_backend;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'reviews' AND column_name = 'subtask_id') THEN
+    create index if not exists idx_reviews_subtask on reviews(subtask_id, loop_seq);
+    drop index if exists idx_reviews_case;
   END IF;
 END $$;
