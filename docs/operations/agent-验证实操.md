@@ -1,6 +1,6 @@
 # Agent 验证实操（L1/L2 · 命令 + 真实输出 + 底层链路 + 12 逐个 + Web UI + RabbitMQ）
 
-> 面向「要手动验证 agent 与编排层消息闭环」的人。前提：容器 `ci-allinone`（`local/iqe-allinone`）已起、`/readyz` 200、12/12 agent healthz 200（起容器见 `onboarding.md §2`）。
+> 面向「要手动验证 agent 与编排层消息闭环」的人。前提：容器 `ci-allinone`（`local/iqe-allinone`）已起、`/readyz` 200、12/12 agent healthz 200（起容器 + 逐个验活命令见 `onboarding.md §2③④`）。
 > 本文件合并了原 `three-stage-verification` / `使用与agent闭环实操` / `agent-单agent闭环验证实操` / `l2-逐个-agent-直发` 四篇内容。
 > 约定：agent 侧真实消费/处理/回发是**真实在跑代码**；「直发」只模拟「编排层决定下一 stage + 发命令」那一段。
 
@@ -28,6 +28,7 @@
 # 容器内（pytest 已打进 allinone 镜像；测试文件需先拷入，agents/tests 不在 site-packages）
 sudo docker cp agents/tests/test_l1_my_handler.py ci-allinone:/tmp/
 sudo docker exec ci-allinone python -m pytest /tmp/test_l1_my_handler.py -v
+# 期望：2 passed, 1 warning（warning 是 PytestUnknownMarkWarning——容器里没注册 pytest.mark.unit，正常可忽略）
 ```
 
 要点：`Ctx(stage=..., env=..., db=MagicMock(), fixtures=Fixtures(...))` + `patch ctx.evidence`（不真落 PG）；`validate_stage_contract(stage,"output",mode)` 套 output 校验。
@@ -50,12 +51,16 @@ sudo docker exec ci-allinone rabbitmqctl -p ci list_queues -q \
 sudo docker exec ci-allinone sh -c \
   "grep -a result_published /var/log/ci-triage/agent-triage-classify.log | tail -1"
 
-# ④ 编排层日志：确认结果被编排层消费（L2 直发无在飞 case → result_without_pending，预期）
+# ④ 编排层日志：确认结果被编排层消费（L2 直发无在飞 case → 同一 key 会出 result_consumed + result_without_pending 两行，后者 WARNING 属预期）
 sudo docker exec ci-allinone sh -c \
   "grep -a result_consumed /var/log/ci-triage/orchestrator.log | grep -a triage | tail -1"
 ```
 
-判定：① 发出命令（`case_id=DEMO-xxxx` 随机）；② 收/发队列 agent 在线=drain（`messages_ready/unacked≈0`，in-flight 短暂非 0）；③ agent 日志 `result_published status=ok`；④ 编排层日志 `result_consumed`（L2 直发为 `result_without_pending`，预期）。
+判定：① 发出命令（`case_id=DEMO-xxxx` 随机）；② 收/发队列 agent 在线=drain（`messages_ready/unacked≈0`，in-flight 短暂非 0）；③ agent 日志 `result_published status=ok`；④ 编排层日志出现 `result_consumed`（INFO）。
+
+> **小白注意**：L2 直发（没有"在飞"的 case）时，同一个 key 会在编排层日志**同时出两行**——
+> `result_consumed`（INFO）+ `result_without_pending`（WARNING）。
+> WARNING 只表示"结果到了但没有在飞 case 等着它"，是 L2 直发的预期现象，**不是错误**。
 
 > **每次测试都是新的**：`mock-inject-triage` 缺省随机 `case_id`（DEMO-*）；要复用真实 case 就 `--case-id <已存在的>`。L3 `/api/scan` 每次 `new_case` 全链路新 ULID。
 
@@ -157,6 +162,8 @@ sudo docker exec ci-allinone python3 -m iqe_agents.tools.triage_agent_reference 
 sudo docker exec ci-allinone python3 -m iqe_agents.tools.triage_agent_reference --dry      # 离线
 ```
 
+> 小白注意（`--count N` 真连）：参考 agent 与容器内置的 agent-triage-classify **共用同一条 `q.agent.triage.classify` 队列**，两个消费者竞争消费，所以输出里 `processed < N`（部分命令被内置 agent 拿走）属正常，不代表参考实现失败；`rabbitmqctl list_consumers` 看到该队列 consumers=2 即可印证。
+
 ---
 
 ## 6. Web UI 能观测什么（`/ui/ops` 计数器 + 恒等式 + 边界）
@@ -188,11 +195,11 @@ sudo docker exec ci-allinone python3 -m iqe_agents.tools.triage_agent_reference 
 
 | 账号 | 用途 | 密码 | 权限 |
 |---|---|---|---|
-| `ci_orch` | 编排层：发 `ci.cmd.*` 全段 + 收 `q.orch.*`/`q.dlq`/`q.audit` | `ci-demo-pass`（= `CI_APP_PASS`） | policy 通配 + ci.result/ci.dlq/ci.audit 全段读写 |
+| `ci_orch` | 编排层：发 `ci.cmd.*` 全段 + 收 `q.orch.*`/`q.dlq`/`q.audit` | `ci-demo-pass`（demo 里由 `CI_DEMO_PASS` 派生；生产侧 secret 叫 `CI_APP_PASS`） | policy 通配 + ci.result/ci.dlq/ci.audit 全段读写 |
 | `ci_agent_<stage>_<mode>` ×12 | 各 agent：收自己 `q.agent.<stage>.<mode>` + 发 `ci.result.<stage>.<mode>` | `ci-demo-pass` | configure/write/read 仅自己 3 段 |
 | `ci_integration` | 集成测试 + **RabbitMQ 管理台登录**（management tag） | `ci-demo-pass` | management，可看/管全拓扑 |
 
-> `guest` 已废弃（setup_broker 删掉）。**管理台 UI 用 `ci_integration` / `ci-demo-pass` 登录**。
+> `guest` 已被**禁用**（entrypoint 启动时做"随机口令 + 清空 / 和 ci 两个 vhost 权限 + 去掉 administrator tag"三件事弱化；账号仍在 `list_users` 里但不可用，不是删除）。**管理台 UI 用 `ci_integration` / `ci-demo-pass` 登录**。
 
 ---
 
