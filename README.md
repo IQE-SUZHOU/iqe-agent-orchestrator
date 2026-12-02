@@ -1,11 +1,10 @@
 # IQE CI 失败分诊流水线（orchestrator + agents）
 
-CI Staging 失败分诊的可运行实现：**1 个编排层**（Python + LangGraph）与 **8 个 Mock Agent**。
+CI Staging 失败分诊的可运行实现：**1 个编排层**（Python + LangGraph）与 **12 个独立 Agent**（方案 A，按 stage.mode 粒度，各独占 1 收/发队列 + 1 最小权限账号，零竞争）。
 
 > **动手前先读 [AGENTS.md](AGENTS.md)**：六条架构不变量、改契约/改接口的流程、已踩过的坑清单、以及协作硬约束。
 
-业务口径来自总体流程图：**12 个阶段、两条分支、三道闸门**。阶段用「8 个 Agent × mode」承载，
-共 13 个执行单元：
+业务口径来自总体流程图：**12 个阶段、两条分支、三道闸门**。方案 A 下阶段由 **12 个独立 Agent** 承载（每 stage.mode 一个独立进程，多 mode 的 stage 拆成独立进程：reviewer 3、reproduction 2、regression 2、reporting 1，零竞争）：
 
 ```text
 1 Monitor(scan) ─► 2 Triage(classify) ─► 3 Reviewer(gate1) ─┬─ internal ─► 4a Remediation(fix)
@@ -38,7 +37,7 @@ DLQ、记账**都是真的。设计与取舍见 [`docs/architecture/`](docs/arch
 | 子项目 | 包名 | 入口 | 职责 |
 |---|---|---|---|
 | [`orchestrator/`](orchestrator/README.md) | `iqe-orchestrator` | `ci-orchestrator` / `ci-graph-smoke` / `ci-ui-check` / `ci-broker-setup` / `ci-db-migrate` | LangGraph 状态机、计划层（workflow 优先 + LLM 兜底）、按 step_id 的路由与分支跳转、Dispatch-Await 网关、HTTP API、Vue SPA 静态托管、迁移 |
-| [`agents/`](agents/README.md) | `iqe-agents` | `ci-agent-{monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}` / `ci-selfcheck` | 8 个 Agent 的消费循环、契约校验、四层幂等、13 个 mode 的剧本与夹具 |
+| [`agents/`](agents/README.md) | `iqe-agents` | `ci-agent-{monitor,triage,reviewer-gate1,reviewer-gate2,reviewer-gate3,remediation,reproduction-verify,reproduction-evidence,regression-check,regression-bisect,ticketing,reporting-case}` / `ci-selfcheck` | 12 个独立 Agent（stage.mode 粒度）的消费循环、契约校验、四层幂等、12 个 mode 的剧本与夹具 |
 | [`web-ui/`](web-ui/README.md) | `iqe-web-ui` | `npm run dev` / `npm run build` | Vue 3 + Naive UI 单页应用：总览 / Case 详情 / 编排计划 / 运行状态；只调 `/api/*` |
 
 ### 共享层：一份源码、两处副本
@@ -65,7 +64,7 @@ DLQ、记账**都是真的。设计与取舍见 [`docs/architecture/`](docs/arch
 │   ├── src/iqe_agents/
 │   │   ├── common/                   # 同一份共享层副本
 │   │   ├── runtime.py                # Agent 消费循环 / Ctx / 契约校验
-│   │   ├── {monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}/
+│   │   ├── {monitor,triage,reviewer,reviewer_gate2,reviewer_gate3,remediation,reproduction,reproduction_verify,reproduction_evidence,regression,regression_bisect,ticketing,reporting}/
 │   │   ├── migrations/  tools/selfcheck.py
 │   └── tests/
 ├── web-ui/                           # 子项目 3：Vue 3 + Naive UI SPA（Vite；dist 由编排层托管到 /ui/*）
@@ -156,10 +155,10 @@ harness 直接调用生产 handler（`iqe_agents.<stage>.playbook`）+ 内存 `F
 bash deploy/deploy.sh     # selfcheck → 打镜像 → 推 Harbor → 建 Secret → apply → 等 rollout
 ```
 
-9 个 Deployment（1 编排 + 8 Agent）共用一个镜像，靠不同 console script 起进程；只复用集群现有
+13 个 Deployment（1 编排 + 12 Agent）共用一个镜像，靠不同 console script 起进程；只复用集群现有
 `infra-database/{rabbitmq,postgres}`。细节与踩坑记录见 [`docs/operations.md`](docs/operations.md)。
 
-另有**全自包含演示镜像**（Postgres + RabbitMQ + 编排层 + 8 Agent 装进一个容器），
+另有**全自包含演示镜像**（Postgres + RabbitMQ + 编排层 + 12 Agent 装进一个容器），
 用于没有中间件的机器上「一条命令看完整流水线」：
 
 ```bash
@@ -178,9 +177,9 @@ curl -s -XPOST localhost:18080/api/scan -H 'content-type: application/json' \
 |---|---|
 | [`docs/architecture/README.md`](docs/architecture/README.md) | 架构文档索引 |
 | [`docs/architecture/01-架构总览.md`](docs/architecture/01-架构总览.md) | 12 阶段两分支三闸门、拓扑、状态机、设计原则 |
-| [`docs/architecture/02-消息总线与消息契约.md`](docs/architecture/02-消息总线与消息契约.md) | exchange/queue/routing key（8 个 Agent 队列）、信封、幂等、DLQ |
+| [`docs/architecture/02-消息总线与消息契约.md`](docs/architecture/02-消息总线与消息契约.md) | exchange/queue/routing key（12 个 Agent 队列：q.agent./q.orch.<stage>.<mode>）、信封、幂等、DLQ |
 | [`docs/architecture/03-编排层LangGraph设计.md`](docs/architecture/03-编排层LangGraph设计.md) | 计划层、Validator V0–V9、分支/回炉、恢复重放 |
-| [`docs/architecture/04-Mock-Agent设计.md`](docs/architecture/04-Mock-Agent设计.md) | 8 个 Agent × 13 个 mode 的剧本、夹具、契约 |
+| [`docs/architecture/04-Mock-Agent设计.md`](docs/architecture/04-Mock-Agent设计.md) | 12 个 Agent（stage.mode 粒度）× 12 个 mode 的剧本、夹具、契约 |
 | [`docs/architecture/05-数据模型与部署演示.md`](docs/architecture/05-数据模型与部署演示.md) | 表的写权分工、演示流程、部署 |
 | [`docs/architecture/06-边界与待确认.md`](docs/architecture/06-边界与待确认.md) | 不做清单、风险、待定项 |
 | [`docs/architecture/00-代码结构与拆分.md`](docs/architecture/00-代码结构与拆分.md) | 设计条目 ↔ 代码位置、拆分与同步规则 |
