@@ -19,16 +19,23 @@ from typing import Any
 from .config import cfg
 
 #: 8 个部署单元（一个镜像 + 一个 command），与 bus.AGENT_QUEUES 一一对应。
-#: 注意这里只是「有哪些 Agent 进程」，某个 stage 支持哪些 mode 请看 mode_authority()。
+#: 方案 A（12 agent，严格对照原图「AI Agent Pipeline for IQE Validation」12 框）：
+#: 12 个独立 agent（stage.mode 粒度），每个独占 1 命令队列 + 1 结果队列 + 1 账号，互不竞争。
+#: reporting 只 1 个（case，原图 9 Reporting 只 1 框；daily 折叠进 case 通道，input.kind=daily）。
+#: 多 mode 的 stage（reviewer 3 / reproduction 2 / regression 2）拆成独立进程。
 STAGES: tuple[str, ...] = (
-    "monitor",
-    "triage",
-    "reviewer",
-    "remediation",
-    "reproduction",
-    "regression",
-    "ticketing",
-    "reporting",
+    "monitor.scan",
+    "triage.classify",
+    "reviewer.gate1",
+    "reviewer.gate2",
+    "reviewer.gate3",
+    "remediation.fix",
+    "reproduction.verify",
+    "reproduction.evidence",
+    "regression.check",
+    "regression.bisect",
+    "ticketing.create",
+    "reporting.case",
 )
 
 

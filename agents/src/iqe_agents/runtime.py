@@ -82,6 +82,20 @@ class AgentRuntime:
         self.stage = stage
         self.handler = handler
         self.modes = tuple(modes or stage_modes(stage))
+        # 方案 A（12 agent，严格对照原图）：每个 agent 进程 1 个「主 mode」= 它的队列/账号
+        # （queue=q.agent.<stage>.<mode>，account=ci_agent_<stage>_<mode>，mode_key=stage.mode）。
+        # 例外：reporting 主 mode=case（len==1，1 个队列 q.agent.reporting.case + 1 个账号），
+        # 同进程额外承载 daily 触发（原图 9 Reporting 只 1 框，daily 是 case 报告的一种，非独立
+        # agent）。daily 走 case 通道（payload.mode=case + input.kind=daily），靠 input.kind 区分，
+        # 不占独立 mode/队列/账号。
+        if len(self.modes) != 1:
+            raise ValueError(
+                f"方案 A 要求每个 agent 进程 1 个主 mode（=队列），got {len(self.modes)}: {list(self.modes)}"
+            )
+        self.mode = self.modes[0]
+        self.mode_key = f"{stage}.{self.mode}"
+        # reporting 特例：额外接受的 input.kind（同进程处理，不新增队列/账号）
+        self.extra_kinds = ("daily",) if stage == "reporting" else ()
         self.bus: bus_mod.Bus | None = None
         self.db: DB | None = None
         self.fixtures = Fixtures()
@@ -93,17 +107,17 @@ class AgentRuntime:
         await bus_mod.wait_ready(timeout=60)
         self.db = await DB.create()
         self.bus = await bus_mod.connect(
-            declare=False, prefetch=bus_mod.AGENT_QUEUES[self.stage][2]
+            declare=False, prefetch=bus_mod.AGENT_QUEUES[self.mode_key][2]
         )
-        qname, bind, _pf = bus_mod.AGENT_QUEUES[self.stage]
+        qname, bind, _pf = bus_mod.AGENT_QUEUES[self.mode_key]
         # passive 声明只为在启动时校验队列已存在（不存在会立刻抛错）
         await self.bus.channel.declare_queue(qname, durable=True, passive=True)
         from .common.health import build_app, serve
 
         await serve(
             build_app(
-                title=f"ci-agent-{self.stage}",
-                probes={"stage": self.stage, "queue": qname, "binding": bind, "modes": self.modes},
+                title=f"ci-agent-{self.mode_key}",
+                probes={"stage": self.stage, "mode": self.mode, "queue": qname, "binding": bind},
             )
         )
         log_with(
@@ -111,13 +125,13 @@ class AgentRuntime:
             "info",
             "agent_ready",
             stage=self.stage,
+            mode=self.mode,
             queue=qname,
             binding=bind,
-            modes=list(self.modes),
             amqp_host=cfg.amqp_url.split("@")[-1],
         )
-        counters.inc("ci_agent_ready_total", stage=self.stage)
-        await bus_mod.consume_agent(self.bus, self.stage, self._handle)
+        counters.inc("ci_agent_ready_total", stage=self.mode_key)
+        await bus_mod.consume_agent(self.bus, self.mode_key, self._handle)
         await self.stopped.wait()
 
     async def stop(self) -> None:
@@ -138,13 +152,23 @@ class AgentRuntime:
             await bus_mod.nack_to_dlq(message)
             return
 
-        if env["msg_type"] != "command" or env["stage"] != self.stage:
+        case_id, key = env.get("case_id"), env["idempotency_key"]
+        attempt = env.get("attempt", 1)
+        p_mode = str((env.get("payload") or {}).get("mode") or "")
+        p_kind = str(((env.get("payload") or {}).get("input") or {}).get("kind") or "")
+
+        # 方案 A：本进程只处理自己队列的命令。防御性校验，命中即 ack 丢弃。
+        # 特殊：reporting 主 mode=case（1 队列），同进程额外认 input.kind=daily（日报触发，
+        # 走 case 通道 q.agent.reporting.case，不占独立 mode/账号，见 __init__ extra_kinds）。
+        own = p_mode in self.modes or (self.stage == "reporting" and p_kind in self.extra_kinds)
+        if env["msg_type"] != "command" or env["stage"] != self.stage or not own:
             await message.ack()
             return
 
-        case_id, key = env.get("case_id"), env["idempotency_key"]
-        attempt = env.get("attempt", 1)
-        mode = str((env.get("payload") or {}).get("mode") or "")
+        # 下游逻辑（counter / log / handler）认 payload 实际 mode；daily 触发 mode 是 case，
+        # 编排层 stage_run 记 case、agent 按 input.kind 走日报分支，语义不冲突。
+        mode = p_mode if p_mode else self.mode
+
         scenario = pick_scenario(env)
         log_with(
             log,

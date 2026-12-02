@@ -27,13 +27,19 @@ dev = ["pytest==9.2.0", "ruff>=0.17", "black>=25", "isort>=6", "mypy>=1.18"]
 [project.scripts]
 ci-agent-monitor = "iqe_agents.monitor.main:main"
 ci-agent-triage = "iqe_agents.triage.main:main"
-ci-agent-reviewer = "iqe_agents.reviewer.main:main"
+ci-agent-reviewer-gate1 = "iqe_agents.reviewer.main:main"
+ci-agent-reviewer-gate2 = "iqe_agents.reviewer_gate2.main:main"
+ci-agent-reviewer-gate3 = "iqe_agents.reviewer_gate3.main:main"
 ci-agent-remediation = "iqe_agents.remediation.main:main"
-ci-agent-reproduction = "iqe_agents.reproduction.main:main"
-ci-agent-regression = "iqe_agents.regression.main:main"
+ci-agent-reproduction-verify = "iqe_agents.reproduction.main:main"
+ci-agent-reproduction-evidence = "iqe_agents.reproduction_evidence.main:main"
+ci-agent-regression-check = "iqe_agents.regression.main:main"
+ci-agent-regression-bisect = "iqe_agents.regression_bisect.main:main"
 ci-agent-ticketing = "iqe_agents.ticketing.main:main"
-ci-agent-reporting = "iqe_agents.reporting.main:main"
+ci-agent-reporting-case = "iqe_agents.reporting.main:main"
 ci-selfcheck = "iqe_agents.tools.selfcheck:cli"
+mock-inject-triage = "iqe_agents.tools.mock_inject_triage:main"
+demo-pipeline = "iqe_agents.tools.demo_pipeline:main"
 
 [project.urls]
 Repository = "https://github.com/IQE-SUZHOU/iqe-agent-orchestrator"

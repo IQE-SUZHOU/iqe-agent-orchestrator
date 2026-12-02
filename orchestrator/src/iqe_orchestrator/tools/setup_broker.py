@@ -18,18 +18,24 @@ import requests
 # dry-run / 摘要里一律用它替口令：这个工具的输出经常被贴进终端记录和 CI 日志。
 _REDACTED = "<redacted>"
 
+# 方案 A：13 个独立 agent（stage.mode 粒度），各独占 1 账号 + 1 命令队列 + 1 结果队列。
 STAGES = [
-    "monitor",
-    "triage",
-    "reviewer",
-    "remediation",
-    "reproduction",
-    "regression",
-    "ticketing",
-    "reporting",
+    "monitor.scan",
+    "triage.classify",
+    "reviewer.gate1",
+    "reviewer.gate2",
+    "reviewer.gate3",
+    "remediation.fix",
+    "reproduction.verify",
+    "reproduction.evidence",
+    "regression.check",
+    "regression.bisect",
+    "ticketing.create",
+    "reporting.case",
 ]
 QUEUES = ["q.agent." + s for s in STAGES] + [
-    "q.orch.results",
+    "q.orch." + s for s in STAGES
+] + [
     "q.orch.events",
     "q.dlq",
     "q.audit.results",
@@ -72,48 +78,46 @@ def main() -> int:
     vq = urllib.parse.quote(v, safe="")  # vhost 名 "ci" → "ci"；"/ci" → "%2Fci"
 
     if a.verify:
-        for name in ["ci_orch"] + [f"ci_agent_{s}" for s in STAGES]:
+        for name in ["ci_orch"] + [f"ci_agent_{s.replace('.', '_')}" for s in STAGES]:
             r = sess.get(f"{base}/api/permissions/{vq}/{name}", timeout=20)
             print(name, r.status_code, r.text[:220])
         return 0
 
+    # 方案 A：13 个 mode，账号名 = ci_agent_<stage>_<mode>（点转下划线）。
+    # ci_orch 需 configure/write/read 全部 q.agent.*、q.orch.*、q.dlq、q.audit.*、q.orch.results/events。
+    # 正则用 [.a-z0-9_]* 通配段名（含 . 与 _），覆盖 13 个 agent 队列 + 13 个结果队列 + 审计 + DLQ。
+    orch_configure = r"^(ci\.(cmd|result|event|dlx)|q\.(agent|orch|dlq|audit)\.?[a-z0-9_.]*)$"
     steps = [("vhost", f"/api/vhosts/{v}", {})]
-    orch_configure = r"^(ci\.(cmd|result|event|dlx)|q\.(orch|dlq|audit)[.a-z_]*|q\.agent\.[a-z]+)$"
     steps.append(("user", "/api/users/ci_orch", {"password": a.app_pass, "tags": "policy"}))
     steps.append(
         (
             "perm",
             f"/api/permissions/{vq}/ci_orch",
-            # read 里包含 q.agent.*：RabbitMQ 的 queue.bind 需要对队列的 read 权限
-            # （编排层负责把 agent 队列绑到 ci.cmd，因此必须能 read 这些队列）。
-            # 星型拓扑的强约束在 write 上：只有 ci_orch 能写 ci.cmd。
-            # 注意：RabbitMQ 把 queue.bind 记为「对队列的 write」，
-            # 所以编排层（唯一做拓扑声明的单元）需要对队列的 write。
-            # 星型拓扑的强约束仍然成立：只有 ci_orch 对 exchange ci.cmd 有 write 权限，
-            # Agent 账号 write 只有 ci.result，物理上无法命令别的 Agent。
+            # read 里包含 q.agent.* / q.orch.*：RabbitMQ 的 queue.bind 需要对队列的 read 权限
+            # （编排层负责把 agent 队列绑到 ci.cmd、结果队列绑到 ci.result）。
+            # 方案 A：13 agent 各独占 1 命令队列 + 1 结果队列 + 1 账号，互不共用、零竞争。
             {
                 "configure": orch_configure,
-                "write": r"^(ci\.(cmd|event|dlx)|q\.(agent\.[a-z]+|orch\.(results|events)|dlq|audit\.[a-z]+))$",
-                # read 里含 exchange：RabbitMQ 把 queue.bind 判为「对队列 write + 对 exchange read」
-                "read": r"^(ci\.(cmd|result|event|dlx)|q\.(agent\.[a-z]+|orch\.(results|events)|dlq|audit\.[a-z]+))$",
+                "write": r"^(ci\.(cmd|event|dlx)|q\.(agent|orch|dlq|audit)\.?[a-z0-9_.]*)$",
+                "read": r"^(ci\.(cmd|result|event|dlx)|q\.(agent|orch|dlq|audit)\.?[a-z0-9_.]*)$",
             },
         )
     )
     for s in STAGES:
-        u = f"ci_agent_{s}"
+        u = f"ci_agent_{s.replace('.', '_')}"
         steps.append(("user", f"/api/users/{u}", {"password": a.app_pass, "tags": ""}))
         steps.append(
             (
                 "perm",
                 f"/api/permissions/{vq}/{u}",
                 {
-                    "configure": rf"^(q\.agent\.{s}|ci\.result)$",
+                    "configure": rf"^(q\.agent\.{s}|q\.orch\.{s}|ci\.result)$",
+                    # 方案 A：agent 独占结果队列（q.orch.<stage>.<mode>），写 ci.result 路由过去
                     "write": r"^ci\.result$",
-                    "read": rf"^q\.agent\.{s}$",
+                    "read": rf"^(q\.agent\.{s}|q\.orch\.{s})$",
                 },
             )
         )
-
     for kind, path, body in steps:
         if a.dry_run:
             # 口令一律不落终端：dry-run 只展示账号结构

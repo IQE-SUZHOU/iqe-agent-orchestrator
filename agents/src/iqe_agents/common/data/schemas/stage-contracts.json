@@ -29,8 +29,7 @@
       "create"
     ],
     "reporting": [
-      "case",
-      "daily"
+      "case"
     ]
   },
   "$defs": {
@@ -75,8 +74,7 @@
         "check",
         "bisect",
         "create",
-        "case",
-        "daily"
+        "case"
       ]
     },
     "case_ref": {
@@ -1209,11 +1207,10 @@
       }
     },
     "reporting": {
-      "command_subject": "ci.cmd.reporting.{case|daily}",
+      "command_subject": "ci.cmd.reporting.case",
       "result_subject": "ci.result.reporting",
       "modes": [
-        "case",
-        "daily"
+        "case"
       ],
       "input": {
         "required": [
@@ -1222,10 +1219,7 @@
         ],
         "properties": {
           "mode": {
-            "enum": [
-              "case",
-              "daily"
-            ]
+            "const": "case"
           },
           "input": {
             "type": "object",
@@ -1240,6 +1234,17 @@
                 "type": [
                   "string",
                   "null"
+                ]
+              },
+              "kind": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "case",
+                  "daily",
+                  null
                 ]
               }
             }
@@ -3203,101 +3208,6 @@
             "metrics",
             "report_md"
           ]
-        }
-      },
-      "daily": {
-        "x-observed": false,
-        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 case 计划内），沿用 stage 级契约",
-        "input": {
-          "type": "object",
-          "properties": {
-            "case_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "day": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          }
-        },
-        "output": {
-          "required": [
-            "case_id",
-            "day",
-            "report_md",
-            "metrics",
-            "kb_writes"
-          ],
-          "properties": {
-            "case_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "day": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "report_md": {
-              "type": "string",
-              "maxLength": 20000
-            },
-            "metrics": {
-              "type": "object"
-            },
-            "kb_writes": {
-              "type": "array",
-              "maxItems": 20,
-              "items": {
-                "type": "object",
-                "required": [
-                  "kind",
-                  "component",
-                  "summary"
-                ],
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "failure",
-                      "fix",
-                      "regression",
-                      "guilty_patch",
-                      "best_practice"
-                    ]
-                  },
-                  "component": {
-                    "type": "string",
-                    "maxLength": 128
-                  },
-                  "signature": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 200
-                  },
-                  "summary": {
-                    "type": "string",
-                    "maxLength": 500
-                  },
-                  "case_id": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                }
-              }
-            }
-          }
         }
       }
     }

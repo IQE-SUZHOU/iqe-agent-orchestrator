@@ -817,6 +817,7 @@ class CaseEngine:
                     output=output,
                 )
             elif writer == "daily_report":
+                # 方案 A（12 agent）：daily 折叠进 reporting.case 节点，当 input.kind=daily 时落日报
                 metrics = output.get("metrics") or {}
                 await self.db.save_daily_report(
                     day=output.get("day") or _today(),
@@ -831,6 +832,10 @@ class CaseEngine:
                         normalize_write({**raw, "case_id": raw.get("case_id") or case_id})
                     )
             elif writer == "case_report":
+                # 方案 A（12 agent）：input.kind=daily 走日报（上方 daily_report 已落库），
+                # 不写结案报告 / 不改 case 状态（日报没有 case）。
+                if output.get("kind") == "daily":
+                    continue
                 limit = int(args.get("truncate") or 4000)
                 await self.db.set_case_status(
                     case_id,

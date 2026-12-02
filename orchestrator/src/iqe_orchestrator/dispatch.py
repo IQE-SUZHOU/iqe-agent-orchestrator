@@ -75,7 +75,10 @@ class BusGateway:
         self.consumers: list = []
 
     async def start(self) -> None:
-        self.consumers.append(await bus_mod.consume_results(self.bus, self._on_result))
+        # 方案 A：编排层消费 13 个 agent 独占结果队列（各 1 消费者，互不竞争）
+        self.consumers.extend(
+            await bus_mod.consume_all_results(self.bus, self._on_result)
+        )
         queue = await self.bus.channel.declare_queue(
             bus_mod.DLQ_QUEUE, durable=True, arguments={"x-message-ttl": 3_600_000}, passive=True
         )
@@ -91,7 +94,7 @@ class BusGateway:
             log,
             "info",
             "gateway_listening",
-            results_queue=bus_mod.ORCH_RESULT_QUEUE,
+            results_queues=sorted(bus_mod.RESULT_QUEUES.values()),
             dlq=bus_mod.DLQ_QUEUE,
         )
 
