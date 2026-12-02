@@ -21,7 +21,7 @@ Web UI 可观测（每个 agent 通用 3 点）：
 `reporting.case` 用最新一条 closed 真实 case。输出覆盖写到 --out。
 
 用法（宿主机，仓库根目录）：
-    python3 agents/src/iqe_agents/tools/l2_direct_send_demo.py --out docs/l2-逐个-agent-直发.md
+    python3 agents/src/iqe_agents/tools/l2_direct_send_demo.py --out docs/operations/l2-逐个-agent-直发.md
     python3 agents/src/iqe_agents/tools/l2_direct_send_demo.py --no-sudo   # 本机 docker 免 sudo
     （等价模块调用：PYTHONPATH=agents/src python -m iqe_agents.tools.l2_direct_send_demo）
 """

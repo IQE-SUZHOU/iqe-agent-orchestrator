@@ -1,7 +1,7 @@
 # 单 agent 闭环验证实操（以 triage 为例）
 
 > 本文记录「**起容器 → 跑 triage 参考脚本 → 在 /ui/ops 看计数器**」这条单 agent 与编排层消息闭环的完整实操。
-> 配套：参考骨架 `agents/src/iqe_agents/tools/triage_agent_reference.py`（已提交）、`docs/l2-逐个-agent-直发.md`（12 个逐个演示）、`docs/agent-接入指南.md`。
+> 配套：参考骨架 `agents/src/iqe_agents/tools/triage_agent_reference.py`（已提交）、`docs/operations/l2-逐个-agent-直发.md`（12 个逐个演示）、`docs/operations/agent-接入指南.md`。
 > 容器：allinone 一体镜像（PG + RabbitMQ + 编排层 + 12 mock agent）。
 
 ---
@@ -142,7 +142,8 @@ sudo docker exec "$CID" curl -s http://localhost:8080/api/counters | grep -aE '^
 ## 附：本次涉及文件 / 命令速查
 
 - 参考脚本：`agents/src/iqe_agents/tools/triage_agent_reference.py`（已提交；`--dry` 离线 / 默认连真实 MQ）。
-- 12 个逐个演示：`agents/src/iqe_agents/tools/l2_direct_send_demo.py` + `docs/l2-逐个-agent-直发.md`。
+- 12 个逐个演示：`agents/src/iqe_agents/tools/l2_direct_send_demo.py` + `docs/operations/l2-逐个-agent-直发.md`。
 - 队列（triage.classify）：收 `q.agent.triage.classify`(rk `ci.cmd.triage.classify`)、发 `q.orch.triage.classify`(rk `ci.result.triage.classify`)。
 - 账号：触发新 case 用 `ci_orch`（唯一能写 `ci.cmd`）；收/发结果用 `ci_agent_triage_classify`（最小权限）；口令 `ci-demo-pass`，vhost `ci`。
+- **RabbitMQ 管理台**：`http://localhost:15672/#/queues`，登录 **`ci_integration` / `ci-demo-pass`**（management tag，可看全 vhost 队列/consumer；容器 `-p 15672:15672`）。
 - PG 直连：`sudo docker exec -e PGPASSWORD=ci-demo-pass ci-allinone psql -h 127.0.0.1 -U postgres ci_triage -c "..."`。

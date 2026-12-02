@@ -98,7 +98,7 @@ AgentRuntime("triage", handler, modes=["classify"]).run()
 > 最小权限：你的账号只能 read+consume 自己的 `q.agent.<stage>.<mode>`、write 自己的 `q.orch.<stage>.<mode>`。
 
 > **逐个触发任意 agent**：`mock-inject-triage -n 1 --stage <stage> --action <mode>`（stage/action 取自上表 `stage.mode` 列，如 `--stage reviewer --action gate2`）。
-> 全部 12 个的逐个触发 + 一键演示脚本与预期输出，见 `docs/three-stage-verification.md` 的 L2「全部 12 个 agent」小节。
+> 全部 12 个的逐个触发 + 一键演示脚本与预期输出，见 `docs/operations/three-stage-verification.md` 的 L2「全部 12 个 agent」小节。
 > 特例 `reporting.case`：handler 要查 PG 里该 case 的数据，需补 `--case-id <已存在的 case>`，否则 `blocked`（合法契约行为）。
 
 ## 3. 验证（L2 为主 / L1 可选）

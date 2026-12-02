@@ -1,7 +1,7 @@
 # 使用与 agent 闭环实操（dev_red_yzh）
 
 > 一份从「**用这个项目** → **触发一个 agent 的四步** → **代码层面做一个 mock agent** → **Web UI 观测 + RabbitMQ 连接**」的实操记录。
-> 分支：`dev_red_yzh`。配套参考骨架 `agents/src/iqe_agents/tools/triage_agent_reference.py`；12 个逐个演示 `docs/l2-逐个-agent-直发.md`；入门 `docs/onboarding.md`。
+> 分支：`dev_red_yzh`。配套参考骨架 `agents/src/iqe_agents/tools/triage_agent_reference.py`；12 个逐个演示 `docs/operations/l2-逐个-agent-直发.md`；入门 `docs/operations/onboarding.md`。
 > allinone 一体镜像 = 一个容器里 PG + RabbitMQ + 编排层 + 12 mock agent 全起。
 
 ---
@@ -70,7 +70,7 @@ sudo docker exec "$CID" sh -c "grep -a result_published /var/log/ci-triage/agent
 sudo docker exec "$CID" sh -c "grep -a result_consumed /var/log/ci-triage/orchestrator.log | tail -3"
 ```
 
-- 12 个 agent 的 `--stage/--action` 组合见 `docs/l2-逐个-agent-直发.md`（一键脚本 `python3 agents/src/iqe_agents/tools/l2_direct_send_demo.py --out docs/l2-逐个-agent-直发.md` 重新生成）。
+- 12 个 agent 的 `--stage/--action` 组合见 `docs/operations/l2-逐个-agent-直发.md`（一键脚本 `python3 agents/src/iqe_agents/tools/l2_direct_send_demo.py --out docs/operations/l2-逐个-agent-直发.md` 重新生成）。
 - 幂等：固定 `--case-id` 时同 idempotency_key 只处理一次（`dedup_skip`，PG evidence 不翻倍）；不固定则每次随机 `DEMO-*`。
 
 ---
@@ -191,7 +191,7 @@ sudo docker exec "$CID" python3 -m iqe_agents.tools.triage_agent_reference --cou
 sudo docker exec "$CID" curl -s http://localhost:8080/api/counters | grep -aE '^ci_(dispatch_total\{mode="classify",stage="triage"\}|results_inbound_total\{stage="triage",status="ok"\}|late_or_duplicate_results_total\{stage="triage",status="ok"\})' | sed 's/^ *//'
 ```
 
-> 单 agent 闭环（§2/§3）走 `result_without_pending`、**不建 case**，所以 `/ui/tasks`·`/ui/reports`·`ci_dispatch_total` 看不到它；要「12 agent 全跑完一个 case」走 **L3 `/api/scan`**（见 `docs/l2-逐个-agent-直发.md` 的全链路部分）。
+> 单 agent 闭环（§2/§3）走 `result_without_pending`、**不建 case**，所以 `/ui/tasks`·`/ui/reports`·`ci_dispatch_total` 看不到它；要「12 agent 全跑完一个 case」走 **L3 `/api/scan`**（见 `docs/operations/l2-逐个-agent-直发.md` 的全链路部分）。
 
 ### 4.2 RabbitMQ 连接（端点 + 账号密码）
 - **端点**：容器内 `amqp://<user>:<pass>@127.0.0.1:5672/ci`（vhost=`ci`）；宿主侧 `amqp://<user>:<pass>@127.0.0.1:5672/ci`（已映射 15672 管理台 / 或自行 `-p 5672:5672`）。
@@ -209,4 +209,4 @@ sudo docker exec "$CID" curl -s http://localhost:8080/api/counters | grep -aE '^
 ### 4.3 队列速查（triage.classify）
 - 收：`q.agent.triage.classify`（绑 `ci.cmd` rk `ci.cmd.triage.classify`）
 - 发：`q.orch.triage.classify`（绑 `ci.result` rk `ci.result.triage.classify`）
-- 12 个全表见 `docs/l2-逐个-agent-直发.md` §速查。
+- 12 个全表见 `docs/operations/l2-逐个-agent-直发.md` §速查。
