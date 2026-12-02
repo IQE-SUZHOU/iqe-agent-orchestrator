@@ -46,8 +46,10 @@ log = logging.getLogger("orchestrator.graph")
 TERMINAL_STATUSES: tuple[str, ...] = ("blocked", "closed", "closed_rejected")
 
 
-class CaseState(TypedDict, total=False):
-    case_id: str
+class SubtaskState(TypedDict, total=False):
+    subtask_id: str
+    #: 所属的 pipeline 级巡检任务（taskid，巡检拆分时生成）；手工注入/老数据可为 None
+    task_id: str | None
     run_id: str
     scan_id: str | None
     job: str
@@ -80,11 +82,11 @@ class CaseState(TypedDict, total=False):
     blocked_reason: str | None
     trace: list[dict]
     gen: int
-    #: 本轮 case 钉住的节点世代（doc 09 决策 D2）：整轮只认这一版配置。
+    #: 本轮 subtask 钉住的节点世代（doc 09 决策 D2）：整轮只认这一版配置。
     nodes_version: str
 
 
-class CaseEngine:
+class SubtaskEngine:
     def __init__(
         self,
         db: DB,
@@ -100,16 +102,27 @@ class CaseEngine:
         self.planner = planner
         self.store = store
         self.saver = saver
-        self.sem = asyncio.Semaphore(cfg.max_inflight_cases)
+        self.sem = asyncio.Semaphore(cfg.max_inflight_subtasks)
         self.graph = self._build_graph().compile(checkpointer=saver)
         self.tasks: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------- 对外入口
-    async def start_case(self, *, obs: dict, run_id: str, scan_id: str | None) -> str:
-        case_id = ulid()
+    async def start_subtask(
+        self,
+        *,
+        obs: dict,
+        run_id: str,
+        scan_id: str | None,
+        subtask_id: str | None = None,
+        task_id: str | None = None,
+    ) -> str:
+        # subtaskid 规则：巡检链路传入 ``<taskid>_<rand16>``；未走巡检的入口（注入/冒烟）
+        # 退回 ULID，保持 legacy 兼容。
+        subtask_id = subtask_id or ulid()
         signal = obs["signal"]
-        await self.db.create_case(
-            case_id=case_id,
+        await self.db.create_subtask(
+            subtask_id=subtask_id,
+            task_id=task_id,
             run_id=run_id,
             scan_id=scan_id,
             source=obs.get("source", "mock"),
@@ -122,8 +135,9 @@ class CaseEngine:
             scenario_hint=(obs.get("context") or {}).get("mock_scenario"),
             payload={"observation": obs},
         )
-        state: CaseState = {
-            "case_id": case_id,
+        state: SubtaskState = {
+            "subtask_id": subtask_id,
+            "task_id": task_id,
             "run_id": run_id,
             "scan_id": scan_id,
             "job": obs["job"],
@@ -148,36 +162,37 @@ class CaseEngine:
             "gen": 1,
             "plan_violations": [],
         }
-        task = asyncio.create_task(self._run(case_id, state, resume=False))
+        task = asyncio.create_task(self._run(subtask_id, state, resume=False))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
-        return case_id
+        return subtask_id
 
-    async def replay_case(self, case_id: str) -> dict:
-        case = await self.db.get_case(case_id)
-        if not case:
-            return {"ok": False, "reason": "case_not_found"}
-        progress = case["progress"] or {}
+    async def replay_subtask(self, subtask_id: str) -> dict:
+        row = await self.db.get_subtask(subtask_id)
+        if not row:
+            return {"ok": False, "reason": "subtask_not_found"}
+        progress = row["progress"] or {}
         gen = int(progress.get("gen", 1)) + 1
-        payload = case["payload"] or {}
+        payload = row["payload"] or {}
         obs = payload.get("observation") or {
-            "job": case["job"],
-            "build": case["build"],
-            "signal": case["signal"],
-            "signature": case["signature"],
-            "source": case["source"],
+            "job": row["job"],
+            "build": row["build"],
+            "signal": row["signal"],
+            "signature": row["signature"],
+            "source": row["source"],
             "context": {},
         }
-        seeded_attempts = await self.db.max_attempt_by_step(case_id)
-        state: CaseState = {
-            "case_id": case_id,
-            "run_id": case["run_id"],
-            "scan_id": case["scan_id"],
-            "job": case["job"],
-            "build": case["build"],
-            "signal": case["signal"],
-            "signature": case["signature"],
-            "scenario_hint": case["scenario_hint"],
+        seeded_attempts = await self.db.max_attempt_by_step(subtask_id)
+        state: SubtaskState = {
+            "subtask_id": subtask_id,
+            "task_id": row.get("task_id"),
+            "run_id": row["run_id"],
+            "scan_id": row["scan_id"],
+            "job": row["job"],
+            "build": row["build"],
+            "signal": row["signal"],
+            "signature": row["signature"],
+            "scenario_hint": row["scenario_hint"],
             "payload": obs,
             "cursor": 0,
             "step_status": {},
@@ -195,26 +210,26 @@ class CaseEngine:
             "gen": gen,
             "plan_violations": [],
         }
-        await self.db.set_case_status(
-            case_id, "created", progress={"gen": gen, "replayed_at": now_iso()}, blocked_reason=None
+        await self.db.set_subtask_status(
+            subtask_id, "created", progress={"gen": gen, "replayed_at": now_iso()}, blocked_reason=None
         )
-        task = asyncio.create_task(self._run(case_id, state, resume=False))
+        task = asyncio.create_task(self._run(subtask_id, state, resume=False))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
-        return {"ok": True, "case_id": case_id, "gen": gen}
+        return {"ok": True, "subtask_id": subtask_id, "gen": gen}
 
-    async def _run(self, case_id: str, state: CaseState, *, resume: bool) -> dict:
+    async def _run(self, subtask_id: str, state: SubtaskState, *, resume: bool) -> dict:
         async with self.sem:
-            thread = f"{case_id}#{state.get('gen', 1)}"
-            # case 级 pin（doc 09 D2）：整轮只认这一代节点配置。中途发布新版本只影响
-            # 之后新起的 case；replay 是新一轮，所以会钉上当下生效的那一版。
+            thread = f"{subtask_id}#{state.get('gen', 1)}"
+            # subtask 级 pin（doc 09 D2）：整轮只认这一代节点配置。中途发布新版本只影响
+            # 之后新起的 subtask；replay 是新一轮，所以会钉上当下生效的那一版。
             if not state.get("nodes_version"):
                 state["nodes_version"] = node_reg.current().version
             log_with(
                 log,
                 "info",
                 "case_graph_start",
-                case_id=case_id,
+                subtask_id=subtask_id,
                 signal=state["signal"],
                 thread=thread,
             )
@@ -228,9 +243,9 @@ class CaseEngine:
                 )
             except Exception as exc:
                 counters.inc("ci_case_graph_crashes_total")
-                log_with(log, "error", "case_graph_crash", case_id=case_id, err=repr(exc)[:400])
-                await self.db.set_case_status(
-                    case_id, "blocked", blocked_reason=f"graph_crash: {exc}"[:300]
+                log_with(log, "error", "case_graph_crash", subtask_id=subtask_id, err=repr(exc)[:400])
+                await self.db.set_subtask_status(
+                    subtask_id, "blocked", blocked_reason=f"graph_crash: {exc}"[:300]
                 )
                 return {"status": "blocked"}
             plan_dict = final.get("plan") or {}
@@ -260,8 +275,8 @@ class CaseEngine:
                 "nodes_version": final.get("nodes_version") or node_reg.current().version,
                 "finished_at": now_iso(),
             }
-            await self.db.set_case_status(
-                case_id,
+            await self.db.set_subtask_status(
+                subtask_id,
                 final.get("status", "closed"),
                 progress=progress,
                 blocked_reason=final.get("blocked_reason"),
@@ -270,16 +285,16 @@ class CaseEngine:
                 log,
                 "info",
                 "case_graph_done",
-                case_id=case_id,
+                subtask_id=subtask_id,
                 status=final.get("status"),
                 steps=len(final.get("trace", [])),
             )
-            counters.inc("ci_cases_finished_total", status=final.get("status", "unknown"))
+            counters.inc("ci_subtasks_finished_total", status=final.get("status", "unknown"))
             return final
 
     # ------------------------------------------------------------- 图
     def _build_graph(self) -> StateGraph:
-        b = StateGraph(CaseState)
+        b = StateGraph(SubtaskState)
         b.add_node("resolve_plan", self._resolve_plan)
         b.add_node("validate_plan", self._validate_plan)
         b.add_node("step", self._step)
@@ -306,7 +321,7 @@ class CaseEngine:
         return b
 
     # ------------------------------------------------------------- 节点
-    async def _resolve_plan(self, s: CaseState) -> dict:
+    async def _resolve_plan(self, s: SubtaskState) -> dict:
         signal, job, sig = s["signal"], s["job"], s.get("signature")
         wf = self.resolver.match(signal=signal, job=job, signature=sig)
         if wf and cfg.plan_mode != "llm_only":
@@ -315,7 +330,7 @@ class CaseEngine:
                 log,
                 "info",
                 "plan_resolved",
-                case_id=s["case_id"],
+                subtask_id=s["subtask_id"],
                 source="workflow",
                 workflow_key=wf.key,
                 steps=[x["id"] for x in wf.steps],
@@ -330,7 +345,7 @@ class CaseEngine:
         if cfg.plan_mode == "strict":
             key = builtin_key(signal)
             plan = builtin_plan(key, signal)
-            log_with(log, "warn", "plan_degraded_strict", case_id=s["case_id"], builtin=key)
+            log_with(log, "warn", "plan_degraded_strict", subtask_id=s["subtask_id"], builtin=key)
             return {
                 "plan": plan.to_dict(),
                 "plan_id": plan.plan_id,
@@ -348,7 +363,7 @@ class CaseEngine:
                 log,
                 "warn",
                 "plan_degraded_llm",
-                case_id=s["case_id"],
+                subtask_id=s["subtask_id"],
                 builtin=key,
                 violations="; ".join(violations)[:200],
             )
@@ -367,7 +382,7 @@ class CaseEngine:
             log,
             "info",
             "plan_llm_generated",
-            case_id=s["case_id"],
+            subtask_id=s["subtask_id"],
             steps=[x.id for x in plan.steps],
             model=plan.model,
             rationale=(plan.rationale or "")[:120],
@@ -380,7 +395,7 @@ class CaseEngine:
             "degraded": False,
         }
 
-    async def _validate_plan(self, s: CaseState) -> dict:
+    async def _validate_plan(self, s: SubtaskState) -> dict:
         plan_dict = s["plan"]
         violations = validate_plan(plan_dict)
         if violations:
@@ -389,15 +404,15 @@ class CaseEngine:
                 log,
                 "error",
                 "plan_validation_failed",
-                case_id=s["case_id"],
+                subtask_id=s["subtask_id"],
                 violations="; ".join(violations)[:400],
             )
             return {"plan_violations": violations}
         plan = plan_from_dict(plan_dict)
-        self.store.seal(plan, s["case_id"])
+        self.store.seal(plan, s["subtask_id"])
         await self.db.upsert_plan(
             plan_id=plan.plan_id,
-            case_id=s["case_id"],
+            subtask_id=s["subtask_id"],
             source=plan.source,
             workflow_key=plan.workflow_key,
             degraded=plan.degraded,
@@ -408,8 +423,8 @@ class CaseEngine:
             rationale=plan.rationale,
             model=plan.model,
         )
-        await self.db.set_case_status(
-            s["case_id"],
+        await self.db.set_subtask_status(
+            s["subtask_id"],
             s["status"],
             workflow_key=plan.workflow_key,
             plan_id=plan.plan_id,
@@ -430,7 +445,7 @@ class CaseEngine:
             log,
             "info",
             "plan_sealed",
-            case_id=s["case_id"],
+            subtask_id=s["subtask_id"],
             plan_id=plan.plan_id,
             source=plan.source,
             file=plan.file_path,
@@ -449,7 +464,7 @@ class CaseEngine:
             ],
         }
 
-    async def _step(self, s: CaseState) -> dict:
+    async def _step(self, s: SubtaskState) -> dict:
         plan = s["plan"]
         idx = s["cursor"]
         if idx >= len(plan["steps"]):
@@ -490,7 +505,7 @@ class CaseEngine:
                 run_id=s["run_id"],
                 step_id=step_id,
                 attempt=attempt,
-                case_id=s["case_id"],
+                subtask_id=s["subtask_id"],
                 scan_id=s.get("scan_id"),
                 scenario_hint=s.get("scenario_hint"),
                 timeout_s=self._dispatch_param(
@@ -505,8 +520,8 @@ class CaseEngine:
             )
             if res.status == "ok":
                 outputs[step_id] = res.output
-                self._check_output(stage, mode, res.output, s["case_id"])
-                drift = self._pin_guard(raw, stage, mode, res.output, s["case_id"])
+                self._check_output(stage, mode, res.output, s["subtask_id"])
+                drift = self._pin_guard(raw, stage, mode, res.output, s["subtask_id"])
                 if drift:
                     # 契约漂移：这一步的产物不再可信（agent 可能删了路由字段）。
                     # 直接阻断，既不重试也不回落 default —— 回落会把漂移演成「走错分支」。
@@ -535,7 +550,7 @@ class CaseEngine:
                     log,
                     "warn",
                     "step_retry",
-                    case_id=s["case_id"],
+                    subtask_id=s["subtask_id"],
                     stage=stage,
                     mode=mode,
                     step_id=step_id,
@@ -558,12 +573,12 @@ class CaseEngine:
             await self._persist({**dict(s), **merged})
             return merged
 
-        evidence_count = len(await self.db.evidence(s["case_id"]))
+        evidence_count = len(await self.db.evidence(s["subtask_id"]))
         await self._store_artifacts(s, node, outputs.get(step_id) or {}, status)
         completed = [sid for sid in s.get("completed", []) if sid != step_id] + [step_id]
         await self.gw.publish_event(
-            rk=f"ci.event.case.{status}",
-            correlation_id=s["case_id"],
+            rk=f"ci.event.subtask.{status}",
+            correlation_id=s["subtask_id"],
             data={"stage": stage, "mode": mode, "step_id": step_id, "verb": verb},
         )
         route = self._route_for(raw, verb or "")
@@ -571,7 +586,7 @@ class CaseEngine:
             log,
             "info",
             "step_ok",
-            case_id=s["case_id"],
+            subtask_id=s["subtask_id"],
             stage=stage,
             mode=mode,
             step_id=step_id,
@@ -599,7 +614,7 @@ class CaseEngine:
         await self._persist({**dict(s), **merged})
         return merged
 
-    async def _advance(self, s: CaseState) -> dict:
+    async def _advance(self, s: SubtaskState) -> dict:
         if s.get("terminated"):
             # _step 已经把本步判为 blocked（或已终止）：保持终态，不再前进
             return {
@@ -663,7 +678,7 @@ class CaseEngine:
                 log,
                 "info",
                 "plan_jump",
-                case_id=s["case_id"],
+                subtask_id=s["subtask_id"],
                 target=target,
                 loop_key=key,
                 loop_seq=loops[key],
@@ -724,7 +739,7 @@ class CaseEngine:
         await self._persist({**dict(s), **merged})
         return merged
 
-    async def _persist(self, s: CaseState, **extra) -> None:
+    async def _persist(self, s: SubtaskState, **extra) -> None:
         plan = s.get("plan") or {}
         progress = {
             "cursor": s.get("cursor", 0),
@@ -747,9 +762,9 @@ class CaseEngine:
             "updated_at": now_iso(),
         }
         progress.update(extra)
-        await self.db.set_case_status(s["case_id"], s.get("status", "created"), progress=progress)
+        await self.db.set_subtask_status(s["subtask_id"], s.get("status", "created"), progress=progress)
 
-    async def _finalize(self, s: CaseState) -> dict:
+    async def _finalize(self, s: SubtaskState) -> dict:
         live = s.get("status") or "closed"
         reason = s.get("blocked_reason")
         violations = s.get("plan_violations") or []
@@ -759,15 +774,15 @@ class CaseEngine:
         status = live if live in ("blocked", "closed", "closed_rejected") else "closed"
         trace = [*list(s.get("trace", [])), {"at": now_iso(), "event": f"finalize:{status}:{live}"}]
         await self.gw.publish_event(
-            rk=f"ci.event.case.{status}",
-            correlation_id=s["case_id"],
+            rk=f"ci.event.subtask.{status}",
+            correlation_id=s["subtask_id"],
             data={"status": status, "terminal_from": live, "blocked_reason": reason},
         )
         log_with(
             log,
             "info",
             "case_finalize",
-            case_id=s["case_id"],
+            subtask_id=s["subtask_id"],
             status=status,
             terminal_from=live,
             blocked_reason=(reason or "")[:200],
@@ -782,14 +797,14 @@ class CaseEngine:
 
     # ------------------------------------------------------------- 落库
     async def _store_artifacts(
-        self, s: CaseState, node: dict, output: dict, status: str
+        self, s: SubtaskState, node: dict, output: dict, status: str
     ) -> None:
         """按节点声明落库：Agent 只写 evidence，业务表归编排层。
 
         声明只说「这一步要落哪张表、参数从哪来」（nodes.json 的 artifacts）；
         每种 writer 具体怎么调 DB 仍然是内核能力，写在下面这个分派表里。
         """
-        case_id = s["case_id"]
+        subtask_id = s["subtask_id"]
         ctx = self._resolve_ctx(s)
         for art in node_reg.enabled_artifacts(node, output):
             writer = art["writer"]
@@ -799,20 +814,20 @@ class CaseEngine:
             }
             if writer == "review":
                 await self.db.save_review(
-                    case_id=case_id,
+                    subtask_id=subtask_id,
                     output=output,
                     loop_seq=int(args["loop_seq"]),
                     gate=str(args["gate"]),
                 )
             elif writer == "remediation":
-                await self.db.save_remediation(case_id=case_id, output=output)
+                await self.db.save_remediation(subtask_id=subtask_id, output=output)
             elif writer == "verification":
-                await self.db.save_verification(case_id=case_id, output=output)
+                await self.db.save_verification(subtask_id=subtask_id, output=output)
             elif writer == "regression":
-                await self.db.save_regression(case_id=case_id, output=output)
+                await self.db.save_regression(subtask_id=subtask_id, output=output)
             elif writer == "ticket":
                 await self.db.save_ticket(
-                    case_id=case_id,
+                    subtask_id=subtask_id,
                     backend=str(output.get("backend") or cfg.ticket_backend),
                     output=output,
                 )
@@ -822,20 +837,20 @@ class CaseEngine:
                     day=output.get("day") or _today(),
                     report_md=output.get("report_md") or "",
                     metrics=metrics,
-                    cases=metrics.get("cases") or [],
+                    subtasks=metrics.get("subtasks") or [],
                 )
             elif writer == "kb_write":
                 # 阶段 9 把结论回写共享知识库（写权仍在编排层）
                 for raw in output.get("kb_writes") or []:
                     await self.db.kb_write(
-                        normalize_write({**raw, "case_id": raw.get("case_id") or case_id})
+                        normalize_write({**raw, "subtask_id": raw.get("subtask_id") or subtask_id})
                     )
-            elif writer == "case_report":
+            elif writer == "subtask_report":
                 limit = int(args.get("truncate") or 4000)
-                await self.db.set_case_status(
-                    case_id,
+                await self.db.set_subtask_status(
+                    subtask_id,
                     status,
-                    case_report={
+                    subtask_report={
                         "report_md": (output.get("report_md") or "")[:limit],
                         "written_at": now_iso(),
                     },
@@ -844,7 +859,7 @@ class CaseEngine:
                 counters.inc("ci_artifact_writer_unknown_total", stage=node["stage"], mode=node["mode"])
 
     @staticmethod
-    def _check_output(stage: str, mode: str, output: dict, case_id: str) -> None:
+    def _check_output(stage: str, mode: str, output: dict, subtask_id: str) -> None:
         """出参软校验：不合契约只告警（Agent 侧已经校验过，这里防的是版本漂移）。"""
         try:
             import jsonschema
@@ -858,14 +873,14 @@ class CaseEngine:
                 log,
                 "warn",
                 "stage_output_contract_violation",
-                case_id=case_id,
+                subtask_id=subtask_id,
                 stage=stage,
                 mode=mode,
                 err=str(exc)[:300],
             )
 
     @staticmethod
-    def _pin_guard(raw: dict, stage: str, mode: str, output: dict, case_id: str) -> str | None:
+    def _pin_guard(raw: dict, stage: str, mode: str, output: dict, subtask_id: str) -> str | None:
         """契约 pin 校验：返回阻断原因，``None`` = 放行（落后但兼容只告警）。
 
         「agent 删字段 → workflow 静默走错分支」的硬闸（doc 10 §3.2/§3.3），两层：
@@ -889,7 +904,7 @@ class CaseEngine:
                 log,
                 "warn",
                 "contract_minor_behind",
-                case_id=case_id,
+                subtask_id=subtask_id,
                 stage=stage,
                 mode=mode,
                 pinned=verdict.get("pinned"),
@@ -902,7 +917,7 @@ class CaseEngine:
                 log,
                 "error",
                 "contract_drift",
-                case_id=case_id,
+                subtask_id=subtask_id,
                 stage=stage,
                 mode=mode,
                 pinned=verdict.get("pinned"),
@@ -922,7 +937,7 @@ class CaseEngine:
                 log,
                 "error",
                 "stage_output_drift",
-                case_id=case_id,
+                subtask_id=subtask_id,
                 stage=stage,
                 mode=mode,
                 pin=(pin or {}).get("version"),
@@ -934,7 +949,7 @@ class CaseEngine:
 
     # ------------------------------------------------------------- 辅助
     @staticmethod
-    def _progress(s: CaseState, outputs, attempts, step_status, trace) -> dict:
+    def _progress(s: SubtaskState, outputs, attempts, step_status, trace) -> dict:
         return {
             "outputs": outputs,
             "attempts": attempts,
@@ -947,12 +962,12 @@ class CaseEngine:
 
     # ------------------------------------------------- 节点注册表接入
     @staticmethod
-    def _nodes(s: CaseState) -> node_reg.Snapshot:
-        """取这一轮 case 钉住的节点世代。
+    def _nodes(s: SubtaskState) -> node_reg.Snapshot:
+        """取这一轮 subtask 钉住的节点世代。
 
         正常路径一定命中（`_run` 开头就钉了，快照也留在进程内的历史里）。
         只有「进程重启 + 那一版已被裁掉」才会落空——这时用当前生效世代继续跑，
-        比把 case 卡死好，但必须留下计数，否则排障时分不清跑的是哪一版。
+        比把 subtask 卡死好，但必须留下计数，否则排障时分不清跑的是哪一版。
         """
         want = str(s.get("nodes_version") or "")
         if not want:
@@ -977,13 +992,13 @@ class CaseEngine:
             return float(node_value)
         return float(default)
 
-    def _resolve_ctx(self, s: CaseState) -> node_reg.ResolveContext:
+    def _resolve_ctx(self, s: SubtaskState) -> node_reg.ResolveContext:
         """给 provider 求值用的上下文：state / 上游产物 / 证据条数 / 今天。"""
-        case_id = s["case_id"]
+        subtask_id = s["subtask_id"]
         state: dict[str, Any] = dict(s)
 
         async def _evidence_count() -> int:
-            return len(await self.db.evidence(case_id))
+            return len(await self.db.evidence(subtask_id))
 
         def _latest(stage: str, mode: str | None = None) -> dict[str, Any]:
             return self._latest(s, stage, mode)
@@ -1008,7 +1023,7 @@ class CaseEngine:
         return None
 
     @staticmethod
-    def _latest(s: CaseState, stage: str, mode: str | None = None) -> dict:
+    def _latest(s: SubtaskState, stage: str, mode: str | None = None) -> dict:
         """按执行顺序取某个 stage（可指定 mode）最近一次成功的输出。"""
         steps = {st["id"]: st for st in (s.get("plan") or {}).get("steps", [])}
         outputs = s.get("outputs") or {}
@@ -1023,7 +1038,7 @@ class CaseEngine:
                 return dict(out)
         return {}
 
-    async def _build_input(self, s: CaseState, node: dict) -> dict:
+    async def _build_input(self, s: SubtaskState, node: dict) -> dict:
         """按节点声明拼 Agent 的 input：字段清单与兜底语义都在 nodes.json 里。
 
         这里不再认识 stage/mode，只提供三样东西——当前状态、上游产物、证据条数

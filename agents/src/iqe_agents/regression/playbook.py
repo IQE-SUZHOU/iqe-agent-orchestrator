@@ -47,7 +47,7 @@ def _pick_json(ctx: Ctx) -> dict[str, Any]:
 
 
 async def _check(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
-    case_id, job, build, rca = _common(src, ctx)
+    subtask_id, job, build, rca = _common(src, ctx)
     sec = dict(spec.get("check") or DEFAULT_SPEC["check"])
     repro = dict(src.get("reproduction") or {})
     baseline = str(src.get("baseline") or sec.get("baseline") or "unknown")
@@ -64,7 +64,7 @@ async def _check(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
         "regression_check",
         "\n".join(
             [
-                f"case={case_id} job={job}#{build} rca={rca}",
+                f"subtask={subtask_id} job={job}#{build} rca={rca}",
                 f"复现结论={repro.get('reproducible')}（attempts={repro.get('attempts')}）",
                 f"基线={baseline} 变更区间={window}",
                 f"is_regression={is_regression} 候选提交 {len(candidates)} 个",
@@ -73,13 +73,13 @@ async def _check(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
             ]
         ),
         {
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "is_regression": bool(is_regression),
             "note": f"5b 回归判定：{'是回归' if is_regression else '非回归'}（基线 {baseline}）",
         },
     )
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "mode": "check",
         "is_regression": bool(is_regression),
         "baseline": baseline,
@@ -93,7 +93,7 @@ async def _check(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
 
 
 async def _bisect(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
-    case_id, job, build, rca = _common(src, ctx)
+    subtask_id, job, build, rca = _common(src, ctx)
     sec = dict(spec.get("bisect") or DEFAULT_SPEC["bisect"])
     notes = [str(n) for n in (sec.get("notes") or [])]
     kb = KnowledgeBase(ctx.fixtures)
@@ -120,7 +120,7 @@ async def _bisect(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
         "regression_bisect",
         "\n".join(
             [
-                f"case={case_id} job={job}#{build} rca={rca}",
+                f"subtask={subtask_id} job={job}#{build} rca={rca}",
                 f"bisected={bool(patch)}",
                 (
                     f"guilty_patch={patch.get('commit')}（{patch.get('pr')} / "
@@ -133,13 +133,13 @@ async def _bisect(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
             ]
         ),
         {
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "bisected": bool(patch),
             "note": f"6c 二分{'定位到 ' + patch['commit'] if patch else '未收敛'}",
         },
     )
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "mode": "bisect",
         "is_regression": True if patch else None,
         "baseline": src.get("baseline"),
@@ -153,12 +153,12 @@ async def _bisect(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
 
 
 def _common(src: dict, ctx: Ctx) -> tuple[str, str, Any, str]:
-    case_id = src.get("case_id") or ctx.env.get("case_id")
-    if not case_id:
-        raise Blocked("schema_invalid", "regression 输入缺少 case_id")
+    subtask_id = src.get("subtask_id") or ctx.env.get("subtask_id")
+    if not subtask_id:
+        raise Blocked("schema_invalid", "regression 输入缺少 subtask_id")
     job = str(src.get("job") or "unknown-job")
     build = src.get("build") if isinstance(src.get("build"), int) else 0
-    return case_id, job, build, str(src.get("rca") or "unknown")
+    return subtask_id, job, build, str(src.get("rca") or "unknown")
 
 
 async def handler(ctx: Ctx) -> dict[str, Any]:

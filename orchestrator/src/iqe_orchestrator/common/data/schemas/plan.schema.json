@@ -12,7 +12,7 @@
     "workflow_key": { "type": ["string", "null"], "maxLength": 64 },
     "degraded": { "type": "boolean", "default": false },
     "created_at": { "type": "string", "format": "date-time" },
-    "scope": { "enum": ["case", "scan", "daily"], "default": "case" },
+    "scope": { "enum": ["subtask", "scan", "daily"], "default": "subtask" },
     "signal": { "enum": ["none", "error", "unknown"], "default": "unknown" },
     "rationale": { "type": ["string", "null"], "maxLength": 500 },
     "model": { "type": ["string", "null"], "maxLength": 128 },
@@ -34,7 +34,7 @@
           },
           "mode": {
             "enum": ["classify", "gate1", "gate2", "gate3", "fix", "evidence", "verify",
-                     "check", "bisect", "create", "case", "daily"],
+                     "check", "bisect", "create", "subtask", "daily"],
             "description": "stage-contracts 的 x-mode-authority 为权威：mode 与 stage 必须匹配"
           },
           "max_attempts": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
@@ -108,7 +108,7 @@
         { "id": "t1", "stage": "triage", "mode": "classify" },
         { "id": "r1", "stage": "remediation", "mode": "fix" },
         { "id": "v1", "stage": "reproduction", "mode": "verify" },
-        { "id": "p1", "stage": "reporting", "mode": "case" }
+        { "id": "p1", "stage": "reporting", "mode": "subtask" }
       ],
       "validator": "plan-validator/v1"
     }

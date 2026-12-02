@@ -67,7 +67,7 @@ FLOWS = {
 # ⑥⑧ 两步的必填清单，抄的是 stage-contracts.json 的 required
 REQUIRED_INPUT = {
     "check": [
-        "case_id",
+        "subtask_id",
         "component",
         "job",
         "key_frames",
@@ -78,7 +78,7 @@ REQUIRED_INPUT = {
     ],
     "bisect": [
         "baseline",
-        "case_id",
+        "subtask_id",
         "change_window",
         "component",
         "job",
@@ -94,7 +94,7 @@ REQUIRED_OUTPUT = {
         "baseline",
         "bisected",
         "candidates",
-        "case_id",
+        "subtask_id",
         "change_window",
         "evidence",
         "guilty_patch",
@@ -106,7 +106,7 @@ REQUIRED_OUTPUT = {
         "baseline",
         "bisected",
         "candidates",
-        "case_id",
+        "subtask_id",
         "change_window",
         "evidence",
         "guilty_patch",
@@ -119,7 +119,7 @@ SUMMARY = {"check": ["is_regression", "guilty_patch"], "bisect": ["bisected", "g
 
 SAMPLE = {
     "check": {
-        "case_id": "demo-case-external",
+        "subtask_id": "demo-subtask-external",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -134,7 +134,7 @@ SAMPLE = {
             "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）",
         ],
         "reproduction": {
-            "case_id": "demo-case-external",
+            "subtask_id": "demo-subtask-external",
             "mode": "evidence",
             "reproducible": "yes",
             "attempts": 2,
@@ -174,7 +174,7 @@ SAMPLE = {
         "requested_focus": None,
     },
     "bisect": {
-        "case_id": "demo-case-external",
+        "subtask_id": "demo-subtask-external",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -189,7 +189,7 @@ SAMPLE = {
             "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）",
         ],
         "reproduction": {
-            "case_id": "demo-case-external",
+            "subtask_id": "demo-subtask-external",
             "mode": "evidence",
             "reproducible": "yes",
             "attempts": 2,
@@ -255,7 +255,7 @@ async def mock_process(
     mode: str, inp: dict, scenario: str, env: dict
 ) -> tuple[str, dict, list, dict | None]:
     """check 只看窗口与候选；bisect 才真的收敛到单个补丁。"""
-    case_id = inp.get("case_id") or env.get("case_id") or "demo-case"
+    subtask_id = inp.get("subtask_id") or env.get("subtask_id") or "demo-subtask"
     reproduction = inp.get("reproduction") or {}
     baseline = inp.get("baseline") or "build-1222"
     window = inp.get("change_window") or {"from": "build-1223", "to": "build-1223"}
@@ -273,7 +273,7 @@ async def mock_process(
             f"{window['from']}..{window['to']} 内 {len(candidates)} 个候选补丁",
         )
         out = {
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "mode": "check",
             "is_regression": (not no_reg) if (candidates or no_reg) else False,
             "baseline": baseline,
@@ -306,7 +306,7 @@ async def mock_process(
     guilty = CANDIDATES[hi]["patch"] if conclusive and CANDIDATES else None
     ref = evidence("bisect_log", f"{len(steps)} 次尝试收敛到 {guilty}")
     out = {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "mode": "bisect",
         "is_regression": True if conclusive else None,
         "baseline": baseline,
@@ -420,10 +420,10 @@ def load(body: bytes) -> dict:
     return env
 
 
-def make_command(*, mode: str, input_obj: dict, case_id: str | None, scenario: str) -> dict:
+def make_command(*, mode: str, input_obj: dict, subtask_id: str | None, scenario: str) -> dict:
     """编排层视角：一条命令 = stage + mode + input + 幂等键。"""
     step_id = f"{STEPS[mode]}_d{uuid.uuid4().hex[:4]}"
-    run_id = f"R-demo-{case_id or STAGE}"
+    run_id = f"R-demo-{subtask_id or STAGE}"
     return {
         "msg_id": uuid.uuid4().hex.upper()[:26],
         "msg_type": "command",
@@ -432,7 +432,7 @@ def make_command(*, mode: str, input_obj: dict, case_id: str | None, scenario: s
         "produced_by": "orchestrator",
         "correlation_id": run_id,
         "run_id": run_id,
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "stage": STAGE,
         "scenario_hint": scenario,
         "payload": {"mode": mode, "input": input_obj},
@@ -472,7 +472,7 @@ def make_result(
         "produced_by": STAGE,
         "correlation_id": command["correlation_id"],
         "run_id": command["run_id"],
-        "case_id": command.get("case_id"),
+        "subtask_id": command.get("subtask_id"),
         "stage": STAGE,
         "scenario_hint": command.get("scenario_hint"),
         "payload": payload,
@@ -723,7 +723,7 @@ class AgentWorker:
             await message.nack(requeue=False)
             await self._after()
             return
-        say("⑥ 入参", f"mode={mode} 契约通过（case_id={env.get('case_id')}）")
+        say("⑥ 入参", f"mode={mode} 契约通过（subtask_id={env.get('subtask_id')}）")
 
         # ⑦ mock 处理
         status, output, refs, error = await self._run_mock(env, mode, inp)
@@ -815,7 +815,7 @@ class AgentWorker:
             correlation_id=result["correlation_id"],
             headers={
                 "idempotency_key": result["idempotency_key"],
-                "case_id": result.get("case_id") or "",
+                "subtask_id": result.get("subtask_id") or "",
                 "attempt": result.get("attempt", 1),
             },
             content_type="application/json",
@@ -852,13 +852,13 @@ async def send_command(
     *,
     amqp_url: str,
     queue_hint: str,
-    case_id: str | None,
+    subtask_id: str | None,
     scenario: str,
     timeout: float,
     poison: str | None,
     probe_queue: bool,
 ) -> tuple[dict, dict | None]:
-    env = make_command(mode=mode, input_obj=input_obj, case_id=case_id, scenario=scenario)
+    env = make_command(mode=mode, input_obj=input_obj, subtask_id=subtask_id, scenario=scenario)
     body = dump(env)
     rk = f"ci.cmd.{STAGE}.{mode}"
     if poison == "envelope":
@@ -1040,9 +1040,9 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
 
     input_obj = dict(SAMPLE[mode])
-    if args.case_id:
-        input_obj["case_id"] = args.case_id
-    case_id = args.case_id or input_obj.get("case_id")
+    if args.subtask_id:
+        input_obj["subtask_id"] = args.subtask_id
+    subtask_id = args.subtask_id or input_obj.get("subtask_id")
     _print_header(
         mode,
         amqp_url,
@@ -1068,7 +1068,7 @@ async def _run(args: argparse.Namespace) -> int:
             input_obj,
             amqp_url=amqp_url,
             queue_hint=queue,
-            case_id=case_id,
+            subtask_id=subtask_id,
             scenario=args.scenario or DEFAULT_SCENARIO.get(mode, "default"),
             timeout=args.timeout,
             poison=args.poison,
@@ -1099,7 +1099,7 @@ def main(default_mode: str) -> int:
     )
     ap.add_argument("--as-agent", action="store_true", help="用生产队列 + Agent 账号口径")
     ap.add_argument("--amqp", default=None, help="MQ 地址；不给则读 AMQP_URL（都没有会提示怎么配）")
-    ap.add_argument("--case-id", default=None)
+    ap.add_argument("--subtask-id", default=None)
     ap.add_argument(
         "--scenario", default=None, help="剧本场景，如 gate1_reject / blocked_no_machine"
     )

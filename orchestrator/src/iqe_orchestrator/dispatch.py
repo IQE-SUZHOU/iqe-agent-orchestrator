@@ -105,7 +105,7 @@ class BusGateway:
         run_id: str,
         step_id: str,
         attempt: int,
-        case_id: str | None = None,
+        subtask_id: str | None = None,
         scan_id: str | None = None,
         scenario_hint: str | None = None,
         timeout_s: float | None = None,
@@ -118,7 +118,7 @@ class BusGateway:
         env = make_command(
             stage=stage,
             action=action,
-            case_id=case_id,
+            subtask_id=subtask_id,
             run_id=run_id,
             step_id=step_id,
             attempt=attempt,
@@ -134,7 +134,7 @@ class BusGateway:
         )  # 超时/异常分支已经落库，成功分支再补一次
         await self.db.stage_run_open(
             key=key,
-            case_id=case_id,
+            subtask_id=subtask_id,
             run_id=run_id,
             scan_id=scan_id,
             stage=stage,
@@ -153,7 +153,7 @@ class BusGateway:
                 env,
                 message_id=env["msg_id"],
                 correlation_id=env["correlation_id"],
-                headers={"idempotency_key": key, "case_id": case_id or "", "attempt": attempt},
+                headers={"idempotency_key": key, "subtask_id": subtask_id or "", "attempt": attempt},
                 priority=env["priority"],
             )
             log_with(
@@ -161,7 +161,7 @@ class BusGateway:
                 "info",
                 "cmd_published",
                 stage=stage,
-                case_id=case_id,
+                subtask_id=subtask_id,
                 key=key,
                 subject=f"ci.cmd.{stage}.{action}",
                 mode=mode,
@@ -216,7 +216,7 @@ class BusGateway:
             "info",
             "step_result",
             stage=stage,
-            case_id=case_id,
+            subtask_id=subtask_id,
             key=key,
             status=status,
             dur_ms=dur,
@@ -266,11 +266,11 @@ class BusGateway:
         key = env["idempotency_key"]
         stage = env["stage"]
         mode = (env.get("payload") or {}).get("mode")
-        case_id = env.get("case_id")
+        subtask_id = env.get("subtask_id")
         counters.inc("ci_dispatch_total", stage=stage, mode=mode or "unknown")
         await self.db.stage_run_open(
             key=key,
-            case_id=case_id,
+            subtask_id=subtask_id,
             run_id=env["run_id"],
             scan_id=None,
             stage=stage,
@@ -294,7 +294,7 @@ class BusGateway:
                 "info",
                 "mock_cmd_published",
                 stage=stage,
-                case_id=case_id,
+                subtask_id=subtask_id,
                 key=key,
                 mode=mode,
             )
@@ -329,7 +329,7 @@ class BusGateway:
             "info",
             "mock_step_result",
             stage=stage,
-            case_id=case_id,
+            subtask_id=subtask_id,
             key=key,
             status=status,
             dur_ms=dur,
@@ -376,7 +376,7 @@ class BusGateway:
             "info",
             "result_consumed",
             stage=env["stage"],
-            case_id=env.get("case_id"),
+            subtask_id=env.get("subtask_id"),
             key=key,
             status=status,
             age_ms=age_ms(env),
@@ -416,9 +416,9 @@ class BusGateway:
         headers = dict(message.headers or {})
         try:
             env = load(message.body)
-            key, case_id = env["idempotency_key"], env.get("case_id")
+            key, subtask_id = env["idempotency_key"], env.get("subtask_id")
         except Exception:
-            env, key, case_id = None, headers.get("idempotency_key") or "unknown", None
+            env, key, subtask_id = None, headers.get("idempotency_key") or "unknown", None
         # 死信消息的 routing_key 已经是 ci.dlq.<stage>；命令原本的 routing key 在 x-death 头里。
         # 实测（RabbitMQ 4.3.6）：x-death 条目用的是 **routing-keys**（复数、数组），没有 routing-key。
         xdeath = headers.get("x-death")
@@ -439,11 +439,11 @@ class BusGateway:
         reason = _dlq_reason(env, headers, original_rk)
         async with self.db.pool.acquire() as conn:
             await conn.execute(
-                "insert into dlq(stage, idempotency_key, case_id, reason, original_routing_key,"
+                "insert into dlq(stage, idempotency_key, subtask_id, reason, original_routing_key,"
                 " redelivered, body) values($1,$2,$3,$4,$5,$6,$7)",
                 stage,
                 key,
-                case_id,
+                subtask_id,
                 str(reason)[:200],
                 str(original_rk)[:200],
                 bool(message.redelivered),
@@ -471,7 +471,7 @@ class BusGateway:
                 "info",
                 "event_consumed",
                 event_name=env["payload"].get("event"),
-                case_id=env.get("case_id"),
+                subtask_id=env.get("subtask_id"),
                 at=now_iso(),
             )
         except Exception as exc:

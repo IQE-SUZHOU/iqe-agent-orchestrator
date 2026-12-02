@@ -124,7 +124,7 @@ class Plan:
             "workflow_key": self.workflow_key,
             "degraded": self.degraded,
             "created_at": self.created_at,
-            "scope": "case",
+            "scope": "subtask",
             "signal": self.signal,
             "rationale": self.rationale,
             "model": self.model,
@@ -218,12 +218,12 @@ def validate_plan(plan_dict: dict, *, max_steps: int | None = None) -> list[str]
         for later, earlier, msg in ordered:
             if later in has and earlier in has and _first(steps, *later) < _first(steps, *earlier):
                 v.append(msg)
-    if ("reporting", "case") in has:
+    if ("reporting", "subtask") in has:
         last = max(pos.values()) if pos else 0
         if pos.get(_last_id(steps, "reporting"), -1) != last:
             v.append("V4 reporting 必须是计划的最后一步（且只能出现一次）")
-        if sum(1 for s in steps if s["stage"] == "reporting" and s["mode"] == "case") > 1:
-            v.append("V4 reporting:case 在一个计划里只能出现一次")
+        if sum(1 for s in steps if s["stage"] == "reporting" and s["mode"] == "subtask") > 1:
+            v.append("V4 reporting:subtask 在一个计划里只能出现一次")
 
     # ---------------- V5 / V6 路由与回炉 ----------------
     for s in steps:
@@ -446,11 +446,11 @@ class PlanResolver:
 PLAN_PROMPT = """你是 CI 故障编排规划器。为下面这个 Case 选择执行计划，只输出 YAML（符合 plan 契约）。
 8 个 Agent 的 mode：
   triage(classify) / reviewer(gate1|gate2|gate3) / remediation(fix) /
-  reproduction(evidence|verify) / regression(check|bisect) / ticketing(create) / reporting(case)
+  reproduction(evidence|verify) / regression(check|bisect) / ticketing(create) / reporting(subtask)
 硬性规则：signal=error 必须先 triage 再 reviewer:gate1；gate1 必须给出 internal/external 双路由；
 内部路径 = remediation:fix → reproduction:verify → reviewer:gate2；
 外部路径 = reproduction:evidence → regression:check →（回归则 regression:bisect）→ ticketing:create → reviewer:gate3；
-reporting:case 必须是最后一步；回炉只能用 jump 且只能指向更早的 step；最多 {max_steps} 步。
+reporting:subtask 必须是最后一步；回炉只能用 jump 且只能指向更早的 step；最多 {max_steps} 步。
 不允许出现队列名、exchange 名、URL、命令字面量。rationale 用一句中文说明取舍。
 Case 摘要：{ctx}
 """
@@ -508,7 +508,7 @@ class LLMPlanner:
                     "degraded": False,
                     "created_at": now_iso(),
                     "signal": signal,
-                    "scope": "case",
+                    "scope": "subtask",
                     "model": cfg.plan_model,
                     "prompt_hash": hashlib.sha256(prompt.encode()).hexdigest()[:16],
                 }
@@ -544,7 +544,7 @@ BUILTIN_PLANS: dict[str, dict] = {
     "s1_observe_only": {
         "steps": [
             {"id": "t1", "stage": "triage", "mode": "classify"},
-            {"id": "p1", "stage": "reporting", "mode": "case"},
+            {"id": "p1", "stage": "reporting", "mode": "subtask"},
         ]
     },
     "s2_full": {
@@ -595,7 +595,7 @@ BUILTIN_PLANS: dict[str, dict] = {
                     "reject": {"end": True, "set_status": "closed_rejected"},
                 },
             },
-            {"id": "p1", "stage": "reporting", "mode": "case"},
+            {"id": "p1", "stage": "reporting", "mode": "subtask"},
         ]
     },
     "s3_test_no_repro": {
@@ -645,7 +645,7 @@ BUILTIN_PLANS: dict[str, dict] = {
                     "reject": {"end": True, "set_status": "closed_rejected"},
                 },
             },
-            {"id": "p1", "stage": "reporting", "mode": "case"},
+            {"id": "p1", "stage": "reporting", "mode": "subtask"},
         ]
     },
 }
@@ -663,7 +663,7 @@ def builtin_plan(key: str, signal: str) -> Plan:
         "workflow_key": key,
         "degraded": True,
         "created_at": now_iso(),
-        "scope": "case",
+        "scope": "subtask",
         "signal": signal,
         "rationale": f"degraded 安全网：使用内置 {key}",
         "steps": copy.deepcopy(BUILTIN_PLANS[key]["steps"]),
@@ -683,8 +683,8 @@ class PlanStore:
     def __init__(self, plans_dir: str | None = None):
         self.plans_dir = Path(plans_dir or cfg.plans_dir)
 
-    def seal(self, plan: Plan, case_id: str) -> Plan:
-        d = self.plans_dir / case_id
+    def seal(self, plan: Plan, subtask_id: str) -> Plan:
+        d = self.plans_dir / subtask_id
         d.mkdir(parents=True, exist_ok=True)
         path = d / f"{plan.plan_id}.yaml"
         text = plan.yaml_text()
@@ -693,8 +693,8 @@ class PlanStore:
         plan.sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
         return plan
 
-    def read(self, case_id: str, plan_id: str) -> str | None:
-        p = self.plans_dir / case_id / f"{plan_id}.yaml"
+    def read(self, subtask_id: str, plan_id: str) -> str | None:
+        p = self.plans_dir / subtask_id / f"{plan_id}.yaml"
         return p.read_text(encoding="utf-8") if p.exists() else None
 
 

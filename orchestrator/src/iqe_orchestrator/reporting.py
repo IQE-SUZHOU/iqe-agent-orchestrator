@@ -20,11 +20,11 @@ async def trigger_daily(gw: BusGateway, db, *, day: str | None = None) -> dict:
     res = await gw.dispatch(
         stage="reporting",
         mode="daily",
-        payload={"case_id": None, "day": day},
+        payload={"subtask_id": None, "day": day},
         run_id=run_id,
         step_id="daily1",
         attempt=1,
-        case_id=None,
+        subtask_id=None,
         timeout_s=60,
     )
     if res.status == "ok" and res.output:
@@ -33,7 +33,7 @@ async def trigger_daily(gw: BusGateway, db, *, day: str | None = None) -> dict:
             day=res.output.get("day") or day,
             report_md=res.output.get("report_md") or "",
             metrics=metrics,
-            cases=metrics.get("cases") or [],
+            subtasks=metrics.get("subtasks") or [],
         )
     log_with(log, "info", "daily_report_dispatched", day=day, status=res.status, key=res.key)
     return {

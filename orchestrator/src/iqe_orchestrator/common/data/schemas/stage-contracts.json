@@ -29,7 +29,7 @@
       "create"
     ],
     "reporting": [
-      "case",
+      "subtask",
       "daily"
     ]
   },
@@ -75,17 +75,17 @@
         "check",
         "bisect",
         "create",
-        "case",
+        "subtask",
         "daily"
       ]
     },
-    "case_ref": {
+    "subtask_ref": {
       "type": "object",
       "required": [
-        "case_id"
+        "subtask_id"
       ],
       "properties": {
-        "case_id": {
+        "subtask_id": {
           "type": "string"
         }
       }
@@ -130,6 +130,28 @@
               },
               "dry_run": {
                 "type": "boolean"
+              },
+              "task_id": {
+                "type": "string",
+                "description": "本命令对应的 pipeline 级巡检任务 id（task_<ts32>_<rand16>）"
+              },
+              "pipeline": {
+                "type": "string",
+                "description": "pipeline 名（Jenkins job 路径）或完整 URL，原样透传不校验"
+              },
+              "pipeline_url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "完整 Jenkins pipeline URL；仅名字时为 null，agent 按 JENKINS_URL 拼接"
+              },
+              "source": {
+                "enum": [
+                  "jenkins",
+                  "mock"
+                ],
+                "description": "数据源：jenkins=Jenkins REST；mock=mock feed 按 pipeline 过滤"
               }
             }
           }
@@ -255,6 +277,27 @@
             "items": {
               "type": "object"
             }
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "所属 pipeline 级巡检任务 id（demo/手动调用无编排上下文时为 null）"
+          },
+          "pipeline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "pipeline 名或 URL 原样回显（demo/手动调用无编排上下文时为 null）"
+          },
+          "source": {
+            "enum": [
+              "jenkins",
+              "mock"
+            ],
+            "description": "实际使用的数据源"
           }
         }
       }
@@ -277,13 +320,13 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "subtask_id",
               "source",
               "job",
               "signal"
             ],
             "properties": {
-              "case_id": {
+              "subtask_id": {
                 "type": "string"
               },
               "build": {
@@ -333,14 +376,14 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "subtask_id",
           "rca",
           "path",
           "confidence",
           "evidence"
         ],
         "properties": {
-          "case_id": {
+          "subtask_id": {
             "type": "string"
           },
           "rca": {
@@ -436,14 +479,14 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "subtask_id",
               "source",
               "job",
               "signal",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "subtask_id": {
                 "type": "string"
               },
               "build": {
@@ -526,12 +569,12 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "subtask_id",
           "gate",
           "verdict"
         ],
         "properties": {
-          "case_id": {
+          "subtask_id": {
             "type": "string"
           },
           "gate": {
@@ -610,13 +653,13 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "subtask_id",
               "source",
               "job",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "subtask_id": {
                 "type": "string"
               },
               "build": {
@@ -667,14 +710,14 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "subtask_id",
           "fixed",
           "change_type",
           "target",
           "diff_summary"
         ],
         "properties": {
-          "case_id": {
+          "subtask_id": {
             "type": "string"
           },
           "fixed": {
@@ -757,13 +800,13 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "subtask_id",
               "source",
               "job",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "subtask_id": {
                 "type": "string"
               },
               "build": {
@@ -813,12 +856,12 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "subtask_id",
           "mode",
           "reproducible"
         ],
         "properties": {
-          "case_id": {
+          "subtask_id": {
             "type": "string"
           },
           "mode": {
@@ -899,13 +942,13 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "subtask_id",
               "source",
               "job",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "subtask_id": {
                 "type": "string"
               },
               "build": {
@@ -965,12 +1008,12 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "subtask_id",
           "mode",
           "is_regression"
         ],
         "properties": {
-          "case_id": {
+          "subtask_id": {
             "type": "string"
           },
           "mode": {
@@ -1073,14 +1116,14 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "subtask_id",
               "source",
               "job",
               "signal",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "subtask_id": {
                 "type": "string"
               },
               "build": {
@@ -1139,12 +1182,12 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "subtask_id",
           "backend",
           "ticket_status"
         ],
         "properties": {
-          "case_id": {
+          "subtask_id": {
             "type": "string"
           },
           "backend": {
@@ -1209,10 +1252,10 @@
       }
     },
     "reporting": {
-      "command_subject": "ci.cmd.reporting.{case|daily}",
+      "command_subject": "ci.cmd.reporting.{subtask|daily}",
       "result_subject": "ci.result.reporting",
       "modes": [
-        "case",
+        "subtask",
         "daily"
       ],
       "input": {
@@ -1223,14 +1266,14 @@
         "properties": {
           "mode": {
             "enum": [
-              "case",
+              "subtask",
               "daily"
             ]
           },
           "input": {
             "type": "object",
             "properties": {
-              "case_id": {
+              "subtask_id": {
                 "type": [
                   "string",
                   "null"
@@ -1248,14 +1291,14 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "subtask_id",
           "day",
           "report_md",
           "metrics",
           "kb_writes"
         ],
         "properties": {
-          "case_id": {
+          "subtask_id": {
             "type": [
               "string",
               "null"
@@ -1309,7 +1352,7 @@
                   "type": "string",
                   "maxLength": 500
                 },
-                "case_id": {
+                "subtask_id": {
                   "type": [
                     "string",
                     "null"
@@ -1326,7 +1369,7 @@
     "monitor": {
       "scan": {
         "x-observed": false,
-        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 case 计划内），沿用 stage 级契约",
+        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 subtask 计划内），沿用 stage 级契约",
         "input": {
           "type": "object",
           "required": [
@@ -1350,6 +1393,28 @@
             },
             "dry_run": {
               "type": "boolean"
+            },
+            "task_id": {
+              "type": "string",
+              "description": "本命令对应的 pipeline 级巡检任务 id（task_<ts32>_<rand16>）"
+            },
+            "pipeline": {
+              "type": "string",
+              "description": "pipeline 名（Jenkins job 路径）或完整 URL，原样透传不校验"
+            },
+            "pipeline_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "完整 Jenkins pipeline URL；仅名字时为 null，agent 按 JENKINS_URL 拼接"
+            },
+            "source": {
+              "enum": [
+                "jenkins",
+                "mock"
+              ],
+              "description": "数据源：jenkins=Jenkins REST；mock=mock feed 按 pipeline 过滤"
             }
           }
         },
@@ -1473,6 +1538,27 @@
               "items": {
                 "type": "object"
               }
+            },
+            "task_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "所属 pipeline 级巡检任务 id（demo/手动调用无编排上下文时为 null）"
+            },
+            "pipeline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "pipeline 名或 URL 原样回显（demo/手动调用无编排上下文时为 null）"
+            },
+            "source": {
+              "enum": [
+                "jenkins",
+                "mock"
+              ],
+              "description": "实际使用的数据源"
             }
           }
         }
@@ -1483,12 +1569,12 @@
         "x-observed": true,
         "x-observed-runs": 9,
         "x-source": [
-          "case-MSQS26J0",
-          "case-RAV0QYZR",
           "s1_observe_only",
           "s2_full",
           "s2_full:jumped",
-          "s3_test_no_repro"
+          "s3_test_no_repro",
+          "subtask-MSQS26J0",
+          "subtask-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -1498,9 +1584,6 @@
                 "integer",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "context": {
               "type": "object"
@@ -1536,22 +1619,22 @@
             },
             "source": {
               "type": "string"
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
-            "case_id",
             "job",
             "signal",
             "signature",
-            "source"
+            "source",
+            "subtask_id"
           ]
         },
         "output": {
           "type": "object",
           "properties": {
-            "case_id": {
-              "type": "string"
-            },
             "component": {
               "type": "string",
               "maxLength": 128
@@ -1614,13 +1697,15 @@
               "type": "array",
               "maxItems": 10
             },
+            "subtask_id": {
+              "type": "string"
+            },
             "triage_notes": {
               "type": "array",
               "maxItems": 10
             }
           },
           "required": [
-            "case_id",
             "component",
             "confidence",
             "duplicate_of",
@@ -1634,6 +1719,7 @@
             "routed_reason",
             "signature",
             "skill_refs",
+            "subtask_id",
             "triage_notes"
           ]
         }
@@ -1644,11 +1730,11 @@
         "x-observed": true,
         "x-observed-runs": 8,
         "x-source": [
-          "case-MSQS26J0",
-          "case-RAV0QYZR",
           "s2_full",
           "s2_full:jumped",
-          "s3_test_no_repro"
+          "s3_test_no_repro",
+          "subtask-MSQS26J0",
+          "subtask-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -1658,9 +1744,6 @@
                 "integer",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "component": {
               "type": [
@@ -1717,10 +1800,12 @@
             },
             "source": {
               "type": "string"
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
-            "case_id",
             "component",
             "confidence",
             "evidence_count",
@@ -1730,15 +1815,13 @@
             "rca",
             "signal",
             "signature",
-            "source"
+            "source",
+            "subtask_id"
           ]
         },
         "output": {
           "type": "object",
           "properties": {
-            "case_id": {
-              "type": "string"
-            },
             "checks": {
               "type": "array",
               "maxItems": 20
@@ -1786,6 +1869,9 @@
               "type": "array",
               "maxItems": 10
             },
+            "subtask_id": {
+              "type": "string"
+            },
             "verdict": {
               "enum": [
                 "approve",
@@ -1796,7 +1882,6 @@
             }
           },
           "required": [
-            "case_id",
             "checks",
             "decision",
             "gate",
@@ -1804,6 +1889,7 @@
             "quality_scores",
             "reason_code",
             "requested_info",
+            "subtask_id",
             "verdict"
           ]
         }
@@ -1812,9 +1898,9 @@
         "x-observed": true,
         "x-observed-runs": 3,
         "x-source": [
-          "case-MSQS26J0",
-          "case-RAV0QYZR",
-          "s3_test_no_repro"
+          "s3_test_no_repro",
+          "subtask-MSQS26J0",
+          "subtask-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -1824,9 +1910,6 @@
                 "integer",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "component": {
               "type": [
@@ -1889,10 +1972,12 @@
             },
             "source": {
               "type": "string"
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
-            "case_id",
             "component",
             "confidence",
             "evidence_count",
@@ -1904,15 +1989,13 @@
             "reproduction",
             "signal",
             "signature",
-            "source"
+            "source",
+            "subtask_id"
           ]
         },
         "output": {
           "type": "object",
           "properties": {
-            "case_id": {
-              "type": "string"
-            },
             "checks": {
               "type": "array",
               "maxItems": 20
@@ -1960,6 +2043,9 @@
               "type": "array",
               "maxItems": 10
             },
+            "subtask_id": {
+              "type": "string"
+            },
             "verdict": {
               "enum": [
                 "approve",
@@ -1970,7 +2056,6 @@
             }
           },
           "required": [
-            "case_id",
             "checks",
             "decision",
             "gate",
@@ -1978,6 +2063,7 @@
             "quality_scores",
             "reason_code",
             "requested_info",
+            "subtask_id",
             "verdict"
           ]
         }
@@ -1996,9 +2082,6 @@
                 "integer",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "component": {
               "type": [
@@ -2062,12 +2145,14 @@
             "source": {
               "type": "string"
             },
+            "subtask_id": {
+              "type": "string"
+            },
             "ticketing": {
               "type": "object"
             }
           },
           "required": [
-            "case_id",
             "component",
             "confidence",
             "evidence_count",
@@ -2080,15 +2165,13 @@
             "signal",
             "signature",
             "source",
+            "subtask_id",
             "ticketing"
           ]
         },
         "output": {
           "type": "object",
           "properties": {
-            "case_id": {
-              "type": "string"
-            },
             "checks": {
               "type": "array",
               "maxItems": 20
@@ -2136,6 +2219,9 @@
               "type": "array",
               "maxItems": 10
             },
+            "subtask_id": {
+              "type": "string"
+            },
             "verdict": {
               "enum": [
                 "approve",
@@ -2146,7 +2232,6 @@
             }
           },
           "required": [
-            "case_id",
             "checks",
             "decision",
             "gate",
@@ -2154,6 +2239,7 @@
             "quality_scores",
             "reason_code",
             "requested_info",
+            "subtask_id",
             "verdict"
           ]
         }
@@ -2164,9 +2250,9 @@
         "x-observed": true,
         "x-observed-runs": 3,
         "x-source": [
-          "case-MSQS26J0",
-          "case-RAV0QYZR",
-          "s3_test_no_repro"
+          "s3_test_no_repro",
+          "subtask-MSQS26J0",
+          "subtask-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -2176,9 +2262,6 @@
                 "integer",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "component": {
               "type": [
@@ -2215,17 +2298,20 @@
             },
             "source": {
               "type": "string"
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
-            "case_id",
             "component",
             "job",
             "kb_fix_refs",
             "key_frames",
             "rca",
             "signature",
-            "source"
+            "source",
+            "subtask_id"
           ]
         },
         "output": {
@@ -2237,9 +2323,6 @@
                 "null"
               ],
               "maxLength": 128
-            },
-            "case_id": {
-              "type": "string"
             },
             "change_type": {
               "enum": [
@@ -2271,6 +2354,9 @@
                 "high"
               ]
             },
+            "subtask_id": {
+              "type": "string"
+            },
             "target": {
               "type": "string",
               "maxLength": 256
@@ -2292,13 +2378,13 @@
           },
           "required": [
             "adopted_from_kb",
-            "case_id",
             "change_type",
             "diff_summary",
             "evidence",
             "fixed",
             "notes",
             "risk",
+            "subtask_id",
             "target",
             "work_item_key",
             "work_item_url"
@@ -2321,9 +2407,6 @@
                 "integer",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "component": {
               "type": [
@@ -2356,16 +2439,19 @@
             },
             "source": {
               "type": "string"
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
-            "case_id",
             "component",
             "job",
             "key_frames",
             "rca",
             "signature",
-            "source"
+            "source",
+            "subtask_id"
           ]
         },
         "output": {
@@ -2381,9 +2467,6 @@
                 "string",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "failing_tests": {
               "type": "array",
@@ -2426,12 +2509,14 @@
             "steps_summary": {
               "type": "array",
               "maxItems": 12
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
             "attempts",
             "blocked_reason",
-            "case_id",
             "failing_tests",
             "fix_verified",
             "log_excerpt",
@@ -2440,7 +2525,8 @@
             "new_evidence",
             "passing_tests",
             "reproducible",
-            "steps_summary"
+            "steps_summary",
+            "subtask_id"
           ]
         }
       },
@@ -2448,9 +2534,9 @@
         "x-observed": true,
         "x-observed-runs": 3,
         "x-source": [
-          "case-MSQS26J0",
-          "case-RAV0QYZR",
-          "s3_test_no_repro"
+          "s3_test_no_repro",
+          "subtask-MSQS26J0",
+          "subtask-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -2460,9 +2546,6 @@
                 "integer",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "component": {
               "type": [
@@ -2498,17 +2581,20 @@
             },
             "source": {
               "type": "string"
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
-            "case_id",
             "component",
             "job",
             "key_frames",
             "rca",
             "remediation",
             "signature",
-            "source"
+            "source",
+            "subtask_id"
           ]
         },
         "output": {
@@ -2524,9 +2610,6 @@
                 "string",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "failing_tests": {
               "type": "array",
@@ -2569,12 +2652,14 @@
             "steps_summary": {
               "type": "array",
               "maxItems": 12
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
             "attempts",
             "blocked_reason",
-            "case_id",
             "failing_tests",
             "fix_verified",
             "log_excerpt",
@@ -2583,7 +2668,8 @@
             "new_evidence",
             "passing_tests",
             "reproducible",
-            "steps_summary"
+            "steps_summary",
+            "subtask_id"
           ]
         }
       }
@@ -2603,9 +2689,6 @@
                 "integer",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "component": {
               "type": [
@@ -2640,17 +2723,20 @@
             },
             "source": {
               "type": "string"
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
-            "case_id",
             "component",
             "job",
             "key_frames",
             "rca",
             "reproduction",
             "signature",
-            "source"
+            "source",
+            "subtask_id"
           ]
         },
         "output": {
@@ -2669,9 +2755,6 @@
             "candidates": {
               "type": "array",
               "maxItems": 20
-            },
-            "case_id": {
-              "type": "string"
             },
             "change_window": {
               "type": [
@@ -2737,19 +2820,22 @@
             "notes": {
               "type": "array",
               "maxItems": 10
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
             "baseline",
             "bisected",
             "candidates",
-            "case_id",
             "change_window",
             "evidence",
             "guilty_patch",
             "is_regression",
             "mode",
-            "notes"
+            "notes",
+            "subtask_id"
           ]
         }
       },
@@ -2775,9 +2861,6 @@
                 "null"
               ]
             },
-            "case_id": {
-              "type": "string"
-            },
             "change_window": {
               "type": [
                 "string",
@@ -2818,11 +2901,13 @@
             },
             "source": {
               "type": "string"
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
             "baseline",
-            "case_id",
             "change_window",
             "component",
             "job",
@@ -2830,7 +2915,8 @@
             "rca",
             "reproduction",
             "signature",
-            "source"
+            "source",
+            "subtask_id"
           ]
         },
         "output": {
@@ -2849,9 +2935,6 @@
             "candidates": {
               "type": "array",
               "maxItems": 20
-            },
-            "case_id": {
-              "type": "string"
             },
             "change_window": {
               "type": [
@@ -2917,19 +3000,22 @@
             "notes": {
               "type": "array",
               "maxItems": 10
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
             "baseline",
             "bisected",
             "candidates",
-            "case_id",
             "change_window",
             "evidence",
             "guilty_patch",
             "is_regression",
             "mode",
-            "notes"
+            "notes",
+            "subtask_id"
           ]
         }
       }
@@ -2949,9 +3035,6 @@
                 "integer",
                 "null"
               ]
-            },
-            "case_id": {
-              "type": "string"
             },
             "component": {
               "type": [
@@ -3002,10 +3085,12 @@
             },
             "source": {
               "type": "string"
+            },
+            "subtask_id": {
+              "type": "string"
             }
           },
           "required": [
-            "case_id",
             "component",
             "duplicate_of",
             "job",
@@ -3016,7 +3101,8 @@
             "reproduction",
             "signal",
             "signature",
-            "source"
+            "source",
+            "subtask_id"
           ]
         },
         "output": {
@@ -3035,9 +3121,6 @@
             "backend": {
               "type": "string",
               "maxLength": 32
-            },
-            "case_id": {
-              "type": "string"
             },
             "duplicate_of": {
               "type": [
@@ -3068,6 +3151,9 @@
               "type": "array",
               "maxItems": 20
             },
+            "subtask_id": {
+              "type": "string"
+            },
             "ticket_status": {
               "enum": [
                 "created",
@@ -3088,12 +3174,12 @@
             "assignee_team",
             "audit",
             "backend",
-            "case_id",
             "duplicate_of",
             "external_key",
             "linked_patches",
             "priority",
             "sections",
+            "subtask_id",
             "ticket_status",
             "url"
           ]
@@ -3101,26 +3187,26 @@
       }
     },
     "reporting": {
-      "case": {
+      "subtask": {
         "x-observed": true,
         "x-observed-runs": 6,
         "x-source": [
-          "case-MSQS26J0",
-          "case-RAV0QYZR",
           "s1_observe_only",
           "s2_full",
-          "s3_test_no_repro"
+          "s3_test_no_repro",
+          "subtask-MSQS26J0",
+          "subtask-RAV0QYZR"
         ],
         "input": {
           "type": "object",
           "properties": {
-            "case_id": {
+            "day": {
               "type": [
                 "string",
                 "null"
               ]
             },
-            "day": {
+            "subtask_id": {
               "type": [
                 "string",
                 "null"
@@ -3132,12 +3218,6 @@
         "output": {
           "type": "object",
           "properties": {
-            "case_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "day": {
               "type": [
                 "string",
@@ -3179,7 +3259,7 @@
                     "type": "string",
                     "maxLength": 500
                   },
-                  "case_id": {
+                  "subtask_id": {
                     "type": [
                       "string",
                       "null"
@@ -3194,24 +3274,30 @@
             "report_md": {
               "type": "string",
               "maxLength": 20000
+            },
+            "subtask_id": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
-            "case_id",
             "day",
             "kb_writes",
             "metrics",
-            "report_md"
+            "report_md",
+            "subtask_id"
           ]
         }
       },
       "daily": {
         "x-observed": false,
-        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 case 计划内），沿用 stage 级契约",
+        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 subtask 计划内），沿用 stage 级契约",
         "input": {
           "type": "object",
           "properties": {
-            "case_id": {
+            "subtask_id": {
               "type": [
                 "string",
                 "null"
@@ -3227,14 +3313,14 @@
         },
         "output": {
           "required": [
-            "case_id",
+            "subtask_id",
             "day",
             "report_md",
             "metrics",
             "kb_writes"
           ],
           "properties": {
-            "case_id": {
+            "subtask_id": {
               "type": [
                 "string",
                 "null"
@@ -3288,7 +3374,7 @@
                     "type": "string",
                     "maxLength": 500
                   },
-                  "case_id": {
+                  "subtask_id": {
                     "type": [
                       "string",
                       "null"
@@ -3305,7 +3391,7 @@
   "x-path-matrix": {
     "s1_observe_only": [
       "triage:classify",
-      "reporting:case"
+      "reporting:subtask"
     ],
     "s2_full_internal": [
       "triage:classify",
@@ -3313,7 +3399,7 @@
       "remediation:fix",
       "reproduction:verify",
       "reviewer:gate2",
-      "reporting:case"
+      "reporting:subtask"
     ],
     "s2_full_external_regression": [
       "triage:classify",
@@ -3323,7 +3409,7 @@
       "regression:bisect",
       "ticketing:create",
       "reviewer:gate3",
-      "reporting:case"
+      "reporting:subtask"
     ],
     "s2_full_external_no_regression": [
       "triage:classify",
@@ -3332,7 +3418,7 @@
       "regression:check",
       "ticketing:create",
       "reviewer:gate3",
-      "reporting:case"
+      "reporting:subtask"
     ],
     "s3_test_no_repro": [
       "triage:classify",
@@ -3340,7 +3426,7 @@
       "regression:check",
       "ticketing:create",
       "reviewer:gate3",
-      "reporting:case"
+      "reporting:subtask"
     ]
   }
 }

@@ -37,7 +37,7 @@ DLX_EXCHANGE = "ci.dlx"
 #: 绑定键统一用 ``#``：一个 Agent 有多个 mode（reviewer 三道闸门、reproduction 取证/验证、
 #: regression 判定/二分），由 payload.mode 决定走哪段剧本，交换机层不再为每个 mode 建队列。
 #: prefetch = 该 Agent 的并发度：aio-pika 会为每条消息起一个 handler 协程，
-#: prefetch>1 时一个慢任务（例如 reproduction 的 45s 剧本）不会把队列里其他 case 卡住。
+#: prefetch>1 时一个慢任务（例如 reproduction 的 45s 剧本）不会把队列里其他 subtask 卡住。
 AGENT_QUEUES: dict[str, tuple[str, str, int]] = bus_config.agent_queues()
 
 ORCH_RESULT_QUEUE = "q.orch.results"
@@ -90,7 +90,7 @@ class Bus:
             correlation_id=body["correlation_id"],
             headers={
                 "idempotency_key": body["idempotency_key"],
-                "case_id": body.get("case_id") or "",
+                "subtask_id": body.get("subtask_id") or "",
                 "attempt": body.get("attempt", 1),
             },
         )

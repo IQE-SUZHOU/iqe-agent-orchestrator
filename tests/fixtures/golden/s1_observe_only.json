@@ -1,6 +1,6 @@
 {
   "capture_note": "按 trace 真实执行序列重建；jump 按 plan 顺序作废目标及其之后产出",
-  "case_id": "01M8DGEXWBB1TF68KZZ962GYJF",
+  "subtask_id": "01M8DGEXWBB1TF68KZZ962GYJF",
   "evidence_count": 5,
   "final_status": "closed",
   "job": "os-staging-image",
@@ -14,7 +14,7 @@
       "index": 0,
       "input": {
         "build": 1221,
-        "case_id": "01M8DGEXWBB1TF68KZZ962GYJF",
+        "subtask_id": "01M8DGEXWBB1TF68KZZ962GYJF",
         "context": {
           "mock_scenario": "new_failure"
         },
@@ -28,7 +28,7 @@
       },
       "input_fields": [
         "build",
-        "case_id",
+        "subtask_id",
         "context",
         "evidence_refs",
         "job",
@@ -40,7 +40,7 @@
       ],
       "mode": "classify",
       "output_keys": [
-        "case_id",
+        "subtask_id",
         "component",
         "confidence",
         "duplicate_of",
@@ -57,7 +57,7 @@
         "triage_notes"
       ],
       "output_types": {
-        "case_id": "string",
+        "subtask_id": "string",
         "component": "string",
         "confidence": "number",
         "duplicate_of": "null",
@@ -85,7 +85,7 @@
     {
       "artifact_calls": [
         [
-          "case_report",
+          "subtask_report",
           {
             "chars": 1316
           }
@@ -93,23 +93,23 @@
       ],
       "index": 1,
       "input": {
-        "case_id": "01M8DGEXWBB1TF68KZZ962GYJF",
+        "subtask_id": "01M8DGEXWBB1TF68KZZ962GYJF",
         "day": null
       },
       "input_fields": [
-        "case_id",
+        "subtask_id",
         "day"
       ],
-      "mode": "case",
+      "mode": "subtask",
       "output_keys": [
-        "case_id",
+        "subtask_id",
         "day",
         "kb_writes",
         "metrics",
         "report_md"
       ],
       "output_types": {
-        "case_id": "string",
+        "subtask_id": "string",
         "day": "string",
         "kb_writes": "array",
         "metrics": "object",

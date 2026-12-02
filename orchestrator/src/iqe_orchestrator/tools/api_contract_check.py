@@ -39,9 +39,9 @@ from iqe_orchestrator.plan import PlanStore
 
 FAILS: list[str] = []
 
-#: /api/cases/{id}/detail 必须包含的键（与 web-ui/src/api/types.ts CaseDetail 一致）
+#: /api/subtasks/{id}/detail 必须包含的键（与 web-ui/src/api/types.ts CaseDetail 一致）
 DETAIL_KEYS = {
-    "case",
+    "subtask",
     "plan",
     "plan_yaml",
     "trace",
@@ -53,7 +53,7 @@ DETAIL_KEYS = {
     "regressions",
     "kb_entries",
 }
-TOTALS_KEYS = {"cases", "stage_runs", "plans", "evidence", "dlq"}
+TOTALS_KEYS = {"subtasks", "stage_runs", "plans", "evidence", "dlq"}
 
 #: GET /api/bus/topology 顶层键（web-ui/src/api/types.ts BusTopologyResponse）
 BUS_TOPO_KEYS = {"vhost", "exchanges", "agents", "shared_queues", "source"}
@@ -73,7 +73,7 @@ BUS_AGENT_KEYS = {
 }
 #: POST /api/dev/agents/{stage}/send 的 200 必填键（MockSendResult）
 MOCK_SEND_KEYS = {
-    "case_id",
+    "subtask_id",
     "idempotency_key",
     "stage",
     "mode",
@@ -117,9 +117,9 @@ class _SynthDB:
     def __init__(self, real: DB):
         self.pool = real.pool
 
-    async def get_case(self, case_id: str) -> dict:
+    async def get_subtask(self, subtask_id: str) -> dict:
         return {
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "scan_id": "scan-1",
             "run_id": "run-1",
             "signal": "error",
@@ -143,9 +143,9 @@ class _SynthDB:
             },
         }
 
-    async def get_plan(self, case_id: str) -> dict | None:
+    async def get_plan(self, subtask_id: str) -> dict | None:
         return {
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "plan_id": "plan-1",
             "workflow_key": "s2_full",
             "source": "workflow",
@@ -156,11 +156,11 @@ class _SynthDB:
             "created_at": _dt(),
         }
 
-    async def trace(self, case_id: str) -> list[dict]:
+    async def trace(self, subtask_id: str) -> list[dict]:
         return [
             {
                 "id": 1,
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "step_id": "t1",
                 "stage": "triage",
                 "mode": "full",
@@ -172,11 +172,11 @@ class _SynthDB:
             }
         ]
 
-    async def evidence(self, case_id: str) -> list[dict]:
+    async def evidence(self, subtask_id: str) -> list[dict]:
         return [
             {
                 "id": 1,
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "stage": "monitor",
                 "kind": "log_excerpt",
                 "uri": "db://evidence/1",
@@ -315,7 +315,7 @@ async def _bus_checks() -> None:
             str(_body(miss))[:200],
         )
         if A.RT.bus is None or A.RT.gw is None:
-            skip("send 200 回执含 case_id/evidence_rows/dlq_rows", "本工具不连总线；见 tests/test_debug_send.py 与页面冒烟")
+            skip("send 200 回执含 subtask_id/evidence_rows/dlq_rows", "本工具不连总线；见 tests/test_debug_send.py 与页面冒烟")
         else:
             sent = await A.api_mock_send("monitor", MockSendRequest(mode="scan", input={"scan_id": "ui-check-1"}))
             check(
@@ -340,7 +340,7 @@ async def main() -> int:
         check(
             "GET /api/stats 键齐全",
             {
-                "cases",
+                "subtasks",
                 "stages",
                 "tickets",
                 "reviews",
@@ -397,7 +397,7 @@ async def main() -> int:
 
         cases_list = await A.api_cases(limit=5)
         check(
-            "GET /api/cases items/count（任务页）",
+            "GET /api/subtasks items/count（任务页）",
             isinstance(cases_list.get("items"), list) and isinstance(cases_list.get("count"), int)
             and all(isinstance(c.get("progress"), dict) for c in cases_list["items"]),
             str(sorted(cases_list)),
@@ -407,8 +407,8 @@ async def main() -> int:
             report = await A.api_daily_get(None)
             check(
                 "GET /api/daily-report 键齐全（日报页）",
-                {"day", "report_md", "metrics", "cases", "published_at"} <= set(report)
-                and isinstance(report.get("cases"), list),
+                {"day", "report_md", "metrics", "subtasks", "published_at"} <= set(report)
+                and isinstance(report.get("subtasks"), list),
                 str(sorted(report)),
             )
         except HTTPException as exc:
@@ -418,24 +418,24 @@ async def main() -> int:
                 f"{exc.status_code} {exc.detail}",
             )
 
-        cases = [] if empty else await db.list_cases(limit=1)
-        target = db if cases else _SynthDB(db)
+        subtasks = [] if empty else await db.list_subtasks(limit=1)
+        target = db if subtasks else _SynthDB(db)
         A.RT.db = target  # type: ignore[assignment]
         try:
-            case_id = cases[0]["case_id"] if cases else "SYNTHETIC-CASE"
-            detail = await A.api_case_detail(case_id)
+            subtask_id = subtasks[0]["subtask_id"] if subtasks else "SYNTHETIC-CASE"
+            detail = await A.api_case_detail(subtask_id)
             check(
-                f"GET /api/cases/{{id}}/detail 键齐全（{'真实' if cases else '合成'} case）",
+                f"GET /api/subtasks/{{id}}/detail 键齐全（{'真实' if subtasks else '合成'} subtask）",
                 set(detail) >= DETAIL_KEYS,
                 str(sorted(detail)),
             )
             check(
-                "detail.case.progress 含前端需要的计划进度键",
+                "detail.subtask.progress 含前端需要的计划进度键",
                 {"plan_steps", "step_status", "attempts"}
-                <= set(detail["case"].get("progress") or {"plan_steps", "step_status", "attempts"}),
+                <= set(detail["subtask"].get("progress") or {"plan_steps", "step_status", "attempts"}),
             )
         except Exception as exc:
-            check("GET /api/cases/{id}/detail 可调", False, f"{type(exc).__name__}: {exc}")
+            check("GET /api/subtasks/{id}/detail 可调", False, f"{type(exc).__name__}: {exc}")
         finally:
             A.RT.db = db
 

@@ -60,7 +60,7 @@ class Ctx:
 
     async def evidence(self, kind: str, body: str, meta: dict | None = None) -> str:
         uri = await self.db.save_evidence(
-            case_id=self.env.get("case_id"),
+            subtask_id=self.env.get("subtask_id"),
             stage=self.stage,
             kind=kind,
             meta=meta or {},
@@ -148,7 +148,7 @@ class AgentRuntime:
             await message.ack()
             return
 
-        case_id, key = env.get("case_id"), env["idempotency_key"]
+        subtask_id, key = env.get("subtask_id"), env["idempotency_key"]
         attempt = env.get("attempt", 1)
         mode = str((env.get("payload") or {}).get("mode") or "")
         scenario = pick_scenario(env)
@@ -158,7 +158,7 @@ class AgentRuntime:
             "cmd_consumed",
             stage=self.stage,
             mode=mode,
-            case_id=case_id,
+            subtask_id=subtask_id,
             attempt=attempt,
             key=key,
             scenario=scenario,
@@ -220,7 +220,7 @@ class AgentRuntime:
             output = await self.handler(ctx)
             if output is None:
                 output = {}
-            self._check_output(output, case_id, mode)
+            self._check_output(output, subtask_id, mode)
             result = make_result(
                 command=env,
                 status="ok",
@@ -278,7 +278,7 @@ class AgentRuntime:
             "result_published",
             stage=self.stage,
             mode=mode,
-            case_id=case_id,
+            subtask_id=subtask_id,
             key=key,
             status=result["payload"]["status"],
             dur_ms=int(dur),
@@ -287,7 +287,7 @@ class AgentRuntime:
     async def _publish(self, command: dict, result: dict) -> None:
         await self.bus.publish_result(command, result)
 
-    def _check_output(self, output: dict, case_id: str | None, mode: str | None = None) -> None:
+    def _check_output(self, output: dict, subtask_id: str | None, mode: str | None = None) -> None:
         """出参契约软校验：违反只告警（便于观察 Mock 与契约漂移），不阻断链路。"""
         import jsonschema
 
@@ -302,7 +302,7 @@ class AgentRuntime:
                 "warn",
                 "output_contract_violation",
                 stage=self.stage,
-                case_id=case_id,
+                subtask_id=subtask_id,
                 err=str(exc.message)[:300],
             )
 

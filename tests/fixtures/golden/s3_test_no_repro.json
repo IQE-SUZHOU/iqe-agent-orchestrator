@@ -1,6 +1,6 @@
 {
   "capture_note": "按 trace 真实执行序列重建；jump 按 plan 顺序作废目标及其之后产出",
-  "case_id": "01M8DGK762GV01ENZBK7M063J1",
+  "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
   "evidence_count": 12,
   "final_status": "closed",
   "job": "os-staging-test",
@@ -14,7 +14,7 @@
       "index": 0,
       "input": {
         "build": 1254,
-        "case_id": "01M8DGK762GV01ENZBK7M063J1",
+        "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
         "context": {
           "branch": "master",
           "component": "test",
@@ -44,7 +44,7 @@
       },
       "input_fields": [
         "build",
-        "case_id",
+        "subtask_id",
         "context",
         "evidence_refs",
         "job",
@@ -56,7 +56,7 @@
       ],
       "mode": "classify",
       "output_keys": [
-        "case_id",
+        "subtask_id",
         "component",
         "confidence",
         "duplicate_of",
@@ -73,7 +73,7 @@
         "triage_notes"
       ],
       "output_types": {
-        "case_id": "string",
+        "subtask_id": "string",
         "component": "string",
         "confidence": "number",
         "duplicate_of": "null",
@@ -111,7 +111,7 @@
       "index": 1,
       "input": {
         "build": 1254,
-        "case_id": "01M8DGK762GV01ENZBK7M063J1",
+        "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
         "component": "test",
         "confidence": 0.76,
         "evidence_count": 12,
@@ -133,7 +133,7 @@
       },
       "input_fields": [
         "build",
-        "case_id",
+        "subtask_id",
         "component",
         "confidence",
         "evidence_count",
@@ -149,7 +149,7 @@
       ],
       "mode": "gate1",
       "output_keys": [
-        "case_id",
+        "subtask_id",
         "checks",
         "decision",
         "gate",
@@ -160,7 +160,7 @@
         "verdict"
       ],
       "output_types": {
-        "case_id": "string",
+        "subtask_id": "string",
         "checks": "array",
         "decision": "string",
         "gate": "string",
@@ -192,7 +192,7 @@
       "index": 2,
       "input": {
         "build": 1254,
-        "case_id": "01M8DGK762GV01ENZBK7M063J1",
+        "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
         "component": "test",
         "job": "os-staging-test",
         "kb_fix_refs": [
@@ -212,7 +212,7 @@
       },
       "input_fields": [
         "build",
-        "case_id",
+        "subtask_id",
         "component",
         "job",
         "kb_fix_refs",
@@ -225,7 +225,7 @@
       "mode": "fix",
       "output_keys": [
         "adopted_from_kb",
-        "case_id",
+        "subtask_id",
         "change_type",
         "diff_summary",
         "evidence",
@@ -238,7 +238,7 @@
       ],
       "output_types": {
         "adopted_from_kb": "null",
-        "case_id": "string",
+        "subtask_id": "string",
         "change_type": "string",
         "diff_summary": "string",
         "evidence": "array",
@@ -268,7 +268,7 @@
       "index": 3,
       "input": {
         "build": 1254,
-        "case_id": "01M8DGK762GV01ENZBK7M063J1",
+        "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
         "component": "test",
         "job": "os-staging-test",
         "key_frames": [
@@ -281,7 +281,7 @@
         "rca": "test",
         "remediation": {
           "adopted_from_kb": null,
-          "case_id": "01M8DGK762GV01ENZBK7M063J1",
+          "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
           "change_type": "script",
           "diff_summary": "在安装步骤前清理残留 workspace 并重装依赖；失败时回退到上一版脚本",
           "evidence": [
@@ -306,7 +306,7 @@
       },
       "input_fields": [
         "build",
-        "case_id",
+        "subtask_id",
         "component",
         "job",
         "key_frames",
@@ -320,7 +320,7 @@
       "output_keys": [
         "attempts",
         "blocked_reason",
-        "case_id",
+        "subtask_id",
         "failing_tests",
         "fix_verified",
         "log_excerpt",
@@ -334,7 +334,7 @@
       "output_types": {
         "attempts": "number",
         "blocked_reason": "null",
-        "case_id": "string",
+        "subtask_id": "string",
         "failing_tests": "array",
         "fix_verified": "boolean",
         "log_excerpt": "string",
@@ -367,7 +367,7 @@
       "index": 4,
       "input": {
         "build": 1254,
-        "case_id": "01M8DGK762GV01ENZBK7M063J1",
+        "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
         "component": "test",
         "confidence": 0.76,
         "evidence_count": 12,
@@ -384,7 +384,7 @@
         "rca": "test",
         "remediation": {
           "adopted_from_kb": null,
-          "case_id": "01M8DGK762GV01ENZBK7M063J1",
+          "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
           "change_type": "script",
           "diff_summary": "在安装步骤前清理残留 workspace 并重装依赖；失败时回退到上一版脚本",
           "evidence": [
@@ -406,7 +406,7 @@
         "reproduction": {
           "attempts": 3,
           "blocked_reason": null,
-          "case_id": "01M8DGK762GV01ENZBK7M063J1",
+          "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
           "failing_tests": [],
           "fix_verified": true,
           "log_excerpt": "verify attempt 1: 12/12 通过\nverify attempt 2: 12/12 通过\nverify attempt 3: 12/12 通过，无 amdgpu page fault",
@@ -464,7 +464,7 @@
       },
       "input_fields": [
         "build",
-        "case_id",
+        "subtask_id",
         "component",
         "confidence",
         "evidence_count",
@@ -482,7 +482,7 @@
       ],
       "mode": "gate2",
       "output_keys": [
-        "case_id",
+        "subtask_id",
         "checks",
         "decision",
         "gate",
@@ -493,7 +493,7 @@
         "verdict"
       ],
       "output_types": {
-        "case_id": "string",
+        "subtask_id": "string",
         "checks": "array",
         "decision": "string",
         "gate": "string",
@@ -536,7 +536,7 @@
           }
         ],
         [
-          "case_report",
+          "subtask_report",
           {
             "chars": 3321
           }
@@ -544,23 +544,23 @@
       ],
       "index": 5,
       "input": {
-        "case_id": "01M8DGK762GV01ENZBK7M063J1",
+        "subtask_id": "01M8DGK762GV01ENZBK7M063J1",
         "day": null
       },
       "input_fields": [
-        "case_id",
+        "subtask_id",
         "day"
       ],
-      "mode": "case",
+      "mode": "subtask",
       "output_keys": [
-        "case_id",
+        "subtask_id",
         "day",
         "kb_writes",
         "metrics",
         "report_md"
       ],
       "output_types": {
-        "case_id": "string",
+        "subtask_id": "string",
         "day": "string",
         "kb_writes": "array",
         "metrics": "object",
