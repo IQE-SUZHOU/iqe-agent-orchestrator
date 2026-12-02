@@ -43,6 +43,9 @@ COPY agents/src ./agents/src
 # Vue SPA 产物随包安装（web.py find_dist：包内 web_dist）
 COPY --from=webui /build/web-ui/dist ./orchestrator/src/iqe_orchestrator/web_dist
 RUN python -m pip install --no-cache-dir ./orchestrator ./agents && rm -rf /build
+# L1 handler 单测样例（docs/onboarding.md §4）需要 pytest；运行镜像也带上，
+# 让「全在容器里跑三层测试」成为可能（不依赖宿主机 .venv）。
+RUN python -m pip install --no-cache-dir "pytest==9.2.0"
 
 # 运行用户：9 个 python 进程用 10001（与根 Dockerfile 的 UID 保持一致）；
 # postgres / rabbitmq 由各自的系统用户跑（entrypoint 里用 runuser 切）

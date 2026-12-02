@@ -32,6 +32,17 @@
 
 > 日报（`reporting` 的 `kind=daily`）折叠进 **reporting.case** 通道（`input.kind=daily`），不是第 13 个 agent。
 
+**RabbitMQ 凭据**（demo allinone，口令统一 = `CI_APP_PASS` = `ci-demo-pass`）：
+
+| 用途 | 账号 | 口令 | 连接串 |
+|---|---|---|---|
+| 12 agent 收/发（各最小权限） | `ci_agent_<stage>_<mode>` | `ci-demo-pass` | `amqp://ci_agent_triage_classify:ci-demo-pass@127.0.0.1:5672/ci` |
+| 编排层 | `ci_orch` | `ci-demo-pass` | `amqp://ci_orch:ci-demo-pass@127.0.0.1:5672/ci` |
+| RabbitMQ 管理 UI（15672） | `ci_integration` | `ci-demo-pass` | http://127.0.0.1:15672 |
+
+> 所有 13 个账号（12 agent + ci_orch）共用同一个口令 `CI_APP_PASS`（demo 里 = `ci-demo-pass`，与 PG 同口令）。
+> vhost 统一 `ci`（URL 里不编码，直接 `/ci`）。`rabbitmqctl` 走容器内 `root`（免密）。
+
 ---
 
 ## 2. 跑起来（10 分钟）
@@ -89,16 +100,27 @@ AgentRuntime("<stage>", handler, modes=["<mode>"]).run()
 ### L1 · handler 单测（无 MQ/PG，离线秒级）
 
 纯函数：造一个 `Ctx`（含 input）→ 调 `handler(ctx)` → 断言 output 过你 stage 的**输出契约**。
-样例已落在 `agents/tests/test_l1_my_handler.py`（以 `triage.classify` 为例，你的 stage 换 import 名 + stage/mode 即可）：
+样例已落在 `agents/tests/test_l1_my_handler.py`（以 `triage.classify` 为例，你的 stage 换 import 名 + stage/mode 即可）。
+
+**两种跑法，效果等价**（L1 不连任何 infra，所以宿主机、容器都行）：
 
 ```bash
+# 跑法 A：宿主机（开发期最快——改 handler 立即验证，不碰容器）
 cd LAIC/iqe-agent-orchestrator
 .venv/bin/python -m pytest agents/tests/test_l1_my_handler.py -q
 # 期望：2 passed（output 过契约 + 缺 case_id 抛 Blocked 边界）
+
+# 跑法 B：容器内（全在容器里做，不依赖宿主机 .venv）
+#   镜像已装 pytest（deploy/allinone/Dockerfile 第 47 行）；测试文件先拷进容器
+sudo docker cp agents/tests/test_l1_my_handler.py ci-allinone:/tmp/
+sudo docker exec ci-allinone sh -c 'cp /tmp/test_l1_my_handler.py /usr/local/lib/python3.12/site-packages/_l1test.py; cd /tmp && python -m pytest /tmp/test_l1_my_handler.py -q'
+# 期望：2 passed
 ```
 
-关键点：`Ctx(db=MagicMock(), fixtures=Fixtures(cfg.fixtures_dir))`，把 `ctx.evidence` patch 成 async no-op（不写 PG）。
-用 `validate_stage_contract("<stage>","output")` + `jsonschema.validate` 卡 output。
+> **为什么默认跑法 A 是宿主机？** L1 的价值就是「不连 infra、秒级」——你改的是自己 handler（在仓库里），
+> 宿主机 `.venv` 已装 pytest，改一行立即验证、不用拉容器。容器（跑法 B）是给「只有一台机器、想全程在容器里」的场景。
+> 关键点：`Ctx(db=MagicMock(), fixtures=Fixtures(cfg.fixtures_dir))`，把 `ctx.evidence` patch 成 async no-op（不写 PG）。
+> 用 `validate_stage_contract("<stage>","output")` + `jsonschema.validate` 卡 output。
 
 ### L2 · 单 stage 直发（12 agent 在跑，只测你的）
 
