@@ -1,0 +1,529 @@
+{
+  "capture_note": "按 trace 真实执行序列重建；jump 按 plan 顺序作废目标及其之后产出",
+  "case_id": "01M8DT6E266K146AY8NWZDR3DN",
+  "evidence_count": 15,
+  "final_status": "closed_rejected",
+  "job": "os-staging-test",
+  "jump_replays": 2,
+  "label": "s2_full:jumped",
+  "plan_source": "workflow",
+  "signal": "error",
+  "steps": [
+    {
+      "artifact_calls": [],
+      "index": 0,
+      "input": {
+        "build": 1361,
+        "case_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "context": {
+          "branch": "master",
+          "component": "driver",
+          "duration_s": 941,
+          "failed_stage": "kernel-mode-suite",
+          "family": "driver:crash",
+          "locked_resource": "sut-gfx1151-71",
+          "mock_scenario": "unknown_low_confidence",
+          "scan_id": "01M8DT6DPJVGKSA2EBSHPFA4M5",
+          "started_at": "<TS>"
+        },
+        "evidence_refs": [
+          {
+            "kind": "log_excerpt",
+            "note": "build 1361 失败段",
+            "uri": "db://evidence/6231"
+          }
+        ],
+        "job": "os-staging-test",
+        "log_excerpt": "Started by upstream project os-staging-test #1361\nRunning on sut-gfx1151-12 (locked) in /tmp/ws-81bb/os-staging-test\n[checkout] Cloning branch master (sha 5b91a03)\n[stage: kmod-load] 加载 amdgpu-dkms 24.04.1 模块，耗时 39s\n[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（11 例）\namdgpu 0000:61:00.0: GPU page fault at 0x7f00000551, vmid 1\namdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)\n[  402.0741203] Kernel panic - not syncing: Fatal exception in interrupt\n[  402.0741240] Call Trace: amdgpu_irq_handler+0x1a4/0x4c0 [amdgpu]\ndmesg 尾部：Oops 发生在 resume 之后 4s 之后的日志被截断，失败阶段无法确认\n构建机被看护程序重启，11 个用例未跑完\nFinished: FAILURE",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:4001fa1bc600",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "context",
+        "evidence_refs",
+        "job",
+        "log_excerpt",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "classify",
+      "output_keys": [
+        "case_id",
+        "component",
+        "confidence",
+        "duplicate_of",
+        "evidence",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "path",
+        "rca",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "component": "string",
+        "confidence": "number",
+        "duplicate_of": "null",
+        "evidence": "array",
+        "kb_refs": "array",
+        "key_frames": "array",
+        "llm_calls": "number",
+        "os_stage": "string",
+        "path": "string",
+        "rca": "string",
+        "routed_reason": "string",
+        "signature": "string",
+        "skill_refs": "array",
+        "triage_notes": "array"
+      },
+      "plan_index": 0,
+      "replay": false,
+      "route": {},
+      "stage": "triage",
+      "status_after": "triaged",
+      "status_from_route_only": false,
+      "step_id": "t1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_review",
+          {
+            "gate": "gate1",
+            "loop_seq": 1
+          }
+        ]
+      ],
+      "index": 1,
+      "input": {
+        "build": 1361,
+        "case_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "component": "driver",
+        "confidence": 0.3,
+        "evidence_count": 15,
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  402.0741203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 4s 之后的日志被截断，失败阶段无法确认",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（11 例）"
+        ],
+        "loop_seq": 1,
+        "path": "external",
+        "rca": "unknown",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:4001fa1bc600",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "confidence",
+        "evidence_count",
+        "job",
+        "key_frames",
+        "loop_seq",
+        "path",
+        "rca",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "gate1",
+      "output_keys": [
+        "case_id",
+        "checks",
+        "decision",
+        "gate",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info",
+        "verdict"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "checks": "array",
+        "decision": "string",
+        "gate": "string",
+        "notes": "string",
+        "quality_scores": "object",
+        "reason_code": "string",
+        "requested_info": "array",
+        "verdict": "string"
+      },
+      "plan_index": 1,
+      "replay": false,
+      "route": {
+        "jump": "t1",
+        "max_loops": 2,
+        "set_status": "triaged"
+      },
+      "stage": "reviewer",
+      "status_after": "triaged",
+      "status_from_route_only": true,
+      "step_id": "g1",
+      "verb": "needs_info"
+    },
+    {
+      "artifact_calls": [],
+      "index": 2,
+      "input": {
+        "build": 1361,
+        "case_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "context": {
+          "branch": "master",
+          "component": "driver",
+          "duration_s": 941,
+          "failed_stage": "kernel-mode-suite",
+          "family": "driver:crash",
+          "locked_resource": "sut-gfx1151-71",
+          "mock_scenario": "unknown_low_confidence",
+          "scan_id": "01M8DT6DPJVGKSA2EBSHPFA4M5",
+          "started_at": "<TS>"
+        },
+        "evidence_refs": [
+          {
+            "kind": "log_excerpt",
+            "note": "build 1361 失败段",
+            "uri": "db://evidence/6231"
+          }
+        ],
+        "job": "os-staging-test",
+        "log_excerpt": "Started by upstream project os-staging-test #1361\nRunning on sut-gfx1151-12 (locked) in /tmp/ws-81bb/os-staging-test\n[checkout] Cloning branch master (sha 5b91a03)\n[stage: kmod-load] 加载 amdgpu-dkms 24.04.1 模块，耗时 39s\n[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（11 例）\namdgpu 0000:61:00.0: GPU page fault at 0x7f00000551, vmid 1\namdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)\n[  402.0741203] Kernel panic - not syncing: Fatal exception in interrupt\n[  402.0741240] Call Trace: amdgpu_irq_handler+0x1a4/0x4c0 [amdgpu]\ndmesg 尾部：Oops 发生在 resume 之后 4s 之后的日志被截断，失败阶段无法确认\n构建机被看护程序重启，11 个用例未跑完\nFinished: FAILURE",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:4001fa1bc600",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "context",
+        "evidence_refs",
+        "job",
+        "log_excerpt",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "classify",
+      "output_keys": [
+        "case_id",
+        "component",
+        "confidence",
+        "duplicate_of",
+        "evidence",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "path",
+        "rca",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "component": "string",
+        "confidence": "number",
+        "duplicate_of": "null",
+        "evidence": "array",
+        "kb_refs": "array",
+        "key_frames": "array",
+        "llm_calls": "number",
+        "os_stage": "string",
+        "path": "string",
+        "rca": "string",
+        "routed_reason": "string",
+        "signature": "string",
+        "skill_refs": "array",
+        "triage_notes": "array"
+      },
+      "plan_index": 0,
+      "replay": true,
+      "route": {},
+      "stage": "triage",
+      "status_after": "triaged",
+      "status_from_route_only": false,
+      "step_id": "t1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_review",
+          {
+            "gate": "gate1",
+            "loop_seq": 1
+          }
+        ]
+      ],
+      "index": 3,
+      "input": {
+        "build": 1361,
+        "case_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "component": "driver",
+        "confidence": 0.3,
+        "evidence_count": 15,
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  402.0741203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 4s 之后的日志被截断，失败阶段无法确认",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（11 例）"
+        ],
+        "loop_seq": 1,
+        "path": "external",
+        "rca": "unknown",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:4001fa1bc600",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "confidence",
+        "evidence_count",
+        "job",
+        "key_frames",
+        "loop_seq",
+        "path",
+        "rca",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "gate1",
+      "output_keys": [
+        "case_id",
+        "checks",
+        "decision",
+        "gate",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info",
+        "verdict"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "checks": "array",
+        "decision": "string",
+        "gate": "string",
+        "notes": "string",
+        "quality_scores": "object",
+        "reason_code": "string",
+        "requested_info": "array",
+        "verdict": "string"
+      },
+      "plan_index": 1,
+      "replay": false,
+      "route": {
+        "jump": "t1",
+        "max_loops": 2,
+        "set_status": "triaged"
+      },
+      "stage": "reviewer",
+      "status_after": "triaged",
+      "status_from_route_only": true,
+      "step_id": "g1",
+      "verb": "needs_info"
+    },
+    {
+      "artifact_calls": [],
+      "index": 4,
+      "input": {
+        "build": 1361,
+        "case_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "context": {
+          "branch": "master",
+          "component": "driver",
+          "duration_s": 941,
+          "failed_stage": "kernel-mode-suite",
+          "family": "driver:crash",
+          "locked_resource": "sut-gfx1151-71",
+          "mock_scenario": "unknown_low_confidence",
+          "scan_id": "01M8DT6DPJVGKSA2EBSHPFA4M5",
+          "started_at": "<TS>"
+        },
+        "evidence_refs": [
+          {
+            "kind": "log_excerpt",
+            "note": "build 1361 失败段",
+            "uri": "db://evidence/6231"
+          }
+        ],
+        "job": "os-staging-test",
+        "log_excerpt": "Started by upstream project os-staging-test #1361\nRunning on sut-gfx1151-12 (locked) in /tmp/ws-81bb/os-staging-test\n[checkout] Cloning branch master (sha 5b91a03)\n[stage: kmod-load] 加载 amdgpu-dkms 24.04.1 模块，耗时 39s\n[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（11 例）\namdgpu 0000:61:00.0: GPU page fault at 0x7f00000551, vmid 1\namdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)\n[  402.0741203] Kernel panic - not syncing: Fatal exception in interrupt\n[  402.0741240] Call Trace: amdgpu_irq_handler+0x1a4/0x4c0 [amdgpu]\ndmesg 尾部：Oops 发生在 resume 之后 4s 之后的日志被截断，失败阶段无法确认\n构建机被看护程序重启，11 个用例未跑完\nFinished: FAILURE",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:4001fa1bc600",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "context",
+        "evidence_refs",
+        "job",
+        "log_excerpt",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "classify",
+      "output_keys": [
+        "case_id",
+        "component",
+        "confidence",
+        "duplicate_of",
+        "evidence",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "path",
+        "rca",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "component": "string",
+        "confidence": "number",
+        "duplicate_of": "null",
+        "evidence": "array",
+        "kb_refs": "array",
+        "key_frames": "array",
+        "llm_calls": "number",
+        "os_stage": "string",
+        "path": "string",
+        "rca": "string",
+        "routed_reason": "string",
+        "signature": "string",
+        "skill_refs": "array",
+        "triage_notes": "array"
+      },
+      "plan_index": 0,
+      "replay": true,
+      "route": {},
+      "stage": "triage",
+      "status_after": "triaged",
+      "status_from_route_only": false,
+      "step_id": "t1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_review",
+          {
+            "gate": "gate1",
+            "loop_seq": 1
+          }
+        ]
+      ],
+      "index": 5,
+      "input": {
+        "build": 1361,
+        "case_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "component": "driver",
+        "confidence": 0.3,
+        "evidence_count": 15,
+        "job": "os-staging-test",
+        "key_frames": [
+          "amdgpu: failed to process VM fault on ring gfx_0 (retry 1/3)",
+          "[  402.0741203] Kernel panic - not syncing: Fatal exception in interrupt",
+          "dmesg 尾部：Oops 发生在 resume 之后 4s 之后的日志被截断，失败阶段无法确认",
+          "Finished: FAILURE",
+          "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（11 例）"
+        ],
+        "loop_seq": 1,
+        "path": "external",
+        "rca": "unknown",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "driver:crash:4001fa1bc600",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "confidence",
+        "evidence_count",
+        "job",
+        "key_frames",
+        "loop_seq",
+        "path",
+        "rca",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "gate1",
+      "output_keys": [
+        "case_id",
+        "checks",
+        "decision",
+        "gate",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info",
+        "verdict"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "checks": "array",
+        "decision": "string",
+        "gate": "string",
+        "notes": "string",
+        "quality_scores": "object",
+        "reason_code": "string",
+        "requested_info": "array",
+        "verdict": "string"
+      },
+      "plan_index": 1,
+      "replay": false,
+      "route": {
+        "end": true,
+        "set_status": "closed_rejected"
+      },
+      "stage": "reviewer",
+      "status_after": "closed_rejected",
+      "status_from_route_only": true,
+      "step_id": "g1",
+      "verb": "reject"
+    }
+  ],
+  "workflow_key": "s2_full"
+}

@@ -1,11 +1,23 @@
-# 全自包含演示工作负载（参考清单，本轮未 apply）
+# 全自包含演示工作负载（PG + RabbitMQ + 编排层 + 8 Agent 挤在一个容器里）
 #
-# 与 20-orchestrator.yaml / 21-agents.yaml 的区别：那两份是「一个进程一个 Deployment +
-# 外部 PG/MQ」的生产口径；这里一份 Deployment 里跑全部 9 个进程 + PG + RabbitMQ。
+# 与 20-orchestrator.yaml 的区别：那份是生产口径（无状态进程 + 集群共享 PG/MQ，形态 A）；
+# 这一份是形态 B（deploy/allinone），自带 broker 与库，用于业务对接联调与离线演示。
+#
+# 前置：必须先建口令 Secret，否则 Pod 起不来（CreateContainerConfigError）：
+#   kubectl -n ci-triage create secret generic allinone-credentials \
+#     --from-literal=CI_DEMO_PASS="$(openssl rand -base64 24 | tr -d '/+=')"
+#
+# 对外暴露（AMQP 5672 / 管理台 15672 / UI 8080）不在本文件里，见 31-allinone-nodeport.yaml：
+# 默认只 ClusterIP，谁要对外谁显式 apply 那一份，避免"顺手一 apply 就把 broker 挂到办公网"。
 #
 # 应用前必须先把现有 Deployment 缩到 0，否则两套 broker 会让 q.agent.* 出现两个消费者：
-#   kubectl -n ci-triage scale deploy --all --replicas=0
-#   kubectl apply -f <(sed "s|IMAGE_TAG|$TAG|g" deploy/k8s/30-allinone.yaml)
+#   bash deploy/deploy_allinone.sh            # MODE=status 先看现状
+#   MODE=deploy CONFIRM=yes IMAGE_TAG=$TAG bash deploy/deploy_allinone.sh
+#
+# 数据落在 172.31.0.3 的 NFS 上：PV/PVC 在 32-allinone-pv.yaml，必须先 apply 那一份。
+# 三个环境（dev / dev_red / dev_blue）各自独立一套，别共用 PV：
+#   bash deploy/allinone_env.sh status dev
+#   bash deploy/allinone_env.sh deploy dev_red <IMAGE_TAG>
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -29,6 +41,19 @@ spec:
     spec:
       imagePullSecrets:
         - name: harbor-pull
+      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）。
+      # 这里曾经漏掉约束，Pod 落到 d-001-g2-gfx1151 直接 ImagePullBackOff
+      # （"server gave HTTP response to HTTPS client"），排查要点：先看 pod 落在哪个节点。
+      # 与 20-orchestrator.yaml 同源，只钉 dell-r7625（jsd 曾有 DiskPressure，新建 pod 会被驱逐）。
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - dell-r7625
       # entrypoint 需要 root 切换 postgres / rabbitmq 系统用户
       securityContext:
         runAsNonRoot: false
@@ -42,8 +67,14 @@ spec:
             - { name: amqp, containerPort: 5672 }
             - { name: mgmt, containerPort: 15672 }
           env:
+            # 口令不进清单：由 Secret 提供（deploy/deploy_allinone.sh 部署前必须先建）。
+            # 这一份同时派生 PG postgres 口令 + 9 个 MQ 账号 + ci_integration 的口令。
+            # 原来这里明文写着 ci-demo-pass，而 5672/15672 是要对外开的，绝不能留默认弱口令。
             - name: CI_DEMO_PASS
-              value: ci-demo-pass
+              valueFrom:
+                secretKeyRef:
+                  name: allinone-credentials
+                  key: CI_DEMO_PASS
             - name: SCHEDULER_ENABLED
               value: "true"
             # 演示专用：这台 all-in-one 没有真 Jenkins，靠旧的整轮夹具扫描开箱产出演示数据。
@@ -75,12 +106,16 @@ spec:
             - { name: mqdata, mountPath: /var/lib/rabbitmq }
             - { name: plans, mountPath: /var/lib/ci-triage }
       volumes:
+        # PG 与 plans 走 172.31.0.3 的 NFS，PV/PVC 定义在 32-allinone-pv.yaml
         - name: pgdata
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: allinone-pgdata
+        # MQ 刻意不落网络存储，理由见 32-allinone-pv.yaml 头部
         - name: mqdata
           emptyDir: {}
         - name: plans
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: allinone-plans
 ---
 apiVersion: v1
 kind: Service

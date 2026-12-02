@@ -1,0 +1,41 @@
+# all-in-one 的对外暴露层（形态 B 专用）—— 只有真的要让集群外连进来时才 apply
+#
+# 为什么单独一个文件：30-allinone.yaml 的 svc/allinone 是 ClusterIP（只在集群内可达），
+# 那是安全默认。对外是显式动作，就单独一份，撤销也只需删这一个对象。
+#
+#   kubectl -n ci-triage apply -f deploy/k8s/31-allinone-nodeport.yaml
+#   kubectl -n ci-triage delete svc allinone-external        # 立刻收回对外端口
+#
+# 业务侧连接信息（节点 IP 实测：dell-r7625=172.31.0.3、jsd=172.31.1.15）：
+#   AMQP     amqp://ci_orch:<CI_DEMO_PASS>@172.31.0.3:30672/ci         （编排层账号）
+#            amqp://ci_agent_<stage>:<CI_DEMO_PASS>@172.31.0.3:30672/ci （业务实现某个 stage 时用）
+#   管理台   http://172.31.0.3:30673/  用 ci_integration / <CI_DEMO_PASS>  （guest 已在 entrypoint 废掉）
+#            登录后 vhost 过滤填 ci —— vhost 的名字就叫 ci，不是 /ci；
+#            上面 AMQP URI 里的 /ci 是 URL 路径分隔符，两边写法不同但指的是同一个 vhost。
+#   UI/API   http://172.31.0.3:30680/ui/
+#   CI_DEMO_PASS 取法：kubectl -n ci-triage get secret allinone-credentials \
+#                       -o jsonpath='{.data.CI_DEMO_PASS}' | base64 -d
+#
+# ⚠ 已知代价（做取舍时要知道）：
+#   1. 明文 AMQP，没有 TLS。要 5671/TLS 得给镜像里的 rabbitmq 配证书并重做镜像。
+#   2. 办公网任意机器都能对 30672 发起认证 —— 抗暴力只靠口令强度（openssl rand 24B），
+#      建议基础设施侧再按来源 IP 限一道。
+#   3. 这个 broker 是 all-in-one 自带的、数据在 emptyDir，Pod 重启即清空；
+#      它和集群共享的 infra-database/rabbitmq（形态 A 用的那套）没有任何关系。
+apiVersion: v1
+kind: Service
+metadata:
+  name: allinone-external
+  namespace: ci-triage
+  labels:
+    app.kubernetes.io/name: allinone
+    app.kubernetes.io/part-of: ci-triage-demo
+    iqe.sut/expose: "external"      # 便于「谁对外开了口子」一 grep 到底
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: allinone
+  ports:
+    - { name: http, port: 8080, targetPort: http, nodePort: 30680 }
+    - { name: amqp, port: 5672, targetPort: amqp, nodePort: 30672 }
+    - { name: mgmt, port: 15672, targetPort: mgmt, nodePort: 30673 }

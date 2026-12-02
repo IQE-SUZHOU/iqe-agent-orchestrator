@@ -61,7 +61,7 @@ Postgres `10.96.75.0:5432`（`infra-database/postgres`）。可用 `AMQP_HOST_LO
 离线自检（不连 MQ；`graph_smoke` 只要一个 Postgres 存 checkpoint）：
 
 ```bash
-$VENV -m iqe_agents.tools.selfcheck                  # 144 项断言：8 Agent / 13 mode / 19 份 ci_feed / 计划语义
+$VENV -m iqe_agents.tools.selfcheck                  # 145 项断言：8 Agent / 13 mode / 19 份 ci_feed / 计划语义
 $VENV -m iqe_orchestrator.tools.graph_smoke          # 状态机 + 计划层，FakeGateway，13 个场景
 $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响应形状（Vue SPA 契约；空库 + 合成数据用 --empty）
 ```
@@ -85,7 +85,7 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
 | `tests/integration/test_e2e_monitor_scenarios.py` | 端到端验收（真 MQ + 真 DB + 真 9 进程） |
 | `scripts/` | `run_local.sh`（起 9 个进程）、`sync_common.sh`、`check_secrets.sh` |
 | `tools/`（包内） | `orchestrator/src/iqe_orchestrator/tools/`：`setup_broker.py`、`graph_smoke.py`、`api_contract_check.py`；`agents/src/iqe_agents/tools/selfcheck.py` |
-| `deploy/` | `k8s/00-infra.yaml`（vhost/库说明）、`k8s/20-orchestrator.yaml`、`k8s/21-agents.yaml`（8 个 Deployment）、`deploy.sh` |
+| `deploy/` | `build_image.sh`（构建+推 Harbor）、`deploy_image.sh`（**只部署 orchestrator**：apply `00-infra` + `20-orchestrator`）、`deploy.sh`（二者串联）、`k8s/00-infra.yaml`、`k8s/20-orchestrator.yaml`、`k8s/21-agents.yaml`（8 个 Agent 的清单，**仅作参考，流水线不 apply**——Agent 在本机跑）、`jenkins/` 两条流水线 |
 
 ---
 
@@ -250,14 +250,22 @@ UI：`/`（Case 列表 + 扫描）、`/ui/cases/{id}`（计划、每个 step 的
 
 ## 7. 部署到 k8s（同一镜像，不同 command）
 
+> **2026-11-30 起：线上只有 `orchestrator` 一个 Deployment。** 原先遗留的 8 个 `agent-*` 已
+> `scale 0 → delete`（删除前快照在 jsd 机器 `/home/amd/.backups/ci-triage-agents-20261130/`），
+> Agent 后续**由各业务自主对接自己的实现**；`deploy/k8s/21-agents.yaml` 降级为参考实现，
+> **不要 apply** —— 那会把 8 个 mock 消费者重新拉起来，与业务实现抢同一批 `q.agent.<stage>` 队列。
+> 配套：`00-infra.yaml` 的 `SCHEDULER_ENABLED` 已置 `"false"`（没 agent 接活，定时扫描只会产出
+> 必然失败的 case）。Namespace `ci-triage` 现在 = `deploy/orchestrator` + `svc/ci-triage-ui`。
+
 ```bash
 bash deploy/deploy.sh            # selfcheck → 打镜像 → 推 Harbor → 配置 MQ/DB → apply → 盯 rollout
 # 可选：TAG=manual-01 bash deploy/deploy.sh   覆盖镜像 tag
 ```
 
-* **9 个 Deployment**：`orchestrator`（Service `ci-triage-ui`，NodePort **30099**）+
-  `agent-{monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}`，
-  同一个镜像、不同 `command: ["ci-orchestrator"]` / `["ci-agent-<stage>"]`（console script）。
+* **部署单元**：`orchestrator`（Service `ci-triage-ui`，NodePort **30099**），镜像内同时含 Web UI
+  （`/ui/*` 由 FastAPI 托管，见 `docs/architecture/11`）。历史上有过
+  `agent-{monitor,triage,reviewer,remediation,reproduction,regression,ticketing,reporting}`
+  —— 同一个镜像、不同 `command: ["ci-agent-<stage>"]`，现已从集群移除，仅 `21-agents.yaml` 留档。
 * 镜像 tag 用 **内容哈希**（`YYYYMMDD-HHMM-<sha256(所有文件)>`）而不是 git hash：
   `python_langraph_os_demo/` 在 git 里是未跟踪目录，`git rev-parse --short HEAD` 恒定不变，
   同 tag 重推会让 Harbor / 节点用旧缓存。部署结束会打印 digest，作为回滚锚点。
@@ -271,7 +279,7 @@ bash deploy/deploy.sh            # selfcheck → 打镜像 → 推 Harbor → �
   运行时不依赖任何共享超户。
 * 探针：readiness `/readyz`、liveness `/healthz`；`orchestrator` 用 `Recreate` 策略
   （避免两个编排层同时消费 `q.orch.results`）。
-* 调度：9 个 pod 都带 nodeAffinity 只允许 `dell-r7625`（原因见第 9 节）。
+* 调度：orchestrator pod 带 nodeAffinity 只允许 `dell-r7625`（原因见第 9 节）。
 
 ### 7.1 全自包含演示镜像（`iqe-agent-orchestrator/iqe-agent-orchestrator-allinone`）
 
@@ -295,7 +303,9 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
 
 ## 8. 已知偏差与简化（演示范围）
 
-1. **9 个 Deployment 共用一个镜像**，只换 `command`/`env`。设计上 8 个 Agent 各自独立部署，
+1. **一个镜像多进程共用**，只换 `command`/`env`（2026-11-30 起线上只剩 `orchestrator` 一个
+   Deployment，8 个 Agent 的 Deployment 已移除；镜像里仍保留 `ci-agent-*` console script，
+   供本机 `scripts/run_local.sh` 与业务参考实现使用）。设计上 8 个 Agent 各自独立部署，
    演示期用一个镜像省掉 8 次构建；隔离靠各自的队列与 broker 权限，不靠镜像。
 2. **LLM 计划器是 mock**：`fixtures/plans/<hint>.yaml` 充当模型输出；真实 endpoint 通过
    `PLAN_LLM_ENDPOINT` / `PLAN_MODEL` 接入，接口形状不变。`MOCK_LLM_ENABLED=false` 可关掉。
@@ -381,7 +391,7 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
 
 | 项 | 结果 |
 |---|---|
-| 离线自检 `ci-selfcheck` | **144 项断言全通过**（8 Agent / 13 mode / 19 份 ci_feed / 计划语义） |
+| 离线自检 `ci-selfcheck` | **145 项断言全通过**（8 Agent / 13 mode / 19 份 ci_feed / 计划语义） |
 | 状态机 `graph_smoke` | 13 个场景（观察 / 内部分支 / 外部分支 / 三闸门回炉 / reject / blocked / timeout / s3 / LLM） |
 | 端到端 | 18 个 ci_feed 场景逐个 `POST /api/scan`，Case 全部按 §6 的期望收敛 |
 | 集成测试 | `pytest -m integration` **43 passed**（19 场景参数化 + 分支形态 + 三闸门 + 计划层 + 幂等/DLQ/重放 + API/UI） |
@@ -454,7 +464,7 @@ $VENV -m iqe_orchestrator.tools.graph_smoke          # 状态机与计划层
 
 | 项 | 结果 |
 |---|---|
-| 离线 | `pytest -m "unit or contract"` **62 passed**；`ci-selfcheck` 144 项；ruff / black / isort / `check_secrets.sh` 全绿 |
+| 离线 | `pytest -m "unit or contract"` **62 passed**；`ci-selfcheck` 145 项；ruff / black / isort / `check_secrets.sh` 全绿 |
 | 本机 9 进程（新口令） | `pytest -m integration` **43 passed** |
 | 集群（镜像 `20261127-1141-5126ec0-1f0777a47a23`） | `pytest -m integration` **43 passed**（先红后绿：修掉 `MAX_PLAN_STEPS` 漂移，见第 9 节） |
 | 回滚锚点 digest | `sha256:604b6b0643449d6e953bdf421d35d07a4d42962c0db2ae6d49d592b0188afcc5` |
@@ -532,3 +542,26 @@ curl -X POST -u admin:<admin> -H 'Content-Type: application/json' -d '{
 > 交给基础设施负责人的动作：在维护窗口内轮换 `postgres` 超户、RabbitMQ `admin`、Harbor `admin`
 > 三个共享口令，并同步各服务的连接配置；本系统无需改动（运行时不引用它们）。
 > 另：GitHub 上该仓库若仍为私有，请确认访问面；历史里的口令虽已失效，仓库可见性仍建议复核。
+
+---
+
+## 12. 变更记录：mock agent 从 k8s 下线（2026-11-30）
+
+**决定**：k8s 上不再部署 agent；后续 Agent 由各业务自主对接自己的实现。
+
+| 项 | 结果 |
+|---|---|
+| 删除前快照 | jsd 机器 `/home/amd/.backups/ci-triage-agents-20261130/agent-*.yaml`（8 份，均可 `kubectl apply -f` 原样重建） |
+| 停止过程 | 8 个 `agent-*` 先 `scale --replicas=0` → Pod 全消失、orchestrator 仍 `ready` → 再 `delete deployment`。**没有** per-agent Service，删除不影响任何服务发现 |
+| 现状 | Namespace `ci-triage` = `deploy/orchestrator`（1/1）+ `svc/ci-triage-ui`（NodePort 30099） |
+| 定时扫描 | `cm/ci-triage-config` 置 `SCHEDULER_ENABLED=false` 并 `rollout restart`；启动日志自证 `"scheduler_enabled": false`；`deploy/k8s/00-infra.yaml` 同步改，防下次部署把它刷回 `"true"` |
+| 停机后验收 | `/healthz` `/readyz` `/ui/` `/ui/workflows` `/api/agents/contracts` `/metrics` 全 200；`/ui/` 仍 `cache-control: no-cache`；无 ERROR 级日志 |
+| 残留数据 | **无垃圾数据**：停机前最后一轮定时扫描（`2026-11-30T07:54:16Z`）的 3 个 case 在 agent 还活着时已跑完并 `closed`（07:54:17–20）；停机与重启之后**没有任何新 case**。自证方式：重启于 `08:14:16Z`，若开关失效，`SCAN_STARTUP_DELAY_S=30` 会在 `08:14:46Z` 立刻建一批 case，而实际库里最新一条仍是 `07:54:16Z` |
+| MQ 影响 | `q.agent.<stage>` 不再有消费者；命令消息受 `TTL_MS=900000` 约束（15 分钟进 DLQ），不会无限堆积。Secret 里 8 个 `AMQP_<stage>` 键**继续生成**，业务对接要复用同一批队列与 `ci_agent_<stage>` 账号（见 §11） |
+| 文档 | `deploy/k8s/21-agents.yaml` 头部标注「已下线 / 参考实现 / 勿 apply」；`AGENTS.md` §1 表格、§5.6、§6 坑表同步 |
+
+未做（可选，需改代码 + 重新构建）：`orchestrator/scheduler.py:start()` 无条件起 `_daily_loop`，
+`REPORT_AT`（18:00 UTC）每天仍会发一条日报命令、无人消费。要彻底停得把该 loop 也纳入开关控制。
+
+演练要临时恢复 mock agent：`kubectl -n ci-triage apply -f deploy/k8s/21-agents.yaml`
+（**注意**：会与业务自己的实现抢同一批 `q.agent.<stage>` 队列，用完立刻删）。

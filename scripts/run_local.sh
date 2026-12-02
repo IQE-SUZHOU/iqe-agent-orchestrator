@@ -15,6 +15,14 @@ if [ -f "$SECRETS_ENV" ]; then
 fi
 : "${CI_APP_PASS:?缺少 CI_APP_PASS：cp deploy/secrets.env.example deploy/secrets.env 后填真实值}"
 : "${PG_APP_PASS:?缺少 PG_APP_PASS（本系统专属库角色口令，同上）}"
+
+# LOCAL_INFRA=1：连本机 docker 中间件（scripts/dev_infra.sh 起的 PG/RabbitMQ），
+# 开发期用它，全程不碰集群；默认值仍是集群里的实例。
+if [ "${LOCAL_INFRA:-0}" = "1" ]; then
+  AMQP_HOST_LOCAL="127.0.0.1:${DEV_AMQP_PORT:-5672}"
+  PG_DSN="postgresql://${PG_APP_USER:-ci_triage_app}:${PG_APP_PASS}@127.0.0.1:${DEV_PG_PORT:-5432}/ci_triage"
+  echo "[run_local] 使用本机中间件（LOCAL_INFRA=1）：pg :${DEV_PG_PORT:-5432} amqp :${DEV_AMQP_PORT:-5672}"
+fi
 AMQP_HOST="${AMQP_HOST_LOCAL:-10.100.200.12:5672}"
 AMQP_PASS="${AMQP_PASS:-$CI_APP_PASS}"
 # 业务连库用专属角色，不用集群共享的 postgres 超户
@@ -66,6 +74,13 @@ trap cleanup EXIT INT TERM
 
 export PG_DSN LOG_JSON=false MOCK_SCENARIO=default   # 两个子项目已 pip install -e，不需要 PYTHONPATH
 
+# Event Bus 配置页（PUT /api/bus/agents/<stage>）写的是这份文件，编排层与 8 个 agent 读的必须是
+# 同一份 —— 路径不一致就会出现「页面上改了、编排层写了、agent 仍按包内默认值跑」，
+# 属于最难查的那类「改了没生效」。放 .plans/ 旁边（本来就是本地产物，已在 .gitignore 里）。
+export BUS_QUEUES_PATH="${BUS_QUEUES_PATH:-$HERE/.plans/bus-queues.json}"
+# 本机中间件（ci-dev-infra）把管理端口映到宿主 15673；集群里是 15672，故留覆盖口。
+export MQ_MGMT_URL="${MQ_MGMT_URL:-http://127.0.0.1:15673}"
+
 echo "[run_local] 1) 编排层 :$ORCH_PORT"
 AMQP_URL="$(amqp ci_orch)" HTTP_PORT="$ORCH_PORT" PLANS_DIR="$HERE/.plans" \
   nohup "$VENV" -m iqe_orchestrator.main >"$LOG_DIR/orchestrator.log" 2>&1 &
@@ -89,7 +104,12 @@ done
 sleep 4
 echo "[run_local] 全部进程已启动，日志在 $LOG_DIR/"
 echo "[run_local] UI: http://127.0.0.1:$ORCH_PORT/   API base: http://127.0.0.1:$ORCH_PORT"
-echo "[run_local] 跑测试：set -a; . deploy/secrets.env; set +a; ORCH_BASE_URL=http://127.0.0.1:$ORCH_PORT $VENV -m pytest tests -q"
+if [ "${LOCAL_INFRA:-0}" = "1" ]; then
+  # 测试必须连同一个库：本机中间件的 DSN 由 dev_infra.sh env 给出（secrets.env 里的指集群）
+  echo "[run_local] 跑测试：eval \"\$(bash scripts/dev_infra.sh env)\"; ORCH_BASE_URL=http://127.0.0.1:$ORCH_PORT $VENV -m pytest tests -q"
+else
+  echo "[run_local] 跑测试：set -a; . deploy/secrets.env; set +a; ORCH_BASE_URL=http://127.0.0.1:$ORCH_PORT $VENV -m pytest tests -q"
+fi
 
 while true; do
   for entry in orchestrator monitor triage reviewer remediation reproduction regression ticketing reporting; do

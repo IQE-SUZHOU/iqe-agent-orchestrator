@@ -9,7 +9,7 @@ import jsonschema
 import pytest
 
 from iqe_agents.common.config import cfg
-from iqe_agents.common.contracts import MODE_AUTHORITY, STAGES, is_valid_mode
+from iqe_agents.common.contracts import STAGES, is_valid_mode, mode_authority
 from iqe_agents.common.mock import Fixtures
 from iqe_agents.runtime import validate_stage_contract
 
@@ -34,17 +34,18 @@ def test_every_stage_contract_compiles(stage):
 @pytest.mark.parametrize("stage", ALL_STAGES)
 def test_stage_declares_its_modes(stage):
     """8 个 Agent × mode：每个 stage 至少一个 mode，且都能在 x-mode-authority 里查到。"""
-    assert MODE_AUTHORITY[stage], f"{stage} 没有声明 mode"
+    authority = mode_authority()
+    assert authority[stage], f"{stage} 没有声明 mode"
     schema = validate_stage_contract(stage, "input")
     modes = schema["properties"]["mode"]
     if "const" in modes:
-        assert MODE_AUTHORITY[stage] == (modes["const"],)
+        assert authority[stage] == (modes["const"],)
     else:
-        assert set(modes["enum"]) == set(MODE_AUTHORITY[stage])
+        assert set(modes["enum"]) == set(authority[stage])
 
 
 def test_mode_authority_is_consistent_with_is_valid_mode():
-    for stage, modes in MODE_AUTHORITY.items():
+    for stage, modes in mode_authority().items():
         for mode in modes:
             assert is_valid_mode(stage, mode)
         assert not is_valid_mode(stage, "nope")

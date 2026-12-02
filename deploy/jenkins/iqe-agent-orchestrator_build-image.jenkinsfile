@@ -1,0 +1,239 @@
+// iqe-agent-orchestrator_build-image · v1
+//
+// 职责：**只构建镜像 + 推 Harbor（项目 iqe-agent-orchestrator）**，从不接触 k8s。
+//   部署是 iqe-agent-orchestrator_deploy-image 的事，两段分开，谁都不会顺手改掉集群。
+//
+// 为什么 pipeline 里看不到 docker build 的命令：真正的构建逻辑是仓库自带的
+//   deploy/build_image.sh（tag 规则、离线自检、镜像内自检、推送账号防呆都在那一份里）。
+//   pipeline 只做「取码 → 在 jsd 上跑那个脚本 → 转述结果」，CI 与人工跑的是同一条路径，
+//   不会出现"Jenkins 里那套和脚本里那套不一样"的漂移。
+//
+// 编排约束（实测，照做勿改）：
+//   * 本任务的 agent 只能是 built-in：jsd_key 只挂在控制器 pod 里，agent any 会被调度到
+//     没有钥匙的 orchestrator-* 节点上，然后整个流程在第一步 ssh 就死。
+//   * pod 里没有 docker / kubectl / 项目目录，一切实际工作必须 ${SSH} ${JSD} 到 jsd 上跑。
+//   * docker build 要几分钟到十几分钟，长 ssh 连接会被掐 → 远端 nohup 落盘 + 轮询日志标记。
+//   * Groovy 字符串里写八进制转义（'\\000' 之类单反斜杠）会让 declarative AST 直接炸在
+//     Start of Pipeline（Invalid character 0x0）。本文件不用任何八进制转义。
+
+pipeline {
+  agent { label 'built-in' }
+
+  parameters {
+    string(name: 'BRANCH', defaultValue: 'develop',
+           description: '要打包的分支（从 GitHub 克隆时用）。默认 develop = 线上交付分支；验其它分支时临时改这里')
+    string(name: 'GIT_URL', defaultValue: 'https://github.com/IQE-SUZHOU/iqe-agent-orchestrator.git',
+           description: '仓库地址（公开仓库，匿名可克隆；改成私有地址请一并换成带令牌的 URL）')
+    string(name: 'LOCAL_REPO', defaultValue: '',
+           description: '非空 = 直接用 jsd 上这个已有克隆来构建（开发期分支还没 push 到 GitHub 时用；只在显式填写时才走这条，绝不默认拿开发工作区）')
+    string(name: 'IMAGE_TAG', defaultValue: '',
+           description: '留空 = 按仓库规则自动生成（时间-git短sha-内容哈希）。填了就用它，但仍会拒绝带空格/斜杠的脏值')
+    booleanParam(name: 'PUSH', defaultValue: true,
+                 description: 'false = 只构建不推 Harbor（验证用：Harbor 里不会多出任何东西，集群更不会）')
+    booleanParam(name: 'DEPLOY_AFTER', defaultValue: false,
+                 description: 'true = 构建成功后触发部署段。默认 false，且除非同时把 DEPLOY_CONFIRM 填成 yes，触发过去的也只是部署段的 dry-run（只看 diff，不改集群）')
+    string(name: 'DEPLOY_CONFIRM', defaultValue: '',
+           description: '只有填 yes，DEPLOY_AFTER 才会让部署段真按 deploy 模式跑')
+  }
+
+  environment {
+    JSD = 'amd@172.31.1.15'
+    KEY = '/var/jenkins_home/.ssh/jsd_key'
+    SSH = "ssh -i ${KEY} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15"
+    // Jenkins 专用克隆目录：绝不复用开发用的工作区，避免 CI 和人在同一棵树上互相踩
+    WS  = '/home/amd/jenkins_ws/iqe-agent-orchestrator'
+    REG = '172.31.0.3:7777'
+    HARBOR_PROJECT = 'iqe-agent-orchestrator'
+    DEPLOY_JOB = 'iqe-agent-orchestrator_deploy-image'
+    // Harbor 管理员只用于「项目还在不在」这一条预检，且失败只 WARN 不阻断；推送用的是
+    // jsd 上 deploy/secrets.env 里的项目 robot 账号——口令不进 Jenkins，也不进日志。
+    HARBOR_ADMIN = credentials('harbor-admin-pass')
+  }
+
+  options { timestamps(); disableConcurrentBuilds(); timeout(time: 3, unit: 'HOURS') }
+
+  stages {
+
+    stage('0. 预检') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        # 参数只允许安全字符：这些值会被拼进远端命令，脏字符既是 bug 也是注入面
+        case "${BRANCH:-}"      in ''|*[!A-Za-z0-9._/-]*)  echo "✗ BRANCH 非法：[${BRANCH:-}]"; exit 2;; esac
+        # 只有 BRANCH 必填。IMAGE_TAG 空 = 按仓库规则自动生成 tag，LOCAL_REPO 空 = 走 GitHub 克隆。
+        # 注意别在可选参数前加 ''| ：那是"空值也算非法"，会把任务默认值自己判死。
+        case "${IMAGE_TAG:-}"   in *[!A-Za-z0-9._-]*)    echo "✗ IMAGE_TAG 非法：[${IMAGE_TAG:-}]"; exit 2;; esac
+        case "${GIT_URL:-}"     in *[!A-Za-z0-9._/:@-]*)  echo "✗ GIT_URL 非法：[${GIT_URL:-}]"; exit 2;; esac
+        case "${LOCAL_REPO:-}"  in *[!A-Za-z0-9._/-]*)    echo "✗ LOCAL_REPO 非法：[${LOCAL_REPO:-}]"; exit 2;; esac
+        if [ -z "${LOCAL_REPO:-}" ] && [ -z "${GIT_URL:-}" ]; then
+          echo "✗ GIT_URL 和 LOCAL_REPO 都是空的：既没地方克隆，也没有可用的本地仓库"; exit 2
+        fi
+
+        ${SSH} ${JSD} "test -x /usr/bin/docker && test -x /usr/bin/git && echo 'jsd: docker+git ok'" \\
+          || { echo "✗ jsd 上没有 docker 或 git，构建无从谈起"; exit 2; }
+        # 这里要写 \\$5：Groovy 先吃掉一层反斜杠，bash 才拿到 \$5（否则 awk 的 $5
+        # 会被 bash 当成位置参数，set -u 下直接 unbound variable）
+        USE=$( ${SSH} ${JSD} "df -P /var/lib/docker 2>/dev/null | awk 'NR==2{print \\$5}' || df -P / | awk 'NR==2{print \\$5}'" )
+        echo "jsd 根盘已用 ${USE:-?}"
+        USED_PCT=${USE%"%"}
+        if [ -n "$USED_PCT" ] && [ "$USED_PCT" -gt 90 ] 2>/dev/null; then
+          echo "! 磁盘已用 ${USE}，构建可能中途写满（清一清 docker builder cache 再跑）"
+        fi
+
+        CODE=$(curl -s --noproxy '*' -m 10 -u "${HARBOR_ADMIN}" -o /dev/null -w '%{http_code}' "http://${REG}/v2/")
+        [ "$CODE" = "200" ] || { echo "✗ Harbor /v2/ 预检失败 → $CODE"; exit 2; }
+        echo "Harbor 在线（auth /v2/ 200）"
+        P=$(curl -s --noproxy '*' -m 10 -u "${HARBOR_ADMIN}" -o /dev/null -w '%{http_code}' \\
+             "http://${REG}/api/v2.0/projects/${HARBOR_PROJECT}")
+        if [ "$P" = "200" ]; then echo "Harbor 项目 ${HARBOR_PROJECT} 存在"
+        else echo "! Harbor 项目 ${HARBOR_PROJECT} 查询返回 $P（推不上去就是它没建/没权限）"; fi
+
+        if [ -n "${LOCAL_REPO:-}" ]; then
+          ${SSH} ${JSD} "test -d ${LOCAL_REPO}/.git && echo 'local repo ok: ${LOCAL_REPO}'" \\
+            || { echo "✗ LOCAL_REPO 不是一个 git 工作区：${LOCAL_REPO}"; exit 2; }
+        else
+          ${SSH} ${JSD} "git ls-remote --heads ${GIT_URL} ${BRANCH} | grep -q 'refs/heads/${BRANCH}$'" \\
+            || { echo "✗ ${GIT_URL} 上没有分支 ${BRANCH}（本地还没 push 的话，填 LOCAL_REPO 用本机克隆构建）"; exit 2; }
+          echo "远端分支存在：${BRANCH}"
+        fi
+        '''
+      }
+    }
+
+    stage('1. 取码') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        if [ -n "${LOCAL_REPO:-}" ]; then
+          SRC=${LOCAL_REPO}
+          echo "用本机已有克隆：$SRC（只读使用：不 fetch、不 checkout、不 clean）"
+          ${SSH} ${JSD} "cd $SRC && git rev-parse --short HEAD && git status --porcelain | wc -l | xargs -I{} echo '未提交改动 {} 个文件（会进镜像，tag 会带 -dirty）'"
+        else
+          SRC=$WS
+          ${SSH} ${JSD} "
+            set -e
+            if [ ! -d $SRC/.git ]; then
+              mkdir -p $SRC
+              git -C $SRC init -q
+              git -C $SRC remote add origin ${GIT_URL}
+            fi
+            git -C $SRC remote set-url origin ${GIT_URL}
+            git -C $SRC fetch --depth=1 origin ${BRANCH}
+            git -C $SRC checkout -q -f FETCH_HEAD
+            git -C $SRC clean -qfdx
+          "
+          echo "已取到 $SRC"
+        fi
+        # 构建逻辑在仓库脚本里；克隆里没有它 = 那段代码还没进远端分支，必须把话说清楚
+        ${SSH} ${JSD} "test -f $SRC/deploy/build_image.sh" || {
+          echo "✗ $SRC 里没有 deploy/build_image.sh —— 这个分支还没有拆分后的构建脚本。"
+          echo "  做法：把包含 deploy/build_image.sh 的分支 push 到 GitHub（或把 LOCAL_REPO 指向含该脚本的本机克隆），再重跑。"
+          exit 3
+        }
+        SHA=$(${SSH} ${JSD} "cd $SRC && git rev-parse --short HEAD" | tr -d '\\r')
+        echo "$SRC" > .src
+        echo "$SHA" > .sha
+        echo "commit=${SHA}"
+        '''
+        // currentBuild 是 Groovy 侧对象：写在 sh 里只会被 bash 当成「命令未找到」
+        script {
+          env.SRC_DIR   = readFile('.src').trim()
+          env.BUILD_SHA = readFile('.sha').trim()
+        }
+      }
+    }
+
+    stage('2. 构建并推 Harbor') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        SRC=$(cat .src)
+        LOG=/tmp/iqe_build_${BUILD_NUMBER}.log
+        RS=/tmp/iqe_build_${BUILD_NUMBER}.sh
+        # 远端脚本在本地拼好（%q 负责转义），base64 之外的引号地狱一次躲干净
+        {
+          printf 'export SRC=%q IMAGE_TAG=%q PUSH=%q\\n' "$SRC" "${IMAGE_TAG:-}" "$([ "${PUSH}" = "true" ] && echo 1 || echo 0)"
+          cat <<'BODY'
+set -uo pipefail
+cd "$SRC" || exit 2
+bash deploy/build_image.sh
+echo "##RC=$?"
+BODY
+        } > remote_build.sh
+        ${SSH} ${JSD} "cat > $RS" < remote_build.sh
+        ${SSH} ${JSD} "setsid nohup bash $RS > $LOG 2>&1 < /dev/null & echo started"
+        echo "远端日志：jsd:$LOG"
+
+        RC=124
+        for i in $(seq 1 240); do                      # 最长 240*15s = 1h
+          OUT=$(${SSH} ${JSD} "grep -a '^##RC=' $LOG 2>/dev/null | tail -1; echo ---; tail -2 $LOG 2>/dev/null")
+          echo "[$i] $(echo "$OUT" | tr '\\n' ' ' | cut -c1-220)"
+          if echo "$OUT" | grep -q '^##RC='; then
+            RC=$(echo "$OUT" | grep -a -o '##RC=.*' | head -1 | cut -d= -f2 | tr -d ' \\r')
+            break
+          fi
+          sleep 15
+        done
+        ${SSH} ${JSD} "cat $LOG" > build.log 2>/dev/null || true
+        echo "##RC=$RC" >> build.log
+        if [ "$RC" != "0" ]; then
+          echo "✗ 构建失败 rc=$RC（rc=124 表示轮询超时，远端可能还在跑，去 jsd:$LOG 看）"
+          tail -40 build.log
+          exit 1
+        fi
+        # 每一步都加 || true：开了 pipefail，grep 没匹配上就是退 1，
+        # 一个"只是打印一下"的动作能把整条已经成功的流水线判死（实测踩过）。
+        grep -a '^##' build.log | tail -8 || true
+        grep -a '^##IMAGE=' build.log | tail -1 | cut -d= -f2- > .built_image || true
+        grep -a '^##TAG='   build.log | tail -1 | cut -d= -f2- > .built_tag || true
+        grep -a '^##PUSHED=' build.log | tail -1 | cut -d= -f2- > .pushed || true
+        # 但契约不能空：rc=0 却没有 ##IMAGE=/##TAG=，说明 build_image.sh 的输出被改坏了，
+        # 这种情况要把构建判失败，否则会把空 tag 交给部署段。
+        if [ ! -s .built_tag ] || [ ! -s .built_image ]; then
+          echo "✗ 构建 rc=0，但日志里没有 ##IMAGE=/##TAG=（build_image.sh 的输出契约破了）"
+          exit 1
+        fi
+        echo "镜像：$(cat .built_image)"
+        '''
+        archiveArtifacts artifacts: 'build.log, .src, .built_tag, .pushed', allowEmptyArchive: true, fingerprint: true
+        script {
+          env.PUSHED = fileExists('.pushed') ? readFile('.pushed').trim() : ''
+          currentBuild.description = "${env.BUILD_SHA} → " + readFile('.built_tag').trim() + (env.PUSHED == '1' ? '' : '（未推送）')
+        }
+      }
+    }
+
+    stage('3. 交接给部署段（可选）') {
+      when { expression { params.DEPLOY_AFTER } }
+      steps {
+        script {
+          def tag = readFile('.built_tag').trim()
+          def mode = (params.DEPLOY_CONFIRM == 'yes') ? 'deploy' : 'dry-run'
+          echo "触发 ${env.DEPLOY_JOB}：IMAGE_TAG=${tag} MODE=${mode}（mode=dry-run 只算 diff，不改集群）"
+          build job: env.DEPLOY_JOB, wait: true, timeout: 90, parameters: [
+            string(name: 'IMAGE_TAG',  value: tag),
+            string(name: 'MODE',       value: mode),
+            string(name: 'CONFIRM',    value: params.DEPLOY_CONFIRM),
+            string(name: 'BRANCH',     value: params.BRANCH),
+            string(name: 'GIT_URL',    value: params.GIT_URL),
+            string(name: 'LOCAL_REPO', value: params.LOCAL_REPO),
+            string(name: 'NOTE',       value: "由 ${env.JOB_NAME} #${env.BUILD_NUMBER} 触发"),
+          ]
+        }
+      }
+    }
+  }
+
+  post {
+    success {
+      script {
+        if (env.PUSHED == '1') {
+          echo '✅ 镜像已推 Harbor：' + (fileExists('.built_image') ? readFile('.built_image').trim() : '') + '（本任务从不 kubectl；要上线请跑 ' + env.DEPLOY_JOB + '）'
+        } else {
+          echo '✅ 构建 + 镜像内自检通过，但 PUSH=false，Harbor 里没有这个 tag（验证用）。本任务从不 kubectl。'
+        }
+      }
+    }
+    failure { echo '❌ 构建失败：看归档 build.log（里面是仓库脚本的原样输出，本地 bash deploy/build_image.sh 可复现）' }
+  }
+}

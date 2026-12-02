@@ -1288,6 +1288,13 @@
         }
       },
       "output": {
+        "required": [
+          "case_id",
+          "day",
+          "report_md",
+          "metrics",
+          "kb_writes"
+        ],
         "properties": {
           "case_id": {
             "type": [
@@ -1348,6 +1355,1986 @@
                     "string",
                     "null"
                   ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "modes_detail": {
+    "monitor": {
+      "scan": {
+        "x-observed": false,
+        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 case 计划内），沿用 stage 级契约",
+        "input": {
+          "type": "object",
+          "required": [
+            "scan_id",
+            "lookback"
+          ],
+          "properties": {
+            "scan_id": {
+              "type": "string"
+            },
+            "lookback": {
+              "type": "string",
+              "maxLength": 16
+            },
+            "jobs_filter": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20
+            },
+            "dry_run": {
+              "type": "boolean"
+            }
+          }
+        },
+        "output": {
+          "required": [
+            "scan_id",
+            "observations",
+            "counts"
+          ],
+          "properties": {
+            "scan_id": {
+              "type": "string"
+            },
+            "observations": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "object",
+                "required": [
+                  "source",
+                  "job",
+                  "build",
+                  "result",
+                  "signal"
+                ],
+                "properties": {
+                  "obs_id": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string",
+                    "maxLength": 32
+                  },
+                  "job": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "build": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "result": {
+                    "type": "string",
+                    "maxLength": 32
+                  },
+                  "signal": {
+                    "$ref": "#/$defs/signal"
+                  },
+                  "signature": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "noise_score": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "known_issue_ref": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "promoted_reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "suppressed": {
+                    "type": "boolean"
+                  },
+                  "log_excerpt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 4000
+                  },
+                  "evidence_refs": {
+                    "type": "array",
+                    "maxItems": 20
+                  },
+                  "context": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "counts": {
+              "type": "object",
+              "required": [
+                "observed",
+                "promoted",
+                "suppressed"
+              ],
+              "properties": {
+                "observed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "promoted": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "suppressed": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "scan_window": {
+              "type": "string"
+            },
+            "source_status": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "triage": {
+      "classify": {
+        "x-observed": true,
+        "x-observed-runs": 9,
+        "x-source": [
+          "case-MSQS26J0",
+          "case-RAV0QYZR",
+          "s1_observe_only",
+          "s2_full",
+          "s2_full:jumped",
+          "s3_test_no_repro"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "context": {
+              "type": "object"
+            },
+            "evidence_refs": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "job": {
+              "type": "string"
+            },
+            "log_excerpt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "job",
+            "signal",
+            "signature",
+            "source"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "case_id": {
+              "type": "string"
+            },
+            "component": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "duplicate_of": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "kb_refs": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "llm_calls": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "os_stage": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "path": {
+              "$ref": "#/$defs/path"
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "routed_reason": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 300
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "skill_refs": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "triage_notes": {
+              "type": "array",
+              "maxItems": 10
+            }
+          },
+          "required": [
+            "case_id",
+            "component",
+            "confidence",
+            "duplicate_of",
+            "evidence",
+            "kb_refs",
+            "key_frames",
+            "llm_calls",
+            "os_stage",
+            "path",
+            "rca",
+            "routed_reason",
+            "signature",
+            "skill_refs",
+            "triage_notes"
+          ]
+        }
+      }
+    },
+    "reviewer": {
+      "gate1": {
+        "x-observed": true,
+        "x-observed-runs": 8,
+        "x-source": [
+          "case-MSQS26J0",
+          "case-RAV0QYZR",
+          "s2_full",
+          "s2_full:jumped",
+          "s3_test_no_repro"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "confidence": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "evidence_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "loop_seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "component",
+            "confidence",
+            "evidence_count",
+            "job",
+            "key_frames",
+            "path",
+            "rca",
+            "signal",
+            "signature",
+            "source"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "case_id": {
+              "type": "string"
+            },
+            "checks": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "decision": {
+              "enum": [
+                "internal",
+                "external",
+                "none"
+              ]
+            },
+            "gate": {
+              "enum": [
+                "gate1",
+                "gate2",
+                "gate3"
+              ]
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 1000
+            },
+            "quality_scores": {
+              "type": "object"
+            },
+            "reason_code": {
+              "enum": [
+                "ok",
+                "insufficient_evidence",
+                "inconsistent_evidence",
+                "wrong_path",
+                "missing_repro",
+                "fix_not_verified",
+                "missing_ticket_sections",
+                "duplicate_ticket",
+                "wrong_owner",
+                "mock_reject",
+                "loop_exhausted"
+              ]
+            },
+            "requested_info": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "verdict": {
+              "enum": [
+                "approve",
+                "rework",
+                "needs_info",
+                "reject"
+              ]
+            }
+          },
+          "required": [
+            "case_id",
+            "checks",
+            "decision",
+            "gate",
+            "notes",
+            "quality_scores",
+            "reason_code",
+            "requested_info",
+            "verdict"
+          ]
+        }
+      },
+      "gate2": {
+        "x-observed": true,
+        "x-observed-runs": 3,
+        "x-source": [
+          "case-MSQS26J0",
+          "case-RAV0QYZR",
+          "s3_test_no_repro"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "confidence": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "evidence_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "loop_seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "remediation": {
+              "type": "object"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "component",
+            "confidence",
+            "evidence_count",
+            "job",
+            "key_frames",
+            "path",
+            "rca",
+            "remediation",
+            "reproduction",
+            "signal",
+            "signature",
+            "source"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "case_id": {
+              "type": "string"
+            },
+            "checks": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "decision": {
+              "enum": [
+                "internal",
+                "external",
+                "none"
+              ]
+            },
+            "gate": {
+              "enum": [
+                "gate1",
+                "gate2",
+                "gate3"
+              ]
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 1000
+            },
+            "quality_scores": {
+              "type": "object"
+            },
+            "reason_code": {
+              "enum": [
+                "ok",
+                "insufficient_evidence",
+                "inconsistent_evidence",
+                "wrong_path",
+                "missing_repro",
+                "fix_not_verified",
+                "missing_ticket_sections",
+                "duplicate_ticket",
+                "wrong_owner",
+                "mock_reject",
+                "loop_exhausted"
+              ]
+            },
+            "requested_info": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "verdict": {
+              "enum": [
+                "approve",
+                "rework",
+                "needs_info",
+                "reject"
+              ]
+            }
+          },
+          "required": [
+            "case_id",
+            "checks",
+            "decision",
+            "gate",
+            "notes",
+            "quality_scores",
+            "reason_code",
+            "requested_info",
+            "verdict"
+          ]
+        }
+      },
+      "gate3": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "confidence": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "evidence_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "loop_seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "regression": {
+              "type": "object"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "ticketing": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "case_id",
+            "component",
+            "confidence",
+            "evidence_count",
+            "job",
+            "key_frames",
+            "path",
+            "rca",
+            "regression",
+            "reproduction",
+            "signal",
+            "signature",
+            "source",
+            "ticketing"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "case_id": {
+              "type": "string"
+            },
+            "checks": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "decision": {
+              "enum": [
+                "internal",
+                "external",
+                "none"
+              ]
+            },
+            "gate": {
+              "enum": [
+                "gate1",
+                "gate2",
+                "gate3"
+              ]
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 1000
+            },
+            "quality_scores": {
+              "type": "object"
+            },
+            "reason_code": {
+              "enum": [
+                "ok",
+                "insufficient_evidence",
+                "inconsistent_evidence",
+                "wrong_path",
+                "missing_repro",
+                "fix_not_verified",
+                "missing_ticket_sections",
+                "duplicate_ticket",
+                "wrong_owner",
+                "mock_reject",
+                "loop_exhausted"
+              ]
+            },
+            "requested_info": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "verdict": {
+              "enum": [
+                "approve",
+                "rework",
+                "needs_info",
+                "reject"
+              ]
+            }
+          },
+          "required": [
+            "case_id",
+            "checks",
+            "decision",
+            "gate",
+            "notes",
+            "quality_scores",
+            "reason_code",
+            "requested_info",
+            "verdict"
+          ]
+        }
+      }
+    },
+    "remediation": {
+      "fix": {
+        "x-observed": true,
+        "x-observed-runs": 3,
+        "x-source": [
+          "case-MSQS26J0",
+          "case-RAV0QYZR",
+          "s3_test_no_repro"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "kb_fix_refs": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "component",
+            "job",
+            "kb_fix_refs",
+            "key_frames",
+            "rca",
+            "signature",
+            "source"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "adopted_from_kb": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "change_type": {
+              "enum": [
+                "script",
+                "config",
+                "test",
+                "data"
+              ]
+            },
+            "diff_summary": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "fixed": {
+              "type": "boolean"
+            },
+            "notes": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "risk": {
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            "target": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "work_item_key": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "work_item_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "adopted_from_kb",
+            "case_id",
+            "change_type",
+            "diff_summary",
+            "evidence",
+            "fixed",
+            "notes",
+            "risk",
+            "target",
+            "work_item_key",
+            "work_item_url"
+          ]
+        }
+      }
+    },
+    "reproduction": {
+      "evidence": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "component",
+            "job",
+            "key_frames",
+            "rca",
+            "signature",
+            "source"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "attempts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "blocked_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "failing_tests": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "fix_verified": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "log_excerpt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "matrix": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "mode": {
+              "enum": [
+                "evidence",
+                "verify"
+              ]
+            },
+            "new_evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "passing_tests": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "reproducible": {
+              "$ref": "#/$defs/reproducible"
+            },
+            "steps_summary": {
+              "type": "array",
+              "maxItems": 12
+            }
+          },
+          "required": [
+            "attempts",
+            "blocked_reason",
+            "case_id",
+            "failing_tests",
+            "fix_verified",
+            "log_excerpt",
+            "matrix",
+            "mode",
+            "new_evidence",
+            "passing_tests",
+            "reproducible",
+            "steps_summary"
+          ]
+        }
+      },
+      "verify": {
+        "x-observed": true,
+        "x-observed-runs": 3,
+        "x-source": [
+          "case-MSQS26J0",
+          "case-RAV0QYZR",
+          "s3_test_no_repro"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "remediation": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "component",
+            "job",
+            "key_frames",
+            "rca",
+            "remediation",
+            "signature",
+            "source"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "attempts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "blocked_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "failing_tests": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "fix_verified": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "log_excerpt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "matrix": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "mode": {
+              "enum": [
+                "evidence",
+                "verify"
+              ]
+            },
+            "new_evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "passing_tests": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "reproducible": {
+              "$ref": "#/$defs/reproducible"
+            },
+            "steps_summary": {
+              "type": "array",
+              "maxItems": 12
+            }
+          },
+          "required": [
+            "attempts",
+            "blocked_reason",
+            "case_id",
+            "failing_tests",
+            "fix_verified",
+            "log_excerpt",
+            "matrix",
+            "mode",
+            "new_evidence",
+            "passing_tests",
+            "reproducible",
+            "steps_summary"
+          ]
+        }
+      }
+    },
+    "regression": {
+      "check": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array"
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "component",
+            "job",
+            "key_frames",
+            "rca",
+            "reproduction",
+            "signature",
+            "source"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "baseline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "bisected": {
+              "type": "boolean"
+            },
+            "candidates": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "change_window": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "guilty_patch": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "commit": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "pr": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 64
+                },
+                "author": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 64
+                },
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "rationale": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 500
+                }
+              }
+            },
+            "is_regression": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "check",
+                "bisect"
+              ]
+            },
+            "notes": {
+              "type": "array",
+              "maxItems": 10
+            }
+          },
+          "required": [
+            "baseline",
+            "bisected",
+            "candidates",
+            "case_id",
+            "change_window",
+            "evidence",
+            "guilty_patch",
+            "is_regression",
+            "mode",
+            "notes"
+          ]
+        }
+      },
+      "bisect": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "baseline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "change_window": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array"
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "baseline",
+            "case_id",
+            "change_window",
+            "component",
+            "job",
+            "key_frames",
+            "rca",
+            "reproduction",
+            "signature",
+            "source"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "baseline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "bisected": {
+              "type": "boolean"
+            },
+            "candidates": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "change_window": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "guilty_patch": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "commit": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "pr": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 64
+                },
+                "author": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 64
+                },
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "rationale": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 500
+                }
+              }
+            },
+            "is_regression": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "check",
+                "bisect"
+              ]
+            },
+            "notes": {
+              "type": "array",
+              "maxItems": 10
+            }
+          },
+          "required": [
+            "baseline",
+            "bisected",
+            "candidates",
+            "case_id",
+            "change_window",
+            "evidence",
+            "guilty_patch",
+            "is_regression",
+            "mode",
+            "notes"
+          ]
+        }
+      }
+    },
+    "ticketing": {
+      "create": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "duplicate_of": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "regression": {
+              "type": "object"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "component",
+            "duplicate_of",
+            "job",
+            "key_frames",
+            "path",
+            "rca",
+            "regression",
+            "reproduction",
+            "signal",
+            "signature",
+            "source"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "assignee_team": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "audit": {
+              "type": "object"
+            },
+            "backend": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "duplicate_of": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "external_key": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "linked_patches": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "priority": {
+              "enum": [
+                "P0",
+                "P1",
+                "P2",
+                "P3"
+              ]
+            },
+            "sections": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "ticket_status": {
+              "enum": [
+                "created",
+                "drafted",
+                "linked_duplicate",
+                "failed"
+              ]
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "assignee_team",
+            "audit",
+            "backend",
+            "case_id",
+            "duplicate_of",
+            "external_key",
+            "linked_patches",
+            "priority",
+            "sections",
+            "ticket_status",
+            "url"
+          ]
+        }
+      }
+    },
+    "reporting": {
+      "case": {
+        "x-observed": true,
+        "x-observed-runs": 6,
+        "x-source": [
+          "case-MSQS26J0",
+          "case-RAV0QYZR",
+          "s1_observe_only",
+          "s2_full",
+          "s3_test_no_repro"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "case_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "day": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": []
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "case_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "day": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kb_writes": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "component",
+                  "summary"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "failure",
+                      "fix",
+                      "regression",
+                      "guilty_patch",
+                      "best_practice"
+                    ]
+                  },
+                  "component": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "signature": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 200
+                  },
+                  "summary": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "case_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            },
+            "metrics": {
+              "type": "object"
+            },
+            "report_md": {
+              "type": "string",
+              "maxLength": 20000
+            }
+          },
+          "required": [
+            "case_id",
+            "day",
+            "kb_writes",
+            "metrics",
+            "report_md"
+          ]
+        }
+      },
+      "daily": {
+        "x-observed": false,
+        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 case 计划内），沿用 stage 级契约",
+        "input": {
+          "type": "object",
+          "properties": {
+            "case_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "day": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "output": {
+          "required": [
+            "case_id",
+            "day",
+            "report_md",
+            "metrics",
+            "kb_writes"
+          ],
+          "properties": {
+            "case_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "day": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "report_md": {
+              "type": "string",
+              "maxLength": 20000
+            },
+            "metrics": {
+              "type": "object"
+            },
+            "kb_writes": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "component",
+                  "summary"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "failure",
+                      "fix",
+                      "regression",
+                      "guilty_patch",
+                      "best_practice"
+                    ]
+                  },
+                  "component": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "signature": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 200
+                  },
+                  "summary": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "case_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
                 }
               }
             }

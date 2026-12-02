@@ -34,6 +34,34 @@ def _b(name: str, default: bool) -> bool:
     return _s(name, "true" if default else "false").strip().lower() in ("1", "true", "yes", "on")
 
 
+#: AMQP 连接的出厂默认值。单独一个常量，因为管理 API 的账号与 vhost 也从这里派生
+#: （见 :func:`_amqp_part`），两处默认串不一致就会一个连 vhost ``ci``、另一个查 ``/``。
+DEFAULT_AMQP_URL = "amqp://guest:guest@127.0.0.1:5672/ci"
+
+
+def _amqp_part(name: str, default: str) -> str:
+    """从 AMQP_URL 里抠一段（用户名 / 口令 / vhost），抠不到就用 default。
+
+    管理 HTTP API 与 AMQP 用的是同一套账号，没必要再配一遍 MQ_MGMT_USER/PASS；
+    只在「管理端口映射不同」或「想用一个只读账号看拓扑」时才显式覆盖。
+    注意兜底用的是 :data:`DEFAULT_AMQP_URL` 而不是空串 —— 留空会让 vhost 解析成 ``/``，
+    管理 API 于是去查一个空 vhost，页面上所有队列都显示「不存在」。
+    """
+    from urllib.parse import unquote, urlparse
+
+    try:
+        info = urlparse(_s("AMQP_URL", DEFAULT_AMQP_URL))
+    except ValueError:
+        return default
+    if name == "user":
+        val = unquote(info.username or "")
+    elif name == "pass":
+        val = unquote(info.password or "")
+    else:  # vhost：URL path 去掉开头的 '/'；'//' 才是真的名叫 '/'
+        val = unquote((info.path or "").lstrip("/"))
+    return val or default
+
+
 @dataclass
 class Config:
     """演示用配置（设计文档 design/05 §4 的旋钮）。"""
@@ -42,9 +70,14 @@ class Config:
     app_env: str = field(default_factory=lambda: _s("APP_ENV", "demo"))
 
     # --- 基础设施（复用集群现有服务）---
-    amqp_url: str = field(
-        default_factory=lambda: _s("AMQP_URL", "amqp://guest:guest@127.0.0.1:5672/ci")
-    )
+    amqp_url: str = field(default_factory=lambda: _s("AMQP_URL", DEFAULT_AMQP_URL))
+    # Event Bus 配置页需要读 broker 现值（队列绑定 / 深度 / prefetch / 消费者 / 账号），
+    # 这些只有 RabbitMQ 管理 HTTP API 有，AMQP 连接本身拿不到。
+    # 本地 ci-dev-infra 把 15672 映到宿主 15673，容器里则是 15672，所以端口要能覆盖。
+    mq_mgmt_url: str = field(default_factory=lambda: _s("MQ_MGMT_URL", "http://127.0.0.1:15672"))
+    mq_mgmt_user: str = field(default_factory=lambda: _s("MQ_MGMT_USER", _amqp_part("user", "guest")))
+    mq_mgmt_pass: str = field(default_factory=lambda: _s("MQ_MGMT_PASS", _amqp_part("pass", "guest")))
+    mq_vhost: str = field(default_factory=lambda: _s("MQ_VHOST", _amqp_part("vhost", "/")))
     pg_dsn: str = field(
         default_factory=lambda: _s("PG_DSN", "postgresql://postgres@127.0.0.1:5432/ci_triage")
     )
@@ -118,12 +151,23 @@ class Config:
     http_port: int = field(default_factory=lambda: _i("HTTP_PORT", 8080))
     log_level: str = field(default_factory=lambda: _s("LOG_LEVEL", "info"))
     log_json: bool = field(default_factory=lambda: _b("LOG_JSON", True))
+    # 把每条命令/结果的完整载荷打进日志（默认关闭）：本机控制台演示 LOG_IO=1 即可
+    # 看到 input/output 全量数据流，而不只是 stage/mode/status 这些元数据。
+    log_io: bool = field(default_factory=lambda: _b("LOG_IO", False))
 
     def redacted(self) -> dict:
-        return {
-            k: (v if k not in ("amqp_url", "pg_dsn") else v.split("@")[-1])
-            for k, v in self.__dict__.items()
-        }
+        # mq_mgmt_pass 没有 '@'，不能走下面那套「只留 @ 之后」的掩码，必须整段抹掉。
+        hidden = {"amqp_url", "pg_dsn"}
+        masked = {"mq_mgmt_pass"}
+        out = {}
+        for k, v in self.__dict__.items():
+            if k in hidden:
+                out[k] = v.split("@")[-1]
+            elif k in masked:
+                out[k] = "***" if v else ""
+            else:
+                out[k] = v
+        return out
 
 
 cfg = Config()

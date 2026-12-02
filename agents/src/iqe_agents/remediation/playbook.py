@@ -97,6 +97,8 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             "target": TARGET_BY_COMPONENT["driver"],
             "diff_summary": "驱动代码缺陷不在自动化修复范围：交产品组按 guilty patch 分支修复",
             "work_item_key": None,
+            # 与主返回同形：没有工单也要有这个键（值 None），否则按 mode 校验会判缺字段
+            "work_item_url": None,
             "risk": "high",
             "adopted_from_kb": None,
             "notes": [*notes, "rca=driver：4a 只做转派，不改产品代码"],

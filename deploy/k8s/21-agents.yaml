@@ -3,6 +3,20 @@
 # 一个 Agent 承载多个 mode（reviewer 三闸门、reproduction evidence|verify、regression check|bisect、
 # reporting case|daily），mode 由命令载荷里的 payload.mode 决定，队列与账号按 Agent 划分。
 # 同一个镜像不同 command —— 已在 docs/architecture/05 记录为可接受的演示偏离。
+#
+# ⛔ 已下线（2026-11-30，已定）：mock agent **不再由本项目部署**，后续由各业务自主对接自己的实现。
+#   集群 ci-triage 里原来的 8 个 agent-* Deployment 已 scale 0 → 删除，Namespace 现在只剩
+#   orchestrator + ci-triage-ui(30099)；没有 per-agent Service，删它们不影响任何服务发现。
+#   同时 00-infra.yaml 的 SCHEDULER_ENABLED 已置 "false"（没 agent 接活，定时扫描只会产出
+#   必然失败的 case）。业务接入后自行改回 "true"，或直接 POST /api/scan 触发。
+#   删除前的完整快照：jsd 机器 /home/amd/.backups/ci-triage-agents-20261130/*.yaml。
+#
+# ⚠ 历史现状：8 个 Agent 早已不在流水线范围内 ——
+#   deploy/deploy_image.sh 只 apply 00-infra.yaml + 20-orchestrator.yaml，
+#   既不 apply 本文件，也不滚动 / 删除集群里现存的 agent-* Deployment。
+#   这份清单留作**参考实现**（协议 / 队列 / 账号划分的样例），不要 apply 到线上：
+#   apply 会把 8 个 mock agent 重新拉起来，与业务自己的实现抢同一批队列。
+#   本地开发仍可用（scripts/run_local.sh，连同一个 broker）。
 ---
 apiVersion: apps/v1
 kind: Deployment

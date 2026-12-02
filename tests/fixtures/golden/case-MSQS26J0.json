@@ -1,0 +1,576 @@
+{
+  "capture_note": "按 trace 真实执行序列重建；jump 按 plan 顺序作废目标及其之后产出",
+  "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+  "evidence_count": 12,
+  "final_status": "closed",
+  "job": "apt-mirror-sync",
+  "jump_replays": 0,
+  "label": "case-MSQS26J0",
+  "plan_source": "workflow",
+  "signal": "error",
+  "steps": [
+    {
+      "artifact_calls": [],
+      "index": 0,
+      "input": {
+        "build": 1283,
+        "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+        "context": {
+          "branch": "master",
+          "component": "apt-repo",
+          "duration_s": 70,
+          "family": "apt-repo:repo-404",
+          "mock_scenario": "many_errors",
+          "scan_id": "01M8DT1NAH3R9VDRHHPH55GZY6",
+          "started_at": "<TS>"
+        },
+        "evidence_refs": [
+          {
+            "kind": "log_excerpt",
+            "note": "build 1283 失败段",
+            "uri": "db://evidence/6069"
+          }
+        ],
+        "job": "apt-mirror-sync",
+        "log_excerpt": "Started by timer (index-refresh)\nRunning on builder-09 in /tmp/ws-4cd0/apt-mirror-sync\n[stage: fetch-repo] apt-get update：E:Failed to fetch http://repo.internal/ubuntu/dists/stable/Release  404 Not Found [IP: 10.20.30.7 80]\n[stage: fetch-repo] Packages index 校验失败，Release file 缺失\n结论：上游仓库偶发 404，需要人工确认是否上游发布问题\nFinished: FAILURE",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "apt-repo:repo-404:8daea705769c",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "context",
+        "evidence_refs",
+        "job",
+        "log_excerpt",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "classify",
+      "output_keys": [
+        "case_id",
+        "component",
+        "confidence",
+        "duplicate_of",
+        "evidence",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "path",
+        "rca",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "component": "string",
+        "confidence": "number",
+        "duplicate_of": "string",
+        "evidence": "array",
+        "kb_refs": "array",
+        "key_frames": "array",
+        "llm_calls": "number",
+        "os_stage": "null",
+        "path": "string",
+        "rca": "string",
+        "routed_reason": "string",
+        "signature": "string",
+        "skill_refs": "array",
+        "triage_notes": "array"
+      },
+      "plan_index": 0,
+      "replay": false,
+      "route": {},
+      "stage": "triage",
+      "status_after": "triaged",
+      "status_from_route_only": false,
+      "step_id": "t1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_review",
+          {
+            "gate": "gate1",
+            "loop_seq": 1
+          }
+        ]
+      ],
+      "index": 1,
+      "input": {
+        "build": 1283,
+        "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+        "component": "apt-repo",
+        "confidence": 0.72,
+        "evidence_count": 12,
+        "job": "apt-mirror-sync",
+        "key_frames": [
+          "[stage: fetch-repo] apt-get update：E:Failed to fetch http://repo.internal/ubuntu/dists/stable/Release  404 Not Found [IP: 10.20.30.7 80]",
+          "结论：上游仓库偶发 404，需要人工确认是否上游发布问题",
+          "Finished: FAILURE",
+          "Started by timer (index-refresh)",
+          "Running on builder-09 in /tmp/ws-4cd0/apt-mirror-sync"
+        ],
+        "loop_seq": 1,
+        "path": "internal",
+        "rca": "environment",
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "apt-repo:repo-404:8daea705769c",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "confidence",
+        "evidence_count",
+        "job",
+        "key_frames",
+        "loop_seq",
+        "path",
+        "rca",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "gate1",
+      "output_keys": [
+        "case_id",
+        "checks",
+        "decision",
+        "gate",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info",
+        "verdict"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "checks": "array",
+        "decision": "string",
+        "gate": "string",
+        "notes": "string",
+        "quality_scores": "object",
+        "reason_code": "string",
+        "requested_info": "array",
+        "verdict": "string"
+      },
+      "plan_index": 1,
+      "replay": false,
+      "route": {
+        "next": "r1",
+        "set_status": "routed_internal"
+      },
+      "stage": "reviewer",
+      "status_after": "routed_internal",
+      "status_from_route_only": true,
+      "step_id": "g1",
+      "verb": "internal"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_remediation",
+          {}
+        ]
+      ],
+      "index": 2,
+      "input": {
+        "build": 1283,
+        "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+        "component": "apt-repo",
+        "job": "apt-mirror-sync",
+        "kb_fix_refs": [
+          "KB-NOISE-001"
+        ],
+        "key_frames": [
+          "[stage: fetch-repo] apt-get update：E:Failed to fetch http://repo.internal/ubuntu/dists/stable/Release  404 Not Found [IP: 10.20.30.7 80]",
+          "结论：上游仓库偶发 404，需要人工确认是否上游发布问题",
+          "Finished: FAILURE",
+          "Started by timer (index-refresh)",
+          "Running on builder-09 in /tmp/ws-4cd0/apt-mirror-sync"
+        ],
+        "rca": "environment",
+        "requested_focus": null,
+        "signature": "apt-repo:repo-404:8daea705769c",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "job",
+        "kb_fix_refs",
+        "key_frames",
+        "rca",
+        "requested_focus",
+        "signature",
+        "source"
+      ],
+      "mode": "fix",
+      "output_keys": [
+        "adopted_from_kb",
+        "case_id",
+        "change_type",
+        "diff_summary",
+        "evidence",
+        "fixed",
+        "notes",
+        "risk",
+        "target",
+        "work_item_key",
+        "work_item_url"
+      ],
+      "output_types": {
+        "adopted_from_kb": "null",
+        "case_id": "string",
+        "change_type": "string",
+        "diff_summary": "string",
+        "evidence": "array",
+        "fixed": "boolean",
+        "notes": "array",
+        "risk": "string",
+        "target": "string",
+        "work_item_key": "string",
+        "work_item_url": "string"
+      },
+      "plan_index": 2,
+      "replay": false,
+      "route": {},
+      "stage": "remediation",
+      "status_after": "remediated",
+      "status_from_route_only": false,
+      "step_id": "r1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_verification",
+          {}
+        ]
+      ],
+      "index": 3,
+      "input": {
+        "build": 1283,
+        "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+        "component": "apt-repo",
+        "job": "apt-mirror-sync",
+        "key_frames": [
+          "[stage: fetch-repo] apt-get update：E:Failed to fetch http://repo.internal/ubuntu/dists/stable/Release  404 Not Found [IP: 10.20.30.7 80]",
+          "结论：上游仓库偶发 404，需要人工确认是否上游发布问题",
+          "Finished: FAILURE",
+          "Started by timer (index-refresh)",
+          "Running on builder-09 in /tmp/ws-4cd0/apt-mirror-sync"
+        ],
+        "rca": "environment",
+        "remediation": {
+          "adopted_from_kb": null,
+          "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+          "change_type": "script",
+          "diff_summary": "在安装步骤前清理残留 workspace 并重装依赖；失败时回退到上一版脚本",
+          "evidence": [
+            {
+              "kind": "remediation_plan",
+              "note": "4a 修复已生成：ci/scripts/staging_install.sh（script/low）",
+              "uri": "db://evidence/6092"
+            }
+          ],
+          "fixed": true,
+          "notes": [
+            "修复来源：知识库 KB-FIX-001（同类问题曾以相同方式修复）"
+          ],
+          "risk": "low",
+          "target": "ci/scripts/staging_install.sh",
+          "work_item_key": "ADO-4821",
+          "work_item_url": "http://ado.mock/_workitems/edit/4821"
+        },
+        "requested_focus": null,
+        "signature": "apt-repo:repo-404:8daea705769c",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "job",
+        "key_frames",
+        "rca",
+        "remediation",
+        "requested_focus",
+        "signature",
+        "source"
+      ],
+      "mode": "verify",
+      "output_keys": [
+        "attempts",
+        "blocked_reason",
+        "case_id",
+        "failing_tests",
+        "fix_verified",
+        "log_excerpt",
+        "matrix",
+        "mode",
+        "new_evidence",
+        "passing_tests",
+        "reproducible",
+        "steps_summary"
+      ],
+      "output_types": {
+        "attempts": "number",
+        "blocked_reason": "null",
+        "case_id": "string",
+        "failing_tests": "array",
+        "fix_verified": "boolean",
+        "log_excerpt": "string",
+        "matrix": "array",
+        "mode": "string",
+        "new_evidence": "array",
+        "passing_tests": "array",
+        "reproducible": "string",
+        "steps_summary": "array"
+      },
+      "plan_index": 3,
+      "replay": false,
+      "route": {},
+      "stage": "reproduction",
+      "status_after": "fix_verified",
+      "status_from_route_only": false,
+      "step_id": "v1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "save_review",
+          {
+            "gate": "gate2",
+            "loop_seq": 2
+          }
+        ]
+      ],
+      "index": 4,
+      "input": {
+        "build": 1283,
+        "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+        "component": "apt-repo",
+        "confidence": 0.72,
+        "evidence_count": 12,
+        "job": "apt-mirror-sync",
+        "key_frames": [
+          "[stage: fetch-repo] apt-get update：E:Failed to fetch http://repo.internal/ubuntu/dists/stable/Release  404 Not Found [IP: 10.20.30.7 80]",
+          "结论：上游仓库偶发 404，需要人工确认是否上游发布问题",
+          "Finished: FAILURE",
+          "Started by timer (index-refresh)",
+          "Running on builder-09 in /tmp/ws-4cd0/apt-mirror-sync"
+        ],
+        "loop_seq": 2,
+        "path": "internal",
+        "rca": "environment",
+        "remediation": {
+          "adopted_from_kb": null,
+          "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+          "change_type": "script",
+          "diff_summary": "在安装步骤前清理残留 workspace 并重装依赖；失败时回退到上一版脚本",
+          "evidence": [
+            {
+              "kind": "remediation_plan",
+              "note": "4a 修复已生成：ci/scripts/staging_install.sh（script/low）",
+              "uri": "db://evidence/6092"
+            }
+          ],
+          "fixed": true,
+          "notes": [
+            "修复来源：知识库 KB-FIX-001（同类问题曾以相同方式修复）"
+          ],
+          "risk": "low",
+          "target": "ci/scripts/staging_install.sh",
+          "work_item_key": "ADO-4821",
+          "work_item_url": "http://ado.mock/_workitems/edit/4821"
+        },
+        "reproduction": {
+          "attempts": 3,
+          "blocked_reason": null,
+          "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+          "failing_tests": [],
+          "fix_verified": true,
+          "log_excerpt": "verify attempt 1: 12/12 通过\nverify attempt 2: 12/12 通过\nverify attempt 3: 12/12 通过，无 amdgpu page fault",
+          "matrix": [
+            {
+              "config": "patched",
+              "os": "sut-target-os 24.04",
+              "outcome": "pass"
+            },
+            {
+              "config": "patched",
+              "os": "sut-target-os 24.04",
+              "outcome": "pass"
+            },
+            {
+              "config": "patched",
+              "os": "sut-target-os 24.04",
+              "outcome": "pass"
+            }
+          ],
+          "mode": "verify",
+          "new_evidence": [
+            {
+              "kind": "repro_log",
+              "note": "[verify] attempt 1 → pass",
+              "uri": "db://evidence/6099"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[verify] attempt 2 → pass",
+              "uri": "db://evidence/6100"
+            },
+            {
+              "kind": "repro_log",
+              "note": "[verify] attempt 3 → pass",
+              "uri": "db://evidence/6101"
+            }
+          ],
+          "passing_tests": [
+            "kernel-mode/queue_reinit",
+            "kernel-mode/smu_ops"
+          ],
+          "reproducible": "yes",
+          "steps_summary": [
+            "应用 4a 的脚本/配置修复",
+            "原参数重跑同一用例集三次",
+            "比对失败签名：原错误簇未再出现",
+            "登记修复前后证据"
+          ]
+        },
+        "requested_focus": null,
+        "signal": "error",
+        "signature": "apt-repo:repo-404:8daea705769c",
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "case_id",
+        "component",
+        "confidence",
+        "evidence_count",
+        "job",
+        "key_frames",
+        "loop_seq",
+        "path",
+        "rca",
+        "remediation",
+        "reproduction",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "gate2",
+      "output_keys": [
+        "case_id",
+        "checks",
+        "decision",
+        "gate",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info",
+        "verdict"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "checks": "array",
+        "decision": "string",
+        "gate": "string",
+        "notes": "string",
+        "quality_scores": "object",
+        "reason_code": "string",
+        "requested_info": "array",
+        "verdict": "string"
+      },
+      "plan_index": 4,
+      "replay": false,
+      "route": {
+        "next": "p1",
+        "set_status": "fix_approved"
+      },
+      "stage": "reviewer",
+      "status_after": "fix_approved",
+      "status_from_route_only": true,
+      "step_id": "g2",
+      "verb": "approve"
+    },
+    {
+      "artifact_calls": [
+        [
+          "kb_write",
+          {
+            "kind": "failure"
+          }
+        ],
+        [
+          "kb_write",
+          {
+            "kind": "fix"
+          }
+        ],
+        [
+          "kb_write",
+          {
+            "kind": "best_practice"
+          }
+        ],
+        [
+          "case_report",
+          {
+            "chars": 3328
+          }
+        ]
+      ],
+      "index": 5,
+      "input": {
+        "case_id": "01M8DT1NQ7MCFPS4DAMSQS26J0",
+        "day": null
+      },
+      "input_fields": [
+        "case_id",
+        "day"
+      ],
+      "mode": "case",
+      "output_keys": [
+        "case_id",
+        "day",
+        "kb_writes",
+        "metrics",
+        "report_md"
+      ],
+      "output_types": {
+        "case_id": "string",
+        "day": "string",
+        "kb_writes": "array",
+        "metrics": "object",
+        "report_md": "string"
+      },
+      "plan_index": 10,
+      "replay": false,
+      "route": {},
+      "stage": "reporting",
+      "status_after": "reported",
+      "status_from_route_only": false,
+      "step_id": "p1",
+      "verb": "done"
+    }
+  ],
+  "workflow_key": "s2_full"
+}
