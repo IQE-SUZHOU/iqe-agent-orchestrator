@@ -1,5 +1,5 @@
 {
-  "case_id": "demo-case-internal",
+  "subtask_id": "demo-subtask-internal",
   "build": 1243,
   "source": "mock-jenkins",
   "job": "os-staging-image",
@@ -20,7 +20,7 @@
   "loop_seq": 1,
   "requested_focus": null,
   "remediation": {
-    "case_id": "demo-case-internal",
+    "subtask_id": "demo-subtask-internal",
     "fixed": true,
     "change_type": "script",
     "target": "ci/scripts/staging_install.sh",
@@ -42,7 +42,7 @@
     ]
   },
   "reproduction": {
-    "case_id": "demo-case-internal",
+    "subtask_id": "demo-subtask-internal",
     "mode": "verify",
     "reproducible": "yes",
     "attempts": 3,

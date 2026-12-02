@@ -1084,12 +1084,12 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-reporting-case
+  name: agent-reporting-subtask
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: reporting
-    mode: case
+    mode: subtask
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
@@ -1099,13 +1099,13 @@ spec:
     matchLabels:
       app: ci-triage-agent
       stage: reporting
-      mode: case
+      mode: subtask
   template:
     metadata:
       labels:
         app: ci-triage-agent
         stage: reporting
-        mode: case
+        mode: subtask
         app.kubernetes.io/part-of: ci-triage-demo
     spec:
       imagePullSecrets:
@@ -1124,7 +1124,7 @@ spec:
                     values:
                       - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-reporting-case
+        - name: agent-reporting-subtask
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-reporting"]
           envFrom:
@@ -1134,16 +1134,16 @@ spec:
                 name: ci-triage-credentials
           env:
             - name: SVC
-              value: agent-reporting.case
+              value: agent-reporting.subtask
             # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
             # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
             - name: AGENT_MODE
-              value: case
+              value: subtask
             - name: AMQP_URL
               valueFrom:
                 secretKeyRef:
                   name: ci-triage-credentials
-                  key: AMQP_REPORTING_CASE
+                  key: AMQP_REPORTING_SUBTASK
           ports:
             - name: http
               containerPort: 8080

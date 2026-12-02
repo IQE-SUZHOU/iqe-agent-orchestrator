@@ -39,7 +39,8 @@ STATUS_AFTER: dict[tuple[str, str], str] = {
     ("ticketing", "create"): "ticketed",
     ("reviewer", "gate3"): "ticket_approved",
     ("reporting", "subtask"): "reported",
-    ("reporting", "daily"): "reported",
+    # ("reporting", "daily") 已下线：日报改由编排层 trigger_daily 自汇总，
+    # parity 测试要求本表不得再有节点表之外的条目。
 }
 
 Latest = Callable[[str, "str | None"], dict[str, Any]]

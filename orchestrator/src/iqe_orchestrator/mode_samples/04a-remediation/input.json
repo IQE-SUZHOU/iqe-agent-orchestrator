@@ -1,5 +1,5 @@
 {
-  "case_id": "demo-case-internal",
+  "subtask_id": "demo-subtask-internal",
   "build": 1243,
   "source": "mock-jenkins",
   "job": "os-staging-image",

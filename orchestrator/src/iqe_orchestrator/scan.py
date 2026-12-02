@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
 
 from iqe_orchestrator.common.envelope import ulid
 from iqe_orchestrator.common.ids import new_subtask_id, new_task_id
@@ -288,5 +287,6 @@ class ScanRunner:
             "tasks_detail": tasks_detail,
             "subtasks": subtasks_all,
             "observations": observations_all,
+            "error": scan_err,
             "run_id": run_id,
         }

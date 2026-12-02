@@ -69,6 +69,7 @@ class FakeGateway:
         scan_id=None,
         scenario_hint=None,
         timeout_s=None,
+        signal=None,  # 大屏埋点染色参数（graph.py dispatch 传入，Fake 不消费）
     ):
         self.calls.append(f"{stage}:{mode}")
         out: dict = {}

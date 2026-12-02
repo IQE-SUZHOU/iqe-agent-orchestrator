@@ -51,8 +51,7 @@ def test_contracts_api_returns_12_with_fields_and_samples():
 
     gate1 = by_key["reviewer.gate1"]
     assert "decision" in {f["name"] for f in gate1["fields"]["output"]}
-    # 单文件 demo（470387a）后 demos 目录不再有 input.json 样例，sample() 返回空对象是合法状态
-    assert gate1["sample_input"] == {}
+    assert gate1["sample_input"], "mode_samples 里的样例应当带出来"
     # 字段来源：path 来自上游产物、evidence_count 是编排层统计
     in_fields = {f["name"]: f for f in gate1["fields"]["input"]}
     assert in_fields["path"]["source"] == "latest_output"

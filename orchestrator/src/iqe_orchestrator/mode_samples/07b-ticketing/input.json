@@ -1,5 +1,5 @@
 {
-  "case_id": "demo-case-external",
+  "subtask_id": "demo-subtask-external",
   "build": 1223,
   "source": "mock-jenkins",
   "job": "os-staging-test",
@@ -16,7 +16,7 @@
   "signal": "error",
   "path": "external",
   "reproduction": {
-    "case_id": "demo-case-external",
+    "subtask_id": "demo-subtask-external",
     "mode": "evidence",
     "reproducible": "yes",
     "attempts": 2,
@@ -61,7 +61,7 @@
     "log_excerpt": "repro attempt 1: amdgpu GPU page fault at 0x7f10c0000000 vmid 1\nKernel panic - not syncing: Fatal exception in interrupt\nrepro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致"
   },
   "regression": {
-    "case_id": "demo-case-external",
+    "subtask_id": "demo-subtask-external",
     "mode": "bisect",
     "is_regression": true,
     "baseline": "staging-pass-2026-11-24",

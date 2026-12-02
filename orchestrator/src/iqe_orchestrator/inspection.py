@@ -13,11 +13,12 @@
 `daily` / `cron` 的时刻按 `params.tz`（IANA 名）判定，缺省用 `REPORT_TZ`；算出来的
 `next_run_at` 落库，编排层重启后仍然按它跑，不靠进程自己数秒。
 
-到点做的事只有一件：把 `{mode:"scan", input:{scan_id, lookback, jobs_filter:[pipeline…], inspection:{…}}}`
-这条 JSON 命令按绑定键 `ci.cmd.monitor.scan` 发到 Monitor 的 scan mode 队列 `q.agent.monitor.scan`
-（见 dispatch.BusGateway.dispatch；一 mode 一队列，Monitor 的四个进程各收各的）。
-巡检这一轮的取数由 Monitor 侧执行：带 `inspection` + `jobs_filter` 就去 Jenkins 读真数据；
-`JENKINS_URL` 没配则整轮 blocked（`jenkins_not_configured`）—— 宁可不交，也不拿夹具冒充 Jenkins 真值。
+到点做的事只有一件：把 `{mode:"scan", input:{scan_id, task_id, pipeline, …}}` 这条 JSON 命令
+按绑定键 `ci.cmd.monitor.scan` 发到 Monitor 的 scan mode 队列 `q.agent.monitor.scan`
+（见 dispatch.BusGateway.dispatch；一 mode 一队列，Monitor 的四个进程各收各的）；
+**计划的每条 pipeline 拆一个 task、各发一条命令**（见 scan.ScanRunner.run_scan 拆分链路）。
+巡检这一轮的取数由 Monitor 侧执行：计划指定的 pipeline 视为 Jenkins 巡检意图（source=jenkins），
+真取数读不到就整轮 blocked —— 宁可不交，也不拿夹具冒充 Jenkins 真值。
 """
 
 from __future__ import annotations
@@ -401,6 +402,8 @@ class InspectionRunner:
                 scenario=plan.get("scenario") or None,
                 lookback=plan.get("lookback") or "24h",
                 jobs_filter=pipelines,
+                # 计划的 pipeline 就是拆分对象：逐 pipeline 一个 task，并视为 Jenkins 巡检意图
+                pipelines=[{"name": p} for p in pipelines],
                 wait_cases=wait,
                 inspection={
                     "plan_id": plan_id,

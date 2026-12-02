@@ -7,15 +7,15 @@
   "pin": "full-version",
   "behind": "warn-if-compatible"
  },
- "updated_at": "2026-12-02T04:46:37.235Z",
+ "updated_at": "2026-12-02T05:53:28.510Z",
  "modes": {
   "monitor.scan": {
-   "version": "2026.12.02.044637",
-   "digest": "8d52d8db8a34",
-   "level": "breaking",
-   "note": "monitor.scan output task_id/pipeline 放宽为可空（demo/手动调用无编排上下文时为 null）",
+   "version": "2026.12.02.054342",
+   "digest": "c3c83de6a117",
+   "level": "compatible",
+   "note": "合并 develop：monitor.scan 巡检计划契约（inspection 上下文）与 Case→task/subtask 重构字段共存，nodes.json 重生成 2026-12.02.2",
    "actor": "cli",
-   "at": "2026-12-02T04:46:37.235Z",
+   "at": "2026-12-02T05:43:42.674Z",
    "spec": {
     "input": {
      "fields": {
@@ -114,6 +114,111 @@
     }
    },
    "history": [
+    {
+     "version": "2026.12.02.044637",
+     "digest": "8d52d8db8a34",
+     "level": "breaking",
+     "note": "monitor.scan output task_id/pipeline 放宽为可空（demo/手动调用无编排上下文时为 null）",
+     "actor": "cli",
+     "at": "2026-12-02T04:46:37.235Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "dry_run": {
+         "type": "boolean"
+        },
+        "inspection": {
+         "type": "object"
+        },
+        "jobs_filter": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "lookback": {
+         "type": "string"
+        },
+        "pipeline": {
+         "type": "string"
+        },
+        "pipeline_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "lookback"
+       ]
+      },
+      "output": {
+       "fields": {
+        "counts": {
+         "type": "object"
+        },
+        "observations": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "pipeline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "scan_window": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "source_status": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "task_id": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "scan_id",
+        "observations",
+        "counts"
+       ]
+      }
+     }
+    },
     {
      "version": "2026.12.02.034015",
      "digest": "7a0c2dd239e7",
@@ -1191,140 +1296,6 @@
         "risk",
         "work_item_key",
         "work_item_url"
-       ]
-      }
-     }
-    }
-   ]
-  },
-  "reporting.daily": {
-   "version": "2026.12.02.034015",
-   "digest": "45b4d648a0bf",
-   "level": "breaking",
-   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
-   "actor": "cli",
-   "at": "2026-12-02T03:40:15.064Z",
-   "spec": {
-    "input": {
-     "fields": {
-      "day": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "nullable": true
-      },
-      "subtask_id": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "nullable": true
-      }
-     },
-     "required": []
-    },
-    "output": {
-     "fields": {
-      "day": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "nullable": true
-      },
-      "kb_writes": {
-       "type": "array",
-       "items": {
-        "type": "object"
-       }
-      },
-      "metrics": {
-       "type": "object"
-      },
-      "report_md": {
-       "type": "string"
-      },
-      "subtask_id": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "nullable": true
-      }
-     },
-     "required": [
-      "subtask_id",
-      "day",
-      "report_md",
-      "metrics",
-      "kb_writes"
-     ]
-    }
-   },
-   "history": [
-    {
-     "version": "2026.11.30.031104",
-     "digest": "b9f5de323aa3",
-     "level": "initial",
-     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-     "actor": "bootstrap",
-     "at": "2026-11-30T03:11:04.223Z",
-     "spec": {
-      "input": {
-       "fields": {
-        "case_id": {
-         "type": [
-          "string",
-          "null"
-         ],
-         "nullable": true
-        },
-        "day": {
-         "type": [
-          "string",
-          "null"
-         ],
-         "nullable": true
-        }
-       },
-       "required": []
-      },
-      "output": {
-       "fields": {
-        "case_id": {
-         "type": [
-          "string",
-          "null"
-         ],
-         "nullable": true
-        },
-        "day": {
-         "type": [
-          "string",
-          "null"
-         ],
-         "nullable": true
-        },
-        "kb_writes": {
-         "type": "array",
-         "items": {
-          "type": "object"
-         }
-        },
-        "metrics": {
-         "type": "object"
-        },
-        "report_md": {
-         "type": "string"
-        }
-       },
-       "required": [
-        "case_id",
-        "day",
-        "report_md",
-        "metrics",
-        "kb_writes"
        ]
       }
      }

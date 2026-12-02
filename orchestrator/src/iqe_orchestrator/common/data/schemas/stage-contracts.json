@@ -29,8 +29,7 @@
       "create"
     ],
     "reporting": [
-      "subtask",
-      "daily"
+      "subtask"
     ]
   },
   "$defs": {
@@ -75,8 +74,7 @@
         "check",
         "bisect",
         "create",
-        "subtask",
-        "daily"
+        "subtask"
       ]
     },
     "subtask_ref": {
@@ -1293,11 +1291,10 @@
       }
     },
     "reporting": {
-      "command_subject": "ci.cmd.reporting.{subtask|daily}",
+      "command_subject": "ci.cmd.reporting.subtask",
       "result_subject": "ci.result.reporting",
       "modes": [
-        "subtask",
-        "daily"
+        "subtask"
       ],
       "input": {
         "required": [
@@ -1306,10 +1303,7 @@
         ],
         "properties": {
           "mode": {
-            "enum": [
-              "subtask",
-              "daily"
-            ]
+            "const": "subtask"
           },
           "input": {
             "type": "object",
@@ -3371,101 +3365,6 @@
             "report_md",
             "subtask_id"
           ]
-        }
-      },
-      "daily": {
-        "x-observed": false,
-        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 subtask 计划内），沿用 stage 级契约",
-        "input": {
-          "type": "object",
-          "properties": {
-            "subtask_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "day": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          }
-        },
-        "output": {
-          "required": [
-            "subtask_id",
-            "day",
-            "report_md",
-            "metrics",
-            "kb_writes"
-          ],
-          "properties": {
-            "subtask_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "day": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "report_md": {
-              "type": "string",
-              "maxLength": 20000
-            },
-            "metrics": {
-              "type": "object"
-            },
-            "kb_writes": {
-              "type": "array",
-              "maxItems": 20,
-              "items": {
-                "type": "object",
-                "required": [
-                  "kind",
-                  "component",
-                  "summary"
-                ],
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "failure",
-                      "fix",
-                      "regression",
-                      "guilty_patch",
-                      "best_practice"
-                    ]
-                  },
-                  "component": {
-                    "type": "string",
-                    "maxLength": 128
-                  },
-                  "signature": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "maxLength": 200
-                  },
-                  "summary": {
-                    "type": "string",
-                    "maxLength": 500
-                  },
-                  "subtask_id": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                }
-              }
-            }
-          }
         }
       }
     }

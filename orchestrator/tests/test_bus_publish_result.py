@@ -66,7 +66,7 @@ def command(stage: str = "monitor", mode: str = "scan") -> dict:
         stage=stage,
         action=mode,
         payload={"mode": mode, "input": {"lookback": "24h"}},
-        case_id="case-1",
+        subtask_id="case-1",
         run_id="run-1",
         step_id="scan",
         attempt=1,
@@ -96,7 +96,7 @@ def test_result_headers_come_from_command_envelope() -> None:
     sent = RecordingBus.calls[0]
     assert sent["headers"]["idempotency_key"] == cmd["idempotency_key"]
     assert sent["headers"]["attempt"] == cmd["attempt"]
-    assert sent["headers"]["case_id"] == "case-1"
+    assert sent["headers"]["subtask_id"] == "case-1"
 
 
 def test_result_headers_survive_envelope_without_idempotency_fields() -> None:

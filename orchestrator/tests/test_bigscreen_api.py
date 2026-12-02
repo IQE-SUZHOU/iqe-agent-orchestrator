@@ -245,7 +245,7 @@ def test_snapshot_endpoint_shape(fake_hub_broker):
         "q.agent.regression.check",
         "q.agent.regression.bisect",
         "q.agent.ticketing.create",
-        "q.agent.reporting.case",
+        "q.agent.reporting.subtask",
     }
     assert {a["reply_queue"] for a in body["agents"]} == {
         q.replace("q.agent.", "q.reply.", 1) for q in {a["queue"] for a in body["agents"]}

@@ -333,12 +333,20 @@ class FakeGateway:
 
 class FakeEngine:
     def __init__(self):
-        self.cases: list[dict] = []
+        self.subtasks: list[dict] = []
         self.drained = 0
 
-    async def start_case(self, *, obs, run_id, scan_id) -> str:
-        self.cases.append({"obs": obs, "run_id": run_id, "scan_id": scan_id})
-        return f"case-{len(self.cases)}"
+    async def start_subtask(self, *, obs, run_id, scan_id, subtask_id, task_id) -> str:
+        self.subtasks.append(
+            {
+                "obs": obs,
+                "run_id": run_id,
+                "scan_id": scan_id,
+                "subtask_id": subtask_id,
+                "task_id": task_id,
+            }
+        )
+        return subtask_id
 
     async def drain(self) -> None:
         self.drained += 1
@@ -349,6 +357,7 @@ class FakeDB:
         self.plans = {p["plan_id"]: dict(p) for p in (plans or [])}
         self.execs: list[dict] = []
         self.scans: list[dict] = []
+        self.tasks: list[dict] = []
         self.due_queue: list[str] = []
 
     # —— ScanRunner 用的两张表 ——
@@ -359,6 +368,24 @@ class FakeDB:
         for s in self.scans:
             if s["scan_id"] == scan_id:
                 s.update(status=status, counts=counts, error=error)
+
+    # —— 巡检拆分：tasks 表（每 pipeline 一条） ——
+    async def create_task(self, *, task_id, scan_id, pipeline, pipeline_url, source):
+        self.tasks.append(
+            {
+                "task_id": task_id,
+                "scan_id": scan_id,
+                "pipeline": pipeline,
+                "pipeline_url": pipeline_url,
+                "source": source,
+                "status": "running",
+            }
+        )
+
+    async def set_task_status(self, task_id, status, counts=None, error=None):
+        for t in self.tasks:
+            if t["task_id"] == task_id:
+                t.update(status=status, counts=counts, error=error)
 
     # —— 巡检计划与台账 ——
     async def inspection_plan_get(self, plan_id):
@@ -475,10 +502,20 @@ async def _firing_pushes_a_contract_valid_json_command_to_monitor():
     runner, db, gw, _engine = make_runner(sample_plan())
     res = await runner.run_plan(sample_plan(), fire_reason="schedule")
 
-    assert len(gw.dispatched) == 1, "到点只发一条命令"
+    assert len(gw.dispatched) == 2, "每条 pipeline 一条命令（task 拆分）"
+    assert [d["payload"]["pipeline"] for d in gw.dispatched] == [
+        "ci-infra",
+        "os-build",
+    ], "计划选中的 pipeline 就是拆分对象"
+    assert len({d["payload"]["task_id"] for d in gw.dispatched}) == len(
+        gw.dispatched
+    ), "taskid 逐 pipeline 唯一"
     cmd = gw.dispatched[0]
     assert cmd["stage"] == "monitor" and cmd["mode"] == "scan"
-    assert cmd["case_id"] is None and cmd["scan_id"] == res["scan_id"]
+    assert cmd["subtask_id"] is None and cmd["scan_id"] == res["scan_id"]
+    assert cmd["payload"]["task_id"] in {t["task_id"] for t in db.tasks}
+    assert cmd["payload"]["pipeline_url"] is None
+    assert cmd["payload"]["source"] == "jenkins", "计划指定的 pipeline 视为 Jenkins 巡检意图"
     assert cmd["payload"]["jobs_filter"] == [
         "ci-infra",
         "os-build",
@@ -498,12 +535,15 @@ async def _firing_pushes_a_contract_valid_json_command_to_monitor():
         instance=envelope_payload, schema=validate_stage_contract("monitor", "input")
     )
 
-    # 台账：先开（running）后关（done），并且带 scan_id 关联回 scans
+    # 台账：先开（running）后关（done），并且带 scan_id 关联回 scans；tasks 逐 pipeline 一条
     assert db.execs[0]["status"] == "done"
     assert db.execs[0]["scan_id"] == res["scan_id"] == db.scans[0]["scan_id"]
-    assert db.execs[0]["counts"]["promoted"] == 1
+    assert db.execs[0]["counts"]["promoted"] == 2, "两个 pipeline 各提升一条失败观测"
+    assert db.execs[0]["counts"]["subtasks_created"] == 4, "error+none 观测各建一个 subtask"
     assert db.execs[0]["pipelines"] == ["ci-infra", "os-build"], "计划后来被改也不影响这轮的历史"
     assert db.scans[0]["counts"]["plan_id"] == "plan-1"
+    assert [t["pipeline"] for t in db.tasks] == ["ci-infra", "os-build"]
+    assert all(t["status"] == "done" for t in db.tasks)
 
 
 @pytest.mark.unit
@@ -579,7 +619,7 @@ async def _tick_fires_each_due_plan_once_and_postpones_overlaps():
     runner, db, gw, _e = make_runner(plans=plans)
     db.due_queue = ["p-a", "p-b"]
     fired = await runner.tick()
-    assert fired == 2 and len(gw.dispatched) == 2
+    assert fired == 2 and len(gw.dispatched) == 4, "每条计划两条 pipeline 各一条命令"
     assert db.plans["p-a"]["run_count"] == 1 and db.plans["p-b"]["run_count"] == 1
 
     # 上一轮还在跑（手工触发的情况）：不排队堆命令，往后推一段宽限
@@ -587,7 +627,7 @@ async def _tick_fires_each_due_plan_once_and_postpones_overlaps():
     before = db.plans["p-b"]["next_run_at"]
     runner._inflight.add("p-b")  # 模拟「手工触发还没跑完」：真正的清除在 run_plan 的 finally 里
     assert await runner.tick() == 0
-    assert len(gw.dispatched) == 2, "被跳过的那一轮不应该往总线补发命令"
+    assert len(gw.dispatched) == 4, "被跳过的那一轮不应该往总线补发命令"
     pushed = db.plans["p-b"]["next_run_at"]
     assert pushed > before, "跳过的计划要往后推，否则每个 tick 都堆在到期队列里"
     assert db.plans["p-b"]["run_count"] == 1, "跳过就是没跑，别把计数也记上去"
@@ -673,13 +713,16 @@ async def _lookback_and_pipelines_survive_a_round_as_json():
         enabled=True,
     )
     await runner.run_plan(plan, fire_reason="schedule")
+    assert len(gw.dispatched) == 2
     sent = gw.dispatched[0]["payload"]
+    assert sent["pipeline"] == "team/folder/job-a", "第一条命令就是第一个 pipeline"
     assert sent["jobs_filter"] == ["team/folder/job-a", "ci-infra"]
     assert sent["lookback"] == "15m"
     assert (
         json.loads(json.dumps(sent, ensure_ascii=False))["inspection"]["plan_name"] == "文件夹任务"
     )
     assert db.execs[0]["pipelines"] == sent["jobs_filter"]
+    assert [t["pipeline"] for t in db.tasks] == ["team/folder/job-a", "ci-infra"]
 
 
 @pytest.mark.unit

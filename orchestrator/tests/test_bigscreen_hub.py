@@ -116,7 +116,7 @@ def test_agent_rows_cover_every_mode_key_verbatim():
         "q.agent.regression.check",
         "q.agent.regression.bisect",
         "q.agent.ticketing.create",
-        "q.agent.reporting.case",
+        "q.agent.reporting.subtask",
     }
     assert {r["reply_queue"] for r in rows} == {
         "q.reply.monitor.scan",
@@ -130,7 +130,7 @@ def test_agent_rows_cover_every_mode_key_verbatim():
         "q.reply.regression.check",
         "q.reply.regression.bisect",
         "q.reply.ticketing.create",
-        "q.reply.reporting.case",
+        "q.reply.reporting.subtask",
     }
     for r in rows:
         # 队列名取自 bus-queues.json（不是在这儿拼字符串），两边必须一致

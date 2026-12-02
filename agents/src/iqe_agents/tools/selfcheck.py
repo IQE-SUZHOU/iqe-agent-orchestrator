@@ -1661,7 +1661,7 @@ async def selfcheck_ticketing() -> None:
     )
 
 
-# --------------------------------------------------------------------- Reporting（subtask | daily）
+# --------------------------------------------------------------------- Reporting（subtask）
 def seed_case(
     db: FakeDB,
     subtask_id: str,
@@ -1855,7 +1855,7 @@ def seed_case(
 
 
 async def selfcheck_reporting() -> None:
-    print("\n=== Reporting（subtask / daily）：结案报告 + 知识库回写 + 日报 ===")
+    print("\n=== Reporting（subtask）：结案报告 + 知识库回写 ===")
     db = FakeDB()
     seed_case(db, "C-report-ext", path="external")
     r = Runner(db)
@@ -1942,31 +1942,8 @@ async def selfcheck_reporting() -> None:
             f"code={b.code}",
         )
 
-    today = dt.datetime.now().strftime("%Y-%m-%d")
-    db3 = FakeDB()
-    seed_case(db3, "C-day-1", path="external", created_at=dt.datetime.now())
-    seed_case(db3, "C-day-2", path="internal", status="closed", created_at=dt.datetime.now())
-    out = await Runner(db3).run(
-        "reporting", mode="daily", scenario="default", input_obj={"day": today}, subtask_id=None
-    )
-    md = out["report_md"]
-    check(
-        "reporting/daily → 日报正文含总览/根因/终态/高频签名",
-        out["day"] == today
-        and out["subtask_id"] is None
-        and out["kb_writes"] == []
-        and "# Staging-CI 日报" in md
-        and "## 根因分布" in md
-        and "## 终态分布" in md
-        and "## 高频签名" in md,
-        md[:300],
-    )
-    check(
-        "reporting/daily 指标统计当日两个 Case",
-        out["metrics"].get("subtasks_total") == 2
-        and set(out["metrics"].get("subtasks") or []) == {"C-day-1", "C-day-2"},
-        json.dumps(out["metrics"].get("subtasks"), ensure_ascii=False),
-    )
+    # reporting/daily 已下线：日报改由编排层 iqe_orchestrator.reporting.trigger_daily
+    # 自汇总落库，不再派单到 Reporting Agent，这里没有可自检的 daily 剧本了。
 
 
 # --------------------------------------------------------------------- Plan 夹具

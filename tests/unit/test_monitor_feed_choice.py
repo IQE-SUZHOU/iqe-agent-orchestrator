@@ -1,16 +1,16 @@
 """为什么这组测试存在：Monitor 现在有两份数据源，选错源比取不到数更糟。
 
-同一套签名/降噪/合并算法，喂夹具就是 `source: "mock-jenkins"`，喂 Jenkins 就是 `source: "jenkins"`。
-最坏的两件事：
+同一套签名/降噪/合并算法，喂夹具就是顶层 `source: "mock"`，喂 Jenkins REST 就是顶层
+`source: "jenkins"`（观测行 `context.source` 标注真源）。最坏的两件事：
 
-1) 命令明明要求「去 Jenkins 巡检这几条 pipeline」，Agent 却悄悄回落到夹具 —— 观测、案件、日报
+1) 命令明明点名了 `pipeline`/`pipeline_url`，Agent 却悄悄回落到夹具 —— 观测、子任务、日报
    全都看起来正常，但数字是编的；
-2) Jenkins 连不上时交一份空观测 —— 编排层会把它当「这一轮 CI 很干净」，于是没有任何案件被立起来。
+2) Jenkins 连不上时交一份空观测 —— 编排层会把它当「这一轮 CI 很干净」，于是没有任何子任务被立起来。
 
-所以规则钉在这里：走哪条路由**命令内容**决定（有没有 `input.inspection` + `jobs_filter`），
-Jenkins 配了却没连上必须 Blocked，夹具路径必须把来源标成 mock。
+所以规则钉在这里：走哪条路由**命令内容**决定（`input.source` 显式指定，或点名 `pipeline`/
+`pipeline_url` 即视为 Jenkins 模式），Jenkins 连不上必须 Blocked，夹具路径必须把来源标成 mock。
 
-离线测试：不真连 Jenkins —— `jenkins.job_recent_builds` / `console_tail` 都换成假的。
+离线测试：不真连 Jenkins —— `playbook._fetch_jenkins_builds` 换成假的。
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def make_ctx(payload: dict, scenario: str = "default"):
 
     return Ctx(
         stage="monitor",
-        env={"payload": {"mode": "scan", "input": payload}, "run_id": "run-1", "case_id": None},
+        env={"payload": {"mode": "scan", "input": payload}, "run_id": "run-1", "subtask_id": None},
         scenario=scenario,
         db=FakeEvidenceDB(),
         fixtures=Fixtures(),
@@ -141,39 +141,36 @@ def test_feed_rows_keep_the_shape_the_playbook_signs(monkeypatch):
 
 
 @pytest.mark.unit
-def test_inspection_command_switches_the_source_and_labels_it(monkeypatch):
-    """命令里有 inspection + jobs_filter：走 Jenkins，并且观测行带 source=jenkins。"""
+def test_pipeline_command_switches_the_source_and_labels_it(monkeypatch):
+    """命令点名 pipeline：走 Jenkins REST，顶层 source=jenkins，观测行 context.source 标真源。"""
     seen: dict = {}
 
-    async def fake_load(pipelines, lookback, builds_per_job):
-        seen["pipelines"] = pipelines
+    def fake_fetch(pipeline, pipeline_url, lookback):
+        seen["pipeline"] = pipeline
+        seen["pipeline_url"] = pipeline_url
         seen["lookback"] = lookback
-        seen["limit"] = builds_per_job
-        return {
-            "builds": [jenkins_build(7, "FAILURE")],
-            "job_default": "jenkins",
-            "source_status": [{"name": "ci-infra", "ok": True, "observed": 1}],
-            "source": "jenkins",
-        }
+        row = jenkins_build(7, "FAILURE")
+        row["context"]["source"] = "jenkins"  # 真取数的行由 _fetch_jenkins_builds 打标
+        return [row]
 
-    monkeypatch.setattr(jenkins_feed, "load_feed", fake_load)
+    monkeypatch.setattr(playbook, "_fetch_jenkins_builds", fake_fetch)
     ctx = make_ctx(
         {
             "scan_id": "scan-real",
             "lookback": "6h",
-            "jobs_filter": ["ci-infra", "team/folder/job-a"],
-            "inspection": {"plan_id": "plan-1", "strategy": "daily", "fire_reason": "schedule"},
+            "pipeline": "ci-infra",
+            "pipeline_url": "http://jenkins.invalid/job/ci-infra",
         }
     )
 
     async def go():
         out = await playbook.handler(ctx)
-        assert seen["pipelines"] == ["ci-infra", "team/folder/job-a"]
-        assert seen["lookback"] == "6h"
-        assert out["scan_id"] == "scan-real"
-        assert out["source_status"][0]["name"] == "ci-infra"
+        assert seen["pipeline"] == "ci-infra" and seen["lookback"] == "6h"
+        assert seen["pipeline_url"] == "http://jenkins.invalid/job/ci-infra"
+        assert out["source"] == "jenkins", "点名 pipeline 的命令必须真走 Jenkins REST"
+        assert out["source_status"][0]["name"] == "jenkins-rest"
         signed = [o for o in out["observations"] if o["build"] == 7]
-        assert signed and signed[0]["source"] == "jenkins", "真取数的观测必须标成 jenkins"
+        assert signed and signed[0]["context"]["source"] == "jenkins", "真取数的观测必须标成 jenkins"
         assert signed[0]["signal"] == "error" and signed[0]["promoted_reason"]
 
     asyncio.run(go())
@@ -181,19 +178,20 @@ def test_inspection_command_switches_the_source_and_labels_it(monkeypatch):
 
 @pytest.mark.unit
 def test_plain_scan_stays_on_the_fixture_and_says_mock(monkeypatch):
-    """手工 POST /api/scan（没有 inspection 块）：继续吃夹具，来源必须写 mock-jenkins。"""
+    """手工 POST /api/scan（没点名 pipeline/source）：继续吃夹具，来源必须写 mock-jenkins。"""
     called: list[str] = []
 
-    async def fake_load(*a, **kw):  # 一旦被调用就是「偷偷换源」，测试要炸
+    def fake_fetch(*a, **kw):  # 一旦被调用就是「偷偷换源」，测试要炸
         called.append("called")
-        raise AssertionError("没有 inspection 块却走了 Jenkins 路径")
+        raise AssertionError("没点名 pipeline 却走了 Jenkins 路径")
 
-    monkeypatch.setattr(jenkins_feed, "load_feed", fake_load)
+    monkeypatch.setattr(playbook, "_fetch_jenkins_builds", fake_fetch)
     ctx = make_ctx({"scan_id": "scan-mock", "lookback": "24h"})
 
     async def go():
         out = await playbook.handler(ctx)
         assert not called
+        assert out["source"] == "mock"
         assert out["source_status"][0]["name"] == "mock-jenkins"
         assert all(o["source"] == "mock-jenkins" for o in out["observations"])
         assert out["observations"], "夹具路径本来就该有观测（否则演示场景全空）"
@@ -208,25 +206,13 @@ def test_jenkins_path_and_fixture_path_share_the_signature(monkeypatch):
     excerpt = "ERROR in module/drivers/gpu.c: segfault at 0x0 in function probe_pci"
     builds[0]["log_excerpt"] = excerpt
 
-    async def fake_load(pipelines, lookback, limit):
-        return {
-            "builds": [dict(builds[0], job="ci-infra")],
-            "job_default": "jenkins",
-            "source_status": [{"name": "ci-infra", "ok": True}],
-            "source": "jenkins",
-        }
+    def fake_fetch(pipeline, pipeline_url, lookback):
+        return [dict(builds[0], context=dict(builds[0]["context"], source="jenkins"))]
 
-    monkeypatch.setattr(jenkins_feed, "load_feed", fake_load)
+    monkeypatch.setattr(playbook, "_fetch_jenkins_builds", fake_fetch)
     out_jenkins = asyncio.run(
         playbook.handler(
-            make_ctx(
-                {
-                    "scan_id": "s-j",
-                    "lookback": "1h",
-                    "jobs_filter": ["ci-infra"],
-                    "inspection": {"plan_id": "p", "strategy": "interval"},
-                }
-            )
+            make_ctx({"scan_id": "s-j", "lookback": "1h", "pipeline": "ci-infra"})
         )
     )
 
@@ -237,7 +223,6 @@ def test_jenkins_path_and_fixture_path_share_the_signature(monkeypatch):
         return {"builds": [dict(builds[0], source="mock-jenkins")], "job_default": "mock-jenkins"}
 
     monkeypatch.setattr(playbook, "_load_feed", fake_fixture_load)
-    monkeypatch.setattr(jenkins_feed, "load_feed", fake_load)
     ctx_mock = make_ctx({"scan_id": "s-m", "lookback": "1h"})
     out_mock = asyncio.run(playbook.handler(ctx_mock))
     monkeypatch.setattr(playbook, "_load_feed", real_load)
@@ -245,4 +230,4 @@ def test_jenkins_path_and_fixture_path_share_the_signature(monkeypatch):
     a = next(o for o in out_jenkins["observations"] if o["build"] == 500)
     b = next(o for o in out_mock["observations"] if o["build"] == 500)
     assert a["signature"] == b["signature"], "签名不能因为数据源不同而漂移"
-    assert a["source"] == "jenkins" and b["source"] == "mock-jenkins"
+    assert a["context"]["source"] == "jenkins" and b["source"] == "mock-jenkins"

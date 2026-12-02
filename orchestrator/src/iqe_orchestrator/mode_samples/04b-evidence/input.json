@@ -1,5 +1,5 @@
 {
-  "case_id": "demo-case-external",
+  "subtask_id": "demo-subtask-external",
   "build": 1223,
   "source": "mock-jenkins",
   "job": "os-staging-test",

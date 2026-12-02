@@ -1,5 +1,5 @@
 {
-  "case_id": "demo-case-internal",
+  "subtask_id": "demo-subtask-internal",
   "mode": "verify",
   "reproducible": "yes",
   "attempts": 3,

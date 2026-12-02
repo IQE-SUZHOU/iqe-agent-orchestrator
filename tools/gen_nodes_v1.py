@@ -65,7 +65,6 @@ NODE_ORDER = [
     "reviewer.gate2",
     "reviewer.gate3",
     "reporting.subtask",
-    "reporting.daily",
     "monitor.scan",
 ]
 
@@ -225,10 +224,6 @@ INPUT_BINDINGS: dict[str, dict[str, Any]] = {
         "day": const(None),
     },
     # graph.py:893
-    "reporting.daily": {
-        "subtask_id": const(None),
-        "day": {"from": "builtin_today"},
-    },
     # monitor.scan 不在 subtask 计划内（scan.py 自己驱动），无输入绑定
     "monitor.scan": {},
 }
@@ -262,7 +257,6 @@ VERB_BINDINGS: dict[str, dict[str, Any]] = {
     "regression.bisect": {"policy": "const", "value": "done"},
     "ticketing.create": {"policy": "const", "value": "done"},
     "reporting.subtask": {"policy": "const", "value": "done"},
-    "reporting.daily": {"policy": "const", "value": "done"},
     "monitor.scan": {"policy": "const", "value": "done"},
 }
 

@@ -55,7 +55,7 @@ DETAIL_KEYS = {
     "regressions",
     "kb_entries",
 }
-TOTALS_KEYS = {"subtasks", "stage_runs", "plans", "evidence", "dlq"}
+TOTALS_KEYS = {"cases", "stage_runs", "plans", "evidence", "dlq"}  # 大屏 wire 键（backend-api.md §2.4），与表名解耦
 
 #: 大屏（2D/3D 共用）读的队列字段。``queue``/``unacked`` 是别名，两个速率是增量。
 #: 契约 bigscreen3d/docs/backend-api.md §3；改这些名字等于把大屏和 Event Bus 页一起弄坏。
@@ -951,10 +951,10 @@ async def main() -> int:
         )
         pipes = await A.api_jenkins_pipelines(50)
         check(
-            "GET /api/jenkins/pipelines 失败也回 200 + ok:false + 原因（pipeline 选择器）",
+            "GET /api/jenkins/pipelines 未配置/失败也回 200 + configured + 原因（pipeline 选择器）",
             isinstance(pipes.get("items"), list)
-            and isinstance(pipes.get("ok"), bool)
-            and (pipes["ok"] or bool(pipes.get("detail"))),
+            and isinstance(pipes.get("configured"), bool)
+            and (pipes["configured"] or bool(pipes.get("message")) or bool(pipes.get("error"))),
             str(sorted(pipes))[:200],
         )
         check(

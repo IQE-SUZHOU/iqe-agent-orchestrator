@@ -1,5 +1,5 @@
 {
-  "case_id": "demo-case-external",
+  "subtask_id": "demo-subtask-external",
   "backend": "jira-mock",
   "external_key": "OST-1654",
   "url": "http://jira.mock/browse/OST-1654",
@@ -46,7 +46,7 @@
     "backend": "jira-mock",
     "autocreate": true,
     "project_key": "OST",
-    "case_id": "demo-case-external",
+    "subtask_id": "demo-subtask-external",
     "signature": "driver:crash:877804487963",
     "scenario": "new_failure",
     "dedup_source": "none",

@@ -18,7 +18,6 @@ from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common import jenkins
 from iqe_orchestrator.common.config import cfg
-from iqe_orchestrator.common import jenkins
 from iqe_orchestrator.common.contracts import (
     STAGES,
     is_valid_mode,
@@ -445,25 +444,6 @@ async def api_jenkins_status():
     return await jenkins.status()
 
 
-@app.get("/api/jenkins/pipelines")
-async def api_jenkins_pipelines(limit: int = 300):
-    """建计划时选的 pipeline 列表。失败也回 200 + ok:false + 原因：UI 要能原样把原因显示出来。"""
-    try:
-        items = await jenkins.list_pipelines(limit=max(1, min(int(limit), 300)))
-    except jenkins.JenkinsError as exc:
-        log_with(
-            log, "warn", "jenkins_pipelines_unavailable", code=exc.code, detail=exc.detail[:200]
-        )
-        return {
-            "ok": False,
-            "code": exc.code,
-            "detail": exc.detail,
-            "items": [],
-            "server": jenkins.redacted_url(),
-        }
-    return {"ok": True, "items": items, "server": jenkins.redacted_url(), "configured": True}
-
-
 @app.get("/api/scenarios")
 async def api_scenarios():
     fx = Fixtures()
@@ -514,7 +494,7 @@ async def api_task(task_id: str):
 
 
 @app.get("/api/jenkins/pipelines")
-async def api_jenkins_pipelines():
+async def api_jenkins_pipelines(limit: int = 300):
     """从 Jenkins 拉 pipeline（job）清单供前端选择：folders 展开两层。
 
     凭据只来自环境变量（JENKINS_URL/JENKINS_USER/JENKINS_TOKEN），不进仓库；
@@ -561,6 +541,7 @@ async def api_jenkins_pipelines():
         items = await asyncio.to_thread(_fetch)
     except Exception as exc:
         return {"configured": True, "items": [], "error": f"拉取 Jenkins job 树失败: {exc}"}
+    items = items[: max(1, min(int(limit), 300))]
     return {"configured": True, "items": items, "count": len(items)}
 
 
@@ -1112,7 +1093,7 @@ async def api_totals():
 
     * 只统计 ``closed`` 与 ``closed_rejected``——``blocked`` 的案件是**停在人工/等资源门口**，
       挂几个小时甚至几天，算进平均值会把「系统跑多久」变成「人多久回来」。
-    * 没有关单案件时给 ``null``，不给 0：大屏要把「还没数据」和「快到 0 毫秒」分开显示。
+    * 没有关单子任务时给 ``null``，不给 0：大屏要把「还没数据」和「快到 0 毫秒」分开显示。
     """
     async with RT.db.pool.acquire() as conn:
         subtasks_n = await conn.fetchval("select count(*) from subtasks")
@@ -1122,11 +1103,12 @@ async def api_totals():
         dlq_n = await conn.fetchval("select count(*) from dlq")
         e2e = await conn.fetchrow(
             "select round(avg(extract(epoch from (updated_at - created_at)) * 1000)) as avg_ms,"
-            " count(*) as n from cases where status in ('closed','closed_rejected')"
+            " count(*) as n from subtasks where status in ('closed','closed_rejected')"
         )
     avg_ms = e2e["avg_ms"] if e2e else None
     return {
-        "subtasks": subtasks_n,
+        # 键名保持大屏 wire 契约的 "cases"（backend-api.md §2.4）；数据源已是 subtasks 表
+        "cases": subtasks_n,
         "stage_runs": runs_n,
         "plans": plans_n,
         "evidence": ev_n,

@@ -489,7 +489,7 @@ class BigscreenHub:
                         elif status == "blocked":
                             acc["blocked_n"] = n
                     totals = await conn.fetchrow(
-                        "select (select count(*) from cases) cases,"
+                        "select (select count(*) from subtasks) cases,"
                         " (select count(*) from stage_runs) stage_runs,"
                         " (select count(*) from plans) plans,"
                         " (select count(*) from evidence) evidence,"
@@ -497,7 +497,7 @@ class BigscreenHub:
                     )
                     e2e = await conn.fetchrow(
                         "select round(avg(extract(epoch from (updated_at - created_at)) * 1000)) avg_ms,"
-                        " count(*) n from cases where status in ('closed','closed_rejected')"
+                        " count(*) n from subtasks where status in ('closed','closed_rejected')"
                     )
                 out = {
                     "stages": stages,

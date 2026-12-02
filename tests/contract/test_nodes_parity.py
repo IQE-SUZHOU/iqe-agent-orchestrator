@@ -202,7 +202,6 @@ PLAN_STEPS = [
     {"id": "r2", "stage": "reviewer", "mode": "gate2"},
     {"id": "r3", "stage": "reviewer", "mode": "gate3"},
     {"id": "p1", "stage": "reporting", "mode": "subtask"},
-    {"id": "p2", "stage": "reporting", "mode": "daily"},
 ]
 
 FULL_OUTPUTS: dict[str, dict] = {
@@ -226,7 +225,6 @@ FULL_OUTPUTS: dict[str, dict] = {
     "r2": {"verdict": "approve"},
     "r3": {"verdict": "approve"},
     "p1": {"report_md": "# subtask"},
-    "p2": {"report_md": "# daily", "metrics": {"subtasks": []}},
 }
 
 #: 出参全 falsy：把 ``or`` 语义（空串也兜底）钉死。

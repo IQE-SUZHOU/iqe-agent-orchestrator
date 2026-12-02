@@ -23,7 +23,7 @@ def env_of(stage: str, mode: str, **kw) -> dict:
     return make_command(
         stage=stage,
         action=mode,
-        case_id="case-1",
+        subtask_id="case-1",
         run_id="run-1",
         step_id="s1",
         attempt=1,

@@ -1,9 +1,9 @@
 {
   "$schema": "./nodes.schema.json",
   "meta": {
-    "version": "2026-12-02.1",
+    "version": "2026-12-02.3",
     "source": "gen:tools/gen_nodes_v1.py",
-    "sha": "d705cfd85a567cb801d714d65100b0291f56dd78c3a0334d6530d778adf7b940"
+    "sha": "6ada937e1f8eaef9e1f95eb97a24492d8e506ec7aa601cf41ba6c1406564fe7c"
   },
   "kernel": {
     "name": "orch-kernel",
@@ -1418,56 +1418,6 @@
       },
       "observability": {
         "trace_prefix": "reporting:subtask"
-      }
-    },
-    "reporting.daily": {
-      "kind": "agent_step",
-      "stage": "reporting",
-      "mode": "daily",
-      "enabled": true,
-      "contract": {
-        "input": "stage-contracts#/modes_detail/reporting/daily/input",
-        "output": "stage-contracts#/modes_detail/reporting/daily/output",
-        "input_check": "hard",
-        "output_check": "warn"
-      },
-      "dispatch": {
-        "action": "mode",
-        "timeout_s": null,
-        "max_attempts": null
-      },
-      "input": {
-        "allow_extra": false,
-        "fields": {
-          "subtask_id": {
-            "from": "const",
-            "value": null
-          },
-          "day": {
-            "from": "builtin_today"
-          }
-        }
-      },
-      "verb": {
-        "policy": "const",
-        "value": "done"
-      },
-      "status_on_success": "reported",
-      "artifacts": [
-        {
-          "writer": "daily_report"
-        }
-      ],
-      "advance": {
-        "on_missing_route": "block",
-        "invalidate_on_jump": [
-          "outputs",
-          "step_status",
-          "completed"
-        ]
-      },
-      "observability": {
-        "trace_prefix": "reporting:daily"
       }
     },
     "monitor.scan": {

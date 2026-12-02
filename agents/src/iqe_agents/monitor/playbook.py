@@ -276,7 +276,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             rows.append(
                 {
                     "obs_id": f"obs-{scan_id}-{number}",
-                    "source": source_name,
+                    "source": SOURCE_NAME,
                     "job": job,
                     "build": number,
                     "result": result,
@@ -311,7 +311,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         )
         row = {
             "obs_id": f"obs-{scan_id}-{number}",
-            "source": source_name,
+            "source": SOURCE_NAME,
             "job": job,
             "build": number,
             "result": result,

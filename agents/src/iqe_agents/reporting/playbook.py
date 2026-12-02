@@ -1,9 +1,11 @@
 """Reporting 剧本（阶段 9）：结案报告 + 知识库回写清单。
 
-数据来源全部是 Postgres（subtasks / stage_runs / evidence / scans / daily_reports），
+数据来源全部是 Postgres（subtasks / stage_runs / evidence / scans），
 剧本本身不做推理：
-- subtask：get_subtask + stage_outputs + evidence → Markdown 结案报告 + kb_writes；
-- daily：daily_metrics(day) + list_subtasks(limit) + fixtures/reporting/template.md → 日报正文。
+- subtask：get_subtask + stage_outputs + evidence → Markdown 结案报告 + kb_writes。
+
+日报（原 daily mode）已下线：由编排层 ``iqe_orchestrator.reporting.trigger_daily``
+自汇总落库，不再经消息总线派单到本 Agent。
 
 知识库回写遵循写权分工：Agent 只把条目放进 result 的 ``kb_writes``，
 由编排层落到 kb_entries 表（Agent 不直写知识库）。
@@ -326,117 +328,11 @@ async def _subtask_report(ctx: Ctx, subtask_id: str) -> dict[str, Any]:
     }
 
 
-# --------------------------------------------------------------------------- mode=daily
-async def _daily_report(ctx: Ctx, day: str) -> dict[str, Any]:
-    metrics = dict(await ctx.db.daily_metrics(day) or {})
-    subtasks_all = list(await ctx.db.list_subtasks(limit=200) or [])
-    subtasks = [c for c in subtasks_all if _date_of(c.get("created_at")) == day] or subtasks_all
-
-    rca_dist = dict(metrics.get("rca_distribution") or {})
-    rca_table = (
-        (
-            "| 根因 | 子任务数 |\n| --- | --- |"
-            + "\n".join(
-                f"| {k} | {v} |" for k, v in sorted(rca_dist.items(), key=lambda kv: -kv[1])
-            )
-        )
-        if rca_dist
-        else "| 根因 | 子任务数 |\n| --- | --- |\n| （当日无分诊记录） | 0 |"
-    )
-
-    status_dist = dict(metrics.get("status_distribution") or {})
-    status_table = (
-        (
-            "| 终态 | 数量 |\n| --- | --- |"
-            + "\n".join(
-                f"| {k} | {v} |" for k, v in sorted(status_dist.items(), key=lambda kv: -kv[1])
-            )
-        )
-        if status_dist
-        else "| 终态 | 数量 |\n| --- | --- |\n| （无） | 0 |"
-    )
-
-    sig_counts: dict[str, int] = {}
-    for c in subtasks:
-        sig = c.get("signature")
-        if sig:
-            sig_counts[sig] = sig_counts.get(sig, 0) + 1
-    top_signatures = sorted(sig_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
-    sig_table = (
-        (
-            "| 签名 | 出现次数 |\n| --- | --- |"
-            + "\n".join(f"| `{s}` | {n} |" for s, n in top_signatures)
-        )
-        if top_signatures
-        else "| 签名 | 出现次数 |\n| --- | --- |\n| （无） | 0 |"
-    )
-
-    open_subtasks = [c for c in subtasks if (c.get("status") or "") in OPEN_STATUSES]
-    if open_subtasks:
-        open_md = "\n".join(
-            f"- `{c.get('subtask_id')}` {c.get('job')}#{c.get('build')} "
-            f"状态 {c.get('status')}（签名 {c.get('signature') or '—'}）"
-            for c in open_subtasks[:20]
-        )
-    else:
-        open_md = "无未闭环子任务。"
-
-    overview = (
-        "| 指标 | 数值 |\n| --- | --- |\n"
-        f"| 子任务总数 | {metrics.get('subtasks_total', 0)} |\n"
-        f"| error 信号 | {metrics.get('errors', 0)} |\n"
-        f"| 仅观测（无新失败） | {metrics.get('observed_only', 0)} |\n"
-        f"| 被抑制的已知噪声 | {metrics.get('suppressed', 0)} |\n"
-        f"| 扫描次数 | {metrics.get('scans', 0)} |\n"
-        f"| 平均端到端用时 | {metrics.get('tat_ms_avg', 0)} ms |\n"
-        f"| 计划来源 | {json.dumps(metrics.get('plan_source_distribution') or {}, ensure_ascii=False)} |"
-    )
-
-    template = ""
-    if ctx.fixtures.exists("reporting", "template.md"):
-        template = ctx.fixtures.text("reporting", "template.md")
-    mapping = {
-        "day": day,
-        "metrics": overview,
-        "rca_table": rca_table,
-        "open_subtasks": open_md,
-        "status_table": status_table,
-        "top_signatures": sig_table,
-        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
-    }
-    if template:
-        report_md = _render(template, mapping)
-        for key in ("status_table", "top_signatures"):
-            if "{{" + key + "}}" not in template:
-                report_md += f"\n## {('终态分布' if key == 'status_table' else '高频签名')}\n{mapping[key]}\n"
-    else:
-        report_md = (
-            f"# Staging-CI 日报 {day}\n\n## 总览\n{overview}\n\n## 根因分布\n{rca_table}\n\n"
-            f"## 未闭环子任务\n{open_md}\n"
-        )
-
-    await ctx.evidence(
-        "report_md",
-        report_md[:20000],
-        {"day": day, "mode": "daily", "note": f"日报（{len(report_md)} 字）"},
-    )
-    log.info("report_daily", extra={"ctx": {"day": day, "subtasks": len(subtasks)}})
-    return {
-        "subtask_id": None,
-        "day": day,
-        "report_md": report_md[:20000],
-        "metrics": _metrics_jsonable({**metrics, "subtasks": [c.get("subtask_id") for c in subtasks]}),
-        "kb_writes": [],
-    }
-
-
 async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
     mode = str(payload.get("mode") or "subtask")
     src = payload.get("input", {}) or {}
-    if mode == "daily":
-        day = str(src.get("day") or _today())
-        return await _daily_report(ctx, day)
+    # daily mode 已下线：日报由编排层 reporting.trigger_daily 自汇总，不再派单到本 Agent
     if mode != "subtask":
         raise Blocked("schema_invalid", f"reporting 不支持的 mode={mode}")
     subtask_id = src.get("subtask_id") or ctx.env.get("subtask_id")

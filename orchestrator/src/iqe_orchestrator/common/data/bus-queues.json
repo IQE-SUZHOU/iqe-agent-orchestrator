@@ -299,20 +299,20 @@
       "account": "ci_agent_ticketing_create",
       "http_port": 8111
     },
-    "reporting.case": {
+    "reporting.subtask": {
       "stage": "reporting",
-      "mode": "case",
-      "cmd_queue": "q.agent.reporting.case",
+      "mode": "subtask",
+      "cmd_queue": "q.agent.reporting.subtask",
       "cmd_exchange": "ci.cmd",
-      "cmd_binding_key": "ci.cmd.reporting.case",
-      "reply_queue": "q.reply.reporting.case",
+      "cmd_binding_key": "ci.cmd.reporting.subtask",
+      "reply_queue": "q.reply.reporting.subtask",
       "reply_exchange": "ci.result",
-      "reply_binding_key": "ci.result.reporting.case",
+      "reply_binding_key": "ci.result.reporting.subtask",
       "prefetch": 2,
       "message_ttl_ms": 3600000,
       "dlq_exchange": "ci.dlx",
-      "dlq_binding_key": "ci.dlq.reporting.case",
-      "account": "ci_agent_reporting_case",
+      "dlq_binding_key": "ci.dlq.reporting.subtask",
+      "account": "ci_agent_reporting_subtask",
       "http_port": 8112
     }
   },
