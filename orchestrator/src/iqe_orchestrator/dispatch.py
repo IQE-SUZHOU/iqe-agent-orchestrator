@@ -179,7 +179,7 @@ class BusGateway:
         run_id: str,
         step_id: str,
         attempt: int,
-        case_id: str | None = None,
+        subtask_id: str | None = None,
         scan_id: str | None = None,
         scenario_hint: str | None = None,
         signal: str | None = None,
@@ -192,7 +192,7 @@ class BusGateway:
         env = make_command(
             stage=stage,
             action=mode,
-            case_id=case_id,
+            subtask_id=subtask_id,
             run_id=run_id,
             step_id=step_id,
             attempt=attempt,
@@ -208,7 +208,7 @@ class BusGateway:
         )  # 超时/异常分支已经落库，成功分支再补一次
         await self.db.stage_run_open(
             key=key,
-            case_id=case_id,
+            subtask_id=subtask_id,
             run_id=run_id,
             scan_id=scan_id,
             stage=stage,
@@ -222,14 +222,14 @@ class BusGateway:
         t0 = loop.time()
         try:
             routing_key, cmd_queue = await self._publish_command(
-                env, stage=stage, mode=mode, key=key, case_id=case_id
+                env, stage=stage, mode=mode, key=key, subtask_id=subtask_id
             )
             log_with(
                 log,
                 "info",
                 "cmd_published",
                 stage=stage,
-                case_id=case_id,
+                subtask_id=subtask_id,
                 key=key,
                 subject=routing_key,
                 mode=mode,
@@ -245,7 +245,7 @@ class BusGateway:
                 stage=stage,
                 mode=mode,
                 key=key,
-                case_id=case_id,
+                subtask_id=subtask_id,
                 routing_key=routing_key,
                 queue=cmd_queue,
                 signal=signal,
@@ -308,14 +308,14 @@ class BusGateway:
         # 投递异常都会走到），``latency_ms`` 也刚算好；``_handle_result`` 只负责唤醒 Future，
         # 迟到/重复的结果不该再把办公室的灯拨一遍。
         HUB.on_result(
-            stage=stage, status=status, key=key, case_id=case_id, latency_ms=dur, mode=mode
+            stage=stage, status=status, key=key, subtask_id=subtask_id, latency_ms=dur, mode=mode
         )
         log_with(
             log,
             "info",
             "step_result",
             stage=stage,
-            case_id=case_id,
+            subtask_id=subtask_id,
             key=key,
             status=status,
             dur_ms=dur,
@@ -333,7 +333,7 @@ class BusGateway:
         )
 
     async def _publish_command(
-        self, env: dict, *, stage: str, mode: str, key: str, case_id: str | None
+        self, env: dict, *, stage: str, mode: str, key: str, subtask_id: str | None
     ) -> tuple[str, str]:
         """把命令投出去，返回 ``(routing_key, 目标队列名)``；换不到队列就抛 :class:`UnroutableCommand`。
 
@@ -347,7 +347,7 @@ class BusGateway:
             # 一个异常只会让 /api/ops/inject 这类接口回 500，反而看不出「这条没跑成」。
             fallback_rk = f"ci.cmd.{mode_key}"
             await self._archive_unroutable(
-                env, mode_key=mode_key, routing_key=fallback_rk, case_id=case_id
+                env, mode_key=mode_key, routing_key=fallback_rk, subtask_id=subtask_id
             )
             raise UnroutableCommand(fallback_rk, mode_key)
         cmd_queue, routing_key, _prefetch = bus_config.mode_queue(mode_key)
@@ -359,20 +359,20 @@ class BusGateway:
             correlation_id=env["correlation_id"],
             headers={
                 "idempotency_key": key,
-                "case_id": case_id or "",
+                "subtask_id": subtask_id or "",
                 "attempt": env.get("attempt", 1),
             },
             priority=env.get("priority"),
         )
         if bus_mod.is_unroutable(published):
             await self._archive_unroutable(
-                env, mode_key=mode_key, routing_key=routing_key, case_id=case_id
+                env, mode_key=mode_key, routing_key=routing_key, subtask_id=subtask_id
             )
             raise UnroutableCommand(routing_key, mode_key)
         return routing_key, cmd_queue
 
     async def _archive_unroutable(
-        self, env: dict, *, mode_key: str, routing_key: str, case_id: str | None
+        self, env: dict, *, mode_key: str, routing_key: str, subtask_id: str | None
     ) -> None:
         """L1 落账：被 broker 退回的消息**不会**进 ``q.dlq``（mandatory 是直接回给生产者的），
         所以死信台账由编排层自己补一行，否则「哪些消息没跑成」这个唯一入口就漏了。
@@ -385,11 +385,11 @@ class BusGateway:
         try:
             async with self.db.pool.acquire() as conn:
                 await conn.execute(
-                    "insert into dlq(stage, idempotency_key, case_id, reason, original_routing_key,"
+                    "insert into dlq(stage, idempotency_key, subtask_id, reason, original_routing_key,"
                     " redelivered, body) values($1,$2,$3,$4,$5,$6,$7)",
                     stage,
                     key,
-                    case_id,
+                    subtask_id,
                     f"unroutable_command: {routing_key} 没有绑定任何命令队列（mode={mode_key}）"[
                         :200
                     ],
@@ -402,7 +402,7 @@ class BusGateway:
         HUB.on_dlq(
             stage=stage,
             reason="unroutable_command",
-            case_id=case_id,
+            subtask_id=subtask_id,
             original_routing_key=routing_key,
         )
 
@@ -419,7 +419,7 @@ class BusGateway:
             stage=stage,
             mode=str(mode),
             key=str(env["idempotency_key"]),
-            case_id=env.get("case_id"),
+            subtask_id=env.get("subtask_id"),
         )
         # 「点我试试」和故障注入都走这里，所以大屏也要看得见：调试投递同样是真命令，
         # 落了同一个队列、点了同一盏灯，画面里不该假装它没发生。
@@ -428,7 +428,7 @@ class BusGateway:
             stage=stage,
             mode=str(mode),
             key=str(env["idempotency_key"]),
-            case_id=env.get("case_id"),
+            subtask_id=env.get("subtask_id"),
             routing_key=routing_key,
             queue=cmd_queue,
             scenario_hint=env.get("scenario_hint"),
@@ -451,11 +451,11 @@ class BusGateway:
         key = env["idempotency_key"]
         stage = env["stage"]
         mode = (env.get("payload") or {}).get("mode")
-        case_id = env.get("case_id")
+        subtask_id = env.get("subtask_id")
         counters.inc("ci_dispatch_total", stage=stage, mode=mode or "unknown")
         await self.db.stage_run_open(
             key=key,
-            case_id=case_id,
+            subtask_id=subtask_id,
             run_id=env["run_id"],
             scan_id=None,
             stage=stage,
@@ -488,7 +488,7 @@ class BusGateway:
                     "error",
                     "mock_cmd_unroutable",
                     stage=stage,
-                    case_id=case_id,
+                    subtask_id=subtask_id,
                     key=key,
                     mode=mode,
                 )
@@ -498,7 +498,7 @@ class BusGateway:
                     "info",
                     "mock_cmd_published",
                     stage=stage,
-                    case_id=case_id,
+                    subtask_id=subtask_id,
                     key=key,
                     mode=mode,
                 )
@@ -531,7 +531,7 @@ class BusGateway:
             stage=stage,
             status=status,
             key=key,
-            case_id=case_id,
+            subtask_id=subtask_id,
             latency_ms=dur,
             mode=str(mode or ""),
         )
@@ -546,7 +546,7 @@ class BusGateway:
             "info",
             "mock_step_result",
             stage=stage,
-            case_id=case_id,
+            subtask_id=subtask_id,
             key=key,
             status=status,
             dur_ms=dur,
@@ -616,7 +616,7 @@ class BusGateway:
                 got_stage=actual_stage,
                 got_rk=message.routing_key,
                 key=env.get("idempotency_key"),
-                case_id=env.get("case_id"),
+                subtask_id=env.get("subtask_id"),
             )
             return True
         key = env["idempotency_key"]
@@ -628,7 +628,7 @@ class BusGateway:
             "result_consumed",
             stage=env["stage"],
             mode=expected_mode,
-            case_id=env.get("case_id"),
+            subtask_id=env.get("subtask_id"),
             key=key,
             status=status,
             age_ms=age_ms(env),
@@ -670,9 +670,9 @@ class BusGateway:
         headers = dict(message.headers or {})
         try:
             env = load(message.body)
-            key, case_id = env["idempotency_key"], env.get("case_id")
+            key, subtask_id = env["idempotency_key"], env.get("subtask_id")
         except Exception:
-            env, key, case_id = None, headers.get("idempotency_key") or "unknown", None
+            env, key, subtask_id = None, headers.get("idempotency_key") or "unknown", None
         # 死信消息自己的 routing key 已经是 ci.dlq.<stage>.<mode>；命令原本的 routing key 在 x-death 头里。
         # 实测（RabbitMQ 4.3.6）：x-death 条目用的是 **routing-keys**（复数、数组），没有 routing-key。
         xdeath = headers.get("x-death")
@@ -689,11 +689,11 @@ class BusGateway:
         reason = _dlq_reason(env, headers, original_rk)
         async with self.db.pool.acquire() as conn:
             await conn.execute(
-                "insert into dlq(stage, idempotency_key, case_id, reason, original_routing_key,"
+                "insert into dlq(stage, idempotency_key, subtask_id, reason, original_routing_key,"
                 " redelivered, body) values($1,$2,$3,$4,$5,$6,$7)",
                 stage,
                 key,
-                case_id,
+                subtask_id,
                 str(reason)[:200],
                 str(original_rk)[:200],
                 bool(message.redelivered),
@@ -702,7 +702,7 @@ class BusGateway:
         counters.inc("ci_dlq_total", stage=stage)
         # 死信也要上大屏：死信井的计数 + 那盏灯变红 + 驿使改道的动画（原始 rk 里带着 mode）。
         HUB.on_dlq(
-            stage=stage, reason=str(reason), case_id=case_id, original_routing_key=str(original_rk)
+            stage=stage, reason=str(reason), subtask_id=subtask_id, original_routing_key=str(original_rk)
         )
         log_with(
             log,
@@ -742,12 +742,12 @@ class BusGateway:
         if bus_mod.is_unroutable(published):
             # 事件没人等，所以不报错；但审计镜像被删了这种事必须留得下痕迹
             counters.inc("ci_events_unroutable_total", event=rk)
-            log_with(log, "warn", "event_unroutable", rk=rk, case_id=env.get("case_id"))
+            log_with(log, "warn", "event_unroutable", rk=rk, subtask_id=env.get("subtask_id"))
         else:
             # 字段名用 rk：log_with 的第三个位置参数就叫 event，再传 event= 会撞成
             # TypeError（这行拆完 mode 之后才第一次真正被执行到，一跑就炸）。
             log_with(
-                log, "info", "event_published", rk=rk, case_id=env.get("case_id"), at=now_iso()
+                log, "info", "event_published", rk=rk, subtask_id=env.get("subtask_id"), at=now_iso()
             )
 
     async def stop(self) -> None:

@@ -52,7 +52,7 @@ def test_cache_control_for_pure_function() -> None:
     assert cache_control_for("assets/index-abc123.js") == CACHE_IMMUTABLE
     assert cache_control_for("index.html") == CACHE_NO_CACHE
     assert cache_control_for("") == CACHE_NO_CACHE  # /ui/ 本身
-    assert cache_control_for("cases/01ABC") == CACHE_NO_CACHE  # 回落壳
+    assert cache_control_for("subtasks/01ABC") == CACHE_NO_CACHE  # 回落壳
 
 
 def test_html_shell_is_no_cache(client: TestClient) -> None:
@@ -65,7 +65,7 @@ def test_html_shell_is_no_cache(client: TestClient) -> None:
 
 def test_deep_link_fallback_shell_is_no_cache(client: TestClient) -> None:
     """深链回落到壳：拿到的仍是 HTML，也必须 no-cache，否则刷新也出不来新壳。"""
-    resp = client.get("/ui/cases/01M8NGX4R0AG3MYRS555F6SFYG")
+    resp = client.get("/ui/subtasks/01M8NGX4R0AG3MYRS555F6SFYG")
     assert resp.status_code == 200
     assert 'id="app"' in resp.text
     assert resp.headers["cache-control"] == CACHE_NO_CACHE

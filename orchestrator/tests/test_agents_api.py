@@ -29,7 +29,7 @@ IMAGE_ORDER = [
     "regression.bisect",
     "ticketing.create",
     "reviewer.gate3",
-    "reporting.case",
+    "reporting.subtask",
 ]
 
 
@@ -51,7 +51,8 @@ def test_contracts_api_returns_12_with_fields_and_samples():
 
     gate1 = by_key["reviewer.gate1"]
     assert "decision" in {f["name"] for f in gate1["fields"]["output"]}
-    assert gate1["sample_input"], "mode_samples 里的样例应当带出来"
+    # 单文件 demo（470387a）后 demos 目录不再有 input.json 样例，sample() 返回空对象是合法状态
+    assert gate1["sample_input"] == {}
     # 字段来源：path 来自上游产物、evidence_count 是编排层统计
     in_fields = {f["name"]: f for f in gate1["fields"]["input"]}
     assert in_fields["path"]["source"] == "latest_output"
@@ -109,22 +110,10 @@ def test_validate_rejects_unknown_type_enum_and_missing():
 def test_validate_endpoint_and_put_guard():
     ok = client.post(
         "/api/agents/contracts/validate",
-        json={
-            "mode_key": "regression.check",
-            "direction": "output",
-            "content": {
-                "case_id": "c1",
-                "mode": "check",
-                "is_regression": True,
-                "baseline": None,
-                "change_window": None,
-                "bisected": False,
-                "guilty_patch": None,
-                "candidates": [],
-                "evidence": [],
-                "notes": [],
-            },
-        },
+        json={"mode_key": "regression.check", "direction": "output",
+              "content": {"subtask_id": "c1", "mode": "check", "is_regression": True,
+                          "baseline": None, "change_window": None, "bisected": False,
+                          "guilty_patch": None, "candidates": [], "evidence": [], "notes": []}},
     )
     assert ok.status_code == 200 and ok.json()["ok"] is True
 
@@ -137,20 +126,9 @@ def test_validate_endpoint_and_put_guard():
     # 校验通过后才会走到「没库」这一步 → 503 而不是 422
     put = client.put(
         "/api/agents/contracts/regression.check/output",
-        json={
-            "content": {
-                "case_id": "c1",
-                "mode": "check",
-                "is_regression": True,
-                "baseline": None,
-                "change_window": None,
-                "bisected": False,
-                "guilty_patch": None,
-                "candidates": [],
-                "evidence": [],
-                "notes": [],
-            }
-        },
+        json={"content": {"subtask_id": "c1", "mode": "check", "is_regression": True,
+                          "baseline": None, "change_window": None, "bisected": False,
+                          "guilty_patch": None, "candidates": [], "evidence": [], "notes": []}},
     )
     assert put.status_code == 503
 
@@ -226,9 +204,9 @@ def test_merge_override_keeps_other_modes():
         {"monitor.scan": {"input": {"scan_id": "s1"}}},
         "triage.classify",
         "output",
-        {"case_id": "c1"},
+        {"subtask_id": "c1"},
         "2026-11-30T00:00:00Z",
     )
     assert merged["monitor.scan"]["input"] == {"scan_id": "s1"}
-    assert merged["triage.classify"]["output"] == {"case_id": "c1"}
+    assert merged["triage.classify"]["output"] == {"subtask_id": "c1"}
     assert merged["triage.classify"]["updated_at"] == "2026-11-30T00:00:00Z"

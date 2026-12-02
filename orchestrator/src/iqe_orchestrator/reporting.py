@@ -54,7 +54,7 @@ def _metrics_jsonable(metrics: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _build_report_md(day: str, metrics: dict[str, Any], cases: list[dict]) -> str:
+def _build_report_md(day: str, metrics: dict[str, Any], subtasks: list[dict]) -> str:
     """渲染日报 Markdown（模板 + 变量表，模板缺段落时自动追加，行为与原 Agent 一致）。"""
     from iqe_orchestrator.common.mock import Fixtures
 
@@ -83,7 +83,7 @@ def _build_report_md(day: str, metrics: dict[str, Any], cases: list[dict]) -> st
     )
 
     sig_counts: dict[str, int] = {}
-    for c in cases:
+    for c in subtasks:
         sig = c.get("signature")
         if sig:
             sig_counts[sig] = sig_counts.get(sig, 0) + 1
@@ -97,12 +97,12 @@ def _build_report_md(day: str, metrics: dict[str, Any], cases: list[dict]) -> st
         else "| 签名 | 出现次数 |\n| --- | --- |\n| （无） | 0 |"
     )
 
-    open_cases = [c for c in cases if (c.get("status") or "") in OPEN_STATUSES]
-    if open_cases:
+    open_subtasks = [c for c in subtasks if (c.get("status") or "") in OPEN_STATUSES]
+    if open_subtasks:
         open_md = "\n".join(
-            f"- `{c.get('case_id')}` {c.get('job')}#{c.get('build')} "
+            f"- `{c.get('subtask_id')}` {c.get('job')}#{c.get('build')} "
             f"状态 {c.get('status')}（签名 {c.get('signature') or '—'}）"
-            for c in open_cases[:20]
+            for c in open_subtasks[:20]
         )
     else:
         open_md = "无未闭环案例。"
@@ -126,7 +126,7 @@ def _build_report_md(day: str, metrics: dict[str, Any], cases: list[dict]) -> st
         "day": day,
         "metrics": overview,
         "rca_table": rca_table,
-        "open_cases": open_md,
+        "open_subtasks": open_md,
         "status_table": status_table,
         "top_signatures": sig_table,
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -155,22 +155,22 @@ async def trigger_daily(gw: BusGateway, db, *, day: str | None = None) -> dict:
 
     day = day or today_str()
     metrics = dict(await db.daily_metrics(day) or {})
-    cases_all = list(await db.list_cases(limit=200) or [])
-    cases = [c for c in cases_all if date_of(c.get("created_at")) == day] or cases_all
+    cases_all = list(await db.list_subtasks(limit=200) or [])
+    subtasks = [c for c in cases_all if date_of(c.get("created_at")) == day] or cases_all
 
-    report_md = _build_report_md(day, metrics, cases)
-    metrics = _metrics_jsonable({**metrics, "cases": [c.get("case_id") for c in cases]})
+    report_md = _build_report_md(day, metrics, subtasks)
+    metrics = _metrics_jsonable({**metrics, "subtasks": [c.get("subtask_id") for c in subtasks]})
 
     await db.save_daily_report(
         day=day,
         report_md=report_md[:20000],
         metrics=metrics,
-        cases=metrics.get("cases") or [],
+        subtasks=metrics.get("subtasks") or [],
     )
     # 原来 Agent 通过 ctx.evidence("report_md", ...) 留一份证据；编排层用同一个
-    # save_evidence 落库（case_id=None，日报不挂在具体 Case 上）。
+    # save_evidence 落库（subtask_id=None，日报不挂在具体 Case 上）。
     await db.save_evidence(
-        case_id=None,
+        subtask_id=None,
         stage="reporting",
         kind="report_md",
         meta={"day": day, "note": f"日报（{len(report_md)} 字，编排层自汇总）"},
@@ -179,13 +179,13 @@ async def trigger_daily(gw: BusGateway, db, *, day: str | None = None) -> dict:
 
     key = f"orch-daily:{day}"
     output: dict[str, Any] = {
-        "case_id": None,
+        "subtask_id": None,
         "day": day,
         "report_md": report_md[:20000],
         "metrics": metrics,
         "kb_writes": [],
     }
-    log_with(log, "info", "daily_report_generated", day=day, cases=len(cases), key=key)
+    log_with(log, "info", "daily_report_generated", day=day, subtasks=len(subtasks), key=key)
     return {
         "day": day,
         "status": "ok",

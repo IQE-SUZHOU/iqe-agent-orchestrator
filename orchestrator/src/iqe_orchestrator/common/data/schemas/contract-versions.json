@@ -7,15 +7,15 @@
   "pin": "full-version",
   "behind": "warn-if-compatible"
  },
- "updated_at": "2026-12-01T12:42:25.595Z",
+ "updated_at": "2026-12-02T04:46:37.235Z",
  "modes": {
   "monitor.scan": {
-   "version": "2026.12.01.124225",
-   "digest": "33402d9440ae",
-   "level": "compatible",
-   "note": "巡检计划下发需要上下文：monitor.scan 的 input 新增 inspection 块（plan_id/plan_name/strategy/params/exec_id/fire_reason），jobs_filter 每项限 128 字符。出现 inspection = 这轮必须真读 Jenkins，读不到 Blocked，不回落夹具；缺省 = 手工扫描/演示走夹具标 mock-jenkins。",
+   "version": "2026.12.02.044637",
+   "digest": "8d52d8db8a34",
+   "level": "breaking",
+   "note": "monitor.scan output task_id/pipeline 放宽为可空（demo/手动调用无编排上下文时为 null）",
    "actor": "cli",
-   "at": "2026-12-01T12:42:25.595Z",
+   "at": "2026-12-02T04:46:37.235Z",
    "spec": {
     "input": {
      "fields": {
@@ -34,7 +34,26 @@
       "lookback": {
        "type": "string"
       },
+      "pipeline": {
+       "type": "string"
+      },
+      "pipeline_url": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
       "scan_id": {
+       "type": "string"
+      },
+      "source": {
+       "enum": [
+        "jenkins",
+        "mock"
+       ]
+      },
+      "task_id": {
        "type": "string"
       }
      },
@@ -54,17 +73,37 @@
         "type": "object"
        }
       },
+      "pipeline": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
       "scan_id": {
        "type": "string"
       },
       "scan_window": {
        "type": "string"
       },
+      "source": {
+       "enum": [
+        "jenkins",
+        "mock"
+       ]
+      },
       "source_status": {
        "type": "array",
        "items": {
         "type": "object"
        }
+      },
+      "task_id": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
       }
      },
      "required": [
@@ -75,6 +114,100 @@
     }
    },
    "history": [
+    {
+     "version": "2026.12.02.034015",
+     "digest": "7a0c2dd239e7",
+     "level": "compatible",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "dry_run": {
+         "type": "boolean"
+        },
+        "jobs_filter": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "lookback": {
+         "type": "string"
+        },
+        "pipeline": {
+         "type": "string"
+        },
+        "pipeline_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "lookback"
+       ]
+      },
+      "output": {
+       "fields": {
+        "counts": {
+         "type": "object"
+        },
+        "observations": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "pipeline": {
+         "type": "string"
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "scan_window": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "source_status": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "observations",
+        "counts"
+       ]
+      }
+     }
+    },
     {
      "version": "2026.11.30.031104",
      "digest": "a74cd7650755",
@@ -141,12 +274,12 @@
    ]
   },
   "regression.bisect": {
-   "version": "2026.11.30.031104",
-   "digest": "fce27faa8619",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "e6b8fe2c17b4",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -163,9 +296,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "change_window": {
        "type": [
@@ -215,10 +345,13 @@
       },
       "source": {
        "type": "string"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "rca",
@@ -244,9 +377,6 @@
       },
       "candidates": {
        "type": "array"
-      },
-      "case_id": {
-       "type": "string"
       },
       "change_window": {
        "type": [
@@ -280,10 +410,13 @@
       },
       "notes": {
        "type": "array"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "mode",
       "is_regression",
       "baseline",
@@ -296,15 +429,173 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "fce27faa8619",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "baseline",
+        "change_window",
+        "component",
+        "key_frames",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "bisected": {
+         "type": "boolean"
+        },
+        "candidates": {
+         "type": "array"
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "guilty_patch": {
+         "type": [
+          "object",
+          "null"
+         ],
+         "nullable": true
+        },
+        "is_regression": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "mode": {
+         "enum": [
+          "check",
+          "bisect"
+         ]
+        },
+        "notes": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "mode",
+        "is_regression",
+        "baseline",
+        "bisected",
+        "candidates",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "notes"
+       ]
+      }
+     }
+    }
+   ]
   },
   "regression.check": {
-   "version": "2026.11.30.031104",
-   "digest": "b6110755cfcf",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "b13086756fbd",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -321,9 +612,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "change_window": {
        "type": [
@@ -373,10 +661,13 @@
       },
       "source": {
        "type": "string"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "rca",
@@ -400,9 +691,6 @@
       },
       "candidates": {
        "type": "array"
-      },
-      "case_id": {
-       "type": "string"
       },
       "change_window": {
        "type": [
@@ -436,10 +724,13 @@
       },
       "notes": {
        "type": "array"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "mode",
       "is_regression",
       "baseline",
@@ -452,15 +743,171 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "b6110755cfcf",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "bisected": {
+         "type": "boolean"
+        },
+        "candidates": {
+         "type": "array"
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "guilty_patch": {
+         "type": [
+          "object",
+          "null"
+         ],
+         "nullable": true
+        },
+        "is_regression": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "mode": {
+         "enum": [
+          "check",
+          "bisect"
+         ]
+        },
+        "notes": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "mode",
+        "is_regression",
+        "baseline",
+        "bisected",
+        "candidates",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "notes"
+       ]
+      }
+     }
+    }
+   ]
   },
   "remediation.fix": {
-   "version": "2026.11.30.031104",
-   "digest": "557d2fc025a6",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "4cd1fd93a17f",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -470,9 +917,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "component": {
        "type": [
@@ -515,10 +959,13 @@
       },
       "source": {
        "type": "string"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "rca",
@@ -536,9 +983,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "change_type": {
        "enum": [
@@ -567,6 +1011,9 @@
         "high"
        ]
       },
+      "subtask_id": {
+       "type": "string"
+      },
       "target": {
        "type": "string"
       },
@@ -586,7 +1033,7 @@
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "fixed",
       "change_type",
       "target",
@@ -600,26 +1047,174 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "557d2fc025a6",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "kb_fix_refs": {
+         "type": "array"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "kb_fix_refs",
+        "key_frames",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "adopted_from_kb": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_type": {
+         "enum": [
+          "script",
+          "config",
+          "test",
+          "data"
+         ]
+        },
+        "diff_summary": {
+         "type": "string"
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "fixed": {
+         "type": "boolean"
+        },
+        "notes": {
+         "type": "array"
+        },
+        "risk": {
+         "enum": [
+          "low",
+          "medium",
+          "high"
+         ]
+        },
+        "target": {
+         "type": "string"
+        },
+        "work_item_key": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "work_item_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "case_id",
+        "fixed",
+        "change_type",
+        "target",
+        "diff_summary",
+        "adopted_from_kb",
+        "evidence",
+        "notes",
+        "risk",
+        "work_item_key",
+        "work_item_url"
+       ]
+      }
+     }
+    }
+   ]
   },
-  "reporting.case": {
-   "version": "2026.11.30.031104",
-   "digest": "b9f5de323aa3",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+  "reporting.daily": {
+   "version": "2026.12.02.034015",
+   "digest": "45b4d648a0bf",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
-      "case_id": {
+      "day": {
        "type": [
         "string",
         "null"
        ],
        "nullable": true
       },
-      "day": {
+      "subtask_id": {
        "type": [
         "string",
         "null"
@@ -631,13 +1226,6 @@
     },
     "output": {
      "fields": {
-      "case_id": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "nullable": true
-      },
       "day": {
        "type": [
         "string",
@@ -656,10 +1244,151 @@
       },
       "report_md": {
        "type": "string"
+      },
+      "subtask_id": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
+      "day",
+      "report_md",
+      "metrics",
+      "kb_writes"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "b9f5de323aa3",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "case_id": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "day": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": []
+      },
+      "output": {
+       "fields": {
+        "case_id": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "day": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "kb_writes": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "metrics": {
+         "type": "object"
+        },
+        "report_md": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "day",
+        "report_md",
+        "metrics",
+        "kb_writes"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "reporting.subtask": {
+   "version": "2026.12.02.034015",
+   "digest": "45b4d648a0bf",
+   "level": "initial",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "day": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "subtask_id": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      }
+     },
+     "required": []
+    },
+    "output": {
+     "fields": {
+      "day": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "kb_writes": {
+       "type": "array",
+       "items": {
+        "type": "object"
+       }
+      },
+      "metrics": {
+       "type": "object"
+      },
+      "report_md": {
+       "type": "string"
+      },
+      "subtask_id": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      }
+     },
+     "required": [
+      "subtask_id",
       "day",
       "report_md",
       "metrics",
@@ -670,12 +1399,12 @@
    "history": []
   },
   "reproduction.evidence": {
-   "version": "2026.11.30.031104",
-   "digest": "dda0630fb37a",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "2d043cebcd07",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -685,9 +1414,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "component": {
        "type": [
@@ -730,10 +1456,13 @@
       },
       "source": {
        "type": "string"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "rca",
@@ -753,9 +1482,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "failing_tests": {
        "type": "array"
@@ -799,10 +1525,13 @@
       },
       "steps_summary": {
        "type": "array"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "mode",
       "reproducible",
       "attempts",
@@ -817,15 +1546,165 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "dda0630fb37a",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "attempts": {
+         "type": "integer"
+        },
+        "blocked_reason": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "failing_tests": {
+         "type": "array"
+        },
+        "fix_verified": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "log_excerpt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "matrix": {
+         "type": "array"
+        },
+        "mode": {
+         "enum": [
+          "evidence",
+          "verify"
+         ]
+        },
+        "new_evidence": {
+         "type": "array"
+        },
+        "passing_tests": {
+         "type": "array"
+        },
+        "reproducible": {
+         "enum": [
+          "yes",
+          "no",
+          "flaky",
+          "blocked"
+         ]
+        },
+        "steps_summary": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "mode",
+        "reproducible",
+        "attempts",
+        "blocked_reason",
+        "failing_tests",
+        "fix_verified",
+        "log_excerpt",
+        "matrix",
+        "new_evidence",
+        "passing_tests",
+        "steps_summary"
+       ]
+      }
+     }
+    }
+   ]
   },
   "reproduction.verify": {
-   "version": "2026.11.30.031104",
-   "digest": "ad5d826c15b7",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "cd22e8c4cec9",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -835,9 +1714,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "component": {
        "type": [
@@ -880,10 +1756,13 @@
       },
       "source": {
        "type": "string"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "rca",
@@ -905,9 +1784,6 @@
        ],
        "nullable": true
       },
-      "case_id": {
-       "type": "string"
-      },
       "failing_tests": {
        "type": "array"
       },
@@ -950,10 +1826,13 @@
       },
       "steps_summary": {
        "type": "array"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "mode",
       "reproducible",
       "attempts",
@@ -968,15 +1847,166 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "ad5d826c15b7",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "remediation",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "attempts": {
+         "type": "integer"
+        },
+        "blocked_reason": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "failing_tests": {
+         "type": "array"
+        },
+        "fix_verified": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "log_excerpt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "matrix": {
+         "type": "array"
+        },
+        "mode": {
+         "enum": [
+          "evidence",
+          "verify"
+         ]
+        },
+        "new_evidence": {
+         "type": "array"
+        },
+        "passing_tests": {
+         "type": "array"
+        },
+        "reproducible": {
+         "enum": [
+          "yes",
+          "no",
+          "flaky",
+          "blocked"
+         ]
+        },
+        "steps_summary": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "mode",
+        "reproducible",
+        "attempts",
+        "blocked_reason",
+        "failing_tests",
+        "fix_verified",
+        "log_excerpt",
+        "matrix",
+        "new_evidence",
+        "passing_tests",
+        "steps_summary"
+       ]
+      }
+     }
+    }
+   ]
   },
   "reviewer.gate1": {
-   "version": "2026.11.30.031104",
-   "digest": "0668f3df1eef",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "5f1e582a74da",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -986,9 +2016,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "component": {
        "type": [
@@ -1064,12 +2091,15 @@
       "source": {
        "type": "string"
       },
+      "subtask_id": {
+       "type": "string"
+      },
       "ticketing": {
        "type": "object"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "signal",
@@ -1084,9 +2114,6 @@
     },
     "output": {
      "fields": {
-      "case_id": {
-       "type": "string"
-      },
       "checks": {
        "type": "array"
       },
@@ -1132,6 +2159,9 @@
       "requested_info": {
        "type": "array"
       },
+      "subtask_id": {
+       "type": "string"
+      },
       "verdict": {
        "enum": [
         "approve",
@@ -1142,7 +2172,7 @@
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "gate",
       "verdict",
       "checks",
@@ -1154,15 +2184,201 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "0668f3df1eef",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "case_id": {
+         "type": "string"
+        },
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "case_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    }
+   ]
   },
   "reviewer.gate2": {
-   "version": "2026.11.30.031104",
-   "digest": "cf9335b4bf2c",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "6d29ea8d68d1",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -1172,9 +2388,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "component": {
        "type": [
@@ -1250,12 +2463,15 @@
       "source": {
        "type": "string"
       },
+      "subtask_id": {
+       "type": "string"
+      },
       "ticketing": {
        "type": "object"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "signal",
@@ -1272,9 +2488,6 @@
     },
     "output": {
      "fields": {
-      "case_id": {
-       "type": "string"
-      },
       "checks": {
        "type": "array"
       },
@@ -1320,6 +2533,9 @@
       "requested_info": {
        "type": "array"
       },
+      "subtask_id": {
+       "type": "string"
+      },
       "verdict": {
        "enum": [
         "approve",
@@ -1330,7 +2546,7 @@
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "gate",
       "verdict",
       "checks",
@@ -1342,15 +2558,203 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "cf9335b4bf2c",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "remediation",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "case_id": {
+         "type": "string"
+        },
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "case_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    }
+   ]
   },
   "reviewer.gate3": {
-   "version": "2026.11.30.031104",
-   "digest": "c0e92943ba67",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "3fea5eceae51",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -1360,9 +2764,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "component": {
        "type": [
@@ -1438,12 +2839,15 @@
       "source": {
        "type": "string"
       },
+      "subtask_id": {
+       "type": "string"
+      },
       "ticketing": {
        "type": "object"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "signal",
@@ -1461,9 +2865,6 @@
     },
     "output": {
      "fields": {
-      "case_id": {
-       "type": "string"
-      },
       "checks": {
        "type": "array"
       },
@@ -1509,6 +2910,9 @@
       "requested_info": {
        "type": "array"
       },
+      "subtask_id": {
+       "type": "string"
+      },
       "verdict": {
        "enum": [
         "approve",
@@ -1519,7 +2923,7 @@
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "gate",
       "verdict",
       "checks",
@@ -1531,15 +2935,204 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "c0e92943ba67",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "regression",
+        "reproduction",
+        "signature",
+        "ticketing"
+       ]
+      },
+      "output": {
+       "fields": {
+        "case_id": {
+         "type": "string"
+        },
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "case_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    }
+   ]
   },
   "ticketing.create": {
-   "version": "2026.11.30.031104",
-   "digest": "8f5ee073f49a",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "adc925317e8d",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -1549,9 +3142,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "component": {
        "type": [
@@ -1613,10 +3203,13 @@
       },
       "source": {
        "type": "string"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "signal",
@@ -1643,9 +3236,6 @@
        "type": "object"
       },
       "backend": {
-       "type": "string"
-      },
-      "case_id": {
        "type": "string"
       },
       "duplicate_of": {
@@ -1676,6 +3266,9 @@
       "sections": {
        "type": "array"
       },
+      "subtask_id": {
+       "type": "string"
+      },
       "ticket_status": {
        "enum": [
         "created",
@@ -1693,7 +3286,7 @@
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "backend",
       "ticket_status",
       "assignee_team",
@@ -1707,15 +3300,191 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "8f5ee073f49a",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "duplicate_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": "string"
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "duplicate_of",
+        "key_frames",
+        "path",
+        "regression",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "assignee_team": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "audit": {
+         "type": "object"
+        },
+        "backend": {
+         "type": "string"
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "duplicate_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "external_key": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "linked_patches": {
+         "type": "array"
+        },
+        "priority": {
+         "enum": [
+          "P0",
+          "P1",
+          "P2",
+          "P3"
+         ]
+        },
+        "sections": {
+         "type": "array"
+        },
+        "ticket_status": {
+         "enum": [
+          "created",
+          "drafted",
+          "linked_duplicate",
+          "failed"
+         ]
+        },
+        "url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "case_id",
+        "backend",
+        "ticket_status",
+        "assignee_team",
+        "audit",
+        "duplicate_of",
+        "external_key",
+        "linked_patches",
+        "priority",
+        "sections",
+        "url"
+       ]
+      }
+     }
+    }
+   ]
   },
   "triage.classify": {
-   "version": "2026.11.30.031104",
-   "digest": "185be2ec9f22",
-   "level": "initial",
-   "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
-   "actor": "bootstrap",
-   "at": "2026-11-30T03:11:04.223Z",
+   "version": "2026.12.02.034015",
+   "digest": "06bdf40a2c80",
+   "level": "breaking",
+   "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+   "actor": "cli",
+   "at": "2026-12-02T03:40:15.064Z",
    "spec": {
     "input": {
      "fields": {
@@ -1725,9 +3494,6 @@
         "null"
        ],
        "nullable": true
-      },
-      "case_id": {
-       "type": "string"
       },
       "context": {
        "type": "object"
@@ -1767,10 +3533,13 @@
       },
       "source": {
        "type": "string"
+      },
+      "subtask_id": {
+       "type": "string"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "source",
       "job",
       "signal",
@@ -1779,9 +3548,6 @@
     },
     "output": {
      "fields": {
-      "case_id": {
-       "type": "string"
-      },
       "component": {
        "type": "string"
       },
@@ -1846,12 +3612,15 @@
       "skill_refs": {
        "type": "array"
       },
+      "subtask_id": {
+       "type": "string"
+      },
       "triage_notes": {
        "type": "array"
       }
      },
      "required": [
-      "case_id",
+      "subtask_id",
       "rca",
       "path",
       "confidence",
@@ -1869,7 +3638,169 @@
      ]
     }
    },
-   "history": []
+   "history": [
+    {
+     "version": "2026.11.30.031104",
+     "digest": "185be2ec9f22",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "context": {
+         "type": "object"
+        },
+        "evidence_refs": {
+         "type": "array"
+        },
+        "job": {
+         "type": "string"
+        },
+        "log_excerpt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": "string"
+        },
+        "confidence": {
+         "type": "number"
+        },
+        "duplicate_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "kb_refs": {
+         "type": "array"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "llm_calls": {
+         "type": "integer"
+        },
+        "os_stage": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "path": {
+         "enum": [
+          "internal",
+          "external"
+         ]
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "routed_reason": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "skill_refs": {
+         "type": "array"
+        },
+        "triage_notes": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "rca",
+        "path",
+        "confidence",
+        "evidence",
+        "component",
+        "duplicate_of",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+       ]
+      }
+     }
+    }
+   ]
   }
  }
 }

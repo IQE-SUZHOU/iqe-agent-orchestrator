@@ -1,6 +1,6 @@
 -- CI Triage Agent Pipeline：编排层状态库（幂等，可重复执行）
-create table if not exists cases (
-  case_id       text primary key,
+create table if not exists subtasks (
+  subtask_id       text primary key,
   run_id        text not null,
   scan_id       text,
   source        text not null default 'mock',
@@ -20,10 +20,10 @@ create table if not exists cases (
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()
 );
-create index if not exists idx_cases_status on cases(status);
-create index if not exists idx_cases_created on cases(created_at desc);
+create index if not exists idx_subtasks_status on subtasks(status);
+create index if not exists idx_subtasks_created on subtasks(created_at desc);
 
-alter table cases add column if not exists case_report jsonb;
+alter table subtasks add column if not exists subtask_report jsonb;
 
 create table if not exists scans (
   scan_id     text primary key,
@@ -38,7 +38,7 @@ create table if not exists scans (
 
 create table if not exists stage_runs (
   id              bigserial primary key,
-  case_id         text references cases(case_id) on delete cascade,
+  subtask_id         text references subtasks(subtask_id) on delete cascade,
   run_id          text not null,
   scan_id         text,
   stage           text not null,
@@ -53,12 +53,12 @@ create table if not exists stage_runs (
   output          jsonb,
   error           jsonb
 );
-create index if not exists idx_stage_runs_case on stage_runs(case_id, started_at);
+create index if not exists idx_stage_runs_subtask on stage_runs(subtask_id, started_at);
 create index if not exists idx_stage_runs_stage on stage_runs(stage, started_at desc);
 
 create table if not exists evidence (
   id         bigserial primary key,
-  case_id    text,
+  subtask_id    text,
   scan_id    text,
   stage      text not null,
   kind       text not null,
@@ -67,11 +67,11 @@ create table if not exists evidence (
   body       text,
   created_at timestamptz not null default now()
 );
-create index if not exists idx_evidence_case on evidence(case_id, id);
+create index if not exists idx_evidence_subtask on evidence(subtask_id, id);
 create index if not exists idx_evidence_scan on evidence(scan_id, id);
 
 create table if not exists tickets (
-  case_id        text not null,
+  subtask_id        text not null,
   backend        text not null,
   external_key   text,
   url            text,
@@ -82,11 +82,11 @@ create table if not exists tickets (
   payload        jsonb not null default '{}'::jsonb,
   created_at     timestamptz not null default now()
 );
-create unique index if not exists uniq_tickets_case_backend on tickets(case_id, backend);
+create unique index if not exists uniq_tickets_subtask_backend on tickets(subtask_id, backend);
 
 create table if not exists reviews (
   id             bigserial primary key,
-  case_id        text not null,
+  subtask_id        text not null,
   verdict        text not null,
   reason_code    text,
   requested_info jsonb not null default '[]'::jsonb,
@@ -95,13 +95,13 @@ create table if not exists reviews (
   loop_seq       integer not null default 1,
   created_at     timestamptz not null default now()
 );
-create index if not exists idx_reviews_case on reviews(case_id, loop_seq);
+create index if not exists idx_reviews_subtask on reviews(subtask_id, loop_seq);
 
 create table if not exists daily_reports (
   day         date primary key,
   report_md   text not null,
   metrics     jsonb not null default '{}'::jsonb,
-  cases       jsonb not null default '[]'::jsonb,
+  subtasks       jsonb not null default '[]'::jsonb,
   published_at timestamptz not null default now()
 );
 
@@ -127,7 +127,7 @@ create table if not exists workflows (
 
 create table if not exists plans (
   plan_id      text primary key,
-  case_id      text,
+  subtask_id      text,
   source       text not null,
   workflow_key text,
   degraded     boolean not null default false,
@@ -144,7 +144,7 @@ create table if not exists dlq (
   id              bigserial primary key,
   stage           text,
   idempotency_key text,
-  case_id         text,
+  subtask_id         text,
   reason          text,
   original_routing_key text,
   redelivered     boolean not null default false,
@@ -155,11 +155,11 @@ create table if not exists dlq (
 -- LangGraph checkpoint 表由 AsyncPostgresSaver.setup() 自动创建（langgraph_ai_*）
 
 -- ---------------------------------------------------------------- 12 步流水线（4a / 5a / 5b / 6c / 闸门）
--- reviews 增加 gate 列：同一 Case 会依次过 gate1 / gate2 / gate3。
+-- reviews 增加 gate 列：同一 Subtask 会依次过 gate1 / gate2 / gate3。
 alter table reviews add column if not exists gate text;
 
 create table if not exists remediations (
-  case_id      text primary key,
+  subtask_id      text primary key,
   change_type  text,
   target       text,
   fixed        boolean not null default false,
@@ -171,18 +171,18 @@ create table if not exists remediations (
 );
 
 create table if not exists verifications (
-  case_id       text not null,
+  subtask_id       text not null,
   mode          text not null,          -- evidence(4b) | verify(5a)
   reproducible  text,
   fix_verified  boolean,
   attempts      integer not null default 0,
   payload       jsonb not null default '{}'::jsonb,
   created_at    timestamptz not null default now(),
-  primary key (case_id, mode)
+  primary key (subtask_id, mode)
 );
 
 create table if not exists regressions (
-  case_id      text not null,
+  subtask_id      text not null,
   mode         text not null,           -- check(5b) | bisect(6c)
   is_regression boolean,
   guilty_commit text,
@@ -190,7 +190,7 @@ create table if not exists regressions (
   confidence   numeric,
   payload      jsonb not null default '{}'::jsonb,
   created_at   timestamptz not null default now(),
-  primary key (case_id, mode)
+  primary key (subtask_id, mode)
 );
 
 create table if not exists kb_entries (
@@ -199,7 +199,7 @@ create table if not exists kb_entries (
   component    text not null,
   signature    text,
   summary      text not null,
-  case_id      text,
+  subtask_id      text,
   created_at   timestamptz not null default now()
 );
 create index if not exists idx_kb_entries_lookup on kb_entries(component, signature);

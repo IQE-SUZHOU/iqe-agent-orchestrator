@@ -4,7 +4,7 @@
 - 闸门 1（reviewer:gate1）必须同时给出 internal / external 路由；
 - 内部路径 remediation:fix → reproduction:verify → 闸门 2；外部路径
   reproduction:evidence → regression:check（回归则 bisect）→ ticketing:create → 闸门 3；
-- reporting:case 永远是最后一步；回炉只能用 jump 且只能指向更早的 step。
+- reporting:subtask 永远是最后一步；回炉只能用 jump 且只能指向更早的 step。
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def test_error_signal_matches_full_workflow():
         ("reviewer", "gate3"),
     ):
         assert step in steps, f"完整计划缺少 {step}"
-    assert steps[-1] == ("reporting", "case")
+    assert steps[-1] == ("reporting", "subtask")
     assert validate_plan(plan.to_dict()) == []
 
 
@@ -81,7 +81,7 @@ def test_none_signal_matches_observe_only():
     plan = _resolver().plan_for(signal="none", job="nightly/bench", signature=None)
     assert plan is not None
     assert plan.workflow_key == "s1_observe_only"
-    assert _steps(plan) == [("triage", "classify"), ("reporting", "case")]
+    assert _steps(plan) == [("triage", "classify"), ("reporting", "subtask")]
     assert validate_plan(plan.to_dict()) == []
 
 

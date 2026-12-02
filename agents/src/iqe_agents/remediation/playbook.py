@@ -73,15 +73,15 @@ def _pick_json(ctx: Ctx) -> dict[str, Any]:
 async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
     src = payload.get("input", {}) or {}
-    case_id = src.get("case_id") or ctx.env.get("case_id")
+    subtask_id = src.get("subtask_id") or ctx.env.get("subtask_id")
     job = str(src.get("job") or "unknown-job")
     build = src.get("build") if isinstance(src.get("build"), int) else 0
     rca = str(src.get("rca") or "unknown")
     component = str(src.get("component") or "unknown")
     signature = src.get("signature")
     requested_focus = str(src.get("requested_focus") or "")
-    if not case_id:
-        raise Blocked("schema_invalid", "remediation 输入缺少 case_id")
+    if not subtask_id:
+        raise Blocked("schema_invalid", "remediation 输入缺少 subtask_id")
 
     spec = {**DEFAULT_SPEC, **(_pick_json(ctx) or {})}
     kb = KnowledgeBase(ctx.fixtures)
@@ -91,7 +91,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     if rca == "driver":
         # 产品代码缺陷：自动化修复越界，交回外部路径
         out = {
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "fixed": False,
             "change_type": "data",
             "target": TARGET_BY_COMPONENT["driver"],
@@ -106,7 +106,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         await ctx.evidence(
             "remediation_plan",
             json.dumps(out, ensure_ascii=False, indent=2),
-            {"case_id": case_id, "note": "4a 判定不可自动修复（产品代码缺陷）"},
+            {"subtask_id": subtask_id, "note": "4a 判定不可自动修复（产品代码缺陷）"},
         )
         return {**out, "evidence": list(ctx.refs)}
 
@@ -129,7 +129,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         notes.append(f"闸门 2 打回后重做：{requested_focus[:180]}")
 
     out = {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "fixed": fixed,
         "change_type": change_type,
         "target": target,
@@ -148,7 +148,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "remediation_plan",
         "\n".join(
             [
-                f"case={case_id} job={job}#{build} rca={rca} component={component}",
+                f"subtask={subtask_id} job={job}#{build} rca={rca} component={component}",
                 f"fixed={fixed} change_type={change_type} risk={risk}",
                 f"target={target}",
                 f"diff: {diff_summary}",
@@ -158,7 +158,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             ]
         ),
         {
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "target": target,
             "fixed": fixed,
             "note": f"4a 修复{'已生成' if fixed else '未成形'}：{target}（{change_type}/{risk}）",
@@ -166,6 +166,6 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     )
     log.info(
         "remediation_fix",
-        extra={"ctx": {"case_id": case_id, "fixed": fixed, "target": target, "risk": risk}},
+        extra={"ctx": {"subtask_id": subtask_id, "fixed": fixed, "target": target, "risk": risk}},
     )
     return {**out, "evidence": list(ctx.refs)}

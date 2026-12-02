@@ -37,7 +37,7 @@ from . import bigscreen
 from . import bigscreen_hub
 from . import bus_api
 from .dispatch import BusGateway, UnroutableCommand
-from .graph import CaseEngine
+from .graph import SubtaskEngine
 from .inspection import InspectionRunner, StrategyError, STRATEGIES
 from .plan import LLMPlanner, PlanResolver, PlanStore
 from .reporting import trigger_daily
@@ -67,6 +67,7 @@ class ScanRequest(BaseModel):
     scenario: str | None = None
     lookback: str = "24h"
     jobs_filter: list[str] | None = None
+    pipelines: list[dict] | None = None  # [{name, url?}]：手填完整 Jenkins pipeline URL 或名字，不校验合法性
     wait: bool = True
 
 
@@ -121,7 +122,7 @@ class InjectRequest(BaseModel):
     kind: str  # bad_command | bad_payload | duplicate_command
     stage: str = "triage"
     mode: str = "classify"
-    case_id: str | None = None
+    subtask_id: str | None = None
     step_id: str = "x1"
     attempt: int = 1
     publish_times: int = 2
@@ -135,7 +136,7 @@ class Runtime:
         self.resolver: PlanResolver | None = None
         self.planner: LLMPlanner | None = None
         self.store: PlanStore | None = None
-        self.engine: CaseEngine | None = None
+        self.engine: SubtaskEngine | None = None
         self.runner: ScanRunner | None = None
         self.inspections: InspectionRunner | None = None
         self.scheduler: Scheduler | None = None
@@ -203,7 +204,7 @@ async def lifespan(app: FastAPI):
     await RT.ckpt_pool.open(wait=True, timeout=30)
     RT.saver = AsyncPostgresSaver(RT.ckpt_pool)
     await RT.saver.setup()
-    RT.engine = CaseEngine(RT.db, RT.gw, RT.resolver, RT.planner, RT.store, RT.saver)
+    RT.engine = SubtaskEngine(RT.db, RT.gw, RT.resolver, RT.planner, RT.store, RT.saver)
     RT.runner = ScanRunner(RT.db, RT.gw, RT.engine)
     RT.inspections = InspectionRunner(RT.db, RT.runner)
     RT.scheduler = Scheduler(RT.runner, RT.db, RT.inspections)
@@ -213,7 +214,7 @@ async def lifespan(app: FastAPI):
     try:
         async with RT.db.pool.acquire() as conn:
             rows = await conn.fetch(
-                "select stage, mode, case_id, started_at from stage_runs where status = 'dispatched'"
+                "select stage, mode, subtask_id, started_at from stage_runs where status = 'dispatched'"
             )
         bigscreen_hub.HUB.prime_processing([dict(r) for r in rows])
     except Exception:
@@ -298,6 +299,7 @@ async def api_scan(req: ScanRequest):
         scenario=req.scenario,
         lookback=req.lookback,
         jobs_filter=req.jobs_filter,
+        pipelines=req.pipelines,
         wait_cases=req.wait,
     )
     return res
@@ -492,15 +494,84 @@ async def api_daily_get(day: str | None = None):
     return row
 
 
-# --------------------------------------------------------------------------- Case 查询
-@app.get("/api/cases")
-async def api_cases(
+# --------------------------------------------------------------------------- Task / Subtask 查询
+@app.get("/api/tasks")
+async def api_tasks(scan_id: str | None = None, status: str | None = None, limit: int = 100):
+    """task 台账：pipeline 级巡检任务，附带每 task 的 subtask 总数与完成数。"""
+    items = await RT.db.list_tasks(scan_id=scan_id, status=status, limit=limit)
+    return {"items": items, "count": len(items)}
+
+
+@app.get("/api/tasks/{task_id}")
+async def api_task(task_id: str):
+    task = await RT.db.get_task(task_id)
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    subtasks = await RT.db.list_subtasks(task_id=task_id, limit=200)
+    for s in subtasks:
+        s["progress"] = s.get("progress") or {}
+    return {"task": task, "subtasks": subtasks, "count": len(subtasks)}
+
+
+@app.get("/api/jenkins/pipelines")
+async def api_jenkins_pipelines():
+    """从 Jenkins 拉 pipeline（job）清单供前端选择：folders 展开两层。
+
+    凭据只来自环境变量（JENKINS_URL/JENKINS_USER/JENKINS_TOKEN），不进仓库；
+    未配置时返回 configured=false，前端提示改用手填 URL。手填 URL 与拉取列表
+    共用 POST /api/scan 的 pipelines 参数，走同一编排逻辑。
+    """
+    import os
+
+    base = (os.environ.get("JENKINS_URL") or "").rstrip("/")
+    user, token = os.environ.get("JENKINS_USER") or "", os.environ.get("JENKINS_TOKEN") or ""
+    if not base:
+        return {
+            "configured": False,
+            "message": "未配置 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN，请直接手填 pipeline URL",
+            "items": [],
+        }
+
+    def _fetch() -> list[dict]:
+        import requests
+
+        resp = requests.get(
+            f"{base}/api/json",
+            params={"tree": "jobs[name,url,color,jobs[name,url,color]]"},
+            auth=(user, token) if user else None,
+            timeout=10,
+        )
+        resp.raise_for_status()
+        items: list[dict] = []
+        for job in resp.json().get("jobs") or []:
+            if job.get("jobs"):  # folder：子 job 以 Jenkins 路径名展开一层
+                for sub in job["jobs"] or []:
+                    items.append(
+                        {
+                            "name": f"{job['name']}/{sub['name']}",
+                            "url": sub.get("url"),
+                            "color": sub.get("color"),
+                        }
+                    )
+            else:
+                items.append({"name": job["name"], "url": job.get("url"), "color": job.get("color")})
+        return items
+
+    try:
+        items = await asyncio.to_thread(_fetch)
+    except Exception as exc:
+        return {"configured": True, "items": [], "error": f"拉取 Jenkins job 树失败: {exc}"}
+    return {"configured": True, "items": items, "count": len(items)}
+
+
+@app.get("/api/subtasks")
+async def api_subtasks(
     status: str | None = None,
     signal: str | None = None,
     plan_source: str | None = None,
     limit: int = 100,
 ):
-    items = await RT.db.list_cases(
+    items = await RT.db.list_subtasks(
         status=status, signal=signal, plan_source=plan_source, limit=limit
     )
     for c in items:
@@ -508,46 +579,46 @@ async def api_cases(
     return {"items": items, "count": len(items)}
 
 
-@app.get("/api/cases/{case_id}")
-async def api_case(case_id: str):
-    case = await RT.db.get_case(case_id)
-    if not case:
-        raise HTTPException(404, "case_not_found")
-    plan = await RT.db.get_plan(case_id)
-    trace = await RT.db.trace(case_id)
-    ev = await RT.db.evidence(case_id)
-    return {"case": case, "plan": plan, "trace": trace, "evidence": ev}
+@app.get("/api/subtasks/{subtask_id}")
+async def api_subtask(subtask_id: str):
+    subtask = await RT.db.get_subtask(subtask_id)
+    if not subtask:
+        raise HTTPException(404, "subtask_not_found")
+    plan = await RT.db.get_plan(subtask_id)
+    trace = await RT.db.trace(subtask_id)
+    ev = await RT.db.evidence(subtask_id)
+    return {"subtask": subtask, "plan": plan, "trace": trace, "evidence": ev}
 
 
-@app.get("/api/cases/{case_id}/trace")
-async def api_case_trace(case_id: str):
-    if not await RT.db.get_case(case_id):
-        raise HTTPException(404, "case_not_found")
-    return {"items": await RT.db.trace(case_id)}
+@app.get("/api/subtasks/{subtask_id}/trace")
+async def api_subtask_trace(subtask_id: str):
+    if not await RT.db.get_subtask(subtask_id):
+        raise HTTPException(404, "subtask_not_found")
+    return {"items": await RT.db.trace(subtask_id)}
 
 
-@app.get("/api/cases/{case_id}/plan")
-async def api_case_plan(case_id: str):
-    row = await RT.db.get_plan(case_id)
+@app.get("/api/subtasks/{subtask_id}/plan")
+async def api_subtask_plan(subtask_id: str):
+    row = await RT.db.get_plan(subtask_id)
     if not row:
         raise HTTPException(404, "plan_not_found")
     return row
 
 
-@app.get("/api/cases/{case_id}/plan.yaml", response_class=PlainTextResponse)
-async def api_case_plan_yaml(case_id: str):
-    row = await RT.db.get_plan(case_id)
+@app.get("/api/subtasks/{subtask_id}/plan.yaml", response_class=PlainTextResponse)
+async def api_subtask_plan_yaml(subtask_id: str):
+    row = await RT.db.get_plan(subtask_id)
     if not row:
         raise HTTPException(404, "plan_not_found")
-    text = RT.store.read(case_id, row["plan_id"])
+    text = RT.store.read(subtask_id, row["plan_id"])
     if text is None:
         raise HTTPException(404, "plan_file_missing")
     return PlainTextResponse(text, media_type="application/yaml")
 
 
-@app.post("/api/cases/{case_id}/replay")
-async def api_case_replay(case_id: str):
-    res = await RT.engine.replay_case(case_id)
+@app.post("/api/subtasks/{subtask_id}/replay")
+async def api_subtask_replay(subtask_id: str):
+    res = await RT.engine.replay_subtask(subtask_id)
     if not res.get("ok"):
         raise HTTPException(404, res.get("reason", "replay_failed"))
     await asyncio.sleep(0.2)
@@ -555,9 +626,9 @@ async def api_case_replay(case_id: str):
     return res
 
 
-@app.get("/api/cases/{case_id}/evidence")
-async def api_case_evidence(case_id: str):
-    return {"items": await RT.db.evidence(case_id)}
+@app.get("/api/subtasks/{subtask_id}/evidence")
+async def api_subtask_evidence(subtask_id: str):
+    return {"items": await RT.db.evidence(subtask_id)}
 
 
 # --------------------------------------------------------------------------- 计划 / workflow / DLQ
@@ -679,7 +750,7 @@ async def api_workflow_draft_put(key: str, body: WorkflowDraftBody):
 async def api_dlq(limit: int = 20):
     async with RT.db.pool.acquire() as conn:
         rows = await conn.fetch(
-            "select id, stage, idempotency_key, case_id, reason, left(body,600) as body,"
+            "select id, stage, idempotency_key, subtask_id, reason, left(body,600) as body,"
             " created_at from dlq order by id desc limit $1",
             limit,
         )
@@ -689,8 +760,8 @@ async def api_dlq(limit: int = 20):
 @app.get("/api/stats")
 async def api_stats():
     async with RT.db.pool.acquire() as conn:
-        cases = await conn.fetch(
-            "select status, signal, plan_source, count(*) n from cases group by 1,2,3"
+        subtasks = await conn.fetch(
+            "select status, signal, plan_source, count(*) n from subtasks group by 1,2,3"
         )
         stages = await conn.fetch(
             "select stage, status, count(*) n, avg(latency_ms) avg_ms from stage_runs"
@@ -705,7 +776,7 @@ async def api_stats():
         )
         kb = await conn.fetch("select kind, count(*) n from kb_entries group by 1")
     return {
-        "cases": [dict(r) for r in cases],
+        "subtasks": [dict(r) for r in subtasks],
         "stages": [dict(r) for r in stages],
         "tickets": [dict(r) for r in tickets],
         "reviews": [dict(r) for r in reviews],
@@ -720,7 +791,7 @@ async def api_stats():
 # --------------------------------------------------------------------------- 故障注入（演示幂等与 DLQ）
 @app.post("/api/ops/inject")
 async def api_inject(req: InjectRequest):
-    case_id = req.case_id or f"inject-{ulid()[:12]}"
+    subtask_id = req.subtask_id or f"inject-{ulid()[:12]}"
     # 三种注入各有去向，拆开是因为**队列按 mode 拆了之后**（docs/architecture/12 D5）：
     #
     # * ``bad_command``：mode 不存在 → broker 无绑定可路由 → Basic.Return，编排层补死信行
@@ -744,7 +815,7 @@ async def api_inject(req: InjectRequest):
             {}
             if bad_payload
             else {
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "source": "mock",
                 "job": "inject-job",
                 "signal": "error",
@@ -756,7 +827,7 @@ async def api_inject(req: InjectRequest):
                 # `duplicate_command` 就变成「必然被拒收」，幂等那条集成测试也就测不到幂等了。
                 "component": "driver",
                 "path": "/var/log/kern.log",
-                "signature": f"driver:crash:{case_id[-6:]}",
+                "signature": f"driver:crash:{subtask_id[-6:]}",
                 "repro_attempted": False,
                 "evidence_count": 1,
                 "loop_seq": 1,
@@ -766,7 +837,7 @@ async def api_inject(req: InjectRequest):
     env = make_command(
         stage=req.stage,
         action=payload["mode"],
-        case_id=case_id,
+        subtask_id=subtask_id,
         run_id=f"inject-{ulid()[:8]}",
         step_id=req.step_id,
         attempt=req.attempt,
@@ -774,7 +845,7 @@ async def api_inject(req: InjectRequest):
         mode=payload["mode"],
         scenario_hint="default",
     )
-    env["idempotency_key"] = f"{case_id}:{req.step_id}:{req.attempt}"
+    env["idempotency_key"] = f"{subtask_id}:{req.step_id}:{req.attempt}"
     times = req.publish_times if req.kind == "duplicate_command" else 1
     try:
         await RT.gw.publish_command_only(env)
@@ -791,7 +862,7 @@ async def api_inject(req: InjectRequest):
         return {
             "status": "unroutable",
             "idempotency_key": env["idempotency_key"],
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "published": 0,
             "routing_key": exc.routing_key,
             "mode_key": exc.mode_key,
@@ -801,14 +872,14 @@ async def api_inject(req: InjectRequest):
         }
     await asyncio.sleep(2.5)
     async with RT.db.pool.acquire() as conn:
-        ev = await conn.fetchval("select count(*) from evidence where case_id=$1", case_id)
+        ev = await conn.fetchval("select count(*) from evidence where subtask_id=$1", subtask_id)
         dlq = await conn.fetchval(
             "select count(*) from dlq where idempotency_key=$1", env["idempotency_key"]
         )
     return {
         "status": "published",
         "idempotency_key": env["idempotency_key"],
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "published": times,
         "evidence_rows": ev,
         "dlq_rows": dlq,
@@ -821,7 +892,7 @@ class MockSendRequest(BaseModel):
 
     mode: str  # 模式短名（scan / classify / gate1…），全名 monitor.scan 会被契约拒收
     input: dict | None = None
-    case_id: str | None = None
+    subtask_id: str | None = None
     scenario: str | None = None
     #: true = 跳过服务端契约校验直接投，用来演练 DLQ 路径
     skip_validation: bool = False
@@ -882,15 +953,15 @@ async def api_mock_send(stage: str, req: MockSendRequest):
     if RT.gw is None or RT.bus is None:
         raise HTTPException(503, "编排层尚未连上消息总线，无法投递（/readyz 现在应该也是未通过）")
     if RT.db is None:
-        raise HTTPException(503, "数据库未连接：mock case 与证据回读都不可用")
+        raise HTTPException(503, "数据库未连接：mock subtask 与证据回读都不可用")
 
-    case_id = req.case_id or f"mock-{ulid()[:12]}"
+    subtask_id = req.subtask_id or f"mock-{ulid()[:12]}"
     run_id = f"mock-run-{ulid()[:8]}"
-    # stage_runs.case_id 有外键指向 cases：不先落一行 cases，这条投递记录根本写不进去，
+    # stage_runs.subtask_id 有外键指向 subtasks：不先落一行 subtasks，这条投递记录根本写不进去，
     # 台账也搜不到这次点击。signal 的 CHECK 只允许 none|error；status 用 mock
-    # 让这些演示数据在按状态过滤时天然分在一堆（case_id 也统一 mock- 前缀，方便批量清）。
-    await RT.db.create_case(
-        case_id=case_id,
+    # 让这些演示数据在按状态过滤时天然分在一堆（subtask_id 也统一 mock- 前缀，方便批量清）。
+    await RT.db.create_subtask(
+        subtask_id=subtask_id,
         run_id=run_id,
         source="mock",
         job=f"mock-{stage}",
@@ -908,7 +979,7 @@ async def api_mock_send(stage: str, req: MockSendRequest):
     env = make_command(
         stage=stage,
         action=req.mode,
-        case_id=case_id,
+        subtask_id=subtask_id,
         run_id=run_id,
         step_id="s1",
         attempt=1,
@@ -919,16 +990,16 @@ async def api_mock_send(stage: str, req: MockSendRequest):
     try:
         probe = await RT.gw.send_probe(env, timeout_s=min(max(req.timeout_s or 20.0, 1.0), 120.0))
     except Exception as exc:
-        log_with(log, "error", "mock_send_failed", stage=stage, case_id=case_id, err=str(exc)[:300])
+        log_with(log, "error", "mock_send_failed", stage=stage, subtask_id=subtask_id, err=str(exc)[:300])
         raise HTTPException(502, f"投递失败：{str(exc)[:300]}") from exc
 
-    evidence_rows = await RT.db.evidence(case_id)
+    evidence_rows = await RT.db.evidence(subtask_id)
     trace = [
-        r for r in await RT.db.trace(case_id) if r.get("idempotency_key") == env["idempotency_key"]
+        r for r in await RT.db.trace(subtask_id) if r.get("idempotency_key") == env["idempotency_key"]
     ]
     status = probe["status"]
-    await RT.db.set_case_status(
-        case_id,
+    await RT.db.set_subtask_status(
+        subtask_id,
         (
             "mock_done"
             if status == "ok"
@@ -943,7 +1014,7 @@ async def api_mock_send(stage: str, req: MockSendRequest):
         },
     )
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "idempotency_key": env["idempotency_key"],
         "stage": stage,
         "mode": req.mode,
@@ -982,43 +1053,43 @@ async def api_mock_send(stage: str, req: MockSendRequest):
 
 
 # --------------------------------------------------------------------------- 聚合查询（Vue SPA 专用）
-@app.get("/api/cases/{case_id}/detail")
-async def api_case_detail(case_id: str):
-    """Case 详情页一次取齐的聚合视图（旧 Jinja 详情页的服务端拼装搬进 JSON API）。"""
-    case = await RT.db.get_case(case_id)
-    if not case:
-        raise HTTPException(404, "case_not_found")
-    plan = await RT.db.get_plan(case_id)
-    trace = await RT.db.trace(case_id)
-    ev = await RT.db.evidence(case_id)
+@app.get("/api/subtasks/{subtask_id}/detail")
+async def api_subtask_detail(subtask_id: str):
+    """Subtask 详情页一次取齐的聚合视图（旧 Jinja 详情页的服务端拼装搬进 JSON API）。"""
+    subtask = await RT.db.get_subtask(subtask_id)
+    if not subtask:
+        raise HTTPException(404, "subtask_not_found")
+    plan = await RT.db.get_plan(subtask_id)
+    trace = await RT.db.trace(subtask_id)
+    ev = await RT.db.evidence(subtask_id)
     async with RT.db.pool.acquire() as conn:
         tickets = [
-            dict(r) for r in await conn.fetch("select * from tickets where case_id=$1", case_id)
+            dict(r) for r in await conn.fetch("select * from tickets where subtask_id=$1", subtask_id)
         ]
         reviews = [
             dict(r)
-            for r in await conn.fetch("select * from reviews where case_id=$1 order by id", case_id)
+            for r in await conn.fetch("select * from reviews where subtask_id=$1 order by id", subtask_id)
         ]
         remediations = [
             dict(r)
-            for r in await conn.fetch("select * from remediations where case_id=$1", case_id)
+            for r in await conn.fetch("select * from remediations where subtask_id=$1", subtask_id)
         ]
         verifications = [
             dict(r)
-            for r in await conn.fetch("select * from verifications where case_id=$1", case_id)
+            for r in await conn.fetch("select * from verifications where subtask_id=$1", subtask_id)
         ]
         regressions = [
-            dict(r) for r in await conn.fetch("select * from regressions where case_id=$1", case_id)
+            dict(r) for r in await conn.fetch("select * from regressions where subtask_id=$1", subtask_id)
         ]
         kb_entries = [
             dict(r)
             for r in await conn.fetch(
-                "select * from kb_entries where case_id=$1 order by id desc", case_id
+                "select * from kb_entries where subtask_id=$1 order by id desc", subtask_id
             )
         ]
-    plan_yaml = RT.store.read(case_id, plan["plan_id"]) if plan else None
+    plan_yaml = RT.store.read(subtask_id, plan["plan_id"]) if plan else None
     return {
-        "case": case,
+        "subtask": subtask,
         "plan": plan,
         "plan_yaml": plan_yaml,
         "trace": trace,
@@ -1044,7 +1115,7 @@ async def api_totals():
     * 没有关单案件时给 ``null``，不给 0：大屏要把「还没数据」和「快到 0 毫秒」分开显示。
     """
     async with RT.db.pool.acquire() as conn:
-        cases_n = await conn.fetchval("select count(*) from cases")
+        subtasks_n = await conn.fetchval("select count(*) from subtasks")
         runs_n = await conn.fetchval("select count(*) from stage_runs")
         plans_n = await conn.fetchval("select count(*) from plans")
         ev_n = await conn.fetchval("select count(*) from evidence")
@@ -1055,7 +1126,7 @@ async def api_totals():
         )
     avg_ms = e2e["avg_ms"] if e2e else None
     return {
-        "cases": cases_n,
+        "subtasks": subtasks_n,
         "stage_runs": runs_n,
         "plans": plans_n,
         "evidence": ev_n,

@@ -1,16 +1,21 @@
 {
   "$schema": "./nodes.schema.json",
   "meta": {
-    "version": "2026-12-01.2",
+    "version": "2026-12-02.1",
     "source": "gen:tools/gen_nodes_v1.py",
-    "sha": "779d138793b532aa8dc5839a91929ba7f503a48389756a652539a9da9084d7f5"
+    "sha": "d705cfd85a567cb801d714d65100b0291f56dd78c3a0334d6530d778adf7b940"
   },
   "kernel": {
     "name": "orch-kernel",
     "version": 1
   },
   "state": {
-    "case_id": {
+    "subtask_id": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "task_id": {
       "type": "string",
       "default": null,
       "persist": true
@@ -244,7 +249,7 @@
     "regression",
     "ticket",
     "kb_write",
-    "case_report"
+    "subtask_report"
   ],
   "nodes": {
     "triage.classify": {
@@ -266,9 +271,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -350,9 +355,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -486,9 +491,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -584,9 +589,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -676,9 +681,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -772,9 +777,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -873,9 +878,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -982,9 +987,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -1101,9 +1106,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -1236,9 +1241,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "build": {
@@ -1356,14 +1361,14 @@
         "trace_prefix": "reviewer:gate3"
       }
     },
-    "reporting.case": {
+    "reporting.subtask": {
       "kind": "agent_step",
       "stage": "reporting",
-      "mode": "case",
+      "mode": "subtask",
       "enabled": true,
       "contract": {
-        "input": "stage-contracts#/modes_detail/reporting/case/input",
-        "output": "stage-contracts#/modes_detail/reporting/case/output",
+        "input": "stage-contracts#/modes_detail/reporting/subtask/input",
+        "output": "stage-contracts#/modes_detail/reporting/subtask/output",
         "input_check": "hard",
         "output_check": "warn"
       },
@@ -1375,9 +1380,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "case_id": {
+          "subtask_id": {
             "from": "state",
-            "key": "case_id",
+            "key": "subtask_id",
             "required": true
           },
           "day": {
@@ -1396,10 +1401,10 @@
           "writer": "kb_write"
         },
         {
-          "writer": "case_report",
+          "writer": "subtask_report",
           "args": {
             "truncate": 4000,
-            "also_set_case_status": true
+            "also_set_subtask_status": true
           }
         }
       ],
@@ -1412,7 +1417,57 @@
         ]
       },
       "observability": {
-        "trace_prefix": "reporting:case"
+        "trace_prefix": "reporting:subtask"
+      }
+    },
+    "reporting.daily": {
+      "kind": "agent_step",
+      "stage": "reporting",
+      "mode": "daily",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/reporting/daily/input",
+        "output": "stage-contracts#/modes_detail/reporting/daily/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "subtask_id": {
+            "from": "const",
+            "value": null
+          },
+          "day": {
+            "from": "builtin_today"
+          }
+        }
+      },
+      "verb": {
+        "policy": "const",
+        "value": "done"
+      },
+      "status_on_success": "reported",
+      "artifacts": [
+        {
+          "writer": "daily_report"
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "reporting:daily"
       }
     },
     "monitor.scan": {

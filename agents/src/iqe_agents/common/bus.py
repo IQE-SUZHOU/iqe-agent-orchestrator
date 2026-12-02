@@ -132,7 +132,7 @@ class Bus:
                 # 而 KeyError 发生在 consumer 回调里，表面现象是「agent 跑完了、日志也打了，
                 # 编排层却一直 timeout」—— 现网第一次跑端到端就是这么栽的。
                 "idempotency_key": str(command.get("idempotency_key") or ""),
-                "case_id": body.get("case_id") or command.get("case_id") or "",
+                "subtask_id": body.get("subtask_id") or command.get("subtask_id") or "",
                 "attempt": command.get("attempt", 1),
                 # 队列名进 header：排查时一眼看出这条 result 该落哪条回程队列，
                 # 不用再去反推 mode（broker 的 management 页面上也只有队列名）

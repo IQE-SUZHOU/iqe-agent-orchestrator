@@ -11,4 +11,4 @@ steps:
     mode: classify
   - id: p1
     stage: reporting
-    mode: case
+    mode: subtask

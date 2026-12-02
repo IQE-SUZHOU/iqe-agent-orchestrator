@@ -53,4 +53,4 @@ steps:
       reject: { end: true, set_status: closed_rejected }
   - id: p1
     stage: reporting
-    mode: case
+    mode: subtask

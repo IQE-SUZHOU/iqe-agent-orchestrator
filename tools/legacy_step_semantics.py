@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "orchestrator" / "src"))
 from iqe_orchestrator.common.envelope import now_iso  # noqa: E402
 from iqe_orchestrator.common.kb import normalize_write  # noqa: E402
 
-#: 某一步成功后 Case 应该落在哪个状态（路由里的 set_status 优先）。
+#: 某一步成功后 Subtask 应该落在哪个状态（路由里的 set_status 优先）。
 STATUS_AFTER: dict[tuple[str, str], str] = {
     ("triage", "classify"): "triaged",
     ("reviewer", "gate1"): "triaged",
@@ -38,9 +38,8 @@ STATUS_AFTER: dict[tuple[str, str], str] = {
     ("regression", "bisect"): "bisected",
     ("ticketing", "create"): "ticketed",
     ("reviewer", "gate3"): "ticket_approved",
-    ("reporting", "case"): "reported",
-    # ("reporting", "daily") 已下线：日报改由编排层 trigger_daily 自汇总，
-    # parity 测试要求本表不得再有节点表之外的条目。
+    ("reporting", "subtask"): "reported",
+    ("reporting", "daily"): "reported",
 }
 
 Latest = Callable[[str, "str | None"], dict[str, Any]]
@@ -67,19 +66,19 @@ async def build_input(
     evidence_count: EvidenceCount,
     today: Callable[[], str],
 ) -> dict:
-    """P3 之前的 ``CaseEngine._build_input``（按 stage/mode 硬编码拼参数）。"""
+    """P3 之前的 ``SubtaskEngine._build_input``（按 stage/mode 硬编码拼参数）。"""
     stage, mode = raw["stage"], raw["mode"]
     obs = s.get("payload") or {}
     base = {
-        "case_id": s["case_id"],
+        "subtask_id": s["subtask_id"],
         "build": s.get("build"),
         "source": obs.get("source", "mock"),
         "job": s["job"],
     }
     if stage == "reporting":
-        if mode == "case":
-            return {"case_id": s["case_id"], "day": None}
-        return {"case_id": None, "day": today()}
+        if mode == "subtask":
+            return {"subtask_id": s["subtask_id"], "day": None}
+        return {"subtask_id": None, "day": today()}
 
     triage = latest("triage", None)
     if stage == "triage":
@@ -166,25 +165,25 @@ async def store_artifacts(
     ticket_backend: str,
     today: Callable[[], str],
 ) -> None:
-    """P3 之前的 ``CaseEngine._store_artifacts``（按 stage/mode 硬编码落库）。"""
-    case_id = s["case_id"]
+    """P3 之前的 ``SubtaskEngine._store_artifacts``（按 stage/mode 硬编码落库）。"""
+    subtask_id = s["subtask_id"]
     if stage == "reviewer":
         await db.save_review(
-            case_id=case_id,
+            subtask_id=subtask_id,
             output=output,
             loop_seq=int(s.get("review_loop_seq", 0)) + 1,
             gate=mode,
         )
     elif stage == "remediation":
-        await db.save_remediation(case_id=case_id, output=output)
+        await db.save_remediation(subtask_id=subtask_id, output=output)
     elif stage == "reproduction":
-        await db.save_verification(case_id=case_id, output=output)
+        await db.save_verification(subtask_id=subtask_id, output=output)
     elif stage == "regression":
-        await db.save_regression(case_id=case_id, output=output)
+        await db.save_regression(subtask_id=subtask_id, output=output)
     elif stage == "ticketing":
         if output.get("ticket_status"):
             await db.save_ticket(
-                case_id=case_id,
+                subtask_id=subtask_id,
                 backend=str(output.get("backend") or ticket_backend),
                 output=output,
             )
@@ -196,18 +195,16 @@ async def store_artifacts(
                 day=day,
                 report_md=output.get("report_md") or "",
                 metrics=metrics,
-                cases=metrics.get("cases") or [],
+                subtasks=metrics.get("subtasks") or [],
             )
         else:
             # 阶段 9 把结论回写共享知识库（写权仍在编排层）
             for raw in output.get("kb_writes") or []:
-                await db.kb_write(
-                    normalize_write({**raw, "case_id": raw.get("case_id") or case_id})
-                )
-            await db.set_case_status(
-                case_id,
+                await db.kb_write(normalize_write({**raw, "subtask_id": raw.get("subtask_id") or subtask_id}))
+            await db.set_subtask_status(
+                subtask_id,
                 status,
-                case_report={
+                subtask_report={
                     "report_md": (output.get("report_md") or "")[:4000],
                     "written_at": now_iso(),
                 },

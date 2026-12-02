@@ -2,8 +2,8 @@
 
 约定：
 - msg_type: command（编排层→Agent） | result（Agent→编排层） | event（可观测事件）
-- idempotency_key = `<case_id 或 run_id>:<step_id>:<attempt>`，全链路唯一
-- correlation_id = case_id（Case 类消息）或 run_id（扫描/日报类消息）
+- idempotency_key = `<subtask_id 或 run_id>:<step_id>:<attempt>`，全链路唯一
+- correlation_id = subtask_id（Case 类消息）或 run_id（扫描/日报类消息）
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ def _base(
     correlation_id: str,
     payload: dict,
     run_id: str | None,
-    case_id: str | None,
+    subtask_id: str | None,
     scenario_hint: str | None,
 ) -> dict:
     return {
@@ -85,7 +85,7 @@ def _base(
         "produced_by": produced_by,
         "correlation_id": correlation_id,
         "run_id": run_id,
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "stage": stage,
         "scenario_hint": scenario_hint,
         "payload": payload,
@@ -100,7 +100,7 @@ def make_command(
     run_id: str,
     step_id: str,
     attempt: int,
-    case_id: str | None = None,
+    subtask_id: str | None = None,
     mode: str | None = None,
     priority: int = 5,
     ttl_ms: int | None = None,
@@ -110,9 +110,9 @@ def make_command(
         "command",
         produced_by="orchestrator",
         stage=stage,
-        correlation_id=case_id or run_id,
+        correlation_id=subtask_id or run_id,
         run_id=run_id,
-        case_id=case_id,
+        subtask_id=subtask_id,
         scenario_hint=scenario_hint,
         payload=dict(payload),
     )
@@ -120,7 +120,7 @@ def make_command(
         {
             "step_id": step_id,
             "attempt": attempt,
-            "idempotency_key": f"{case_id or run_id}:{step_id}:{attempt}",
+            "idempotency_key": f"{subtask_id or run_id}:{step_id}:{attempt}",
             "ttl_ms": ttl_ms or cfg.ttl_ms,
             "priority": max(0, min(9, priority)),
         }
@@ -145,7 +145,7 @@ def make_result(
         stage=command["stage"],
         correlation_id=command["correlation_id"],
         run_id=command.get("run_id"),
-        case_id=command.get("case_id"),
+        subtask_id=command.get("subtask_id"),
         scenario_hint=command.get("scenario_hint"),
         payload={
             "stage": command["stage"],
@@ -178,7 +178,7 @@ def make_event(
     data: dict,
     correlation_id: str,
     produced_by: str = "orchestrator",
-    case_id: str | None = None,
+    subtask_id: str | None = None,
     run_id: str | None = None,
 ) -> dict:
     payload = {"event": rk, "subject": rk}
@@ -189,7 +189,7 @@ def make_event(
         stage="none",
         correlation_id=correlation_id,
         run_id=run_id,
-        case_id=case_id,
+        subtask_id=subtask_id,
         scenario_hint=None,
         payload=payload,
     )

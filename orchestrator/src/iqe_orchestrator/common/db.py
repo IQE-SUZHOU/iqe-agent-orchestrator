@@ -1,7 +1,8 @@
 """Postgres 访问层（复用集群 infra-database/postgres）。
 
 写权分工（实现期收敛，避免双写竞态）：
-- 编排层拥有 cases / scans / stage_runs / plans / workflows / daily_reports / reviews /
+- 编排层拥有 tasks / subtasks（原 subtasks）/ scans / stage_runs / plans / workflows /
+- daily_reports / reviews /
   tickets / remediations / verifications / regressions / kb_entries，以及
   config_revisions（节点配置的真源，只有发布路径会写，见 doc 09 §6.1）
   和 bus_config_changes（Event Bus 页改配置的流水，见 bus_api.py）；
@@ -135,7 +136,7 @@ class DB:
     async def save_evidence(
         self,
         *,
-        case_id: str | None,
+        subtask_id: str | None,
         stage: str,
         kind: str,
         meta: dict,
@@ -144,9 +145,9 @@ class DB:
     ) -> str:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "insert into evidence(case_id, scan_id, stage, kind, meta, body) "
+                "insert into evidence(subtask_id, scan_id, stage, kind, meta, body) "
                 "values($1,$2,$3,$4,$5::jsonb,$6) returning id",
-                case_id,
+                subtask_id,
                 scan_id,
                 stage,
                 kind,
@@ -155,25 +156,84 @@ class DB:
             )
         return f"db://evidence/{row['id']}"
 
-    async def evidence(self, case_id: str) -> list[dict]:
+    async def evidence(self, subtask_id: str) -> list[dict]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                "select id, case_id, scan_id, stage, kind, uri, meta, left(body,400) as excerpt, created_at "
-                "from evidence where case_id=$1 order by id",
-                case_id,
+                "select id, subtask_id, scan_id, stage, kind, uri, meta, left(body,400) as excerpt, created_at "
+                "from evidence where subtask_id=$1 order by id",
+                subtask_id,
             )
         return [dict(r) for r in rows]
 
-    # ---------- Case ----------
-    async def create_case(self, **kw) -> None:
+    # ---------- Task（pipeline 级巡检任务） ----------
+    async def create_task(
+        self,
+        *,
+        task_id: str,
+        scan_id: str | None,
+        pipeline: str,
+        pipeline_url: str | None,
+        source: str,
+        status: str = "running",
+    ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into cases(case_id, run_id, scan_id, source, job, build, signal, signature,
+                """insert into tasks(task_id, scan_id, pipeline, pipeline_url, source, status)
+                   values($1,$2,$3,$4,$5,$6)
+                   on conflict (task_id) do nothing""",
+                task_id,
+                scan_id,
+                pipeline,
+                pipeline_url,
+                source,
+                status,
+            )
+
+    async def set_task_status(self, task_id: str, status: str, **extra) -> None:
+        sets, args = ["status=$2", "updated_at=now()"], [task_id, status]
+        for k, v in extra.items():
+            sets.append(f"{k}=${len(args) + 1}")
+            args.append(json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
+        async with self.pool.acquire() as conn:
+            await conn.execute(f"update tasks set {', '.join(sets)} where task_id=$1", *args)
+
+    async def get_task(self, task_id: str) -> dict | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("select * from tasks where task_id=$1", task_id)
+        return dict(row) if row else None
+
+    async def list_tasks(
+        self, *, scan_id: str | None = None, status: str | None = None, limit: int = 100
+    ) -> list[dict]:
+        """task 台账：附带每个 task 下 subtask 的总数与完成数（前端列表直接用）。"""
+        where, args = "where true", []
+        for col, val in (("scan_id", scan_id), ("t.status", status)):
+            if val:
+                args.append(val)
+                where += f" and {col}=${len(args)}"
+        args.append(limit)
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""select t.*,
+                       (select count(*) from subtasks s where s.task_id = t.task_id) as subtask_count,
+                       (select count(*) from subtasks s where s.task_id = t.task_id
+                          and s.status in ('closed','closed_rejected')) as subtask_closed
+                    from tasks t {where} order by t.created_at desc limit ${len(args)}""",
+                *args,
+            )
+        return [dict(r) for r in rows]
+
+    # ---------- Subtask（job 级分诊任务，原 Case） ----------
+    async def create_subtask(self, **kw) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """insert into subtasks(subtask_id, task_id, run_id, scan_id, source, job, build, signal, signature,
                                      status, workflow_key, plan_id, plan_source, priority, payload,
                                      scenario_hint)
-                   values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)
-                   on conflict (case_id) do nothing""",
-                kw["case_id"],
+                   values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16)
+                   on conflict (subtask_id) do nothing""",
+                kw["subtask_id"],
+                kw.get("task_id"),
                 kw["run_id"],
                 kw.get("scan_id"),
                 kw.get("source", "mock"),
@@ -190,38 +250,44 @@ class DB:
                 kw.get("scenario_hint"),
             )
 
-    async def set_case_status(self, case_id: str, status: str, **extra) -> None:
-        sets, args = ["status=$2", "updated_at=now()"], [case_id, status]
+    async def set_subtask_status(self, subtask_id: str, status: str, **extra) -> None:
+        sets, args = ["status=$2", "updated_at=now()"], [subtask_id, status]
         for k, v in extra.items():
             sets.append(f"{k}=${len(args) + 1}")
             args.append(json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
         async with self.pool.acquire() as conn:
-            await conn.execute(f"update cases set {', '.join(sets)} where case_id=$1", *args)
+            await conn.execute(f"update subtasks set {', '.join(sets)} where subtask_id=$1", *args)
 
-    async def get_case(self, case_id: str) -> dict | None:
+    async def get_subtask(self, subtask_id: str) -> dict | None:
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("select * from cases where case_id=$1", case_id)
+            row = await conn.fetchrow("select * from subtasks where subtask_id=$1", subtask_id)
         return dict(row) if row else None
 
-    async def list_cases(
+    async def list_subtasks(
         self,
         *,
         status: str | None = None,
         signal: str | None = None,
         plan_source: str | None = None,
+        task_id: str | None = None,
         limit: int = 100,
     ) -> list[dict]:
         where, args = "where true", []
-        for col, val in (("status", status), ("signal", signal), ("plan_source", plan_source)):
+        for col, val in (
+            ("status", status),
+            ("signal", signal),
+            ("plan_source", plan_source),
+            ("task_id", task_id),
+        ):
             if val:
                 args.append(val)
                 where += f" and {col}=${len(args)}"
         args.append(limit)
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                f"select c.*, (select count(*) from stage_runs s where s.case_id=c.case_id) as stage_count,"
-                f" (select max(started_at) from stage_runs s where s.case_id=c.case_id) as last_at "
-                f"from cases c {where} order by c.created_at desc limit ${len(args)}",
+                f"select c.*, (select count(*) from stage_runs s where s.subtask_id=c.subtask_id) as stage_count,"
+                f" (select max(started_at) from stage_runs s where s.subtask_id=c.subtask_id) as last_at "
+                f"from subtasks c {where} order by c.created_at desc limit ${len(args)}",
                 *args,
             )
         return [dict(r) for r in rows]
@@ -231,7 +297,7 @@ class DB:
         self,
         *,
         key: str,
-        case_id: str | None,
+        subtask_id: str | None,
         run_id: str,
         scan_id: str | None,
         stage: str,
@@ -241,11 +307,11 @@ class DB:
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into stage_runs(case_id, run_id, scan_id, stage, step_id, mode, attempt,
+                """insert into stage_runs(subtask_id, run_id, scan_id, stage, step_id, mode, attempt,
                                           status, idempotency_key)
                    values($1,$2,$3,$4,$5,$6,$7,'dispatched',$8)
                    on conflict (idempotency_key) do update set status='dispatched', started_at=now()""",
-                case_id,
+                subtask_id,
                 run_id,
                 scan_id,
                 stage,
@@ -294,37 +360,37 @@ class DB:
         async with self.pool.acquire() as conn:
             return int(await conn.fetchval("select count(*) from workflows"))
 
-    async def max_attempt_by_step(self, case_id: str) -> dict[str, int]:
+    async def max_attempt_by_step(self, subtask_id: str) -> dict[str, int]:
         """回放（replay）时用它给 attempt 播种：新 attempt 必须比历史上限更大，
         这样 idempotency_key 全新，Agent 不会把重放当成重复消息丢弃。"""
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                "select step_id, max(attempt) a from stage_runs where case_id=$1 group by step_id",
-                case_id,
+                "select step_id, max(attempt) a from stage_runs where subtask_id=$1 group by step_id",
+                subtask_id,
             )
         return {r["step_id"]: int(r["a"]) for r in rows}
 
-    async def trace(self, case_id: str) -> list[dict]:
+    async def trace(self, subtask_id: str) -> list[dict]:
         async with self.pool.acquire() as conn:
-            case = await conn.fetchrow("select run_id from cases where case_id=$1", case_id)
-            if not case:
+            subtask = await conn.fetchrow("select run_id from subtasks where subtask_id=$1", subtask_id)
+            if not subtask:
                 return []
             rows = await conn.fetch(
                 """select s.* from stage_runs s
-                   where s.case_id=$1 or (s.case_id is null and s.run_id=$2 and s.stage='monitor')
+                   where s.subtask_id=$1 or (s.subtask_id is null and s.run_id=$2 and s.stage='monitor')
                    order by s.started_at, s.id""",
-                case_id,
-                case["run_id"],
+                subtask_id,
+                subtask["run_id"],
             )
         return [dict(r) for r in rows]
 
-    async def stage_outputs(self, case_id: str) -> dict[str, list[dict]]:
+    async def stage_outputs(self, subtask_id: str) -> dict[str, list[dict]]:
         """按 stage 聚合本 Case 所有成功的 step 输出（同一 stage 可能执行多次，如 reviewer 三闸门）。"""
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 "select stage, mode, step_id, attempt, output from stage_runs "
-                "where case_id=$1 and status='done' order by id",
-                case_id,
+                "where subtask_id=$1 and status='done' order by id",
+                subtask_id,
             )
         out: dict[str, list[dict]] = {}
         for r in rows:
@@ -338,12 +404,12 @@ class DB:
             )
         return out
 
-    async def get_stage_output(self, case_id: str, stage: str) -> dict | None:
+    async def get_stage_output(self, subtask_id: str, stage: str) -> dict | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "select output from stage_runs where case_id=$1 and stage=$2 and status='done' "
+                "select output from stage_runs where subtask_id=$1 and stage=$2 and status='done' "
                 "order by attempt desc limit 1",
-                case_id,
+                subtask_id,
                 stage,
             )
         return row["output"] if row else None
@@ -353,7 +419,7 @@ class DB:
         self,
         *,
         plan_id: str,
-        case_id: str | None,
+        subtask_id: str | None,
         source: str,
         workflow_key: str | None,
         degraded: bool,
@@ -366,12 +432,12 @@ class DB:
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into plans(plan_id, case_id, source, workflow_key, degraded, file_path,
+                """insert into plans(plan_id, subtask_id, source, workflow_key, degraded, file_path,
                                      yaml_sha256, validator, steps, rationale, model)
                    values($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
                    on conflict (plan_id) do nothing""",
                 plan_id,
-                case_id,
+                subtask_id,
                 source,
                 workflow_key,
                 degraded,
@@ -383,12 +449,12 @@ class DB:
                 model,
             )
 
-    async def get_plan(self, case_id: str) -> dict | None:
+    async def get_plan(self, subtask_id: str) -> dict | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "select p.* from plans p join cases c on c.case_id=$1 where p.case_id=c.case_id "
+                "select p.* from plans p join subtasks c on c.subtask_id=$1 where p.subtask_id=c.subtask_id "
                 "order by p.created_at desc limit 1",
-                case_id,
+                subtask_id,
             )
         return dict(row) if row else None
 
@@ -820,16 +886,16 @@ class DB:
         return [dict(r) for r in rows]
 
     # ---------- 工单 / 复核 / 日报 ----------
-    async def save_ticket(self, *, case_id: str, backend: str, output: dict) -> None:
+    async def save_ticket(self, *, subtask_id: str, backend: str, output: dict) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into tickets(case_id, backend, external_key, url, ticket_status, duplicate_of,
+                """insert into tickets(subtask_id, backend, external_key, url, ticket_status, duplicate_of,
                                        ticket_priority, assignee_team, payload)
                    values($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
-                   on conflict (case_id, backend) do update set external_key=$3, url=$4,
+                   on conflict (subtask_id, backend) do update set external_key=$3, url=$4,
                      ticket_status=$5, duplicate_of=$6, ticket_priority=$7, assignee_team=$8,
                      payload=$9::jsonb, created_at=now()""",
-                case_id,
+                subtask_id,
                 backend,
                 output.get("external_key"),
                 output.get("url"),
@@ -841,14 +907,14 @@ class DB:
             )
 
     async def save_review(
-        self, *, case_id: str, output: dict, loop_seq: int, gate: str | None = None
+        self, *, subtask_id: str, output: dict, loop_seq: int, gate: str | None = None
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into reviews(case_id, gate, verdict, reason_code, requested_info,
+                """insert into reviews(subtask_id, gate, verdict, reason_code, requested_info,
                                        checks, quality, loop_seq)
                    values($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8)""",
-                case_id,
+                subtask_id,
                 gate or output.get("gate"),
                 output.get("verdict"),
                 output.get("reason_code"),
@@ -859,16 +925,16 @@ class DB:
             )
 
     # ---------- 4a 修复 / 5a·4b 复现 / 5b·6c 回归 / 知识库回写 ----------
-    async def save_remediation(self, *, case_id: str, output: dict) -> None:
+    async def save_remediation(self, *, subtask_id: str, output: dict) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into remediations(case_id, change_type, target, fixed, work_item_key,
+                """insert into remediations(subtask_id, change_type, target, fixed, work_item_key,
                                             risk, diff_summary, payload)
                    values($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
-                   on conflict (case_id) do update set change_type=$2, target=$3, fixed=$4,
+                   on conflict (subtask_id) do update set change_type=$2, target=$3, fixed=$4,
                      work_item_key=$5, risk=$6, diff_summary=$7, payload=$8::jsonb,
                      created_at=now()""",
-                case_id,
+                subtask_id,
                 output.get("change_type"),
                 output.get("target"),
                 bool(output.get("fixed")),
@@ -878,14 +944,14 @@ class DB:
                 json.dumps(output, ensure_ascii=False),
             )
 
-    async def save_verification(self, *, case_id: str, output: dict) -> None:
+    async def save_verification(self, *, subtask_id: str, output: dict) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into verifications(case_id, mode, reproducible, fix_verified, attempts, payload)
+                """insert into verifications(subtask_id, mode, reproducible, fix_verified, attempts, payload)
                    values($1,$2,$3,$4,$5,$6::jsonb)
-                   on conflict (case_id, mode) do update set reproducible=$3, fix_verified=$4,
+                   on conflict (subtask_id, mode) do update set reproducible=$3, fix_verified=$4,
                      attempts=$5, payload=$6::jsonb, created_at=now()""",
-                case_id,
+                subtask_id,
                 output.get("mode") or "evidence",
                 output.get("reproducible"),
                 output.get("fix_verified"),
@@ -893,16 +959,16 @@ class DB:
                 json.dumps(output, ensure_ascii=False),
             )
 
-    async def save_regression(self, *, case_id: str, output: dict) -> None:
+    async def save_regression(self, *, subtask_id: str, output: dict) -> None:
         patch = output.get("guilty_patch") or {}
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into regressions(case_id, mode, is_regression, guilty_commit, guilty_pr,
+                """insert into regressions(subtask_id, mode, is_regression, guilty_commit, guilty_pr,
                                            confidence, payload)
                    values($1,$2,$3,$4,$5,$6,$7::jsonb)
-                   on conflict (case_id, mode) do update set is_regression=$3, guilty_commit=$4,
+                   on conflict (subtask_id, mode) do update set is_regression=$3, guilty_commit=$4,
                      guilty_pr=$5, confidence=$6, payload=$7::jsonb, created_at=now()""",
-                case_id,
+                subtask_id,
                 output.get("mode") or "check",
                 output.get("is_regression"),
                 patch.get("commit"),
@@ -914,13 +980,13 @@ class DB:
     async def kb_write(self, entry: dict) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into kb_entries(kind, component, signature, summary, case_id)
+                """insert into kb_entries(kind, component, signature, summary, subtask_id)
                    values($1,$2,$3,$4,$5)""",
                 entry.get("kind") or "failure",
                 entry.get("component") or "unknown",
                 entry.get("signature"),
                 str(entry.get("summary") or "")[:500],
-                entry.get("case_id"),
+                entry.get("subtask_id"),
             )
 
     async def kb_search(
@@ -940,18 +1006,18 @@ class DB:
         return [dict(r) for r in rows]
 
     async def save_daily_report(
-        self, *, day: str, report_md: str, metrics: dict, cases: list[dict]
+        self, *, day: str, report_md: str, metrics: dict, subtasks: list[dict]
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into daily_reports(day, report_md, metrics, cases, published_at)
+                """insert into daily_reports(day, report_md, metrics, subtasks, published_at)
                    values($1::date,$2,$3::jsonb,$4::jsonb,now())
                    on conflict (day) do update set report_md=$2, metrics=$3::jsonb,
-                     cases=$4::jsonb, published_at=now()""",
+                     subtasks=$4::jsonb, published_at=now()""",
                 _as_date(day),
                 report_md,
                 json.dumps(metrics, ensure_ascii=False),
-                json.dumps(cases, ensure_ascii=False),
+                json.dumps(subtasks, ensure_ascii=False),
             )
 
     async def get_daily_report(self, day: str) -> dict | None:
@@ -968,8 +1034,8 @@ class DB:
 
         start, end = day_range(day)
         async with self.pool.acquire() as conn:
-            cases = await conn.fetch(
-                "select signal, status, plan_source, signature from cases "
+            subtasks = await conn.fetch(
+                "select signal, status, plan_source, signature from subtasks "
                 "where created_at >= $1 and created_at < $2",
                 start,
                 end,
@@ -983,9 +1049,9 @@ class DB:
             )
             tats = await conn.fetch(
                 """select extract(epoch from (max(finished_at)-min(started_at)))*1000 as ms
-                   from stage_runs where case_id in
-                     (select case_id from cases where created_at >= $1 and created_at < $2)
-                   group by case_id having count(*)>1""",
+                   from stage_runs where subtask_id in
+                     (select subtask_id from subtasks where created_at >= $1 and created_at < $2)
+                   group by subtask_id having count(*)>1""",
                 start,
                 end,
             )
@@ -995,11 +1061,11 @@ class DB:
         from collections import Counter
 
         return {
-            "cases_total": len(cases),
-            "errors": sum(1 for c in cases if c["signal"] == "error"),
-            "observed_only": sum(1 for c in cases if c["signal"] == "none"),
-            "status_distribution": dict(Counter(c["status"] for c in cases)),
-            "plan_source_distribution": dict(Counter(c["plan_source"] for c in cases)),
+            "subtasks_total": len(subtasks),
+            "errors": sum(1 for c in subtasks if c["signal"] == "error"),
+            "observed_only": sum(1 for c in subtasks if c["signal"] == "none"),
+            "status_distribution": dict(Counter(c["status"] for c in subtasks)),
+            "plan_source_distribution": dict(Counter(c["plan_source"] for c in subtasks)),
             "rca_distribution": dict(Counter(r["rca"] for r in rcas if r["rca"])),
             "suppressed": sum(
                 (json.loads(s["counts"]) if isinstance(s["counts"], str) else s["counts"]).get(

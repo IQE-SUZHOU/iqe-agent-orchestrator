@@ -238,9 +238,9 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
     gate = str(payload.get("mode") or "gate1")
     src = payload.get("input", {}) or {}
-    case_id = src.get("case_id") or ctx.env.get("case_id")
-    if not case_id:
-        raise Blocked("schema_invalid", f"reviewer 输入缺少 case_id（gate={gate}）")
+    subtask_id = src.get("subtask_id") or ctx.env.get("subtask_id")
+    if not subtask_id:
+        raise Blocked("schema_invalid", f"reviewer 输入缺少 subtask_id（gate={gate}）")
     if gate not in ("gate1", "gate2", "gate3"):
         raise Blocked("schema_invalid", f"reviewer 不支持的 gate={gate}")
 
@@ -304,7 +304,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             + [f"requested_info: {r}" for r in requested]
         ),
         {
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "gate": gate,
             "verdict": verdict,
             "decision": decision,
@@ -319,7 +319,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "reviewer_gate",
         extra={
             "ctx": {
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "gate": gate,
                 "verdict": verdict,
                 "decision": decision,
@@ -329,7 +329,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     )
 
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "gate": gate,
         "verdict": verdict,
         "decision": decision,

@@ -5,13 +5,13 @@
 等价性的证据不能靠人读代码，要靠这份 fixture：**同一个输入快照，切换前后必须产出完全相同的
 状态、动词、路由、入参字段与落库 writer 序列**。
 
-做法：从运行中的编排层取真实 case 的 plan / trace / evidence，重建成 CaseState 快照，
+做法：从运行中的编排层取真实 subtask 的 plan / trace / evidence，重建成 SubtaskState 快照，
 然后用 **P3 之前的对手实现**（`legacy_step_semantics.build_input` / `verb_for` /
-`STATUS_AFTER` / `store_artifacts`，加上仍是内核的 `CaseEngine._route_for`）求值，把结果写盘。
+`STATUS_AFTER` / `store_artifacts`，加上仍是内核的 `SubtaskEngine._route_for`）求值，把结果写盘。
 新实现（node_registry 驱动）的等价性由 `tests/contract/test_nodes_parity.py` 对着这份 fixture 校验。
 
     python tools/capture_golden_traces.py --live http://172.31.0.3:30099
-    python tools/capture_golden_traces.py --live … --cases 01ABC…,01DEF…
+    python tools/capture_golden_traces.py --live … --subtasks 01ABC…,01DEF…
 
 已知边界（写在这里，别把它当成全链路回归）：
 * 执行序列取自 stage_runs（含分支跳过与回炉重跑），jump 的作废范围按 plan 顺序推断；
@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "orchestrator" / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from iqe_orchestrator.common.config import cfg  # noqa: E402
-from iqe_orchestrator.graph import CaseEngine  # noqa: E402
+from iqe_orchestrator.graph import SubtaskEngine  # noqa: E402
 
 # P3 之后 graph 不再硬编码 stage/mode 语义，golden 的「对手」搬到这份快照里，
 # 否则就是拿新代码量新代码（见该文件开头的说明）。
@@ -74,7 +74,7 @@ class _RecordingDB:
         self._evidence_rows = evidence_rows
         self.calls: list[tuple[str, dict]] = []
 
-    async def evidence(self, case_id: str) -> list[dict]:
+    async def evidence(self, subtask_id: str) -> list[dict]:
         return [{} for _ in range(self._evidence_rows)]
 
     async def save_review(self, **kw: Any) -> None:
@@ -100,26 +100,26 @@ class _RecordingDB:
     async def kb_write(self, item: dict) -> None:
         self.calls.append(("kb_write", {"kind": item.get("kind")}))
 
-    async def set_case_status(self, case_id: str, status: str, **kw: Any) -> None:
-        if "case_report" in kw:
-            rep = kw["case_report"] or {}
-            self.calls.append(("case_report", {"chars": len(rep.get("report_md") or "")}))
+    async def set_subtask_status(self, subtask_id: str, status: str, **kw: Any) -> None:
+        if "subtask_report" in kw:
+            rep = kw["subtask_report"] or {}
+            self.calls.append(("subtask_report", {"chars": len(rep.get("report_md") or "")}))
 
 
-def pick_cases(base: str, wanted: tuple[str, ...], explicit: list[str]) -> list[dict]:
+def pick_subtasks(base: str, wanted: tuple[str, ...], explicit: list[str]) -> list[dict]:
     """挑样本：优先显式指定；否则每个 workflow 各挑一条走得最远的（stage_count 最大）。"""
     if explicit:
-        # 显式指定时按 case 短前缀命名，避免和自动 pick 的同 workflow 文件互相覆盖
-        return [{"case_id": c, "workflow_key": f"case-{c[-8:]}"} for c in explicit]
-    items = fetch(base, "/api/cases?limit=400")["items"]
+        # 显式指定时按 subtask 短前缀命名，避免和自动 pick 的同 workflow 文件互相覆盖
+        return [{"subtask_id": c, "workflow_key": f"subtask-{c[-8:]}"} for c in explicit]
+    items = fetch(base, "/api/subtasks?limit=400")["items"]
     picked: list[dict] = []
     for wf in wanted:
         rows = [x for x in items if x.get("workflow_key") == wf and x.get("status") != "blocked"]
         if not rows:
             print(f"  跳过 {wf}：线上没有可用样本")
             continue
-        rows.sort(key=lambda x: (-int(x.get("stage_count") or 0), x["case_id"]))
-        picked.append({"case_id": rows[0]["case_id"], "workflow_key": wf})
+        rows.sort(key=lambda x: (-int(x.get("stage_count") or 0), x["subtask_id"]))
+        picked.append({"subtask_id": rows[0]["subtask_id"], "workflow_key": wf})
         # 带回炉的样本单独加一条（loops 非空 = 真的跳过 jump）
         jumped = [
             x
@@ -129,7 +129,7 @@ def pick_cases(base: str, wanted: tuple[str, ...], explicit: list[str]) -> list[
             and (x["progress"] or {}).get("loops")
         ]
         if jumped:
-            picked.append({"case_id": jumped[0]["case_id"], "workflow_key": f"{wf}:jumped"})
+            picked.append({"subtask_id": jumped[0]["subtask_id"], "workflow_key": f"{wf}:jumped"})
     return picked
 
 
@@ -145,7 +145,7 @@ async def run_legacy_step(
     """用 P3 之前的对手实现走一遍这一步，返回 (入参, 动词, 路由, 之后的状态)。"""
 
     def latest(st: str, md: str | None = None) -> dict:
-        return CaseEngine._latest(state, st, md)
+        return SubtaskEngine._latest(state, st, md)
 
     async def count() -> int:
         return evidence_count
@@ -158,7 +158,7 @@ async def run_legacy_step(
         today=_today,
     )
     verb = legacy.verb_for(stage, mode, output)
-    route = CaseEngine._route_for(state["plan"]["steps"][state["cursor"]], verb)
+    route = SubtaskEngine._route_for(state["plan"]["steps"][state["cursor"]], verb)
     status_after = (
         (route or {}).get("set_status") or legacy.STATUS_AFTER.get((stage, mode)) or state["status"]
     )
@@ -176,9 +176,9 @@ async def run_legacy_step(
     return built, verb, route, status_after
 
 
-async def freeze(base: str, case_id: str, label: str) -> dict:
-    detail = fetch(base, f"/api/cases/{case_id}/detail")
-    case, plan, trace = detail["case"], detail.get("plan") or {}, detail.get("trace") or []
+async def freeze(base: str, subtask_id: str, label: str) -> dict:
+    detail = fetch(base, f"/api/subtasks/{subtask_id}/detail")
+    subtask, plan, trace = detail["subtask"], detail.get("plan") or {}, detail.get("trace") or []
     evidence_count = len(detail.get("evidence") or [])
 
     # 每个 step 取最后一次成功的 output（回炉后重跑的就是最后一次）
@@ -210,21 +210,23 @@ async def freeze(base: str, case_id: str, label: str) -> dict:
                 if st["id"] in completed:
                     completed.remove(st["id"])
         state = {
-            "case_id": case_id,
-            "run_id": case["run_id"],
-            "scan_id": case.get("scan_id"),
-            "job": case["job"],
-            "build": case.get("build"),
-            "signal": case["signal"],
-            "signature": case.get("signature"),
-            "scenario_hint": case.get("scenario_hint"),
-            "payload": (case.get("payload") or {}).get("observation") or {},
+            "subtask_id": subtask_id,
+            "run_id": subtask["run_id"],
+            "scan_id": subtask.get("scan_id"),
+            "job": subtask["job"],
+            "build": subtask.get("build"),
+            "signal": subtask["signal"],
+            "signature": subtask.get("signature"),
+            "scenario_hint": subtask.get("scenario_hint"),
+            "payload": (subtask.get("payload") or {}).get("observation") or {},
             "plan": plan,
             "cursor": plan_idx[step_id],
             "completed": list(completed),
             "outputs": dict(outputs),
-            "review_loop_seq": len([c for c in completed if steps_lookup(steps, c)[1] == "gate1"]),
-            "status": case.get("status") or "created",
+            "review_loop_seq": len(
+                [c for c in completed if steps_lookup(steps, c)[1] == "gate1"]
+            ),
+            "status": subtask.get("status") or "created",
             "gen": 1,
         }
         output = row.get("output") or {}
@@ -259,12 +261,12 @@ async def freeze(base: str, case_id: str, label: str) -> dict:
         completed.append(step_id)
 
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "label": label,
-        "workflow_key": case.get("workflow_key"),
-        "final_status": case.get("status"),
-        "signal": case["signal"],
-        "job": case["job"],
+        "workflow_key": subtask.get("workflow_key"),
+        "final_status": subtask.get("status"),
+        "signal": subtask["signal"],
+        "job": subtask["job"],
         "plan_source": plan.get("source"),
         "evidence_count": evidence_count,
         "jump_replays": jumps,
@@ -306,21 +308,21 @@ def _today() -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description="冻结解释层行为为 golden fixture")
     ap.add_argument("--live", required=True, help="编排层地址，如 http://172.31.0.3:30099")
-    ap.add_argument("--cases", default="", help="逗号分隔的 case_id，指定后忽略 --pick")
+    ap.add_argument("--subtasks", default="", help="逗号分隔的 subtask_id，指定后忽略 --pick")
     ap.add_argument("--out", default=str(OUT_DIR))
     args = ap.parse_args()
 
-    explicit = [c.strip() for c in args.cases.split(",") if c.strip()]
-    picks = pick_cases(args.live, PICK_WORKFLOWS, explicit)
+    explicit = [c.strip() for c in args.subtasks.split(",") if c.strip()]
+    picks = pick_subtasks(args.live, PICK_WORKFLOWS, explicit)
     if not picks:
         print("没有可用样本", file=sys.stderr)
         return 1
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     for p in picks:
-        doc = asyncio.run(freeze(args.live, p["case_id"], p["workflow_key"]))
+        doc = asyncio.run(freeze(args.live, p["subtask_id"], p["workflow_key"]))
         if not doc["steps"]:
-            print(f"  跳过 {p['case_id']}：trace 里没有可对齐的 step")
+            print(f"  跳过 {p['subtask_id']}：trace 里没有可对齐的 step")
             continue
         path = out / f"{p['workflow_key']}.json"
         path.write_text(

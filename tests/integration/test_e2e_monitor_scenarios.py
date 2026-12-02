@@ -3,7 +3,7 @@
 
 用例分四层：
 
-1. **Monitor 场景矩阵**（19 个 ci_feed 夹具）：计数、建 Case 数、终态；
+1. **Monitor 场景矩阵**（19 个 ci_feed 夹具）：计数、建 Subtask 数、终态；
 2. **链路形态**：观察链（s1）/ 外部分支（s2 全链）/ 内部分支 / 测试免复现（s3）；
 3. **三道闸门**：gate1 回炉与驳回、gate3 工单质量、timeout 与 blocked；
 4. **计划层 / 幂等 / DLQ / 重放 / API / Web UI**。
@@ -37,7 +37,7 @@ TERMINAL = {"closed", "closed_rejected", "blocked"}
 
 
 def api(path: str, **kw) -> Any:
-    # 扫描类接口 wait=true 会一直等到 Case 终态（timeout 场景要 2 分钟以上），允许单点放宽超时
+    # 扫描类接口 wait=true 会一直等到 Subtask 终态（timeout 场景要 2 分钟以上），允许单点放宽超时
     timeout = kw.pop("timeout", 120)
     r = requests.request(kw.pop("method", "GET"), f"{BASE}{path}", timeout=timeout, **kw)
     if r.status_code >= 400:
@@ -90,164 +90,166 @@ def trigger_scan(scenario: str) -> dict:
 def wait_cases(scan_id: str, expect: int, timeout_s: int = 240) -> list[dict]:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        rows = q("select * from cases where scan_id=$1 order by created_at", scan_id)
+        rows = q("select * from subtasks where scan_id=$1 order by created_at", scan_id)
         if len(rows) >= expect and all(r["status"] in TERMINAL for r in rows):
             return rows
         time.sleep(2)
-    rows = q("select * from cases where scan_id=$1", scan_id)
+    rows = q("select * from subtasks where scan_id=$1", scan_id)
     raise AssertionError(
-        f"扫描 {scan_id} 的 Case 未全部终态：{[(r['case_id'][:8], r['status']) for r in rows]}"
+        f"扫描 {scan_id} 的 Subtask 未全部终态：{[(r['subtask_id'][:8], r['status']) for r in rows]}"
     )
 
 
-def runs_of(case_id: str) -> list[dict]:
+def runs_of(subtask_id: str) -> list[dict]:
     return q(
         "select stage, mode, step_id, attempt, status, error, output"
-        " from stage_runs where case_id=$1 order by id",
-        case_id,
+        " from stage_runs where subtask_id=$1 order by id",
+        subtask_id,
     )
 
 
-def stages_of(case_id: str) -> list[str]:
-    return [r["stage"] for r in runs_of(case_id)]
+def stages_of(subtask_id: str) -> list[str]:
+    return [r["stage"] for r in runs_of(subtask_id)]
 
 
-def path_of(case_id: str) -> list[tuple[str, str]]:
+def path_of(subtask_id: str) -> list[tuple[str, str]]:
     """实际执行过的 (stage, mode) 序列——分支是否正确，看这个。"""
-    return [(r["stage"], r["mode"]) for r in runs_of(case_id)]
+    return [(r["stage"], r["mode"]) for r in runs_of(subtask_id)]
 
 
-def output_of(case_id: str, stage: str, mode: str | None = None) -> dict:
-    rows = [r for r in runs_of(case_id) if r["stage"] == stage]
+def output_of(subtask_id: str, stage: str, mode: str | None = None) -> dict:
+    rows = [r for r in runs_of(subtask_id) if r["stage"] == stage]
     if mode:
         rows = [r for r in rows if r["mode"] == mode]
-    assert rows, f"{case_id} 没有 {stage}:{mode} 的执行记录"
+    assert rows, f"{subtask_id} 没有 {stage}:{mode} 的执行记录"
     return rows[-1]["output"] or {}
 
 
-def reviews_of(case_id: str, gate: str | None = None) -> list[dict]:
+def reviews_of(subtask_id: str, gate: str | None = None) -> list[dict]:
     # reviews 表只有 verdict/reason_code/checks/quality/loop_seq；decision 在 reviewer 的阶段输出里
-    sql = "select gate, verdict, reason_code, loop_seq, checks from reviews where case_id=$1"
-    rows = q(sql + " order by id", case_id)
+    sql = "select gate, verdict, reason_code, loop_seq, checks from reviews where subtask_id=$1"
+    rows = q(sql + " order by id", subtask_id)
     return [r for r in rows if r["gate"] == gate] if gate else rows
 
 
-def gate_outputs(case_id: str, gate: str) -> list[dict]:
+def gate_outputs(subtask_id: str, gate: str) -> list[dict]:
     """reviewer 每次过闸门的完整输出（decision/quality_scores 只在这里）。"""
     return [
         r["output"] or {}
-        for r in runs_of(case_id)
+        for r in runs_of(subtask_id)
         if r["stage"] == "reviewer" and r["mode"] == gate
     ]
 
 
-def trace_rows(case_id: str) -> list[dict]:
-    return api(f"/api/cases/{case_id}/trace")["items"]
+def trace_rows(subtask_id: str) -> list[dict]:
+    return api(f"/api/subtasks/{subtask_id}/trace")["items"]
 
 
 # --------------------------------------------------------------------------- Monitor 场景矩阵
 SCENARIOS: dict[str, dict[str, Any]] = {
-    "all_success": {"observed": 3, "promoted": 0, "suppressed": 0, "cases": 3, "signals": {"none"}},
+    "all_success": {"observed": 3, "promoted": 0, "suppressed": 0, "subtasks": 3, "signals": {"none"}},
     "new_failure": {
         "observed": 3,
         "promoted": 1,
         "suppressed": 0,
-        "cases": 3,
+        "subtasks": 3,
         "signals": {"error", "none"},
     },
     "known_issue_noise": {
         "observed": 3,
         "promoted": 0,
         "suppressed": 3,
-        "cases": 0,
+        "subtasks": 0,
         "signals": set(),
     },
     "mixed": {
         "observed": 4,
         "promoted": 1,
         "suppressed": 1,
-        "cases": 3,
+        "subtasks": 3,
         "signals": {"error", "none"},
     },
     "duplicate_merge": {
+        # job 拆分语义：test job 3 个同签名 build 合并成 1 个 subtask，
+        # image job 的独立新失败不再跨 job 合并 → 2 个 subtask
         "observed": 4,
-        "promoted": 1,
-        "suppressed": 3,
-        "cases": 1,
+        "promoted": 2,
+        "suppressed": 2,
+        "subtasks": 2,
         "signals": {"error"},
     },
     "flaky_unstable": {
         "observed": 1,
         "promoted": 1,
         "suppressed": 0,
-        "cases": 1,
+        "subtasks": 1,
         "signals": {"error"},
     },
     "aborted_infra": {
         "observed": 1,
         "promoted": 1,
         "suppressed": 0,
-        "cases": 1,
+        "subtasks": 1,
         "signals": {"error"},
     },
     "many_errors": {
         "observed": 5,
         "promoted": 5,
         "suppressed": 0,
-        "cases": 5,
+        "subtasks": 5,
         "signals": {"error"},
     },
     "blocked_no_machine": {
         "observed": 1,
         "promoted": 1,
         "suppressed": 0,
-        "cases": 1,
+        "subtasks": 1,
         "signals": {"error"},
     },
-    "timeout": {"observed": 1, "promoted": 1, "suppressed": 0, "cases": 1, "signals": {"error"}},
+    "timeout": {"observed": 1, "promoted": 1, "suppressed": 0, "subtasks": 1, "signals": {"error"}},
     "not_reproducible": {
         "observed": 1,
         "promoted": 1,
         "suppressed": 0,
-        "cases": 1,
+        "subtasks": 1,
         "signals": {"error"},
     },
-    "needs_info": {"observed": 1, "promoted": 1, "suppressed": 0, "cases": 1, "signals": {"error"}},
+    "needs_info": {"observed": 1, "promoted": 1, "suppressed": 0, "subtasks": 1, "signals": {"error"}},
     "insufficient": {
         "observed": 1,
         "promoted": 1,
         "suppressed": 0,
-        "cases": 1,
+        "subtasks": 1,
         "signals": {"error"},
     },
-    "reject": {"observed": 1, "promoted": 1, "suppressed": 0, "cases": 1, "signals": {"error"}},
-    "duplicate": {"observed": 1, "promoted": 1, "suppressed": 0, "cases": 1, "signals": {"error"}},
+    "reject": {"observed": 1, "promoted": 1, "suppressed": 0, "subtasks": 1, "signals": {"error"}},
+    "duplicate": {"observed": 1, "promoted": 1, "suppressed": 0, "subtasks": 1, "signals": {"error"}},
     "unknown_low_confidence": {
         "observed": 1,
         "promoted": 1,
         "suppressed": 0,
-        "cases": 1,
+        "subtasks": 1,
         "signals": {"error"},
     },
     "llm_warming": {
         "observed": 1,
         "promoted": 1,
         "suppressed": 0,
-        "cases": 1,
+        "subtasks": 1,
         "signals": {"error"},
     },
     "llm_invalid": {
         "observed": 1,
         "promoted": 1,
         "suppressed": 0,
-        "cases": 1,
+        "subtasks": 1,
         "signals": {"error"},
     },
     "source_unavailable": {
         "observed": 0,
         "promoted": 0,
         "suppressed": 0,
-        "cases": 0,
+        "subtasks": 0,
         "signals": set(),
         "scan_status": "blocked",
     },
@@ -268,35 +270,36 @@ def test_monitor_scenario_end_to_end(scenario: str):
         assert (
             counts.get("errors_promoted", counts.get("promoted", 0)) == exp["promoted"]
         ), f"{scenario}: promoted {counts}"
-    assert len(res["cases"]) == exp["cases"], f"{scenario}: 建 Case 数 {res['cases']}"
+    assert len(res["subtasks"]) == exp["subtasks"], f"{scenario}: 建 Subtask 数 {res['subtasks']}"
 
-    rows = wait_cases(scan_id, exp["cases"])
-    assert len(rows) == exp["cases"]
+    rows = wait_cases(scan_id, exp["subtasks"])
+    assert len(rows) == exp["subtasks"]
     if exp["signals"]:
         assert {r["signal"] for r in rows} == exp["signals"]
 
-    # Monitor 自身的 stage_run 记录（case_id 为空，靠 run_id 串联）
+    # Monitor 自身的 stage_run 记录：新链路每个 pipeline 一条 monitor 命令（run_scan 拆分）
     scan_runs = q("select stage, status, error from stage_runs where scan_id=$1", scan_id)
     mon = [r for r in scan_runs if r["stage"] == "monitor"]
-    assert len(mon) == 1
     if exp.get("scan_status") == "blocked":
-        assert mon[0]["status"] == "blocked"
-        assert (mon[0]["error"] or {}).get("code") == "source_unavailable"
-        assert not rows, "blocked 扫描不应建 Case"
+        # pipeline 清单为空（feed 缺失）→ 不推 monitor 命令，扫描直接 blocked
+        assert not mon and not res["tasks"], res
+        assert not rows, "blocked 扫描不应建 Subtask"
+        assert (res.get("error") or {}).get("code") == "source_unavailable", res
         assert q("select 1 from scans where scan_id=$1 and status='blocked'", scan_id)
         return
 
-    assert mon[0]["status"] == "done"
-    # 每个 Case 的计划来源与终态
+    assert len(mon) == len(res["tasks"]) >= 1, "每个 pipeline 一条 monitor 命令"
+    assert all(r["status"] == "done" for r in mon)
+    # 每个 Subtask 的计划来源与终态
     for r in rows:
-        assert r["plan_id"], f"Case {r['case_id']} 没有封存计划"
+        assert r["plan_id"], f"Subtask {r['subtask_id']} 没有封存计划"
         assert r["plan_source"] in ("workflow", "llm")
         assert (r["progress"] or {}).get("step_status"), "progress.step_status 为空"
-        assert stages_of(r["case_id"]), "无 stage_run 记录"
-    if exp["cases"]:
+        assert stages_of(r["subtask_id"]), "无 stage_run 记录"
+    if exp["subtasks"]:
         assert any(r["status"] in TERMINAL for r in rows)
-    # 同一扫描的 Case 共享 run_id（同一 correlation 链）
-    assert {r["run_id"] for r in rows} == {res["run_id"]} if exp["cases"] else True
+    # 同一扫描的 Subtask 共享 run_id（同一 correlation 链）
+    assert {r["run_id"] for r in rows} == {res["run_id"]} if exp["subtasks"] else True
 
 
 # --------------------------------------------------------------------------- 链路形态（关键设计断言）
@@ -307,13 +310,13 @@ def test_s1_observe_only_stops_after_triage_and_reporting():
     for c in rows:
         assert c["status"] == "closed", c["blocked_reason"]
         assert c["progress"]["workflow_key"] == "s1_observe_only", c["progress"]
-        assert path_of(c["case_id"]) == [("triage", "classify"), ("reporting", "case")]
-        out = output_of(c["case_id"], "triage", "classify")
+        assert path_of(c["subtask_id"]) == [("triage", "classify"), ("reporting", "subtask")]
+        out = output_of(c["subtask_id"], "triage", "classify")
         assert (
             out["rca"] == "unknown"
         ), out  # 契约枚举：driver/test/environment/infrastructure/unknown
         # 无报错 ⇒ 计划只有 2 步，不占用复现机位
-        assert [x["mode"] for x in c["progress"]["plan_steps"]] == ["classify", "case"]
+        assert [x["mode"] for x in c["progress"]["plan_steps"]] == ["classify", "subtask"]
         assert out["confidence"] < 0.7, out
 
 
@@ -323,7 +326,7 @@ def test_s2_full_external_branch_runs_all_stages_in_order():
     err = next(r for r in wait_cases(res["scan_id"], 3) if r["signal"] == "error")
     assert err["progress"]["workflow_key"] == "s2_full"
     assert err["status"] == "closed", err["blocked_reason"]
-    assert path_of(err["case_id"]) == [
+    assert path_of(err["subtask_id"]) == [
         ("triage", "classify"),
         ("reviewer", "gate1"),
         ("reproduction", "evidence"),
@@ -331,20 +334,20 @@ def test_s2_full_external_branch_runs_all_stages_in_order():
         ("regression", "bisect"),
         ("ticketing", "create"),
         ("reviewer", "gate3"),
-        ("reporting", "case"),
-    ], path_of(err["case_id"])
+        ("reporting", "subtask"),
+    ], path_of(err["subtask_id"])
 
-    gate1 = reviews_of(err["case_id"], "gate1")[-1]
+    gate1 = reviews_of(err["subtask_id"], "gate1")[-1]
     assert gate1["verdict"] == "approve", gate1
-    assert gate_outputs(err["case_id"], "gate1")[-1]["decision"] == "external", gate1
-    gate3 = reviews_of(err["case_id"], "gate3")[-1]
+    assert gate_outputs(err["subtask_id"], "gate1")[-1]["decision"] == "external", gate1
+    gate3 = reviews_of(err["subtask_id"], "gate3")[-1]
     assert gate3["verdict"] == "approve", gate3
 
-    tk = q1("select * from tickets where case_id=$1", err["case_id"])
+    tk = q1("select * from tickets where subtask_id=$1", err["subtask_id"])
     assert tk and tk["ticket_status"] in ("created", "linked_duplicate"), tk
     assert q(
-        "select 1 from stage_runs where case_id=$1 and stage='reporting' and status='done'",
-        err["case_id"],
+        "select 1 from stage_runs where subtask_id=$1 and stage='reporting' and status='done'",
+        err["subtask_id"],
     )
 
 
@@ -363,35 +366,46 @@ def test_known_issue_noise_is_suppressed_with_evidence():
     assert all(o.get("promoted_reason") is None for o in sup), "被抑制的观测不应有 promoted_reason"
 
 
-def test_duplicate_merge_creates_one_case_and_skips_controlled_repro():
+def test_duplicate_merge_splits_per_job_and_merges_same_signature():
+    """同 job 的重复 build 合并成一个 subtask；不同 job 各自拆分、不再跨 job 合并。"""
     res = trigger_scan("duplicate_merge")
-    row = wait_cases(res["scan_id"], 1)[0]
-    assert res["counts"]["suppressed"] == 3
-    assert row["signature"].startswith("test:"), row["signature"]
-    obs = (row["payload"] or {})["observation"]
+    rows = wait_cases(res["scan_id"], 2)
+    assert res["counts"]["suppressed"] == 2
+    # test job：3 个同签名 build 合并 → 1 个 subtask；注册表匹配 test:* → 走内部修复链
+    # 合并行特征：context 带 duplicate_builds（image job 的新失败签名同样 test: 开头，不能按前缀挑）
+    merged = next(
+        r for r in rows if ((r["payload"] or {}).get("observation") or {}).get("context", {}).get("duplicate_builds")
+    )
+    obs = (merged["payload"] or {})["observation"]
     assert obs["context"].get("duplicate_merge_count", 0) >= 2, obs["context"]
     assert obs["context"].get("duplicate_builds"), obs["context"]
-    # 注册表匹配 test:* 家族 → 跳过 4b 受控复现，只走内部修复链的 5a 验证
-    assert row["progress"]["workflow_key"] == "s3_test_no_repro", row["progress"]
-    assert path_of(row["case_id"]) == [
+    assert merged["progress"]["workflow_key"] == "s3_test_no_repro", merged["progress"]
+    assert path_of(merged["subtask_id"]) == [
         ("triage", "classify"),
         ("reviewer", "gate1"),
         ("remediation", "fix"),
         ("reproduction", "verify"),
         ("reviewer", "gate2"),
-        ("reporting", "case"),
-    ], path_of(row["case_id"])
-    assert row["status"] == "closed", row["blocked_reason"]
+        ("reporting", "subtask"),
+    ], path_of(merged["subtask_id"])
+    assert merged["status"] == "closed", merged["blocked_reason"]
+    # image job：独立新失败 → 独立 subtask（签名不同，不与 test job 合并）
+    others = [r for r in rows if r["subtask_id"] != merged["subtask_id"]]
+    assert len(others) == 1, [r["signature"] for r in rows]
+    assert others[0]["signature"] != merged["signature"], others[0]["signature"]
+    assert others[0]["subtask_id"].startswith("task_"), others[0]["subtask_id"]
+    # 两个 subtask 分属不同 task（taskid 不同但都来自本次 scan）
+    assert len({r["task_id"] for r in rows}) == 2, rows
 
 
 def test_aborted_infra_takes_internal_branch_without_evidence_run():
     """infra 中断判 internal：走 4a 修复 → 5a verify（不是 4b evidence）。"""
     res = trigger_scan("aborted_infra")
     row = wait_cases(res["scan_id"], 1)[0]
-    triage_out = output_of(row["case_id"], "triage", "classify")
+    triage_out = output_of(row["subtask_id"], "triage", "classify")
     assert triage_out["rca"] == "infrastructure", triage_out
     assert row["progress"]["workflow_key"] == "s2_full", row["progress"]
-    modes = path_of(row["case_id"])
+    modes = path_of(row["subtask_id"])
     assert ("remediation", "fix") in modes, modes
     assert ("reproduction", "verify") in modes, modes
     assert ("reproduction", "evidence") not in modes, modes
@@ -404,7 +418,7 @@ def test_flaky_unstable_marks_reproduction_flaky():
     row = wait_cases(res["scan_id"], 1)[0]
     obs = res["observations"][0]
     assert obs.get("promoted_reason") == "unstable_result", obs
-    out = output_of(row["case_id"], "reproduction", "evidence")
+    out = output_of(row["subtask_id"], "reproduction", "evidence")
     assert out["reproducible"] == "flaky", out
     # 复现矩阵：同参数三次重建，中间一次通过 → 不稳定度（契约字段是 matrix[].outcome）
     outcomes = [m["outcome"] for m in out["matrix"]]
@@ -420,7 +434,7 @@ def test_many_errors_all_terminal_and_signatures_distinct():
     # 五个签名互不相同（不同家族），说明指纹去重没有误并
     assert len({r["signature"] for r in rows}) == 5, [r["signature"] for r in rows]
     # 内部/外部两条分支都出现过：environment 类（0.72）也能过闸门 1
-    modes = {m for r in rows for m in path_of(r["case_id"])}
+    modes = {m for r in rows for m in path_of(r["subtask_id"])}
     assert ("remediation", "fix") in modes and ("reproduction", "evidence") in modes, modes
 
 
@@ -428,7 +442,7 @@ def test_reproduction_blocked_case_ends_blocked():
     res = trigger_scan("blocked_no_machine")
     row = wait_cases(res["scan_id"], 1)[0]
     assert row["status"] == "blocked", row["blocked_reason"]
-    runs = runs_of(row["case_id"])
+    runs = runs_of(row["subtask_id"])
     repro = [r for r in runs if r["stage"] == "reproduction"]
     assert repro and repro[0]["status"] == "blocked", repro
     assert (repro[0]["error"] or {}).get("code") == "source_unavailable", repro
@@ -438,7 +452,7 @@ def test_reproduction_blocked_case_ends_blocked():
 def test_source_unavailable_scan_is_blocked_and_recoverable():
     bad = trigger_scan("source_unavailable")
     assert bad["status"] == "blocked"
-    assert bad["counts"]["cases_created"] == 0
+    assert bad["counts"]["subtasks_created"] == 0
     # 恢复：再来一次正常扫描必须成功
     good = trigger_scan("all_success")
     assert good["status"] == "done"
@@ -451,19 +465,19 @@ def test_gate1_needs_info_loops_back_to_triage_then_approves():
     res = trigger_scan("needs_info")
     row = wait_cases(res["scan_id"], 1)[0]
     assert row["status"] == "closed", row["blocked_reason"]
-    stages = stages_of(row["case_id"])
+    stages = stages_of(row["subtask_id"])
     assert stages.count("triage") == 2, f"应回炉一次重跑 triage：{stages}"
     assert stages[-1] == "reporting", stages
     assert row["progress"]["review_loop_seq"] == 1, row["progress"]
 
-    gate1 = reviews_of(row["case_id"], "gate1")
+    gate1 = reviews_of(row["subtask_id"], "gate1")
     assert [r["verdict"] for r in gate1] == ["needs_info", "approve"], gate1
     assert gate1[0]["reason_code"] == "insufficient_evidence", gate1[0]
     # 机械预检其实是全通过的，是夹具把结论改严为 needs_info
     assert all(c["pass"] for c in gate1[0]["checks"]), gate1[0]["checks"]
-    assert gate_outputs(row["case_id"], "gate1")[-1]["decision"] == "external"
+    assert gate_outputs(row["subtask_id"], "gate1")[-1]["decision"] == "external"
     # 回炉后下游确实重新跑过（不是复用旧结论）
-    assert ("ticketing", "create") in path_of(row["case_id"])
+    assert ("ticketing", "create") in path_of(row["subtask_id"])
 
 
 def test_gate1_insufficient_exhausts_loops_and_rejects():
@@ -472,27 +486,27 @@ def test_gate1_insufficient_exhausts_loops_and_rejects():
     row = wait_cases(res["scan_id"], 1)[0]
     assert row["status"] == "closed_rejected", row["blocked_reason"]
     assert row["progress"]["review_loop_seq"] == 2, row["progress"]
-    gate1 = reviews_of(row["case_id"], "gate1")
+    gate1 = reviews_of(row["subtask_id"], "gate1")
     assert [r["verdict"] for r in gate1] == ["needs_info", "needs_info", "reject"], gate1
     assert gate1[-1]["reason_code"] == "loop_exhausted", gate1[-1]
-    assert "reporting" not in stages_of(row["case_id"])
+    assert "reporting" not in stages_of(row["subtask_id"])
 
 
 def test_gate1_reject_closes_without_reporting():
     res = trigger_scan("reject")
     row = wait_cases(res["scan_id"], 1)[0]
     assert row["status"] == "closed_rejected", row["blocked_reason"]
-    assert path_of(row["case_id"]) == [("triage", "classify"), ("reviewer", "gate1")]
-    assert reviews_of(row["case_id"], "gate1")[-1]["verdict"] == "reject"
+    assert path_of(row["subtask_id"]) == [("triage", "classify"), ("reviewer", "gate1")]
+    assert reviews_of(row["subtask_id"], "gate1")[-1]["verdict"] == "reject"
 
 
 def test_gate3_accepts_linked_duplicate_ticket():
     """ticketing 查重命中 → linked_duplicate；闸门 3 的 duplicate_consistent 必须放行。"""
     res = trigger_scan("duplicate")
     row = wait_cases(res["scan_id"], 1)[0]
-    tk = q1("select * from tickets where case_id=$1", row["case_id"])
+    tk = q1("select * from tickets where subtask_id=$1", row["subtask_id"])
     assert tk["ticket_status"] == "linked_duplicate" and tk["duplicate_of"], tk
-    gate3 = reviews_of(row["case_id"], "gate3")[-1]
+    gate3 = reviews_of(row["subtask_id"], "gate3")[-1]
     assert gate3["verdict"] == "approve", gate3
     check = next(c for c in gate3["checks"] if c["id"] == "duplicate_consistent")
     assert check["pass"] is True, gate3["checks"]
@@ -502,14 +516,14 @@ def test_gate3_accepts_linked_duplicate_ticket():
 def test_reproduction_not_reproducible_and_timeout_paths():
     res = trigger_scan("not_reproducible")
     row = wait_cases(res["scan_id"], 1)[0]
-    out = output_of(row["case_id"], "reproduction", "evidence")
+    out = output_of(row["subtask_id"], "reproduction", "evidence")
     assert out["reproducible"] == "no", out
     assert row["status"] in ("closed", "blocked")
 
     # 夹具 sleep 75s > s2_full 的 e1 timeout_s 60 → 两次都超时 → blocked
     res2 = trigger_scan("timeout")
     row2 = wait_cases(res2["scan_id"], 1, timeout_s=300)[0]
-    runs = [r for r in runs_of(row2["case_id"]) if r["stage"] == "reproduction"]
+    runs = [r for r in runs_of(row2["subtask_id"]) if r["stage"] == "reproduction"]
     assert len(runs) == 2 and all(r["status"] in ("timeout", "late") for r in runs), runs
     assert row2["status"] == "blocked", row2["blocked_reason"]
     assert "timeout" in (row2["blocked_reason"] or "").lower(), row2["blocked_reason"]
@@ -518,9 +532,9 @@ def test_reproduction_not_reproducible_and_timeout_paths():
 def test_triage_low_confidence_gates_gate1():
     res = trigger_scan("unknown_low_confidence")
     row = wait_cases(res["scan_id"], 1)[0]
-    out = output_of(row["case_id"], "triage", "classify")
+    out = output_of(row["subtask_id"], "triage", "classify")
     assert out["rca"] == "unknown" and out["confidence"] < 0.7, out
-    gate1 = reviews_of(row["case_id"], "gate1")[-1]
+    gate1 = reviews_of(row["subtask_id"], "gate1")[-1]
     conf_check = next(c for c in gate1["checks"] if c["id"] == "triage_confident")
     assert conf_check["pass"] is False, gate1["checks"]
     assert row["status"] == "closed_rejected", row["blocked_reason"]
@@ -530,9 +544,9 @@ def test_triage_low_confidence_gates_gate1():
 def test_registry_match_wins_and_plan_is_sealed():
     res = trigger_scan("new_failure")
     row = wait_cases(res["scan_id"], 3)[0]
-    plan = api(f"/api/cases/{row['case_id']}/plan")
+    plan = api(f"/api/subtasks/{row['subtask_id']}/plan")
     assert plan["source"] == "workflow" and plan["workflow_key"]
-    yaml_text = api(f"/api/cases/{row['case_id']}/plan.yaml")
+    yaml_text = api(f"/api/subtasks/{row['subtask_id']}/plan.yaml")
     assert "steps:" in yaml_text and plan["yaml_sha256"], yaml_text[:120]
     import hashlib
 
@@ -542,11 +556,11 @@ def test_registry_match_wins_and_plan_is_sealed():
 def test_llm_fallback_used_when_registry_has_no_match():
     res = trigger_scan("llm_warming")
     row = wait_cases(res["scan_id"], 1)[0]
-    plan = api(f"/api/cases/{row['case_id']}/plan")
+    plan = api(f"/api/subtasks/{row['subtask_id']}/plan")
     assert plan["source"] == "llm", plan
     assert plan["rationale"], "LLM 计划必须有 rationale"
     assert plan["degraded"] is False
-    modes = path_of(row["case_id"])
+    modes = path_of(row["subtask_id"])
     assert ("triage", "classify") in modes and ("reviewer", "gate3") in modes, modes
     assert row["status"] == "closed", row["blocked_reason"]
     assert row["plan_source"] == "llm"
@@ -555,11 +569,11 @@ def test_llm_fallback_used_when_registry_has_no_match():
 def test_invalid_llm_plan_is_rejected_and_degrades_to_builtin():
     res = trigger_scan("llm_invalid")
     row = wait_cases(res["scan_id"], 1)[0]
-    plan = api(f"/api/cases/{row['case_id']}/plan")
+    plan = api(f"/api/subtasks/{row['subtask_id']}/plan")
     assert plan["degraded"] is True, plan
     assert plan["workflow_key"] == "s2_full", plan
     assert "degraded" in (plan["rationale"] or "").lower(), plan["rationale"]
-    assert ("reproduction", "evidence") in path_of(row["case_id"])
+    assert ("reproduction", "evidence") in path_of(row["subtask_id"])
     assert row["status"] == "closed", row["blocked_reason"]
 
 
@@ -585,7 +599,7 @@ def test_case_and_daily_reports():
     assert ev, "编排层汇总日报后应留一条 report_md 证据"
     rep = api(f"/api/daily-report?day={day}")
     metrics = rep["metrics"]
-    assert metrics.get("cases_total", 0) > 0, metrics
+    assert metrics.get("subtasks_total", 0) > 0, metrics
     assert metrics.get("scans", 0) > 0, metrics
     assert "report_md" in rep and len(rep["report_md"]) > 200, rep["report_md"][:120]
     assert "##" in rep["report_md"]
@@ -640,14 +654,14 @@ def test_replay_reuses_plan_and_is_idempotent_per_attempt():
     res = trigger_scan("new_failure")
     rows = wait_cases(res["scan_id"], 3)
     err = next(r for r in rows if r["signal"] == "error")
-    before = q("select idempotency_key from stage_runs where case_id=$1", err["case_id"])
-    api(f"/api/cases/{err['case_id']}/replay", method="POST")
-    after = q("select idempotency_key, status from stage_runs where case_id=$1", err["case_id"])
+    before = q("select idempotency_key from stage_runs where subtask_id=$1", err["subtask_id"])
+    api(f"/api/subtasks/{err['subtask_id']}/replay", method="POST")
+    after = q("select idempotency_key, status from stage_runs where subtask_id=$1", err["subtask_id"])
     new_keys = {r["idempotency_key"] for r in after} - {r["idempotency_key"] for r in before}
     assert new_keys, "重放应产生新 attempt 的执行记录"
     assert all(k.split(":")[-1] == "2" for k in new_keys), new_keys
     assert all(r["status"] in ("done", "blocked") for r in after), after
-    row = q1("select status, progress from cases where case_id=$1", err["case_id"])
+    row = q1("select status, progress from subtasks where subtask_id=$1", err["subtask_id"])
     assert row["progress"]["gen"] == 2, row["progress"]
 
 
@@ -655,14 +669,14 @@ def test_api_surface_health_and_stats():
     h = api("/healthz")
     assert h["status"] == "ok" and h["svc"] == "orchestrator"
     s = api("/api/stats")
-    assert s["stages"] and s["cases"] and s["remediations"] and s["regressions"]
+    assert s["stages"] and s["subtasks"] and s["remediations"] and s["regressions"]
     w = api("/api/workflows")
     keys = {x["key"] for x in w["items"]}
     assert keys == {"s1_observe_only", "s2_full", "s3_test_no_repro"}, keys
     sc = api("/api/scenarios")
     assert "source_unavailable" not in sc["feed_scenarios"], "source_unavailable 必须故意没有夹具"
     metrics = api("/metrics")
-    assert "ci_dispatch_total" in metrics and "ci_cases_finished_total" in metrics, metrics[:300]
+    assert "ci_dispatch_total" in metrics and "ci_subtasks_finished_total" in metrics, metrics[:300]
 
 
 # --------------------------------------------------------------------------- Web UI（Vue SPA）与其数据契约
@@ -672,15 +686,15 @@ def test_ui_spa_shell_and_aggregate_endpoints():
     页面本身是静态壳，数据一律走 /api/* 聚合端点——这条用例钉住两件事：
       1) SPA 壳与深链接可访问，且服务端路径绝不回落到 HTML 壳
          （历史坑是 TemplateResponse 签名变 500；现在的坑是前端按字段名渲染）；
-      2) 详情页聚合端点 /api/cases/{id}/detail 的键与前端契约一致。
+      2) 详情页聚合端点 /api/subtasks/{id}/detail 的键与前端契约一致。
     """
     res = trigger_scan("new_failure")
     rows = wait_cases(res["scan_id"], 3)
     err_case = next(r for r in rows if r["signal"] == "error")
-    case_id = err_case["case_id"]
+    subtask_id = err_case["subtask_id"]
 
     # SPA 壳：根路径与前端深链接
-    for path in ("/ui/", f"/ui/cases/{case_id}", "/ui/plans", "/ui/health"):
+    for path in ("/ui/", f"/ui/subtasks/{subtask_id}", "/ui/plans", "/ui/health"):
         r = requests.get(f"{BASE}{path}", timeout=60)
         assert r.status_code == 200, (path, r.status_code, r.text[:300])
         assert "text/html" in r.headers.get("content-type", ""), (path, r.headers)
@@ -706,13 +720,13 @@ def test_ui_spa_shell_and_aggregate_endpoints():
 
     # 聚合端点：首页 KPI、计数器、详情页全量键
     totals = api("/api/totals")
-    assert {"cases", "stage_runs", "plans", "evidence", "dlq"} <= set(totals), totals
-    assert totals["cases"] >= 3 and totals["stage_runs"] > 0, totals
+    assert {"subtasks", "stage_runs", "plans", "evidence", "dlq"} <= set(totals), totals
+    assert totals["subtasks"] >= 3 and totals["stage_runs"] > 0, totals
     assert "ci_" in api("/api/counters"), api("/api/counters")[:200]
 
-    detail = api(f"/api/cases/{case_id}/detail")
+    detail = api(f"/api/subtasks/{subtask_id}/detail")
     assert {
-        "case",
+        "subtask",
         "plan",
         "plan_yaml",
         "trace",
@@ -724,12 +738,12 @@ def test_ui_spa_shell_and_aggregate_endpoints():
         "regressions",
         "kb_entries",
     } <= set(detail), sorted(detail)
-    progress = detail["case"].get("progress") or {}
+    progress = detail["subtask"].get("progress") or {}
     assert progress.get("plan_steps") and "step_status" in progress, progress
 
     # 详情页里的 plan.yaml 原文与 UI 上显示的计划同源（sha256 可核对）
-    plan = api(f"/api/cases/{case_id}/plan")
-    raw = api(f"/api/cases/{case_id}/plan.yaml")
+    plan = api(f"/api/subtasks/{subtask_id}/plan")
+    raw = api(f"/api/subtasks/{subtask_id}/plan.yaml")
     assert plan["plan_id"] in raw, raw[:300]
     assert plan["steps"], plan
     assert "plan_yaml" in detail and detail["plan"], detail["plan"]

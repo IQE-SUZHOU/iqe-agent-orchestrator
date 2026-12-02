@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""活体等价性验收：真实 case × 真实 plan × 真实 Agent 出参（doc 09 P3/P4）。
+"""活体等价性验收：真实 subtask × 真实 plan × 真实 Agent 出参（doc 09 P3/P4）。
 
-对每个 case 的 trace 执行序列重建 CaseState 快照，然后同一份快照跑两遍：
+对每个 subtask 的 trace 执行序列重建 SubtaskState 快照，然后同一份快照跑两遍：
   A) tools/legacy_step_semantics（P3 之前的 graph.py 实现，冻结）
   B) 现在的 graph._store_artifacts / node_registry（注册表驱动）
 比对 入参 / 动词 / 路由 / 之后状态 / 落库调用序列。这是 golden 之外的第二重保险：
@@ -30,13 +30,13 @@ BASE = "http://127.0.0.1:8080"
 #: 两边都覆盖到的节点 / 状态，用来确认样本真的走全了。
 COVERED_NODES: set[str] = set()
 COVERED_STATUS: set[str] = set()
-#: monitor.scan 不在 case 计划里（Scheduler 触发），永远不该出现在这里。
+#: monitor.scan 不在 subtask 计划里（Scheduler 触发），永远不该出现在这里。
 CAPTURE_UNREACHABLE = "monitor.scan"
 
 
-async def check_case(case_id: str) -> tuple[int, list[str]]:
-    detail = cap.fetch(BASE, f"/api/cases/{case_id}/detail")
-    case, plan, trace = detail["case"], detail.get("plan") or {}, detail.get("trace") or []
+async def check_subtask(subtask_id: str) -> tuple[int, list[str]]:
+    detail = cap.fetch(BASE, f"/api/subtasks/{subtask_id}/detail")
+    subtask, plan, trace = detail["subtask"], detail.get("plan") or {}, detail.get("trace") or []
     evidence_count = len(detail.get("evidence") or [])
     steps = plan.get("steps") or []
     plan_idx = {st["id"]: n for n, st in enumerate(steps)}
@@ -46,7 +46,7 @@ async def check_case(case_id: str) -> tuple[int, list[str]]:
             last_out[row["step_id"]] = row.get("output") or {}
 
     snap = nr.current()
-    eng = graph_mod.CaseEngine.__new__(graph_mod.CaseEngine)
+    eng = graph_mod.SubtaskEngine.__new__(graph_mod.SubtaskEngine)
     diffs: list[str] = []
     n = 0
     completed: list[str] = []
@@ -68,23 +68,21 @@ async def check_case(case_id: str) -> tuple[int, list[str]]:
                     completed.remove(st["id"])
         output = last_out.get(step_id) or {}
         state = {
-            "case_id": case_id,
-            "run_id": case["run_id"],
-            "scan_id": case.get("scan_id"),
-            "job": case["job"],
-            "build": case.get("build"),
-            "signal": case["signal"],
-            "signature": case.get("signature"),
-            "scenario_hint": case.get("scenario_hint"),
-            "payload": (case.get("payload") or {}).get("observation") or {},
+            "subtask_id": subtask_id,
+            "run_id": subtask["run_id"],
+            "scan_id": subtask.get("scan_id"),
+            "job": subtask["job"],
+            "build": subtask.get("build"),
+            "signal": subtask["signal"],
+            "signature": subtask.get("signature"),
+            "scenario_hint": subtask.get("scenario_hint"),
+            "payload": (subtask.get("payload") or {}).get("observation") or {},
             "plan": plan,
             "cursor": plan_idx[step_id],
             "completed": list(completed),
             "outputs": dict(outputs),
-            "review_loop_seq": len(
-                [c for c in completed if cap.steps_lookup(steps, c)[1] == "gate1"]
-            ),
-            "status": case.get("status") or "created",
+            "review_loop_seq": len([c for c in completed if cap.steps_lookup(steps, c)[1] == "gate1"]),
+            "status": subtask.get("status") or "created",
             "gen": 1,
         }
         n += 1
@@ -97,13 +95,13 @@ async def check_case(case_id: str) -> tuple[int, list[str]]:
         eng.db = db_b
         built_b = await nr.resolve_input(node, eng._resolve_ctx(state))
         verb_b = nr.resolve_verb(node, output)
-        route_b = graph_mod.CaseEngine._route_for(raw, verb_b)
+        route_b = graph_mod.SubtaskEngine._route_for(raw, verb_b)
         status_b = (route_b or {}).get("set_status") or node["status_on_success"] or state["status"]
         await eng._store_artifacts(state, node, output, status_b)
 
         COVERED_NODES.add(f"{stage}.{mode}")
         COVERED_STATUS.add(status_b)
-        tag = f"{case_id[-6:]}/{step_id}({stage}.{mode})"
+        tag = f"{subtask_id[-6:]}/{step_id}({stage}.{mode})"
         if cap.normalize(built_a, cap._today()) != cap.normalize(built_b, cap._today()):
             only_a = {k: v for k, v in built_a.items() if k not in built_b}
             only_b = {k: v for k, v in built_b.items() if k not in built_a}
@@ -133,28 +131,26 @@ def main() -> int:
     global BASE
     ap = argparse.ArgumentParser(description="对着运行中的实例做新旧解释器等价比对")
     ap.add_argument("--live", default=BASE, help="编排层地址，如 http://127.0.0.1:8080")
-    ap.add_argument(
-        "--limit", type=int, default=80, help="取样 case 数（按走到的阶段数排序取前 N）"
-    )
-    ap.add_argument("--cases", default="", help="逗号分隔的 case_id，指定后忽略 --limit")
+    ap.add_argument("--limit", type=int, default=80, help="取样 subtask 数（按走到的阶段数排序取前 N）")
+    ap.add_argument("--subtasks", default="", help="逗号分隔的 subtask_id，指定后忽略 --limit")
     args = ap.parse_args()
     BASE = args.live
-    explicit = [c.strip() for c in args.cases.split(",") if c.strip()]
+    explicit = [c.strip() for c in args.subtasks.split(",") if c.strip()]
     if explicit:
         wanted = explicit
     else:
-        items = cap.fetch(BASE, "/api/cases?limit=400")["items"]
-        items.sort(key=lambda x: (-int(x.get("stage_count") or 0), x["case_id"]))
-        wanted = [x["case_id"] for x in items[: args.limit]]
+        items = cap.fetch(BASE, "/api/subtasks?limit=400")["items"]
+        items.sort(key=lambda x: (-int(x.get("stage_count") or 0), x["subtask_id"]))
+        wanted = [x["subtask_id"] for x in items[: args.limit]]
     total = 0
     all_diffs: list[str] = []
     for cid in wanted:
-        n, diffs = asyncio.run(check_case(cid))
+        n, diffs = asyncio.run(check_subtask(cid))
         total += n
         all_diffs += diffs
     missing = sorted(set(nr.load().nodes) - COVERED_NODES - {CAPTURE_UNREACHABLE})
     print(
-        f"比对 {len(wanted)} 个 case / {total} 次 step 解释；"
+        f"比对 {len(wanted)} 个 subtask / {total} 次 step 解释；"
         f"覆盖 {len(COVERED_NODES)}/12 个在计划内的节点、{len(COVERED_STATUS)} 种状态"
         + (f"；样本里没走到：{missing}" if missing else "")
     )

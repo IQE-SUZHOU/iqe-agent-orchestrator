@@ -9,7 +9,7 @@ P2 的口径是「只生成、只装载、只对照」，P3 把执行路径切�
 2. **词表与代码同源**：verbs / statuses / jump_verbs / terminal_statuses
    对齐 ``plan.py`` 与 ``graph.TERMINAL_STATUSES``；``status_on_success`` 对齐
    ``legacy.STATUS_AFTER``，并再用 golden 里 36 次真实 step 的 ``status_after`` 交叉验证。
-3. **输入绑定等价**（核心）：拿构造出来的 CaseState 变体，
+3. **输入绑定等价**（核心）：拿构造出来的 SubtaskState 变体，
    把 ``legacy.build_input`` 和注册表解释器 ``resolve_input`` 双跑，
    逐节点断言结果**逐字段相等**；再用 golden 里 36 次真实 step 的 ``input_fields``
    交叉验证字段集合（值不影响键，所以这一步和上一条互补）。
@@ -47,14 +47,14 @@ from iqe_orchestrator import graph as graph_mod  # noqa: E402
 from iqe_orchestrator.common import node_registry as nr  # noqa: E402
 from iqe_orchestrator.common.config import cfg  # noqa: E402
 from iqe_orchestrator.common.contracts import mode_authority  # noqa: E402
-from iqe_orchestrator.graph import TERMINAL_STATUSES, CaseEngine  # noqa: E402
+from iqe_orchestrator.graph import TERMINAL_STATUSES, SubtaskEngine  # noqa: E402
 from iqe_orchestrator.plan import JUMP_VERBS, ROUTE_VERBS, STATUS_ENUM  # noqa: E402
 
 #: P3 之前的解释层语义快照：切完执行路径之后，它是唯一还能站出来说「原来是这样」的对手。
 sys.path.insert(0, str(ROOT / "tools"))
 import legacy_step_semantics as legacy  # noqa: E402
 
-#: monitor.scan 不在 case 计划内（由 scan.py 驱动），今天的 _build_input 根本不认识它。
+#: monitor.scan 不在 subtask 计划内（由 scan.py 驱动），今天的 _build_input 根本不认识它。
 OUT_OF_PLAN = "monitor.scan"
 
 
@@ -94,7 +94,7 @@ def test_node_keys_match_contract_modes(snap: nr.Snapshot):
 
 
 def test_enabled_only_for_in_plan_nodes(snap: nr.Snapshot):
-    assert snap.nodes[OUT_OF_PLAN]["enabled"] is False, "monitor.scan 不在 case 计划内"
+    assert snap.nodes[OUT_OF_PLAN]["enabled"] is False, "monitor.scan 不在 subtask 计划内"
     disabled = {k for k, n in snap.nodes.items() if not n["enabled"]}
     assert disabled == {OUT_OF_PLAN}
 
@@ -151,14 +151,14 @@ def test_golden_status_after_matches_declared(snap: nr.Snapshot):
 def test_state_section_matches_case_state(snap: nr.Snapshot):
     from typing import get_type_hints
 
-    hints = set(get_type_hints(graph_mod.CaseState))
+    hints = set(get_type_hints(graph_mod.SubtaskState))
     declared = set(snap.doc["state"])
     assert hints <= declared, f"state 段缺键：{sorted(hints - declared)}"
-    # P4 之前 state 段多一个「计划中的键」nodes_version；现在 CaseState 已有它，
+    # P4 之前 state 段多一个「计划中的键」nodes_version；现在 SubtaskState 已有它，
     # 两边必须严格一一对应——provider 想读没声明的键会在装载期就被拦住。
-    assert (
-        declared == hints
-    ), f"state 段与 CaseState 不一致：多 {sorted(declared - hints)} 缺 {sorted(hints - declared)}"
+    assert declared == hints, (
+        f"state 段与 SubtaskState 不一致：多 {sorted(declared - hints)} 缺 {sorted(hints - declared)}"
+    )
     for key in snap.invalidate_on_jump:
         assert snap.doc["state"][key].get("invalidate_on_jump") is True
 
@@ -201,7 +201,8 @@ PLAN_STEPS = [
     {"id": "k1", "stage": "ticketing", "mode": "create"},
     {"id": "r2", "stage": "reviewer", "mode": "gate2"},
     {"id": "r3", "stage": "reviewer", "mode": "gate3"},
-    {"id": "p1", "stage": "reporting", "mode": "case"},
+    {"id": "p1", "stage": "reporting", "mode": "subtask"},
+    {"id": "p2", "stage": "reporting", "mode": "daily"},
 ]
 
 FULL_OUTPUTS: dict[str, dict] = {
@@ -224,7 +225,8 @@ FULL_OUTPUTS: dict[str, dict] = {
     "k1": {"ticket_status": "created", "ticket_id": "IQE-1"},
     "r2": {"verdict": "approve"},
     "r3": {"verdict": "approve"},
-    "p1": {"report_md": "# case"},
+    "p1": {"report_md": "# subtask"},
+    "p2": {"report_md": "# daily", "metrics": {"subtasks": []}},
 }
 
 #: 出参全 falsy：把 ``or`` 语义（空串也兜底）钉死。
@@ -247,7 +249,7 @@ FALSY_OUTPUTS: dict[str, dict] = {
 
 def _state(**over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "case_id": "01PARITYCASE000000000000AA",
+        "subtask_id": "01PARITYCASE000000000000AA",
         "run_id": "run-1",
         "job": "os-staging-test",
         "build": 1282,
@@ -311,8 +313,8 @@ class _FakeDB:
         self.count = count
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def evidence(self, case_id: str) -> list[dict]:
-        self.calls.append(("evidence", {"case_id": case_id}))
+    async def evidence(self, subtask_id: str) -> list[dict]:
+        self.calls.append(("evidence", {"subtask_id": subtask_id}))
         return [{"id": i} for i in range(self.count)]
 
     async def save_review(self, **kw: Any) -> None:
@@ -336,17 +338,17 @@ class _FakeDB:
     async def kb_write(self, payload: Any) -> None:
         self.calls.append(("kb_write", {"payload": payload}))
 
-    async def set_case_status(self, case_id: str, status: str, **kw: Any) -> None:
-        self.calls.append(("set_case_status", {"case_id": case_id, "status": status, **kw}))
+    async def set_subtask_status(self, subtask_id: str, status: str, **kw: Any) -> None:
+        self.calls.append(("set_subtask_status", {"subtask_id": subtask_id, "status": status, **kw}))
 
 
 def _ctx(state: dict[str, Any], db: _FakeDB) -> nr.ResolveContext:
     async def count() -> int:
-        return len(await db.evidence(state["case_id"]))
+        return len(await db.evidence(state["subtask_id"]))
 
     return nr.ResolveContext(
         state=state,
-        latest=lambda stage, mode: CaseEngine._latest(state, stage, mode),
+        latest=lambda stage, mode: SubtaskEngine._latest(state, stage, mode),
         evidence_count=count,
         today=graph_mod._today,
     )
@@ -356,12 +358,12 @@ async def _legacy_input(state: dict[str, Any], db: _FakeDB, raw: dict[str, str])
     """调 P3 之前的 _build_input：latest / 证据计数 / 今天都由外部注入。"""
 
     async def count() -> int:
-        return len(await db.evidence(state["case_id"]))
+        return len(await db.evidence(state["subtask_id"]))
 
     return await legacy.build_input(
         state,
         raw,
-        latest=lambda st, md=None: CaseEngine._latest(state, st, md),
+        latest=lambda st, md=None: SubtaskEngine._latest(state, st, md),
         evidence_count=count,
         today=graph_mod._today,
     )
@@ -501,7 +503,7 @@ WRITER_TO_METHOD = {
     "regression": "save_regression",
     "ticket": "save_ticket",
     "kb_write": "kb_write",
-    "case_report": "set_case_status",
+    "subtask_report": "set_subtask_status",
 }
 
 ARTIFACT_OUTPUTS: list[dict[str, Any]] = [
@@ -509,8 +511,8 @@ ARTIFACT_OUTPUTS: list[dict[str, Any]] = [
     {"verdict": "approve", "decision": "internal"},
     {"ticket_status": "created", "backend": "gitlab"},
     {"ticket_status": None},
-    {"kb_writes": [{"kind": "fix", "text": "x"}, {"kind": "fix", "text": "y", "case_id": "other"}]},
-    {"report_md": "# md", "day": "2026-01-01", "metrics": {"cases": ["a"], "ok": 1}},
+    {"kb_writes": [{"kind": "fix", "text": "x"}, {"kind": "fix", "text": "y", "subtask_id": "other"}]},
+    {"report_md": "# md", "day": "2026-01-01", "metrics": {"subtasks": ["a"], "ok": 1}},
 ]
 
 
@@ -677,7 +679,7 @@ def test_graph_no_longer_hardcodes_node_semantics():
         "evidence",
         "bisect",
         "create",
-        "case",
+        "subtask",
         "daily",
     ]
     hits = [w for w in words if f'"{w}"' in src]

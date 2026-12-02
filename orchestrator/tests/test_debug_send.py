@@ -20,19 +20,19 @@ client = TestClient(app)
 
 class FakeDB:
     def __init__(self) -> None:
-        self.cases: list[dict] = []
+        self.subtasks: list[dict] = []
         self.status: list[tuple[str, str]] = []
         self.evidence_rows: list[dict] = []
         self.trace_rows: list[dict] | None = None
         self.gw: FakeGateway | None = None
 
-    async def create_case(self, **kw: Any) -> None:
-        self.cases.append(kw)
+    async def create_subtask(self, **kw: Any) -> None:
+        self.subtasks.append(kw)
 
-    async def evidence(self, case_id: str) -> list[dict]:
+    async def evidence(self, subtask_id: str) -> list[dict]:
         return self.evidence_rows
 
-    async def trace(self, case_id: str) -> list[dict]:
+    async def trace(self, subtask_id: str) -> list[dict]:
         if self.trace_rows is not None:
             return self.trace_rows
         # 真库里 trace 行带 idempotency_key，端点靠它对上这一次投递
@@ -48,8 +48,8 @@ class FakeDB:
             ]
         return []
 
-    async def set_case_status(self, case_id: str, status: str, **extra: Any) -> None:
-        self.status.append((case_id, status))
+    async def set_subtask_status(self, subtask_id: str, status: str, **extra: Any) -> None:
+        self.status.append((subtask_id, status))
 
 
 class FakeGateway:
@@ -95,31 +95,21 @@ def test_happy_path_returns_counts_and_case(rt):
     res = client.post("/api/dev/agents/monitor/send", json=OK_SCAN)
     assert res.status_code == 200, res.text
     body = res.json()
-    for key in (
-        "case_id",
-        "idempotency_key",
-        "stage",
-        "mode",
-        "published",
-        "evidence_rows",
-        "dlq_rows",
-    ):
+    for key in ("subtask_id", "idempotency_key", "stage", "mode", "published", "evidence_rows", "dlq_rows"):
         assert key in body, f"前端契约缺 {key}"
     assert body["evidence_rows"] == 1
     assert body["dlq_rows"] == 0 and body["dlq_reason"] is None
     assert body["contract_errors"] == []
-    assert body["stage_runs"] == [
-        {"stage": "monitor", "mode": "scan", "status": "done", "detail": None}
-    ]
-    # 台账里好认：case_id 统一 mock- 前缀，idempotency_key 与之同源
-    assert body["case_id"].startswith("mock-")
-    assert body["idempotency_key"] == f"{body['case_id']}:s1:1"
+    assert body["stage_runs"] == [{"stage": "monitor", "mode": "scan", "status": "done", "detail": None}]
+    # 台账里好认：subtask_id 统一 mock- 前缀，idempotency_key 与之同源
+    assert body["subtask_id"].startswith("mock-")
+    assert body["idempotency_key"] == f"{body['subtask_id']}:s1:1"
     assert body["published"] == 1
-    assert db.cases and db.cases[0]["case_id"] == body["case_id"]
+    assert db.subtasks and db.subtasks[0]["subtask_id"] == body["subtask_id"]
 
 
 def test_foreign_trace_rows_are_not_echoed(rt):
-    """同一个 case 上别的老流水不能混进这次的结果（页面只显示「刚刚这一次」）。"""
+    """同一个 subtask 上别的老流水不能混进这次的结果（页面只显示「刚刚这一次」）。"""
     db, _gw = rt
     db.trace_rows = [
         {"stage": "monitor", "mode": "scan", "status": "done", "idempotency_key": "other:1"}
@@ -136,7 +126,7 @@ def test_envelope_carries_short_mode(rt):
     assert env["payload"]["mode"] == "scan"
     assert env["stage"] == "monitor"
     assert env["payload"]["input"] == OK_SCAN["input"]
-    assert env["case_id"] == env["correlation_id"]
+    assert env["subtask_id"] == env["correlation_id"]
 
 
 def test_unknown_stage_404(rt):
@@ -155,7 +145,7 @@ def test_wrong_mode_422_and_nothing_published(rt, mode):
     assert body["detail"]
     assert any(e["path"] == "mode" for e in body["contract_errors"])
     assert gw.sent == [], "校验不过就不能投递，否则往 DLQ 灌垃圾"
-    assert db.cases == []
+    assert db.subtasks == []
 
 
 def test_missing_required_input_422(rt):

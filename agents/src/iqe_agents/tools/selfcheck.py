@@ -7,7 +7,7 @@
 覆盖：
 1) monitor(scan) / triage(classify) / remediation(fix) / reproduction(evidence|verify) /
    regression(check|bisect) / ticketing(create) / reviewer(gate1|gate2|gate3) /
-   reporting(case) 的输出全部通过 schemas/stage-contracts.json（jsonschema 2020-12）；
+   reporting(subtask|daily) 的输出全部通过 schemas/stage-contracts.json（jsonschema 2020-12）；
 2) 19 份 Mock CI feed 的 Monitor 计数（observed / promoted / suppressed）与签名家族；
 3) 各 mode 的行为核对（分诊路径预判、修复采纳知识库、复现与验证、回归与二分、
    三道闸门结论、工单优先级、报告与 kb_writes）；
@@ -67,7 +67,7 @@ class FakeDB:
 
     def __init__(self) -> None:
         self.evidence_rows: list[dict] = []
-        self.cases: dict[str, dict] = {}
+        self.subtasks: dict[str, dict] = {}
         self.stage_runs: list[dict] = []
         self.scans: list[dict] = []
         self.daily_reports: dict[str, dict] = {}
@@ -79,14 +79,14 @@ class FakeDB:
         self.kb_entries: list[dict] = []
         self._ev_id = 0
 
-    # ---------- evidence / cases / stage_runs
-    async def save_evidence(self, *, case_id, stage, kind, meta, body, scan_id=None) -> str:
+    # ---------- evidence / subtasks / stage_runs
+    async def save_evidence(self, *, subtask_id, stage, kind, meta, body, scan_id=None) -> str:
         self._ev_id += 1
         uri = f"db://evidence/{self._ev_id}"
         self.evidence_rows.append(
             {
                 "id": self._ev_id,
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "scan_id": scan_id,
                 "stage": stage,
                 "kind": kind,
@@ -98,12 +98,12 @@ class FakeDB:
         )
         return uri
 
-    async def evidence(self, case_id: str) -> list[dict]:
-        return [r for r in self.evidence_rows if r.get("case_id") == case_id]
+    async def evidence(self, subtask_id: str) -> list[dict]:
+        return [r for r in self.evidence_rows if r.get("subtask_id") == subtask_id]
 
-    async def create_case(self, **kw) -> None:
+    async def create_subtask(self, **kw) -> None:
         row = {
-            "case_id": kw["case_id"],
+            "subtask_id": kw["subtask_id"],
             "run_id": kw.get("run_id"),
             "scan_id": kw.get("scan_id"),
             "source": kw.get("source", "mock"),
@@ -119,25 +119,25 @@ class FakeDB:
             "payload": kw.get("payload") or {},
             "created_at": kw.get("created_at") or dt.datetime.now(),
         }
-        self.cases.setdefault(row["case_id"], row)
+        self.subtasks.setdefault(row["subtask_id"], row)
 
-    async def get_case(self, case_id: str) -> dict | None:
-        return self.cases.get(case_id)
+    async def get_subtask(self, subtask_id: str) -> dict | None:
+        return self.subtasks.get(subtask_id)
 
-    async def get_case_status(self, case_id: str) -> str | None:
-        case = self.cases.get(case_id)
-        return case["status"] if case else None
+    async def get_subtask_status(self, subtask_id: str) -> str | None:
+        subtask = self.subtasks.get(subtask_id)
+        return subtask["status"] if subtask else None
 
-    async def set_case_status(self, case_id: str, status: str) -> None:
-        if case_id in self.cases:
-            self.cases[case_id]["status"] = status
+    async def set_subtask_status(self, subtask_id: str, status: str) -> None:
+        if subtask_id in self.subtasks:
+            self.subtasks[subtask_id]["status"] = status
 
-    async def list_cases(
+    async def list_subtasks(
         self, *, status=None, signal=None, plan_source=None, limit: int = 100
     ) -> list[dict]:
         out = [
             c
-            for c in self.cases.values()
+            for c in self.subtasks.values()
             if (not status or c.get("status") == status)
             and (not signal or c.get("signal") == signal)
             and (not plan_source or c.get("plan_source") == plan_source)
@@ -145,11 +145,11 @@ class FakeDB:
         return out[:limit]
 
     async def stage_run_open(
-        self, *, key, case_id, run_id, scan_id, stage, step_id, mode, attempt
+        self, *, key, subtask_id, run_id, scan_id, stage, step_id, mode, attempt
     ) -> None:
         self.stage_runs.append(
             {
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "run_id": run_id,
                 "scan_id": scan_id,
                 "stage": stage,
@@ -176,7 +176,7 @@ class FakeDB:
     def add_stage_run(
         self,
         *,
-        case_id,
+        subtask_id,
         stage,
         mode,
         status="done",
@@ -190,7 +190,7 @@ class FakeDB:
         now = dt.datetime.now()
         self.stage_runs.append(
             {
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "run_id": run_id,
                 "scan_id": scan_id,
                 "stage": stage,
@@ -206,25 +206,25 @@ class FakeDB:
             }
         )
 
-    async def trace(self, case_id: str) -> list[dict]:
-        case = self.cases.get(case_id)
-        run_id = case.get("run_id") if case else None
+    async def trace(self, subtask_id: str) -> list[dict]:
+        subtask = self.subtasks.get(subtask_id)
+        run_id = subtask.get("run_id") if subtask else None
         return [
             r
             for r in self.stage_runs
-            if r.get("case_id") == case_id
+            if r.get("subtask_id") == subtask_id
             or (
-                r.get("case_id") is None
+                r.get("subtask_id") is None
                 and r.get("run_id") == run_id
                 and r.get("stage") == "monitor"
             )
         ]
 
-    async def stage_outputs(self, case_id: str) -> dict[str, list[dict]]:
+    async def stage_outputs(self, subtask_id: str) -> dict[str, list[dict]]:
         """按 stage 聚合成功输出（reviewer 一计划跑三次，按 mode 区分）。"""
         out: dict[str, list[dict]] = {}
         for row in self.stage_runs:
-            if row.get("case_id") != case_id or row.get("status") != "done":
+            if row.get("subtask_id") != subtask_id or row.get("status") != "done":
                 continue
             if not row.get("output"):
                 continue
@@ -238,11 +238,11 @@ class FakeDB:
             )
         return out
 
-    async def get_stage_output(self, case_id: str, stage: str) -> dict | None:
+    async def get_stage_output(self, subtask_id: str, stage: str) -> dict | None:
         rows = [
             r
             for r in self.stage_runs
-            if r.get("case_id") == case_id
+            if r.get("subtask_id") == subtask_id
             and r.get("stage") == stage
             and r.get("status") == "done"
             and r.get("output")
@@ -254,7 +254,7 @@ class FakeDB:
 
     # ---------- 日报
     async def daily_metrics(self, day: str) -> dict:
-        cases = [c for c in self.cases.values() if str(c.get("created_at"))[:10] == day]
+        subtasks = [c for c in self.subtasks.values() if str(c.get("created_at"))[:10] == day]
         from collections import Counter
 
         rca: Counter = Counter()
@@ -262,43 +262,43 @@ class FakeDB:
             if row.get("stage") == "triage" and (row.get("output") or {}).get("rca"):
                 rca[row["output"]["rca"]] += 1
         tats = []
-        for c in cases:
-            runs = [r for r in self.stage_runs if r.get("case_id") == c["case_id"]]
+        for c in subtasks:
+            runs = [r for r in self.stage_runs if r.get("subtask_id") == c["subtask_id"]]
             if len(runs) > 1:
                 tats.append(sum(int(r.get("latency_ms") or 0) for r in runs))
         return {
-            "cases_total": len(cases),
-            "errors": sum(1 for c in cases if c.get("signal") == "error"),
-            "observed_only": sum(1 for c in cases if c.get("signal") == "none"),
-            "status_distribution": dict(Counter(c.get("status") for c in cases)),
-            "plan_source_distribution": dict(Counter(c.get("plan_source") for c in cases)),
+            "subtasks_total": len(subtasks),
+            "errors": sum(1 for c in subtasks if c.get("signal") == "error"),
+            "observed_only": sum(1 for c in subtasks if c.get("signal") == "none"),
+            "status_distribution": dict(Counter(c.get("status") for c in subtasks)),
+            "plan_source_distribution": dict(Counter(c.get("plan_source") for c in subtasks)),
             "rca_distribution": dict(rca),
             "suppressed": sum((s.get("counts") or {}).get("suppressed", 0) for s in self.scans),
             "scans": len(self.scans),
             "tat_ms_avg": int(sum(tats) / len(tats)) if tats else 0,
         }
 
-    async def save_daily_report(self, *, day, report_md, metrics, cases) -> None:
+    async def save_daily_report(self, *, day, report_md, metrics, subtasks) -> None:
         self.daily_reports[day] = {
             "day": day,
             "report_md": report_md,
             "metrics": metrics,
-            "cases": cases,
+            "subtasks": subtasks,
         }
 
     async def get_daily_report(self, day: str) -> dict | None:
         return self.daily_reports.get(day)
 
     # ---------- 工单 / 三道闸门 / 修复 / 复现 / 回归 / 知识库
-    async def save_ticket(self, *, case_id, backend, output) -> None:
-        self.tickets[case_id] = {"case_id": case_id, "backend": backend, **output}
+    async def save_ticket(self, *, subtask_id, backend, output) -> None:
+        self.tickets[subtask_id] = {"subtask_id": subtask_id, "backend": backend, **output}
 
     async def save_review(
-        self, *, case_id: str, output: dict, loop_seq: int, gate: str | None = None
+        self, *, subtask_id: str, output: dict, loop_seq: int, gate: str | None = None
     ) -> None:
         self.reviews.append(
             {
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "gate": gate or output.get("gate"),
                 "loop_seq": loop_seq,
                 "verdict": output.get("verdict"),
@@ -307,14 +307,14 @@ class FakeDB:
             }
         )
 
-    async def save_remediation(self, *, case_id: str, output: dict) -> None:
-        self.remediations[case_id] = dict(output)
+    async def save_remediation(self, *, subtask_id: str, output: dict) -> None:
+        self.remediations[subtask_id] = dict(output)
 
-    async def save_verification(self, *, case_id: str, output: dict) -> None:
-        self.verifications[(case_id, str(output.get("mode") or "evidence"))] = dict(output)
+    async def save_verification(self, *, subtask_id: str, output: dict) -> None:
+        self.verifications[(subtask_id, str(output.get("mode") or "evidence"))] = dict(output)
 
-    async def save_regression(self, *, case_id: str, output: dict) -> None:
-        self.regressions[(case_id, str(output.get("mode") or "check"))] = dict(output)
+    async def save_regression(self, *, subtask_id: str, output: dict) -> None:
+        self.regressions[(subtask_id, str(output.get("mode") or "check"))] = dict(output)
 
     async def kb_write(self, entry: dict) -> None:
         self.kb_entries.append(dict(entry))
@@ -364,7 +364,7 @@ class Runner:
         mode: str,
         scenario: str,
         input_obj: dict,
-        case_id: str | None = None,
+        subtask_id: str | None = None,
         scan_id: str | None = None,
         timeout_s: float | None = None,
     ) -> dict:
@@ -373,7 +373,7 @@ class Runner:
             "stage": stage,
             "step_id": f"{stage}_{mode}",
             "attempt": 1,
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "scan_id": scan_id,
             "mode": mode,
             "scenario_hint": scenario,
@@ -391,11 +391,11 @@ class Runner:
         return out
 
 
-def kinds(db: FakeDB, case_id: str | None = None, stage: str | None = None) -> list[str]:
+def kinds(db: FakeDB, subtask_id: str | None = None, stage: str | None = None) -> list[str]:
     return [
         r["kind"]
         for r in db.evidence_rows
-        if (case_id is None or r.get("case_id") == case_id)
+        if (subtask_id is None or r.get("subtask_id") == subtask_id)
         and (stage is None or r.get("stage") == stage)
     ]
 
@@ -634,9 +634,9 @@ async def monitor_promoted_obs(r: Runner, feed: str) -> dict:
     return obs[0]
 
 
-def triage_input(obs: dict, case_id: str, *, requested_focus: str | None = None) -> dict:
+def triage_input(obs: dict, subtask_id: str, *, requested_focus: str | None = None) -> dict:
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "build": obs.get("build"),
         "source": obs.get("source"),
         "job": obs.get("job"),
@@ -669,7 +669,7 @@ async def triage_case(
     feed: str,
     *,
     scenario: str | None = None,
-    case_id: str = "C-tri",
+    subtask_id: str = "C-tri",
     prefix: str = "",
     requested_focus: str | None = None,
 ) -> tuple[Runner, dict]:
@@ -679,8 +679,8 @@ async def triage_case(
         "triage",
         mode="classify",
         scenario=scenario or downstream_scenario(obs),
-        input_obj=triage_input(obs, case_id, requested_focus=requested_focus),
-        case_id=case_id,
+        input_obj=triage_input(obs, subtask_id, requested_focus=requested_focus),
+        subtask_id=subtask_id,
     )
     return r, out
 
@@ -695,7 +695,7 @@ def triage_summary(out: dict) -> str:
 # --------------------------------------------------------------------- Triage（classify）
 async def selfcheck_triage() -> None:
     print("\n=== Triage（classify）：根因 / 路径预判 / 知识库 / 查重 ===")
-    r, out = await triage_case("new_failure", case_id="C-tri-1")
+    r, out = await triage_case("new_failure", subtask_id="C-tri-1")
     check(
         "triage/new_failure → driver + external，置信度 0.82",
         (out["rca"], out["path"], out["component"], out["confidence"])
@@ -711,7 +711,7 @@ async def selfcheck_triage() -> None:
             {k: out.get(k) for k in ("os_stage", "kb_refs", "skill_refs")}, ensure_ascii=False
         ),
     )
-    got_kinds = kinds(r.db, case_id="C-tri-1", stage="triage")
+    got_kinds = kinds(r.db, subtask_id="C-tri-1", stage="triage")
     check(
         "triage 写了 distilled_log / skill_card / kb_lookup / triage_note 四类证据",
         {"distilled_log", "skill_card", "kb_lookup", "triage_note"} <= set(got_kinds),
@@ -723,7 +723,7 @@ async def selfcheck_triage() -> None:
         json.dumps(out.get("triage_notes"), ensure_ascii=False)[:300],
     )
 
-    _, out = await triage_case("duplicate_merge", case_id="C-tri-2")
+    _, out = await triage_case("duplicate_merge", subtask_id="C-tri-2")
     check(
         "triage/duplicate_merge → 测试类失败走 internal（0.76）",
         (out["rca"], out["path"], out["component"], out["confidence"])
@@ -731,7 +731,7 @@ async def selfcheck_triage() -> None:
         triage_summary(out),
     )
 
-    _, out = await triage_case("mixed", prefix="toolchain", case_id="C-tri-3")
+    _, out = await triage_case("mixed", prefix="toolchain", subtask_id="C-tri-3")
     check(
         "triage/mixed → toolchain 编译失败判 environment + internal",
         (out["rca"], out["path"], out["component"]) == ("environment", "internal", "toolchain")
@@ -739,21 +739,21 @@ async def selfcheck_triage() -> None:
         triage_summary(out),
     )
 
-    _, out = await triage_case("many_errors", prefix="apt-repo", case_id="C-tri-4")
+    _, out = await triage_case("many_errors", prefix="apt-repo", subtask_id="C-tri-4")
     check(
         "triage/many_errors(apt-repo) → 命中已知问题台账，给出 duplicate_of",
-        out["rca"] == "environment" and str(out.get("duplicate_of") or "").startswith("case:"),
+        out["rca"] == "environment" and str(out.get("duplicate_of") or "").startswith("subtask:"),
         triage_summary(out),
     )
 
-    _, out = await triage_case("unknown_low_confidence", case_id="C-tri-5")
+    _, out = await triage_case("unknown_low_confidence", subtask_id="C-tri-5")
     check(
         "triage/unknown_low_confidence → rca=unknown、置信度 0.30（闸门 1 会打回）",
         (out["rca"], out["confidence"], out["path"]) == ("unknown", 0.3, "external"),
         triage_summary(out),
     )
 
-    _, out = await triage_case("new_failure", scenario="internal_script_fix", case_id="C-tri-6")
+    _, out = await triage_case("new_failure", scenario="internal_script_fix", subtask_id="C-tri-6")
     check(
         "triage/internal_script_fix → infrastructure + internal + ci-infra（0.88）",
         (out["rca"], out["path"], out["component"], out["confidence"])
@@ -763,7 +763,7 @@ async def selfcheck_triage() -> None:
     )
 
     _, out_alias = await triage_case(
-        "new_failure", scenario="internal-script-fix", case_id="C-tri-7"
+        "new_failure", scenario="internal-script-fix", subtask_id="C-tri-7"
     )
     check(
         "triage 剧本名兼容连字符 / 下划线（internal-script-fix 等价）",
@@ -771,7 +771,7 @@ async def selfcheck_triage() -> None:
         f"{triage_summary(out_alias)} != {triage_summary(out)}",
     )
 
-    _, out = await triage_case("new_failure", case_id="C-tri-8", requested_focus="补 dmesg 尾部")
+    _, out = await triage_case("new_failure", subtask_id="C-tri-8", requested_focus="补 dmesg 尾部")
     check(
         "triage 回炉时把 requested_focus 写进结论要点",
         any("补 dmesg 尾部" in n for n in out.get("triage_notes") or []),
@@ -787,7 +787,7 @@ async def selfcheck_triage() -> None:
         mode="classify",
         scenario="warming",
         input_obj=triage_input(success, "C-tri-9"),
-        case_id="C-tri-9",
+        subtask_id="C-tri-9",
     )
     check(
         "triage/signal=none → 只归档不分流（rca=unknown、component=none）",
@@ -804,13 +804,13 @@ async def selfcheck_triage() -> None:
 # --------------------------------------------------------------------- Remediation（fix）
 def remediation_input(
     *,
-    case_id: str,
+    subtask_id: str,
     rca: str = "environment",
     component: str = "ci-infra",
     requested_focus: str | None = None,
 ) -> dict:
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "source": "monitor",
         "job": "os-staging-install",
         "build": 1234,
@@ -828,8 +828,8 @@ async def selfcheck_remediation() -> None:
         "remediation",
         mode="fix",
         scenario="default",
-        input_obj=remediation_input(case_id="C-rem-1"),
-        case_id="C-rem-1",
+        input_obj=remediation_input(subtask_id="C-rem-1"),
+        subtask_id="C-rem-1",
     )
     check(
         "remediation/default → fixed=true + script + staging_install.sh",
@@ -846,16 +846,16 @@ async def selfcheck_remediation() -> None:
     )
     check(
         "remediation 写了 remediation_plan 证据",
-        "remediation_plan" in kinds(r.db, case_id="C-rem-1", stage="remediation"),
-        str(kinds(r.db, case_id="C-rem-1", stage="remediation")),
+        "remediation_plan" in kinds(r.db, subtask_id="C-rem-1", stage="remediation"),
+        str(kinds(r.db, subtask_id="C-rem-1", stage="remediation")),
     )
 
     out = await Runner().run(
         "remediation",
         mode="fix",
         scenario="default",
-        input_obj=remediation_input(case_id="C-rem-2", rca="driver", component="driver"),
-        case_id="C-rem-2",
+        input_obj=remediation_input(subtask_id="C-rem-2", rca="driver", component="driver"),
+        subtask_id="C-rem-2",
     )
     check(
         "remediation/rca=driver → 不自动改产品代码（fixed=false + 转派）",
@@ -872,8 +872,8 @@ async def selfcheck_remediation() -> None:
         "remediation",
         mode="fix",
         scenario="insufficient",
-        input_obj=remediation_input(case_id="C-rem-3"),
-        case_id="C-rem-3",
+        input_obj=remediation_input(subtask_id="C-rem-3"),
+        subtask_id="C-rem-3",
     )
     check(
         "remediation/insufficient → fixed=false、risk=high、交人工",
@@ -887,8 +887,8 @@ async def selfcheck_remediation() -> None:
         "remediation",
         mode="fix",
         scenario="rollback",
-        input_obj=remediation_input(case_id="C-rem-4", component="network"),
-        case_id="C-rem-4",
+        input_obj=remediation_input(subtask_id="C-rem-4", component="network"),
+        subtask_id="C-rem-4",
     )
     check(
         "remediation/rollback → 配置类修复，且不硬套别的组件的知识库方案",
@@ -902,8 +902,8 @@ async def selfcheck_remediation() -> None:
         "remediation",
         mode="fix",
         scenario="default",
-        input_obj=remediation_input(case_id="C-rem-5", requested_focus="补修复前后对比"),
-        case_id="C-rem-5",
+        input_obj=remediation_input(subtask_id="C-rem-5", requested_focus="补修复前后对比"),
+        subtask_id="C-rem-5",
     )
     check(
         "remediation 闸门 2 打回后记录重做要求",
@@ -917,12 +917,12 @@ async def selfcheck_remediation() -> None:
             mode="fix",
             scenario="default",
             input_obj={"source": "monitor", "job": "j", "rca": "environment"},
-            case_id=None,
+            subtask_id=None,
         )
-        check("remediation 缺 case_id → Blocked(schema_invalid)", False, "没有抛出 Blocked")
+        check("remediation 缺 subtask_id → Blocked(schema_invalid)", False, "没有抛出 Blocked")
     except Blocked as b:
         check(
-            "remediation 缺 case_id → Blocked(schema_invalid)",
+            "remediation 缺 subtask_id → Blocked(schema_invalid)",
             b.code == "schema_invalid",
             f"code={b.code}",
         )
@@ -930,10 +930,10 @@ async def selfcheck_remediation() -> None:
 
 # --------------------------------------------------------------------- Reproduction（evidence | verify）
 def repro_input(
-    *, case_id: str, rca: str = "driver", component: str = "driver", fixed: bool = False
+    *, subtask_id: str, rca: str = "driver", component: str = "driver", fixed: bool = False
 ) -> dict:
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "source": "monitor",
         "job": "os-staging-test",
         "build": 1261,
@@ -952,8 +952,8 @@ async def selfcheck_reproduction() -> None:
         "reproduction",
         mode="evidence",
         scenario="default",
-        input_obj=repro_input(case_id="C-rep-1"),
-        case_id="C-rep-1",
+        input_obj=repro_input(subtask_id="C-rep-1"),
+        subtask_id="C-rep-1",
     )
     check(
         "reproduction/evidence → 复现 2 次、reproducible=yes、fix_verified=null",
@@ -962,7 +962,7 @@ async def selfcheck_reproduction() -> None:
         and len(out["matrix"]) == 2,
         json.dumps({k: out.get(k) for k in ("mode", "reproducible", "attempts", "fix_verified")}),
     )
-    got_kinds = kinds(r.db, case_id="C-rep-1", stage="reproduction")
+    got_kinds = kinds(r.db, subtask_id="C-rep-1", stage="reproduction")
     check(
         "reproduction 每次重跑一条 repro_log + 一份 repro_plan",
         got_kinds.count("repro_log") == 2 and got_kinds.count("repro_plan") == 1,
@@ -973,8 +973,8 @@ async def selfcheck_reproduction() -> None:
         "reproduction",
         mode="verify",
         scenario="default",
-        input_obj=repro_input(case_id="C-rep-2", fixed=True),
-        case_id="C-rep-2",
+        input_obj=repro_input(subtask_id="C-rep-2", fixed=True),
+        subtask_id="C-rep-2",
     )
     check(
         "reproduction/verify → 应用修复后 fix_verified=true",
@@ -986,8 +986,8 @@ async def selfcheck_reproduction() -> None:
         "reproduction",
         mode="verify",
         scenario="fixed_not_verified",
-        input_obj=repro_input(case_id="C-rep-3", fixed=True),
-        case_id="C-rep-3",
+        input_obj=repro_input(subtask_id="C-rep-3", fixed=True),
+        subtask_id="C-rep-3",
     )
     check(
         "reproduction/verify 无效修复 → fix_verified=false（闸门 2 打回）",
@@ -999,8 +999,8 @@ async def selfcheck_reproduction() -> None:
         "reproduction",
         mode="verify",
         scenario="default",
-        input_obj=repro_input(case_id="C-rep-4", fixed=False),
-        case_id="C-rep-4",
+        input_obj=repro_input(subtask_id="C-rep-4", fixed=False),
+        subtask_id="C-rep-4",
     )
     check(
         "reproduction/verify 在 4a 未产出修复时不谎报验证通过",
@@ -1015,8 +1015,8 @@ async def selfcheck_reproduction() -> None:
         "reproduction",
         mode="evidence",
         scenario="not_reproducible",
-        input_obj=repro_input(case_id="C-rep-5"),
-        case_id="C-rep-5",
+        input_obj=repro_input(subtask_id="C-rep-5"),
+        subtask_id="C-rep-5",
     )
     check(
         "reproduction/not_reproducible → reproducible=no 且写明原因",
@@ -1030,8 +1030,8 @@ async def selfcheck_reproduction() -> None:
         "reproduction",
         mode="evidence",
         scenario="flaky",
-        input_obj=repro_input(case_id="C-rep-6"),
-        case_id="C-rep-6",
+        input_obj=repro_input(subtask_id="C-rep-6"),
+        subtask_id="C-rep-6",
     )
     check(
         "reproduction/flaky → reproducible=flaky（3 次两败一过）",
@@ -1045,14 +1045,14 @@ async def selfcheck_reproduction() -> None:
             "reproduction",
             mode="evidence",
             scenario="blocked_no_machine",
-            input_obj=repro_input(case_id="C-rep-7"),
-            case_id="C-rep-7",
+            input_obj=repro_input(subtask_id="C-rep-7"),
+            subtask_id="C-rep-7",
         )
         check("reproduction/blocked_no_machine → Blocked(source_unavailable)", False, "没有抛出")
     except Blocked as b:
         check(
             "reproduction/blocked_no_machine → Blocked(source_unavailable)",
-            b.code == "source_unavailable" and "repro_log" in kinds(r.db, case_id="C-rep-7"),
+            b.code == "source_unavailable" and "repro_log" in kinds(r.db, subtask_id="C-rep-7"),
             f"code={b.code}",
         )
 
@@ -1061,8 +1061,8 @@ async def selfcheck_reproduction() -> None:
             "reproduction",
             mode="evidence",
             scenario="default",
-            input_obj=repro_input(case_id="C-rep-8", rca="infrastructure", component="ci-infra"),
-            case_id="C-rep-8",
+            input_obj=repro_input(subtask_id="C-rep-8", rca="infrastructure", component="ci-infra"),
+            subtask_id="C-rep-8",
         )
         check("reproduction/rca=infrastructure → Blocked(disabled)", False, "没有抛出")
     except Blocked as b:
@@ -1077,8 +1077,8 @@ async def selfcheck_reproduction() -> None:
             "reproduction",
             mode="report",
             scenario="default",
-            input_obj=repro_input(case_id="C-rep-9"),
-            case_id="C-rep-9",
+            input_obj=repro_input(subtask_id="C-rep-9"),
+            subtask_id="C-rep-9",
         )
         check("reproduction 非法 mode → Blocked(schema_invalid)", False, "没有抛出")
     except Blocked as b:
@@ -1096,8 +1096,8 @@ async def selfcheck_reproduction() -> None:
             "reproduction",
             mode="evidence",
             scenario="timeout",
-            input_obj=repro_input(case_id="C-rep-10"),
-            case_id="C-rep-10",
+            input_obj=repro_input(subtask_id="C-rep-10"),
+            subtask_id="C-rep-10",
             timeout_s=0.2,
         )
     except TimeoutError:
@@ -1111,9 +1111,9 @@ async def selfcheck_reproduction() -> None:
 
 
 # --------------------------------------------------------------------- Regression（check | bisect）
-def regression_input(*, case_id: str, component: str = "driver") -> dict:
+def regression_input(*, subtask_id: str, component: str = "driver") -> dict:
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "source": "monitor",
         "job": "os-staging-test",
         "build": 1261,
@@ -1131,8 +1131,8 @@ async def selfcheck_regression() -> None:
         "regression",
         mode="check",
         scenario="default",
-        input_obj=regression_input(case_id="C-reg-1"),
-        case_id="C-reg-1",
+        input_obj=regression_input(subtask_id="C-reg-1"),
+        subtask_id="C-reg-1",
     )
     check(
         "regression/check → is_regression=true，带基线与候选区间",
@@ -1143,16 +1143,16 @@ async def selfcheck_regression() -> None:
     )
     check(
         "regression/check 写了 regression_check 证据",
-        "regression_check" in kinds(r.db, case_id="C-reg-1", stage="regression"),
-        str(kinds(r.db, case_id="C-reg-1", stage="regression")),
+        "regression_check" in kinds(r.db, subtask_id="C-reg-1", stage="regression"),
+        str(kinds(r.db, subtask_id="C-reg-1", stage="regression")),
     )
 
     out = await Runner().run(
         "regression",
         mode="check",
         scenario="no_regression",
-        input_obj=regression_input(case_id="C-reg-2"),
-        case_id="C-reg-2",
+        input_obj=regression_input(subtask_id="C-reg-2"),
+        subtask_id="C-reg-2",
     )
     check(
         "regression/check 非回归 → 跳过 6c（is_regression=false）",
@@ -1164,8 +1164,8 @@ async def selfcheck_regression() -> None:
         "regression",
         mode="bisect",
         scenario="default",
-        input_obj=regression_input(case_id="C-reg-3"),
-        case_id="C-reg-3",
+        input_obj=regression_input(subtask_id="C-reg-3"),
+        subtask_id="C-reg-3",
     )
     patch = out.get("guilty_patch") or {}
     check(
@@ -1181,8 +1181,8 @@ async def selfcheck_regression() -> None:
         "regression",
         mode="bisect",
         scenario="inconclusive",
-        input_obj=regression_input(case_id="C-reg-4"),
-        case_id="C-reg-4",
+        input_obj=regression_input(subtask_id="C-reg-4"),
+        subtask_id="C-reg-4",
     )
     check(
         "regression/bisect 未收敛 → guilty_patch=null，知识库只作参考",
@@ -1197,8 +1197,8 @@ async def selfcheck_regression() -> None:
             "regression",
             mode="triage",
             scenario="default",
-            input_obj=regression_input(case_id="C-reg-5"),
-            case_id="C-reg-5",
+            input_obj=regression_input(subtask_id="C-reg-5"),
+            subtask_id="C-reg-5",
         )
         check("regression 非法 mode → Blocked(schema_invalid)", False, "没有抛出")
     except Blocked as b:
@@ -1210,9 +1210,9 @@ async def selfcheck_regression() -> None:
 
 
 # --------------------------------------------------------------------- Reviewer（gate1 | gate2 | gate3）
-def reviewer_input(*, case_id: str, path: str = "external", **kw) -> dict:
+def reviewer_input(*, subtask_id: str, path: str = "external", **kw) -> dict:
     base = {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "source": "monitor",
         "job": "os-staging-test",
         "build": 1261,
@@ -1231,10 +1231,10 @@ def reviewer_input(*, case_id: str, path: str = "external", **kw) -> dict:
 
 
 def gate2_input(
-    *, case_id: str, fixed: bool = True, fix_verified: bool = True, target: str = "ci/scripts/x.sh"
+    *, subtask_id: str, fixed: bool = True, fix_verified: bool = True, target: str = "ci/scripts/x.sh"
 ) -> dict:
     return reviewer_input(
-        case_id=case_id,
+        subtask_id=subtask_id,
         remediation={"fixed": fixed, "change_type": "script", "target": target},
         reproduction={
             "mode": "verify",
@@ -1247,14 +1247,14 @@ def gate2_input(
 
 def gate3_input(
     *,
-    case_id: str,
+    subtask_id: str,
     sections: list[dict] | None = None,
     status: str = "created",
     assignee: str = "OS-Driver",
     duplicate_of: str | None = None,
 ) -> dict:
     return reviewer_input(
-        case_id=case_id,
+        subtask_id=subtask_id,
         ticketing={
             "ticket_status": status,
             "external_key": "OST-1001",
@@ -1281,8 +1281,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate1",
         scenario="default",
-        input_obj=reviewer_input(case_id="C-rev-1"),
-        case_id="C-rev-1",
+        input_obj=reviewer_input(subtask_id="C-rev-1"),
+        subtask_id="C-rev-1",
     )
     check(
         "reviewer/gate1 → approve + decision=external（放行外部路径）",
@@ -1307,8 +1307,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate1",
         scenario="gate1_internal",
-        input_obj=reviewer_input(case_id="C-rev-2"),
-        case_id="C-rev-2",
+        input_obj=reviewer_input(subtask_id="C-rev-2"),
+        subtask_id="C-rev-2",
     )
     check(
         "reviewer/gate1 夹具可反转分诊预判 → decision=internal",
@@ -1320,8 +1320,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate1",
         scenario="gate1_reject",
-        input_obj=reviewer_input(case_id="C-rev-3"),
-        case_id="C-rev-3",
+        input_obj=reviewer_input(subtask_id="C-rev-3"),
+        subtask_id="C-rev-3",
     )
     check(
         "reviewer/gate1 reject → decision=none 且给出补充清单",
@@ -1338,8 +1338,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate1",
         scenario="default",
-        input_obj=reviewer_input(case_id="C-rev-4", rca="unknown", confidence=0.3),
-        case_id="C-rev-4",
+        input_obj=reviewer_input(subtask_id="C-rev-4", rca="unknown", confidence=0.3),
+        subtask_id="C-rev-4",
     )
     check(
         "reviewer/gate1 低置信度分诊 → needs_info（打回 2 Triage）",
@@ -1356,8 +1356,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate2",
         scenario="default",
-        input_obj=gate2_input(case_id="C-rev-5"),
-        case_id="C-rev-5",
+        input_obj=gate2_input(subtask_id="C-rev-5"),
+        subtask_id="C-rev-5",
     )
     check(
         "reviewer/gate2 → 修复已生效，approve 放行 9 报告",
@@ -1378,8 +1378,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate2",
         scenario="default",
-        input_obj=gate2_input(case_id="C-rev-6", fix_verified=False),
-        case_id="C-rev-6",
+        input_obj=gate2_input(subtask_id="C-rev-6", fix_verified=False),
+        subtask_id="C-rev-6",
     )
     check(
         "reviewer/gate2 验证未通过 → rework（回炉 4a，不被夹具改回 approve）",
@@ -1393,8 +1393,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate2",
         scenario="gate2_rework",
-        input_obj=gate2_input(case_id="C-rev-7"),
-        case_id="C-rev-7",
+        input_obj=gate2_input(subtask_id="C-rev-7"),
+        subtask_id="C-rev-7",
     )
     check(
         "reviewer/gate2 夹具可演示 rework（附重跑要求）",
@@ -1408,8 +1408,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate2",
         scenario="default",
-        input_obj=gate2_input(case_id="C-rev-8", fixed=False, target=""),
-        case_id="C-rev-8",
+        input_obj=gate2_input(subtask_id="C-rev-8", fixed=False, target=""),
+        subtask_id="C-rev-8",
     )
     check(
         "reviewer/gate2 没有可用修复 → rework(missing_repro)",
@@ -1421,8 +1421,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate3",
         scenario="default",
-        input_obj=gate3_input(case_id="C-rev-9"),
-        case_id="C-rev-9",
+        input_obj=gate3_input(subtask_id="C-rev-9"),
+        subtask_id="C-rev-9",
     )
     check(
         "reviewer/gate3 → 工单齐备，approve 放行 9 报告",
@@ -1442,8 +1442,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate3",
         scenario="default",
-        input_obj=gate3_input(case_id="C-rev-10", sections=[{"key": "rca", "content": "驱动缺陷"}]),
-        case_id="C-rev-10",
+        input_obj=gate3_input(subtask_id="C-rev-10", sections=[{"key": "rca", "content": "驱动缺陷"}]),
+        subtask_id="C-rev-10",
     )
     check(
         "reviewer/gate3 工单缺 repro/evidence → needs_info（回炉 7b）",
@@ -1455,8 +1455,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate3",
         scenario="default",
-        input_obj=gate3_input(case_id="C-rev-11", duplicate_of="OST-9"),
-        case_id="C-rev-11",
+        input_obj=gate3_input(subtask_id="C-rev-11", duplicate_of="OST-9"),
+        subtask_id="C-rev-11",
     )
     check(
         "reviewer/gate3 重复工单关系不自洽 → needs_info(duplicate_ticket)",
@@ -1468,8 +1468,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate3",
         scenario="gate3_needs_info",
-        input_obj=gate3_input(case_id="C-rev-12"),
-        case_id="C-rev-12",
+        input_obj=gate3_input(subtask_id="C-rev-12"),
+        subtask_id="C-rev-12",
     )
     check(
         "reviewer/gate3 夹具可演示 needs_info（补影响面/责任人）",
@@ -1483,8 +1483,8 @@ async def selfcheck_reviewer() -> None:
         "reviewer",
         mode="gate3",
         scenario="default",
-        input_obj={**gate3_input(case_id="C-rev-15"), "loop_seq": 3},
-        case_id="C-rev-15",
+        input_obj={**gate3_input(subtask_id="C-rev-15"), "loop_seq": 3},
+        subtask_id="C-rev-15",
     )
     check(
         "reviewer 回炉轮次超上限 → reject(loop_exhausted)",
@@ -1499,8 +1499,8 @@ async def selfcheck_reviewer() -> None:
             "reviewer",
             mode="gate4",
             scenario="default",
-            input_obj=reviewer_input(case_id="C-rev-16"),
-            case_id="C-rev-16",
+            input_obj=reviewer_input(subtask_id="C-rev-16"),
+            subtask_id="C-rev-16",
         )
         check("reviewer 非法 gate → Blocked(schema_invalid)", False, "没有抛出")
     except Blocked as b:
@@ -1514,14 +1514,14 @@ async def selfcheck_reviewer() -> None:
 # --------------------------------------------------------------------- Ticketing（create）
 def ticketing_input(
     *,
-    case_id: str,
+    subtask_id: str,
     rca: str = "driver",
     reproducible: str = "yes",
     regression: dict | None = None,
     duplicate_of: str | None = None,
 ) -> dict:
     return {
-        "case_id": case_id,
+        "subtask_id": subtask_id,
         "source": "monitor",
         "job": "os-staging-test",
         "build": 1261,
@@ -1551,8 +1551,8 @@ async def selfcheck_ticketing() -> None:
         "ticketing",
         mode="create",
         scenario="default",
-        input_obj=ticketing_input(case_id="C-tk-1"),
-        case_id="C-tk-1",
+        input_obj=ticketing_input(subtask_id="C-tk-1"),
+        subtask_id="C-tk-1",
     )
     secs = {s["key"]: s.get("content") for s in out["sections"]}
     check(
@@ -1571,8 +1571,8 @@ async def selfcheck_ticketing() -> None:
     )
     check(
         "ticketing/default 写了 ticket_payload 审计证据",
-        "ticket_payload" in kinds(r.db, case_id="C-tk-1", stage="ticketing"),
-        str(kinds(r.db, case_id="C-tk-1", stage="ticketing")),
+        "ticket_payload" in kinds(r.db, subtask_id="C-tk-1", stage="ticketing"),
+        str(kinds(r.db, subtask_id="C-tk-1", stage="ticketing")),
     )
 
     out = await Runner().run(
@@ -1580,13 +1580,13 @@ async def selfcheck_ticketing() -> None:
         mode="create",
         scenario="default",
         input_obj=ticketing_input(
-            case_id="C-tk-2",
+            subtask_id="C-tk-2",
             regression={
                 "is_regression": True,
                 "guilty_patch": {"commit": "a1b2c3d", "pr": "PR-1187", "author": "wang.lei"},
             },
         ),
-        case_id="C-tk-2",
+        subtask_id="C-tk-2",
     )
     check(
         "ticketing 回归 + guilty patch → P1 并关联补丁",
@@ -1600,8 +1600,8 @@ async def selfcheck_ticketing() -> None:
         "ticketing",
         mode="create",
         scenario="default",
-        input_obj=ticketing_input(case_id="C-tk-3", reproducible="no"),
-        case_id="C-tk-3",
+        input_obj=ticketing_input(subtask_id="C-tk-3", reproducible="no"),
+        subtask_id="C-tk-3",
     )
     check(
         "ticketing 不可复现 → P3",
@@ -1613,8 +1613,8 @@ async def selfcheck_ticketing() -> None:
         "ticketing",
         mode="create",
         scenario="duplicate",
-        input_obj=ticketing_input(case_id="C-tk-4"),
-        case_id="C-tk-4",
+        input_obj=ticketing_input(subtask_id="C-tk-4"),
+        subtask_id="C-tk-4",
     )
     check(
         "ticketing/duplicate → linked_duplicate（关联 OST-2211，不另建单）",
@@ -1629,13 +1629,13 @@ async def selfcheck_ticketing() -> None:
         "ticketing",
         mode="create",
         scenario="default",
-        input_obj=ticketing_input(case_id="C-tk-5", duplicate_of="case:8daea705"),
-        case_id="C-tk-5",
+        input_obj=ticketing_input(subtask_id="C-tk-5", duplicate_of="subtask:8daea705"),
+        subtask_id="C-tk-5",
     )
     check(
         "ticketing 继承 Triage 的 duplicate_of → 关联已有工单",
         out["ticket_status"] == "linked_duplicate"
-        and out["duplicate_of"] == "case:8daea705"
+        and out["duplicate_of"] == "subtask:8daea705"
         and out["audit"]["dedup_source"] == "triage",
         json.dumps({k: out.get(k) for k in ("ticket_status", "duplicate_of")}),
     )
@@ -1647,8 +1647,8 @@ async def selfcheck_ticketing() -> None:
             "ticketing",
             mode="create",
             scenario="default",
-            input_obj=ticketing_input(case_id="C-tk-6"),
-            case_id="C-tk-6",
+            input_obj=ticketing_input(subtask_id="C-tk-6"),
+            subtask_id="C-tk-6",
         )
     finally:
         cfg.ticket_autocreate = old_autocreate
@@ -1661,19 +1661,19 @@ async def selfcheck_ticketing() -> None:
     )
 
 
-# --------------------------------------------------------------------- Reporting（case）
+# --------------------------------------------------------------------- Reporting（subtask | daily）
 def seed_case(
     db: FakeDB,
-    case_id: str,
+    subtask_id: str,
     *,
     path: str = "external",
     status: str = "reported",
     created_at: dt.datetime | None = None,
 ) -> None:
     """铺一条完整链路的历史（stage_runs + 一条证据），供 Reporting 出结案报告。"""
-    db.cases[case_id] = {
-        "case_id": case_id,
-        "run_id": f"R-{case_id}",
+    db.subtasks[subtask_id] = {
+        "subtask_id": subtask_id,
+        "run_id": f"R-{subtask_id}",
         "scan_id": "scan-seed",
         "source": "mock",
         "job": "os-staging-test",
@@ -1682,7 +1682,7 @@ def seed_case(
         "signature": "driver:crash:deadbeef",
         "status": status,
         "workflow_key": "s2_full",
-        "plan_id": f"P-{case_id}",
+        "plan_id": f"P-{subtask_id}",
         "plan_source": "workflow",
         "priority": None,
         "payload": {},
@@ -1691,7 +1691,7 @@ def seed_case(
     db.evidence_rows.append(
         {
             "id": len(db.evidence_rows) + 1,
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "scan_id": "scan-seed",
             "stage": "reproduction",
             "kind": "repro_log",
@@ -1701,14 +1701,14 @@ def seed_case(
             "created_at": dt.datetime.now(),
         }
     )
-    db.add_stage_run(case_id=case_id, stage="monitor", mode="scan", step_id="scan")
+    db.add_stage_run(subtask_id=subtask_id, stage="monitor", mode="scan", step_id="scan")
     db.add_stage_run(
-        case_id=case_id,
+        subtask_id=subtask_id,
         stage="triage",
         mode="classify",
         step_id="t1",
         output={
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "rca": "driver",
             "path": path,
             "component": "driver",
@@ -1719,12 +1719,12 @@ def seed_case(
         },
     )
     db.add_stage_run(
-        case_id=case_id,
+        subtask_id=subtask_id,
         stage="reviewer",
         mode="gate1",
         step_id="g1",
         output={
-            "case_id": case_id,
+            "subtask_id": subtask_id,
             "gate": "gate1",
             "verdict": "approve",
             "decision": path,
@@ -1734,12 +1734,12 @@ def seed_case(
     )
     if path == "external":
         db.add_stage_run(
-            case_id=case_id,
+            subtask_id=subtask_id,
             stage="reproduction",
             mode="evidence",
             step_id="e1",
             output={
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "mode": "evidence",
                 "reproducible": "yes",
                 "attempts": 2,
@@ -1748,12 +1748,12 @@ def seed_case(
             },
         )
         db.add_stage_run(
-            case_id=case_id,
+            subtask_id=subtask_id,
             stage="regression",
             mode="check",
             step_id="c1",
             output={
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "mode": "check",
                 "is_regression": True,
                 "baseline": "staging-pass-2026-11-24",
@@ -1763,12 +1763,12 @@ def seed_case(
             },
         )
         db.add_stage_run(
-            case_id=case_id,
+            subtask_id=subtask_id,
             stage="regression",
             mode="bisect",
             step_id="b1",
             output={
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "mode": "bisect",
                 "is_regression": True,
                 "bisected": True,
@@ -1782,12 +1782,12 @@ def seed_case(
             },
         )
         db.add_stage_run(
-            case_id=case_id,
+            subtask_id=subtask_id,
             stage="ticketing",
             mode="create",
             step_id="k1",
             output={
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "backend": "jira",
                 "external_key": "OST-1094",
                 "ticket_status": "created",
@@ -1797,12 +1797,12 @@ def seed_case(
             },
         )
         db.add_stage_run(
-            case_id=case_id,
+            subtask_id=subtask_id,
             stage="reviewer",
             mode="gate3",
             step_id="g3",
             output={
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "gate": "gate3",
                 "verdict": "approve",
                 "reason_code": "ok",
@@ -1811,12 +1811,12 @@ def seed_case(
         )
     else:
         db.add_stage_run(
-            case_id=case_id,
+            subtask_id=subtask_id,
             stage="remediation",
             mode="fix",
             step_id="r1",
             output={
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "fixed": True,
                 "change_type": "script",
                 "target": "ci/scripts/staging_install.sh",
@@ -1826,12 +1826,12 @@ def seed_case(
             },
         )
         db.add_stage_run(
-            case_id=case_id,
+            subtask_id=subtask_id,
             stage="reproduction",
             mode="verify",
             step_id="v1",
             output={
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "mode": "verify",
                 "reproducible": "yes",
                 "attempts": 3,
@@ -1840,12 +1840,12 @@ def seed_case(
             },
         )
         db.add_stage_run(
-            case_id=case_id,
+            subtask_id=subtask_id,
             stage="reviewer",
             mode="gate2",
             step_id="g2",
             output={
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "gate": "gate2",
                 "verdict": "approve",
                 "reason_code": "ok",
@@ -1855,20 +1855,20 @@ def seed_case(
 
 
 async def selfcheck_reporting() -> None:
-    print("\n=== Reporting（case）：结案报告 + 知识库回写 ===")
+    print("\n=== Reporting（subtask / daily）：结案报告 + 知识库回写 + 日报 ===")
     db = FakeDB()
     seed_case(db, "C-report-ext", path="external")
     r = Runner(db)
     out = await r.run(
         "reporting",
-        mode="case",
+        mode="subtask",
         scenario="default",
-        input_obj={"case_id": "C-report-ext", "day": None},
-        case_id="C-report-ext",
+        input_obj={"subtask_id": "C-report-ext", "day": None},
+        subtask_id="C-report-ext",
     )
     md = out["report_md"]
     check(
-        "reporting/case（external）报告含摘要/阶段/证据链/未解决项",
+        "reporting/subtask（external）报告含摘要/阶段/证据链/未解决项",
         all(
             h in md
             for h in ("# Case 结案报告", "## 结论摘要", "## 阶段执行", "## 证据链", "## 未解决项")
@@ -1880,7 +1880,7 @@ async def selfcheck_reporting() -> None:
     )
     metrics = out["metrics"]
     check(
-        "reporting/case 指标覆盖路径/根因/闸门/回归/工单",
+        "reporting/subtask 指标覆盖路径/根因/闸门/回归/工单",
         (metrics.get("path"), metrics.get("rca"), metrics.get("guilty_patch"))
         == ("external", "driver", "a1b2c3d")
         and metrics.get("verdicts", {}).get("gate3") == "approve"
@@ -1892,19 +1892,19 @@ async def selfcheck_reporting() -> None:
     )
     kb_kinds = {e["kind"] for e in out["kb_writes"]}
     check(
-        "reporting/case 的 kb_writes 含 failure/guilty_patch/best_practice 三类",
+        "reporting/subtask 的 kb_writes 含 failure/guilty_patch/best_practice 三类",
         kb_kinds == {"failure", "guilty_patch", "best_practice"}
-        and all(e.get("case_id") == "C-report-ext" for e in out["kb_writes"]),
+        and all(e.get("subtask_id") == "C-report-ext" for e in out["kb_writes"]),
         json.dumps(sorted(kb_kinds), ensure_ascii=False),
     )
     rep_ev = [
         e
         for e in db.evidence_rows
-        if e["kind"] == "report_md" and e.get("case_id") == "C-report-ext"
+        if e["kind"] == "report_md" and e.get("subtask_id") == "C-report-ext"
     ]
     check(
-        "reporting/case 把报告写进 report_md 证据",
-        bool(rep_ev) and (rep_ev[-1].get("meta") or {}).get("mode") == "case",
+        "reporting/subtask 把报告写进 report_md 证据",
+        bool(rep_ev) and (rep_ev[-1].get("meta") or {}).get("mode") == "subtask",
         str(len(rep_ev)),
     )
 
@@ -1912,14 +1912,14 @@ async def selfcheck_reporting() -> None:
     seed_case(db2, "C-report-int", path="internal", status="remediated")
     out = await Runner(db2).run(
         "reporting",
-        mode="case",
+        mode="subtask",
         scenario="default",
-        input_obj={"case_id": "C-report-int"},
-        case_id="C-report-int",
+        input_obj={"subtask_id": "C-report-int"},
+        subtask_id="C-report-int",
     )
     kinds_int = {e["kind"] for e in out["kb_writes"]}
     check(
-        "reporting/case（internal）回写修复经验（fix）并标注闸门 2",
+        "reporting/subtask（internal）回写修复经验（fix）并标注闸门 2",
         "fix" in kinds_int
         and "闸门 2 approve" in out["report_md"]
         and out["metrics"]["path"] == "internal",
@@ -1929,20 +1929,44 @@ async def selfcheck_reporting() -> None:
     try:
         await Runner().run(
             "reporting",
-            mode="case",
+            mode="subtask",
             scenario="default",
-            input_obj={"case_id": "C-not-exist"},
-            case_id="C-not-exist",
+            input_obj={"subtask_id": "C-not-exist"},
+            subtask_id="C-not-exist",
         )
-        check("reporting/case 缺 case 记录 → Blocked(schema_invalid)", False, "没有抛出")
+        check("reporting/subtask 缺 subtask 记录 → Blocked(schema_invalid)", False, "没有抛出")
     except Blocked as b:
         check(
-            "reporting/case 缺 case 记录 → Blocked(schema_invalid)",
+            "reporting/subtask 缺 subtask 记录 → Blocked(schema_invalid)",
             b.code == "schema_invalid",
             f"code={b.code}",
         )
-    # reporting/daily 已下线：日报改由编排层 iqe_orchestrator.reporting.trigger_daily
-    # 自汇总落库，不再派单到 Reporting Agent，这里没有可自检的 daily 剧本了。
+
+    today = dt.datetime.now().strftime("%Y-%m-%d")
+    db3 = FakeDB()
+    seed_case(db3, "C-day-1", path="external", created_at=dt.datetime.now())
+    seed_case(db3, "C-day-2", path="internal", status="closed", created_at=dt.datetime.now())
+    out = await Runner(db3).run(
+        "reporting", mode="daily", scenario="default", input_obj={"day": today}, subtask_id=None
+    )
+    md = out["report_md"]
+    check(
+        "reporting/daily → 日报正文含总览/根因/终态/高频签名",
+        out["day"] == today
+        and out["subtask_id"] is None
+        and out["kb_writes"] == []
+        and "# Staging-CI 日报" in md
+        and "## 根因分布" in md
+        and "## 终态分布" in md
+        and "## 高频签名" in md,
+        md[:300],
+    )
+    check(
+        "reporting/daily 指标统计当日两个 Case",
+        out["metrics"].get("subtasks_total") == 2
+        and set(out["metrics"].get("subtasks") or []) == {"C-day-1", "C-day-2"},
+        json.dumps(out["metrics"].get("subtasks"), ensure_ascii=False),
+    )
 
 
 # --------------------------------------------------------------------- Plan 夹具
@@ -1974,8 +1998,8 @@ def plan_semantics(raw: dict) -> list[str]:
     gates = {f"{s.get('stage')}:{s.get('mode')}" for s in steps}
     if "reviewer:gate1" not in gates:
         issues.append("缺少闸门 1（reviewer:gate1）")
-    if "reporting:case" not in gates:
-        issues.append("缺少 reporting:case")
+    if "reporting:subtask" not in gates:
+        issues.append("缺少 reporting:subtask")
     for step in steps:
         if (
             step.get("stage") == "reviewer"
