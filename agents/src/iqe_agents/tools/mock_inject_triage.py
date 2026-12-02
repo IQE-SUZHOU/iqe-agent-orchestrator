@@ -88,52 +88,24 @@ def main() -> int:
     payload = json.loads(args.payload_json) if args.payload_json else None
 
     if payload is None:
-        # 各 agent 的最小合法 input（log_excerpt 缺省回退夹具；required 字段补齐）
+        # 12 个 stage.mode 各自的最小合法 input（按 (stage, action) 精确给；case_id 置 None，运行下方按 --case-id/随机填）。
+        # 字段取自各 mode 的 input 契约 required 列表（validate_stage_contract(stage,'input',mode)），rca 是字符串 enum。
         payloads = {
-            "triage": {
-                "input": {
-                    "case_id": None,
-                    "job": "os-staging-image",
-                    "signal": "error",
-                    "signature": "gfx:crash:mock",
-                    "source": "mock",
-                }
-            },
-            "reviewer": {
-                "input": {
-                    "case_id": None,
-                    "gate": args.action,
-                    "rca": "driver",
-                    "component": "gfx",
-                    "signature": "gfx:crash:mock",
-                    "path": "external",
-                }
-            },
-            "reproduction": {
-                "input": {
-                    "case_id": None,
-                    "job": "os-staging-image",
-                    "signature": "gfx:crash:mock",
-                    "focus": "repro" if args.action == "verify" else "evidence",
-                }
-            },
-            "regression": {
-                "input": {
-                    "case_id": None,
-                    "job": "os-staging-image",
-                    "signature": "gfx:crash:mock",
-                    "change_window": ["c1", "c2"] if args.action == "bisect" else [],
-                }
-            },
-            "reporting": {
-                "input": {
-                    "case_id": None,
-                    "day": None,
-                    "kind": "case",
-                }
-            },
+            ("monitor", "scan"): {"input": {"scan_id": "S1", "lookback": "24h", "case_id": None}},
+            ("triage", "classify"): {"input": {"case_id": None, "source": "mock", "job": "os-staging-image", "signal": "error", "signature": "gfx:crash:mock"}},
+            ("reviewer", "gate1"): {"input": {"case_id": None, "source": "mock", "job": "j", "signal": "error", "rca": "driver", "component": "gfx", "confidence": 0.9, "evidence_count": 1, "key_frames": [], "path": "external", "signature": "gfx:crash:mock"}},
+            ("reviewer", "gate2"): {"input": {"case_id": None, "source": "mock", "job": "j", "signal": "error", "rca": "driver", "component": "gfx", "confidence": 0.9, "evidence_count": 1, "key_frames": [], "path": "external", "remediation": {"applied": False, "outcome": "pending"}, "reproduction": {"done": False}, "signature": "gfx:crash:mock"}},
+            ("reviewer", "gate3"): {"input": {"case_id": None, "source": "mock", "job": "j", "signal": "error", "rca": "driver", "component": "gfx", "confidence": 0.9, "evidence_count": 1, "key_frames": [], "path": "external", "regression": {"guilty": "c2"}, "reproduction": {"done": True}, "ticketing": {"created": False, "ticket_id": None}, "signature": "gfx:crash:mock"}},
+            ("remediation", "fix"): {"input": {"case_id": None, "source": "mock", "job": "j", "rca": "driver", "component": "gfx", "kb_fix_refs": [], "key_frames": [], "signature": "gfx:crash:mock"}},
+            ("reproduction", "evidence"): {"input": {"case_id": None, "source": "mock", "job": "j", "rca": "driver", "component": "gfx", "key_frames": [], "signature": "gfx:crash:mock"}},
+            ("reproduction", "verify"): {"input": {"case_id": None, "source": "mock", "job": "j", "rca": "driver", "component": "gfx", "key_frames": [], "remediation": {"applied": True, "outcome": "fixed"}, "signature": "gfx:crash:mock"}},
+            ("regression", "check"): {"input": {"case_id": None, "source": "mock", "job": "j", "rca": "driver", "component": "gfx", "key_frames": [], "reproduction": {"done": True}, "signature": "gfx:crash:mock"}},
+            ("regression", "bisect"): {"input": {"case_id": None, "source": "mock", "job": "j", "rca": "driver", "baseline": "b0", "change_window": "c1..c9", "component": "gfx", "key_frames": [], "reproduction": {"done": True}, "signature": "gfx:crash:mock"}},
+            ("ticketing", "create"): {"input": {"case_id": None, "source": "mock", "job": "j", "signal": "error", "rca": "driver", "component": "gfx", "duplicate_of": None, "key_frames": [], "path": "external", "regression": {"guilty": "c2"}, "reproduction": {"done": True}, "signature": "gfx:crash:mock"}},
+            ("reporting", "case"): {"input": {"case_id": None, "day": None, "kind": "case"}},
         }
-        payload = payloads.get(args.stage, {"input": {"case_id": None, "job": "j", "signal": "error", "signature": "s", "source": "mock"}})
+        # 未知 (stage,action) 落通用兜底（多数会因缺字段进 DLQ，仅 triage 可直通）
+        payload = payloads.get((args.stage, args.action), {"input": {"case_id": None, "job": "j", "signal": "error", "signature": "s", "source": "mock"}})
 
     rk = f"ci.cmd.{args.stage}.{args.action}"
     sent = []
