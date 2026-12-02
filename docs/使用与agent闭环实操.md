@@ -162,13 +162,14 @@ for i in range(count):
 ```
 
 ### 3.6 容器内跑 + 输出
+脚本已随镜像 build 打进 site-packages，**直接 `python3 -m` 跑，无需 docker cp**：
 ```bash
-sudo docker cp agents/src/iqe_agents/tools/triage_agent_reference.py "$CID":/tmp/tref.py
-sudo docker exec "$CID" python3 /tmp/tref.py --count 3
+sudo docker exec "$CID" python3 -m iqe_agents.tools.triage_agent_reference --count 3
 # [触发新] ×3（NEW-* 新 case）/ [收] q.agent.triage.classify / [处理] / [发] q.orch.triage.classify status=ok
 # 末尾打印 [Web UI]：/ui/ops ci_results_inbound_total{stage="triage",status="ok"} +N
 ```
 > `processed < count` 属预期：在跑的 mock triage 与脚本同队列竞争（prefetch=1），抢走的部分结果仍落 `q.orch`。
+> 只有宿主改了脚本**没重新 build** 时，才用 `sudo docker cp agents/src/iqe_agents/tools/triage_agent_reference.py "$CID":/tmp/tref.py` + `python3 /tmp/tref.py`（临时副本）。正常流程：改 → build → `python3 -m` 直接跑。
 
 ---
 

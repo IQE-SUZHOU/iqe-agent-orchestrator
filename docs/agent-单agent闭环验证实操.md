@@ -53,11 +53,11 @@ sudo docker exec "$CID" sh -c 'for p in $(seq 8101 8112); do
 [5] 编排层 consume q.orch.* 收到并消费（→ /ui/ops counters +1）
 ```
 
-执行（容器内，已映射 18080）：
+执行（容器内，已映射 18080）——脚本已随镜像 build 打进 site-packages（Dockerfile `COPY agents/src` + `pip install ./agents`），**直接 `python3 -m` 跑，无需 docker cp**：
 ```bash
-sudo docker cp agents/src/iqe_agents/tools/triage_agent_reference.py "$CID":/tmp/tref.py
-sudo docker exec "$CID" python3 /tmp/tref.py --count 3
+sudo docker exec "$CID" python3 -m iqe_agents.tools.triage_agent_reference --count 3
 ```
+> 只有当你在宿主**改了**脚本却**没重新 build 镜像**时，才需要 `sudo docker cp agents/src/iqe_agents/tools/triage_agent_reference.py "$CID":/tmp/tref.py` 再 `python3 /tmp/tref.py`（临时把新副本塞进去）。正常流程：改完 → `deploy/build_allinone.sh` 重新 build → `python3 -m iqe_agents.tools.triage_agent_reference` 直接跑。
 
 实测输出（每次 case_id 都是新 ULID，`processed < count` 属预期——在跑的 mock triage 会抢走部分命令，但结果仍落到 q.orch）：
 ```
