@@ -56,7 +56,7 @@ def one(rows, **kv):
     hits = [r for r in rows if all(r.get(k) == v for k, v in kv.items())]
     assert len(hits) == 1, (
         f"期望唯一一行 {kv}，实际 {len(hits)} 行；候选 "
-        f"{[r.get('name') or r.get('mode_key') or r.get('case_id') for r in rows]}"
+        f"{[r.get('name') or r.get('mode_key') or r.get('subtask_id') for r in rows]}"
     )
     return hits[0]
 
@@ -123,8 +123,8 @@ def fake_hub_broker(monkeypatch):
 def _reset_hub() -> None:
     HUB._flow.clear()
     HUB._nodes.clear()
-    HUB._case_mode.clear()
-    HUB._case_meta.clear()
+    HUB._subtask_mode.clear()
+    HUB._subtask_meta.clear()
     HUB._pending.clear()
     HUB._peek.clear()
     HUB._cmd_ts.clear()
@@ -193,7 +193,7 @@ def test_peek_returns_orchestrator_memory_registration(fake_hub_broker):
         stage="triage",
         mode="classify",
         key="case-1:triage.classify:1",
-        case_id="case-1",
+        subtask_id="case-1",
         routing_key="ci.cmd.triage.classify",
         queue="q.agent.triage.classify",
     )
@@ -203,7 +203,7 @@ def test_peek_returns_orchestrator_memory_registration(fake_hub_broker):
     assert body["queue"] == "q.agent.triage.classify"
     assert body["source"] == "orchestrator-memory"  # 不是 broker 现值，页面得这么说
     assert body["total"] == 1
-    assert body["items"][0]["case_id"] == "case-1"
+    assert body["items"][0]["subtask_id"] == "case-1"
     assert body["items"][0]["mode"] == "triage.classify"
     assert body["items"][0]["routing_key"] == "ci.cmd.triage.classify"
 
@@ -295,7 +295,7 @@ def test_ws_first_frame_is_snapshot_then_subscribe_then_flow(fake_hub_broker):
             stage="triage",
             mode="classify",
             key="case-ws:triage.classify:1",
-            case_id="case-ws",
+            subtask_id="case-ws",
             routing_key="ci.cmd.triage.classify",
             queue="q.agent.triage.classify",
             signal="error",
@@ -303,7 +303,7 @@ def test_ws_first_frame_is_snapshot_then_subscribe_then_flow(fake_hub_broker):
         )
         # flow 帧由后台周期任务每 1s 推一批：这里真等一拍，验的是周期任务本身
         frame = _recv_until(ws, "flow")
-        item = one(frame["items"], case_id="case-ws")
+        item = one(frame["items"], subtask_id="case-ws")
         assert item["kind"] == "command"
         assert item["from_mode"] == "orchestrator"
         assert item["to_mode"] == "triage.classify"
@@ -336,7 +336,7 @@ def test_ws_result_frame_reports_per_mode_reply_queue(fake_hub_broker):
             stage="reviewer",
             mode="gate2",
             key="case-r:reviewer.gate2:1",
-            case_id="case-r",
+            subtask_id="case-r",
             routing_key="ci.cmd.reviewer.gate2",
             queue="q.agent.reviewer.gate2",
         )
@@ -356,7 +356,7 @@ def test_ws_result_frame_reports_per_mode_reply_queue(fake_hub_broker):
             hits = [
                 i
                 for i in frame["items"]
-                if i.get("case_id") == "case-r" and i.get("kind") == "result"
+                if i.get("subtask_id") == "case-r" and i.get("kind") == "result"
             ]
             if hits:
                 result = hits[0]

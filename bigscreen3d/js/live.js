@@ -325,14 +325,14 @@ export class Live {
       const st = this.nodes[id];
       st.status = it.status ?? "idle";
       st.startedAt = it.started_at ?? null;
-      st.caseId = it.case_id ?? null;
+      st.caseId = it.subtask_id ?? null;
       st.lastDecision = it.last_decision ?? st.lastDecision;
       st.progressReal = it.progress ?? null; // 后端恒 null（裁决 D6）：不编造
       st.progress = this._estimateProgress(st);
-      if (st.status === "processing" && it.case_id && !this._seenProcess.has(`${it.mode_key}|${it.case_id}`)) {
-        this._seenProcess.add(`${it.mode_key}|${it.case_id}`);
+      if (st.status === "processing" && it.subtask_id && !this._seenProcess.has(`${it.mode_key}|${it.subtask_id}`)) {
+        this._seenProcess.add(`${it.mode_key}|${it.subtask_id}`);
         if (this._seenProcess.size > 2000) this._seenProcess.clear();
-        this.pushEvent("process", id, `${BY_ID[id].label} 开始处理 ${it.case_id}`, it.case_id);
+        this.pushEvent("process", id, `${BY_ID[id].label} 开始处理 ${it.subtask_id}`, it.subtask_id);
       }
     }
   }
@@ -350,7 +350,7 @@ export class Live {
   _flow(items) {
     if (!Array.isArray(items)) return;
     for (const it of items) {
-      const key = `${it.ts}|${it.case_id}|${it.kind}|${it.from_mode}|${it.to_mode}`;
+      const key = `${it.ts}|${it.subtask_id}|${it.kind}|${it.from_mode}|${it.to_mode}`;
       if (this._seenFlow.has(key)) continue;
       this._seenFlow.add(key);
       if (this._seenFlow.size > 3000) this._seenFlow.clear();
@@ -360,7 +360,7 @@ export class Live {
       const outcome = it.outcome ?? null;
       const scenario = scenarioOf(it.scenario_hint, it.from_mode, outcome);
       const latency = typeof it.latency_ms === "number" ? it.latency_ms : null;
-      const caseId = it.case_id ?? "（无 case_id）";
+      const caseId = it.subtask_id ?? "（无 subtask_id）";
 
       if (kind === "command") {
         const toId = MODE_TO_ID[it.to_mode];
@@ -408,7 +408,7 @@ export class Live {
     if (!Array.isArray(items)) return;
     for (const it of items) {
       const fromId = MODE_TO_ID[it.mode_key ?? ""] ?? NODES.find((n) => n.agent === it.stage)?.id ?? "a1";
-      this.pushEvent("dlq", fromId, `死信 ${it.case_id ?? "?"} · ${it.stage ?? "?"} · ${it.reason ?? "原因未给出"}`, it.case_id);
+      this.pushEvent("dlq", fromId, `死信 ${it.subtask_id ?? "?"} · ${it.stage ?? "?"} · ${it.reason ?? "原因未给出"}`, it.subtask_id);
       this.stats.dlq = num(it.total, this.stats.dlq + 1);
     }
   }

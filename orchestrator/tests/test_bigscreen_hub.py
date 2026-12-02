@@ -26,7 +26,7 @@ def one(rows, **kv):
     hits = [r for r in rows if all(r.get(k) == v for k, v in kv.items())]
     assert len(hits) == 1, (
         f"期望唯一一行 {kv}，实际 {len(hits)} 行；候选 "
-        f"{[r.get('name') or r.get('mode_key') or r.get('case_id') for r in rows]}"
+        f"{[r.get('name') or r.get('mode_key') or r.get('subtask_id') for r in rows]}"
     )
     return hits[0]
 
@@ -35,15 +35,15 @@ def cmd(
     hub: BigscreenHub,
     stage: str,
     mode: str,
-    case_id: str = "case-1",
+    subtask_id: str = "case-1",
     queue: str | None = None,
     **kw,
 ) -> None:
     hub.on_command(
         stage=stage,
         mode=mode,
-        key=f"{case_id}:{stage}.{mode}:1",
-        case_id=case_id,
+        key=f"{subtask_id}:{stage}.{mode}:1",
+        subtask_id=subtask_id,
         routing_key=f"ci.cmd.{stage}.{mode}",
         queue=queue or f"q.agent.{stage}.{mode}",
         **kw,
@@ -79,8 +79,8 @@ def test_multi_predecessor_nodes_get_distinct_edge_ids():
     assert len(incoming) == 2, "画布变了：这个用例要跟着改"
     ids = set()
     for from_mode, to_mode, edge_id in incoming:
-        cmd(hub, *from_mode.split("."), case_id=f"case-{edge_id}")
-        cmd(hub, *to_mode.split("."), case_id=f"case-{edge_id}")
+        cmd(hub, *from_mode.split("."), subtask_id=f"case-{edge_id}")
+        cmd(hub, *to_mode.split("."), subtask_id=f"case-{edge_id}")
         item = last_flow(hub)
         assert item["from_mode"] == from_mode
         assert item["to_mode"] == to_mode
@@ -269,7 +269,7 @@ def test_dlq_marks_error_and_emits_dlq_frame_with_mode_from_routing_key():
     hub.on_dlq(
         stage="reviewer",
         reason="contract_violation: x",
-        case_id="case-1",
+        subtask_id="case-1",
         original_routing_key="ci.cmd.reviewer.gate1",
     )
     frame = client.queue.get_nowait()
@@ -296,17 +296,17 @@ def test_prime_processing_picks_up_inflight_rows():
     """进程重启后，库里还挂着的 step 要立刻亮灯，否则画面像丢了数据。"""
     hub = BigscreenHub()
     hub.prime_processing(
-        [{"stage": "reproduction", "mode": "verify", "case_id": "case-1", "started_at": None}]
+        [{"stage": "reproduction", "mode": "verify", "subtask_id": "case-1", "started_at": None}]
     )
     assert node(hub, "reproduction.verify")["status"] == "processing"
-    assert node(hub, "reproduction.verify")["case_id"] == "case-1"
+    assert node(hub, "reproduction.verify")["subtask_id"] == "case-1"
 
 
 # --------------------------------------------------------------------------- 攒批与丢弃
 def test_flow_batches_at_most_50_per_frame():
     hub = BigscreenHub()
     for i in range(120):
-        cmd(hub, "triage", "classify", case_id=f"case-{i}")
+        cmd(hub, "triage", "classify", subtask_id=f"case-{i}")
     client = Client(ws=None)
     hub.clients.append(client)
     sizes = []
@@ -323,10 +323,10 @@ def test_flow_batches_at_most_50_per_frame():
 def test_flow_buffer_drops_oldest_and_counts():
     hub = BigscreenHub()
     for i in range(MAX_FLOW_BUFFER + 30):
-        cmd(hub, "triage", "classify", case_id=f"case-{i}")
+        cmd(hub, "triage", "classify", subtask_id=f"case-{i}")
     assert len(hub._flow) == MAX_FLOW_BUFFER
     assert hub.dropped_frames == 30
-    assert hub._flow[0]["case_id"] == "case-30"  # 丢的是最老的，不是最新的
+    assert hub._flow[0]["subtask_id"] == "case-30"  # 丢的是最老的，不是最新的
 
 
 def test_client_queue_full_drops_oldest_and_counts():
@@ -357,7 +357,7 @@ def test_topics_filter_only_pushes_subscribed_frames():
 def test_rate_per_min_counts_last_60s_only():
     hub = BigscreenHub()
     for i in range(3):
-        cmd(hub, "triage", "classify", case_id=f"case-{i}")
+        cmd(hub, "triage", "classify", subtask_id=f"case-{i}")
     row = one(hub.agent_rows(), mode_key="triage.classify")
     assert row["rate_per_min"] == 3.0
     other = one(hub.agent_rows(), mode_key="monitor.scan")
@@ -367,11 +367,11 @@ def test_rate_per_min_counts_last_60s_only():
 def test_peek_ring_is_newest_first_and_capped():
     hub = BigscreenHub()
     for i in range(60):
-        cmd(hub, "triage", "classify", case_id=f"case-{i}")
+        cmd(hub, "triage", "classify", subtask_id=f"case-{i}")
     # peek 环按「投递时用的那条 mode 队列」记账：q.agent.<stage>.<mode>
     items = hub.peek("q.agent.triage.classify", 10)
     assert len(items) == 10
-    assert items[0]["case_id"] == "case-59"  # 最新的在前
+    assert items[0]["subtask_id"] == "case-59"  # 最新的在前
     assert items[0]["mode"] == "triage.classify"  # 环里也带上 mode，前端悬浮才认得
     assert len(hub.peek("q.agent.triage.classify", 99)) == 50
     assert hub.peek("q.agent.nope", 10) == []
@@ -401,7 +401,7 @@ def test_case_signal_and_scenario_hint_travel_with_the_case():
 @pytest.mark.parametrize(
     "call",
     [
-        lambda h: h.on_command(stage=None, mode=None, key=None, case_id=None),
+        lambda h: h.on_command(stage=None, mode=None, key=None, subtask_id=None),
         lambda h: h.on_result(stage=None, status=None, key=None),
         lambda h: h.on_dlq(stage=None, reason=None),
         lambda h: h.prime_processing([{"stage": None}, "not-a-dict"]),

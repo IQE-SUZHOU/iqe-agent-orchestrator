@@ -61,7 +61,7 @@ FLOW_BATCH = 50
 MAX_CLIENT_QUEUE = 200
 PEEK_KEEP = 50
 PENDING_TTL_S = 120.0  # 结果一直没回来（超时/丢失）就丢掉这条登记，别无限攒
-CASE_KEEP = 500
+SUBTASK_KEEP = 500
 RATE_WINDOW_S = 60.0
 BROKER_TTL_S = 1.5
 PG_TTL_S = 3.0
@@ -122,8 +122,8 @@ class BigscreenHub:
         self.dropped_frames = 0
         self._flow: list[dict] = []
         self._nodes: dict[str, dict] = {}
-        self._case_mode: dict[str, str] = {}
-        self._case_meta: dict[str, dict] = {}
+        self._subtask_mode: dict[str, str] = {}
+        self._subtask_meta: dict[str, dict] = {}
         self._pending: dict[str, dict] = {}
         self._peek: dict[str, deque] = {}
         self._cmd_ts: dict[str, deque] = {}
@@ -146,7 +146,7 @@ class BigscreenHub:
         stage: str,
         mode: str,
         key: str,
-        case_id: str | None = None,
+        subtask_id: str | None = None,
         routing_key: str = "",
         queue: str = "",
         signal: str | None = None,
@@ -155,21 +155,21 @@ class BigscreenHub:
         """命令已投递（publisher confirm 回来之后才调，所以这一帧代表「真的发出去了」）。"""
         try:
             mode_key = f"{stage}.{mode}"
-            self._remember_case(case_id, mode_key, signal, scenario_hint)
-            from_mode = self._case_mode.get(case_id or "") or ORCH
+            self._remember_subtask(subtask_id, mode_key, signal, scenario_hint)
+            from_mode = self._subtask_mode.get(subtask_id or "") or ORCH
             edge = self._edge(from_mode, mode_key)
             self._pending[key] = {
                 "mode_key": mode_key,
                 "stage": stage,
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "at": time.monotonic(),
             }
             self._prune_pending()
-            if case_id:
-                self._case_mode[case_id] = mode_key
+            if subtask_id:
+                self._subtask_mode[subtask_id] = mode_key
             self._node(mode_key)["status"] = "processing"
             self._node(mode_key)["started_at"] = _now_ms()
-            self._node(mode_key)["case_id"] = case_id
+            self._node(mode_key)["subtask_id"] = subtask_id
             # 上一个闸门走过的边，就是它刚做出的判定 —— 挂在那个闸门的门牌下面
             if from_mode != ORCH:
                 text = _decision_text(edge.get("branch"))
@@ -183,7 +183,7 @@ class BigscreenHub:
                     "from_mode": from_mode,
                     "to_mode": mode_key,
                     "kind": "command",
-                    "case_id": case_id,
+                    "subtask_id": subtask_id,
                     "count": 1,
                     "latency_ms": None,
                     "queue": queue or None,
@@ -198,7 +198,7 @@ class BigscreenHub:
                 queue,
                 {
                     "ts": _now_ms(),
-                    "case_id": case_id,
+                    "subtask_id": subtask_id,
                     "mode": mode_key,
                     "routing_key": routing_key or None,
                     "kind": "command",
@@ -213,7 +213,7 @@ class BigscreenHub:
         stage: str,
         status: str,
         key: str = "",
-        case_id: str | None = None,
+        subtask_id: str | None = None,
         latency_ms: int | None = None,
         mode: str = "",
         queue: str = "",
@@ -229,14 +229,14 @@ class BigscreenHub:
         try:
             info = self._pending.pop(key, None) or {}
             mode_key = f"{stage}.{mode}" if mode else (info.get("mode_key") or f"{stage}.?")
-            case_id = case_id or info.get("case_id")
+            subtask_id = subtask_id or info.get("subtask_id")
             outcome = RESULT_TO_OUTCOME.get(status, "ok")
             node = self._node(mode_key)
             node["status"] = OUTCOME_TO_NODE.get(outcome, "idle")
             node["started_at"] = None
             if outcome in ("ok", "blocked"):
-                node["case_id"] = None
-            meta = self._case_meta.get(case_id or "") or {}
+                node["subtask_id"] = None
+            meta = self._subtask_meta.get(subtask_id or "") or {}
             self._flow_append(
                 {
                     "ts": _now_ms(),
@@ -244,7 +244,7 @@ class BigscreenHub:
                     "from_mode": mode_key,
                     "to_mode": ORCH,
                     "kind": "result",
-                    "case_id": case_id,
+                    "subtask_id": subtask_id,
                     "count": 1,
                     "latency_ms": latency_ms,
                     "queue": queue or f"q.reply.{mode_key}",
@@ -263,7 +263,7 @@ class BigscreenHub:
         *,
         stage: str,
         reason: str,
-        case_id: str | None = None,
+        subtask_id: str | None = None,
         original_routing_key: str | None = None,
     ) -> None:
         """死信归档：dlq 帧（死信井涨一格）+ 一条 flow（驿使改道）。"""
@@ -279,11 +279,11 @@ class BigscreenHub:
                 "ts": _now_ms(),
                 "queue": "q.dlq",
                 "stage": stage,
-                "case_id": case_id,
+                "subtask_id": subtask_id,
                 "reason": reason[:160],
             }
             self._broadcast("dlq", {"type": "dlq", "items": [frame]})
-            meta = self._case_meta.get(case_id or "") or {}
+            meta = self._subtask_meta.get(subtask_id or "") or {}
             self._flow_append(
                 {
                     "ts": frame["ts"],
@@ -291,7 +291,7 @@ class BigscreenHub:
                     "from_mode": mode_key or stage,
                     "to_mode": DLQ_NODE,
                     "kind": "event",
-                    "case_id": case_id,
+                    "subtask_id": subtask_id,
                     "count": 1,
                     "latency_ms": None,
                     "queue": "q.dlq",
@@ -309,18 +309,18 @@ class BigscreenHub:
         """冷启动：把库里还挂在 ``dispatched`` 的 step 认成「正在处理」，别等下一个事件才亮灯。"""
         try:
             for row in rows:
-                case_id = row.get("case_id")
+                subtask_id = row.get("subtask_id")
                 stage, mode = row.get("stage"), row.get("mode")
                 if not stage or not mode:
                     continue
                 mode_key = f"{stage}.{mode}"
                 started = row.get("started_at")
                 self._node(mode_key)["status"] = "processing"
-                self._node(mode_key)["case_id"] = case_id
+                self._node(mode_key)["subtask_id"] = subtask_id
                 if started is not None and hasattr(started, "timestamp"):
                     self._node(mode_key)["started_at"] = int(started.timestamp() * 1000)
-                if case_id:
-                    self._case_mode[case_id] = mode_key
+                if subtask_id:
+                    self._subtask_mode[subtask_id] = mode_key
         except Exception:
             log.debug("bigscreen_prime_failed", exc_info=True)
 
@@ -332,24 +332,24 @@ class BigscreenHub:
                 "status": "idle",
                 "progress": None,
                 "started_at": None,
-                "case_id": None,
+                "subtask_id": None,
                 "last_decision": None,
             },
         )
 
-    def _remember_case(
-        self, case_id: str | None, mode_key: str, signal: str | None, hint: str | None
+    def _remember_subtask(
+        self, subtask_id: str | None, mode_key: str, signal: str | None, hint: str | None
     ) -> None:
-        if not case_id:
+        if not subtask_id:
             return
         if signal or hint:
-            meta = self._case_meta.setdefault(case_id, {})
+            meta = self._subtask_meta.setdefault(subtask_id, {})
             if signal:
                 meta["signal"] = signal
             if hint:
                 meta["scenario_hint"] = hint
-            while len(self._case_meta) > CASE_KEEP:
-                self._case_meta.pop(next(iter(self._case_meta)))
+            while len(self._subtask_meta) > SUBTASK_KEEP:
+                self._subtask_meta.pop(next(iter(self._subtask_meta)))
 
     def _prune_pending(self) -> None:
         now = time.monotonic()
@@ -560,7 +560,7 @@ class BigscreenHub:
                     "status": node.get("status") or "idle",
                     "progress": node.get("progress"),
                     "started_at": node.get("started_at"),
-                    "case_id": node.get("case_id"),
+                    "subtask_id": node.get("subtask_id"),
                     "last_decision": node.get("last_decision"),
                 }
             )
@@ -578,7 +578,7 @@ class BigscreenHub:
                     "status": node.get("status") or "idle",
                     "progress": node.get("progress"),
                     "started_at": node.get("started_at"),
-                    "case_id": node.get("case_id"),
+                    "subtask_id": node.get("subtask_id"),
                     "last_decision": node.get("last_decision"),
                 }
             )
