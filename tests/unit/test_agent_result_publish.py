@@ -24,6 +24,7 @@ def _command() -> dict:
         run_id=ulid(),
         step_id="scan",
         attempt=1,
+        task_id=ulid(),
     )
 
 

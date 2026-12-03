@@ -227,6 +227,7 @@ class ScanRunner:
                     step_id=f"scan{i}",  # idempotency_key 含 step_id，逐 pipeline 必须唯一
                     attempt=1,
                     subtask_id=None,
+                    task_id=task_id,  # 一个 pipeline 一个 task：命令与回执都靠它追踪
                     scan_id=scan_id,
                     scenario_hint=scenario,
                 )

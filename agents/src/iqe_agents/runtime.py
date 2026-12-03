@@ -29,7 +29,7 @@ from .common import bus_config
 from .common.config import cfg
 from .common.contracts import is_valid_mode, stage_modes, validate_stage_contract
 from .common.db import DB
-from .common.envelope import age_ms, load, make_result
+from .common.envelope import age_ms, has_task_ref, load, make_result
 from .common.logs import counters, log_io, log_with, setup_logging
 from .common.mock import Fixtures, jitter, pick_scenario, should_fail
 
@@ -37,6 +37,7 @@ log = logging.getLogger("iqe_agents.runtime")
 
 #: 消息进了这个进程，但 payload.mode 不是这个进程认领的 mode
 MODE_MISMATCH = "queue_mode_mismatch"
+MISSING_TASK_REF = "missing_task_ref"
 
 
 class MockRetry(Exception):
@@ -185,6 +186,24 @@ class AgentRuntime:
 
         if env["msg_type"] != "command":
             await message.ack()
+            return
+
+        # 追踪契约：命令必须带 task_id 或 subtask_id（与编排层的约定），缺了这条命令
+        # 跑到哪一步都没法追任务，直接进死信让投递方看见，而不是产出没人认领的结果。
+        if not has_task_ref(env):
+            counters.inc(
+                "ci_stage_results_total", stage=self.stage, mode=self.mode, status="rejected"
+            )
+            log_with(
+                log,
+                "error",
+                MISSING_TASK_REF,
+                stage=self.stage,
+                mode=self.mode,
+                key=env.get("idempotency_key"),
+                queue=bus_config.mode_queue(self.mode_key)[0],
+            )
+            await bus_mod.nack_to_dlq(message)
             return
 
         subtask_id, key = env.get("subtask_id"), env["idempotency_key"]
