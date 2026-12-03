@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useMessage } from "naive-ui";
 import Icon from "../components/ui/Icon.vue";
 import SettingsRow from "../components/ui/SettingsRow.vue";
@@ -12,8 +11,9 @@ import type { IconName } from "../components/icons";
 import * as runtime from "../stores/runtime";
 import { fmtTime } from "../utils/format";
 
-/** 设置（参考原生设置面板）：左侧分区，右侧「标签 / 说明 / 控件」行，行间 1px 分隔。
- *  运行配置由环境变量决定，本页只呈现快照，不改后端行为。 */
+/** 设置弹层（显示形态参考 DeepSeek Harness 的 Settings）：遮罩 + 居中圆角大卡，
+ *  左侧分区导航、右侧「标签 / 说明 / 控件」行。× / 点遮罩 / ESC 都关闭。
+ *  运行配置由环境变量决定，弹层只呈现快照，不改后端行为。 */
 type SectionKey = "general" | "runtime" | "models" | "endpoints" | "about";
 /** 「大屏」不是分区，是和「接口入口」同级的一项跳转，所以 key 单独允许。 */
 type NavKey = SectionKey | "bigscreen";
@@ -64,7 +64,7 @@ const ABOUT = [
   { k: "本期实施计划", v: "web-ui/REDESIGN-PLAN.md" },
 ];
 
-const router = useRouter();
+const emit = defineEmits<{ (e: "close"): void }>();
 const message = useMessage();
 
 const section = ref<SectionKey>("general");
@@ -156,9 +156,16 @@ async function downloadConfig() {
 }
 
 function close() {
-  if (window.history.state && window.history.state.back) router.back();
-  else router.push("/");
+  emit("close");
 }
+
+/** ESC = 点 ×（Harness 惯例）。挂在 window 上：弹层存续期间它是键盘操作的归属者。 */
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape") close();
+}
+
+onMounted(() => window.addEventListener("keydown", onKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
 onMounted(async () => {
   await runtime.refreshRuntime();
@@ -171,8 +178,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="settings-page">
-    <section class="card" aria-label="设置">
+  <div class="overlay" @click.self="close">
+    <section class="card" role="dialog" aria-modal="true" aria-label="设置">
       <header class="card-head">
         <h1 class="card-title">设置</h1>
         <div class="head-actions">
@@ -325,28 +332,56 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.settings-page {
-  height: 100%;
-  min-height: 0;
-  box-sizing: border-box;
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60; /* 盖过侧栏/主区一切内容；组件内最高 z 是 3（WorkflowPage），留足空档 */
   display: flex;
+  align-items: center;
   justify-content: center;
   padding: var(--sp-32) var(--sp-24);
-  background: var(--surface-rail); /* 让白色卡片从主区里「浮」起来，对应原生弹层 */
+  box-sizing: border-box;
+  background: rgba(15, 17, 21, 0.35);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: overlay-in 0.16s ease-out;
+}
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .card {
   width: 100%;
   max-width: 1116px;
-  height: 100%;
-  min-height: 0;
+  /* 定高：分区内容多少都不改变弹层尺寸，避免切换分区时整卡伸缩跳动
+     （panel 内部滚动，与原生设置窗口行为一致） */
+  height: calc(100vh - 64px);
+  min-height: 420px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: var(--bg);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--r-tile);
-  box-shadow: var(--elev-card);
+  border-radius: 20px;
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.22),
+    0 2px 8px rgba(0, 0, 0, 0.08);
+  animation: card-in 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* ---- 头部：标题左、动作右（原生 Settings 同序） ---- */
@@ -501,7 +536,7 @@ onMounted(async () => {
 
 /* ---- 窄窗口：分区转横排，行内控件下移 ---- */
 @media (max-width: 900px) {
-  .settings-page {
+  .overlay {
     padding: var(--sp-16) var(--sp-12);
   }
   .card-body {

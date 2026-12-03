@@ -7,10 +7,12 @@ import { NODE_W, branchLabel, type FlowNode } from "../../data/workflow";
  * 画布节点卡片：左端口收、右端口按分支发（一个分支 = 一个输出口）。
  * 高度必须与 data/workflow.ts 的 nodeHeight() 一致，否则连线端点会错位。
  */
-defineProps<{
+const props = defineProps<{
   node: FlowNode;
   contract: AgentContract;
   selected: boolean;
+  /** 空格待命（画布抓取平移）：此时节点/端口一律不吞事件，让画布接走做平移 */
+  panMode?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -18,6 +20,28 @@ const emit = defineEmits<{
   (e: "drag-start", id: string, ev: PointerEvent): void;
   (e: "port-down", id: string, branchId: string, ev: PointerEvent): void;
 }>();
+
+/**
+ * 只有「左键 + 非平移态」才归节点管。
+ * 原先模板上是写死的 @pointerdown.stop，中键（button=1）也被吞掉：画布收不到事件，
+ * 于是中键在卡片上落不进抓取平移，反而触发浏览器的中键自动滚动，手感像 bug。
+ */
+function onHeadDown(ev: PointerEvent) {
+  if (props.panMode || ev.button !== 0) return;
+  ev.stopPropagation();
+  emit("drag-start", props.node.id, ev);
+}
+
+function onPortDown(ev: PointerEvent, branchId: string) {
+  if (props.panMode || ev.button !== 0) return;
+  ev.stopPropagation();
+  emit("port-down", props.node.id, branchId, ev);
+}
+
+function onCardDown(ev: PointerEvent) {
+  if (ev.button !== 0) return;
+  emit("select", props.node.id);
+}
 </script>
 
 <template>
@@ -26,9 +50,9 @@ const emit = defineEmits<{
     :data-node-id="node.id"
     :data-selected="selected"
     :style="{ left: node.x + 'px', top: node.y + 'px', width: NODE_W + 'px' }"
-    @pointerdown="emit('select', node.id)"
+    @pointerdown="onCardDown"
   >
-    <div class="head" @pointerdown.stop="emit('drag-start', node.id, $event)">
+    <div class="head" @pointerdown="onHeadDown">
       <Icon :name="contract.icon" :size="16" />
       <span class="title">{{ contract.label }}</span>
       <span class="mode mono">{{ contract.mode }}</span>
@@ -48,7 +72,7 @@ const emit = defineEmits<{
           class="port"
           :aria-label="`从分支 ${branchLabel(b)} 拉线`"
           :title="`拖到目标节点：${branchLabel(b)}`"
-          @pointerdown.stop="emit('port-down', node.id, b.id, $event)"
+          @pointerdown="onPortDown($event, b.id)"
         />
       </div>
       <p v-if="!node.branches.length" class="branch empty">未配置分支</p>

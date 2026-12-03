@@ -23,11 +23,9 @@
        ├─ 开台账 inspection_execs(status=running)
        └─ ScanRunner.run_scan(jobs_filter=计划里的 pipeline, inspection={计划元数据})
             └─ BusGateway.dispatch(stage="monitor", mode="scan", payload={...})
-                  → 交换机 ci.cmd，绑定键 ci.cmd.monitor.scan → 队列 q.agent.monitor.scan
-                        ← monitor.scan 进程（:8101）订阅的就是这条：一 mode 一队列一账号
+                 → 交换机 ci.cmd.monitor.scan → 队列 q.agent.monitor   ← Monitor 订阅的就是这条
                       Monitor 用 Jenkins REST 取真数据 → 产出 observations（source: "jenkins"）
-                        → 交换机 ci.result，绑定键 ci.result.monitor.scan → q.reply.monitor.scan
-                          → 编排层立案
+                      → ci.result.monitor → 编排层立案
 ```
 
 ## 1. 计划模型（`inspection_plans` 表）
@@ -72,11 +70,9 @@
 
 ## 4. 到点下发的 JSON 命令（Monitor 消费的形状）
 
-`BusGateway.dispatch()` 把 payload 包成信封 `{"mode": "scan", "input": {...}}`，先按
-`stage-contracts.json` 的 `stages.monitor.input`（合并 `modes_detail.monitor.scan.input`）校验，
-再发布到 topic 交换机 `ci.cmd`，**绑定键 `ci.cmd.monitor.scan`**，落到队列 `q.agent.monitor.scan`
-（只有 monitor.scan 那个进程消费它；账号 `ci_agent_monitor_scan`）。校验不过 → 直接进 `q.dlq`，
-绑定键换成 `ci.dlq.monitor.scan`。
+`BusGateway.dispatch()` 把 payload 包成信封 `{"mode": "scan", "input": {...}}` 再按
+`stage-contracts.json` 的 `stages.monitor.input` 校验、发布到 `ci.cmd.monitor.scan`（绑定键
+`rk.ci.cmd.monitor.scan`，队列 `q.agent.monitor`）。
 
 ```json
 {

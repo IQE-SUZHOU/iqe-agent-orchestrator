@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useDialog, useMessage } from "naive-ui";
 import Icon from "../components/ui/Icon.vue";
+import PageLayout from "../components/ui/PageLayout.vue";
+import PageHeader from "../components/ui/PageHeader.vue";
+import SectionHeader from "../components/ui/SectionHeader.vue";
 import { ApiError, api } from "../api/client";
 import type { AgentContractItem } from "../api/types";
 import {
@@ -14,9 +16,9 @@ import {
 import { checkJson, formatJson, type CheckLevel } from "../utils/jsonCheck";
 
 /**
- * Agent 契约设置（沿用原生设置面板的弹层范式：白卡 + 左分区 + 右侧行/编辑区）。
+ * Agent 契约设置：PageLayout B 骨架 + 列表 + 弹层（版式与 Event Bus 页同构）。
  *
- * 左栏 12 个 agent，右侧为该模式的「输入格式 / 输出格式」两份 JSON。
+ * 一行一个 agent，右侧为「输入格式 / 输出格式」两张入口卡，点击弹出编辑弹层。
  *
  * 数据来自 ``GET /api/agents/contracts``：字段表由后端从 stage-contracts.json +
  * nodes.json 合出来（类型/必填/来源），样例取 demos/ 的真实下发形态。后端没起时
@@ -66,7 +68,6 @@ function readStore(): Record<string, string> {
   }
 }
 
-const router = useRouter();
 const message = useMessage();
 const dialog = useDialog();
 
@@ -343,6 +344,7 @@ function validateAll() {
   const target = AGENTS.value.find((a) => a.key === first.key);
   activeKey.value = first.key;
   dir.value = first.dir;
+  dlgOpen.value = true;
   message.warning(`发现 ${bad.length} 处问题，已跳到第一处：${target?.label ?? first.key}`);
   nextTick(gotoIssue);
 }
@@ -364,25 +366,30 @@ function gotoIssue() {
 
 onMounted(loadContracts);
 
-function close() {
-  if (window.history.state && window.history.state.back) router.back();
-  else router.push("/");
+// ---------- 配置弹层（版式对齐 Event Bus 页：列表 → 点队列 → 弹层） ----------
+const dlgOpen = ref(false);
+
+function openDlg(key: string, d: ContractDirection) {
+  activeKey.value = key;
+  dir.value = d;
+  dlgOpen.value = true;
 }
+
+function onDlgKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && dlgOpen.value) dlgOpen.value = false;
+}
+onMounted(() => window.addEventListener("keydown", onDlgKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
 </script>
 
 <template>
-  <div class="agents-page">
-    <section class="card" aria-label="Agent 契约设置">
-      <header class="card-head">
-        <div class="head-title">
-          <h1 class="card-title">Agent 契约</h1>
-          <p class="card-sub">
-            12 个 agent 按职能给出默认输入 / 输出字段 · 字段表由
-            <code>stage-contracts.json</code> + <code>nodes.json</code> 合出 ·
-            <code>GET/PUT /api/agents/contracts</code>
-          </p>
-        </div>
-        <div class="head-actions">
+  <PageLayout type="B">
+    <template #head>
+      <PageHeader
+        title="Agent 设置"
+        subtitle="12 个 agent 契约列表：每个 agent 两份可编辑格式（输入 / 输出），点格式弹出层编辑 · GET/PUT /api/agents/contracts"
+      >
+        <template #actions>
           <span
             class="tag"
             :data-level="connected && storage === 'config_revisions' ? 'ok' : 'warn'"
@@ -398,40 +405,54 @@ function close() {
             全部校验
           </button>
           <button type="button" class="btn-secondary" @click="resetAll">恢复全部默认</button>
-          <button type="button" class="close" aria-label="关闭" title="关闭" @click="close">
-            <Icon name="close" :size="18" />
-          </button>
-        </div>
-      </header>
+        </template>
+      </PageHeader>
+    </template>
 
-      <div class="card-body">
-        <nav class="nav" aria-label="Agent 模式">
-          <button
-            v-for="a in AGENTS"
-            :key="a.key"
-            type="button"
-            class="nav-item"
-            :data-active="a.key === activeKey"
-            :aria-current="a.key === activeKey ? 'true' : undefined"
-            @click="activeKey = a.key"
-          >
-            <Icon :name="a.icon" :size="18" />
-            <span class="nav-text">
-              <span class="nav-label">
-                <span v-if="a.order" class="nav-order mono">{{ a.order }}</span>
-                {{ a.label }}
+    <section class="block" aria-label="Agent 契约设置">
+      <SectionHeader title="Agent 契约" :count="AGENTS.length" />
+      <div class="list">
+        <div v-for="a in AGENTS" :key="a.key" class="agent-row">
+          <div class="who">
+            <div class="name-line">
+              <Icon :name="a.icon" :size="16" />
+              <span v-if="a.order" class="order mono">{{ a.order }}</span>
+              <span class="label">{{ a.label }}</span>
+              <code class="mode mono">{{ a.key }}</code>
+              <span
+                v-if="levels[a.key] !== 'ok'"
+                class="state"
+                :data-level="levels[a.key]"
+                :title="levels[a.key] === 'error' ? 'JSON 语法错误' : '缺少契约字段'"
+              ></span>
+            </div>
+            <p class="summary aux">{{ a.summary }}</p>
+          </div>
+          <div class="queues">
+            <button type="button" class="qbtn" @click="openDlg(a.key, 'input')">
+              <span class="qside">输入格式 · 收</span>
+              <span class="qname mono">{{ requiredOf(a, "input").slice(0, 3).join(" / ") || "无必填字段" }}</span>
+              <span class="qstat tnum">
+                必填 {{ requiredOf(a, "input").length }} · demos/{{ a.source }}
+                <template v-if="a.sourceKind === 'custom'"> · 已定制</template>
               </span>
-              <span class="nav-mode mono">{{ a.mode }}</span>
-            </span>
-            <span
-              v-if="levels[a.key] !== 'ok'"
-              class="state"
-              :data-level="levels[a.key]"
-              :title="levels[a.key] === 'error' ? 'JSON 语法错误' : '缺少契约字段'"
-            />
-          </button>
-        </nav>
+            </button>
+            <button type="button" class="qbtn" @click="openDlg(a.key, 'output')">
+              <span class="qside">输出格式 · 发</span>
+              <span class="qname mono">{{ requiredOf(a, "output").slice(0, 3).join(" / ") || "无必填字段" }}</span>
+              <span class="qstat tnum">
+                必填 {{ requiredOf(a, "output").length }}
+                <template v-if="a.sourceKind === 'custom'"> · 已定制</template>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
 
+    <!-- 契约编辑弹层：版式对齐 Event Bus 的队列配置弹层 -->
+    <div v-if="dlgOpen" class="overlay" @click.self="dlgOpen = false">
+      <section class="dlg-card" role="dialog" aria-modal="true" :aria-label="`编辑 ${active.key} 的契约`">
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">
@@ -451,6 +472,7 @@ function close() {
               <span v-if="active.contract?.version" class="tag mono" title="契约账本版本">
                 {{ active.contract.version }}
               </span>
+              <button type="button" class="x" aria-label="关闭" @click="dlgOpen = false">×</button>
             </div>
           </div>
 
@@ -525,7 +547,7 @@ function close() {
           </div>
 
           <div class="panel-foot">
-            <span class="hint">⌘/Ctrl + S 保存 · Tab 缩进两格</span>
+            <span class="hint">⌘/Ctrl + S 保存 · Tab 缩进两格 · Esc 关闭</span>
             <span class="spacer" />
             <span v-if="dirty" class="hint dirty">未保存</span>
             <button type="button" class="btn-secondary" @click="format">格式化</button>
@@ -540,154 +562,12 @@ function close() {
             </button>
           </div>
         </div>
-      </div>
-    </section>
-  </div>
+      </section>
+    </div>
+  </PageLayout>
 </template>
 
 <style scoped>
-.agents-page {
-  height: 100%;
-  min-height: 0;
-  box-sizing: border-box;
-  display: flex;
-  justify-content: center;
-  padding: var(--sp-32) var(--sp-24);
-  background: var(--surface-rail);
-}
-
-.card {
-  width: 100%;
-  max-width: 1240px;
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--bg);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-tile);
-  box-shadow: var(--elev-card);
-}
-
-/* ---- 头部 ---- */
-.card-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-16);
-  padding: var(--sp-16) var(--sp-20) var(--sp-16) var(--sp-28);
-}
-.head-title {
-  min-width: 0;
-}
-.card-title {
-  font-size: var(--fs-block);
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--text);
-}
-.card-sub {
-  margin-top: var(--sp-2);
-  font-size: var(--fs-aux);
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.card-sub code {
-  font-family: var(--font-mono);
-  font-size: var(--fs-min);
-  color: var(--text-secondary);
-}
-.head-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-8);
-}
-.close {
-  width: 32px;
-  height: 32px;
-  border: none;
-  border-radius: var(--r-rail-hover);
-  background: transparent;
-  color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: color var(--t-hover), background var(--t-hover);
-}
-.close:hover {
-  color: var(--text);
-  background: var(--surface-hover-rail);
-}
-
-/* ---- 主体 ---- */
-.card-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-}
-
-.nav {
-  flex: none;
-  width: 260px;
-  padding: var(--sp-4) var(--sp-16) var(--sp-20);
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-12);
-  min-height: 52px;
-  padding: var(--sp-6) var(--sp-12);
-  border: none;
-  border-radius: var(--r-nav);
-  background: transparent;
-  color: var(--text-secondary);
-  text-align: left;
-  transition: background var(--t-hover), color var(--t-hover);
-}
-.nav-item:hover {
-  background: var(--surface-hover-rail);
-}
-.nav-item[data-active="true"] {
-  background: var(--surface-selected);
-  color: var(--text);
-}
-.nav-item[data-active="true"] .nav-mode {
-  color: var(--text-secondary);
-}
-.nav-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.nav-label {
-  font-size: var(--fs-secondary);
-  line-height: 1.3;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.nav-order {
-  display: inline-block;
-  min-width: 22px;
-  margin-right: var(--sp-6);
-  color: var(--text-faint);
-}
-.nav-mode {
-  font-size: var(--fs-min);
-  line-height: 1.3;
-  color: var(--text-muted);
-}
 .state {
   flex: none;
   width: 6px;
@@ -976,37 +856,11 @@ function close() {
   flex: 1 1 auto;
 }
 
-/* ---- 窄窗口：分区转横排 ---- */
+/* ---- 窄窗口：行转纵向堆叠 ---- */
 @media (max-width: 900px) {
-  .agents-page {
-    padding: var(--sp-16) var(--sp-12);
-  }
-  .card-head {
-    flex-wrap: wrap;
-    padding: var(--sp-12) var(--sp-16);
-  }
-  .card-body {
-    flex-direction: column;
-  }
-  .nav {
-    width: auto;
-    flex-direction: row;
-    gap: var(--sp-4);
-    padding: var(--sp-8) var(--sp-16);
-    overflow-x: auto;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-  .nav-item {
-    min-height: 40px;
-    flex: none;
-  }
-  .nav-text {
-    flex-direction: row;
-    align-items: baseline;
-    gap: var(--sp-6);
-  }
-  .nav-mode {
-    display: none;
+  .agent-row {
+    grid-template-columns: 1fr;
+    gap: var(--sp-8);
   }
   .panel {
     padding: var(--sp-12) var(--sp-16) var(--sp-16);
@@ -1017,5 +871,152 @@ function close() {
   .tabs-note {
     display: none;
   }
+}
+
+/* ---- 列表 + 弹层（版式对齐 Event Bus 页） ---- */
+.block {
+  margin-top: var(--sp-8);
+}
+.list {
+  padding: var(--sp-4) 0 var(--sp-8);
+}
+.agent-row {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 1.5fr);
+  gap: var(--sp-16);
+  align-items: center;
+  padding: var(--sp-14) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.agent-row:hover {
+  background: var(--surface-subtle);
+}
+.agent-row:last-child {
+  border-bottom: none;
+}
+.agent-row .name-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+.agent-row .order {
+  color: var(--text-secondary);
+  font-size: var(--fs-aux);
+}
+.agent-row .label {
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+.agent-row .mode {
+  font-size: var(--fs-aux);
+  color: var(--text-secondary);
+}
+.agent-row .state {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.agent-row .state[data-level="warn"] {
+  background: #d99a2b;
+}
+.agent-row .state[data-level="error"] {
+  background: var(--danger);
+}
+.agent-row .summary {
+  margin: var(--sp-4) 0 0;
+}
+.queues {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-10);
+}
+.qbtn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--r-tile);
+  background: var(--bg);
+  padding: var(--sp-10) var(--sp-12);
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.qbtn:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-weak);
+}
+.qbtn .qside {
+  font-size: var(--fs-min);
+  color: var(--text-secondary);
+}
+.qbtn .qname {
+  font-size: var(--fs-aux);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.qbtn .qstat {
+  font-size: var(--fs-min);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-32) var(--sp-24);
+  background: rgba(15, 17, 21, 0.35);
+  backdrop-filter: blur(8px);
+  animation: overlay-in 0.16s ease-out;
+}
+.dlg-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 980px;
+  max-height: calc(100vh - 64px);
+  overflow: hidden;
+  background: var(--bg);
+  border-radius: 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.08);
+  animation: card-in 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+@keyframes overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+.dlg-card .panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+  background: transparent;
+  /* 弹层留白对齐 BusQueueDialog：head 20/24，body 左右 24，foot 下 16 */
+  padding: var(--sp-20) var(--sp-24) var(--sp-16);
+}
+.dlg-card .x {
+  flex: none;
+  border: none;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: var(--sp-4) var(--sp-8);
+  border-radius: var(--r-btn);
+}
+.dlg-card .x:hover {
+  background: var(--elev-selected);
+  color: var(--text);
 }
 </style>

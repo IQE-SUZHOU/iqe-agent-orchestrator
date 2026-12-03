@@ -4,6 +4,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** 后端随错误返回的附加结构（如 422 的 contract_errors 逐字段清单），没有则为 undefined */
+    public payload?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ApiError";
@@ -22,13 +24,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     let detail = "";
+    let payload: Record<string, unknown> | undefined;
     try {
       const body = await res.json();
+      if (body && typeof body === "object") payload = body as Record<string, unknown>;
       detail = typeof body?.detail === "string" ? body.detail : JSON.stringify(body);
     } catch {
       detail = await res.text().catch(() => "");
     }
-    throw new ApiError(res.status, detail || `HTTP ${res.status}`);
+    throw new ApiError(res.status, detail || `HTTP ${res.status}`, payload);
   }
   const ct = res.headers.get("content-type") || "";
   if (ct.includes("application/json")) return (await res.json()) as T;
@@ -87,8 +91,24 @@ export const api = {
   inspectionExecutions: (limit = 20) =>
     request<{ items: T.InspectionExec[] }>(`/api/inspection-executions${q({ limit })}`),
   jenkinsStatus: () => request<T.JenkinsStatus>("/api/jenkins/status"),
-  jenkinsPipelines: (limit = 300) =>
-    request<T.JenkinsPipelines>(`/api/jenkins/pipelines${q({ limit })}`),
+  /** 带 env_id 时用该环境的库内凭据拉 job 树；不带保持旧行为（全局 env 凭据） */
+  jenkinsPipelines: (limit = 300, envId?: string | null) =>
+    request<T.JenkinsPipelines>(`/api/jenkins/pipelines${q({ limit, env_id: envId ?? undefined })}`),
+
+  /* Jenkins 环境（巡检三层的第一层，见 orchestrator jenkins_env_api.py）。 */
+  jenkinsEnvs: () => request<{ items: T.JenkinsEnv[] }>("/api/jenkins/envs"),
+  createJenkinsEnv: (body: T.JenkinsEnvBody) =>
+    request<T.JenkinsEnv>("/api/jenkins/envs", { method: "POST", body: JSON.stringify(body) }),
+  updateJenkinsEnv: (envId: string, body: Partial<T.JenkinsEnvBody>) =>
+    request<T.JenkinsEnv>(`/api/jenkins/envs/${encodeURIComponent(envId)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteJenkinsEnv: (envId: string) =>
+    request<{ deleted: string }>(`/api/jenkins/envs/${encodeURIComponent(envId)}`, { method: "DELETE" }),
+  /** 连通性测试：拉 job 树数 job（新建环境子表单里实时用） */
+  testJenkinsEnv: (envId: string) =>
+    request<T.JenkinsEnvTestResult>(`/api/jenkins/envs/${encodeURIComponent(envId)}/test`, { method: "POST" }),
 
   triggerDaily: (day?: string) =>
     request<T.DailyResult>("/api/report/daily", { method: "POST", body: JSON.stringify({ day }) }),
@@ -172,8 +192,8 @@ export const api = {
 
   /**
    * 「点我试试」发送通道（POST /api/dev/agents/{stage}/send）。
-   * 后端已实现：先按该 mode 的 input 契约校验，不过就 422 + contract_errors，一条都不投。
-   * 语义与错误形状见 web-ui/docs/debug-send-api.md 与 docs/api/README.md §11。
+   * 后端已实现：422 带 contract_errors（先校验后投递，不往 DLQ 灌垃圾）、
+   * 总线/库没连上回 503。契约与校验语义见 web-ui/docs/debug-send-api.md。
    */
   mockSend: (stage: string, body: T.MockSendRequest) =>
     request<T.MockSendResult>(`/api/dev/agents/${encodeURIComponent(stage)}/send`, {
@@ -182,19 +202,37 @@ export const api = {
     }),
 
   /**
-   * Event Bus 现值（GET /api/bus/topology）。
-   * 后端已实现：broker 实时值 + 配置源合并；连不上 broker 时 queues_missing 非空，仍回 200。
+   * Event Bus 现值（GET /api/bus/topology）：12 个 mode 的双队列配置 + broker 实时态。
+   * broker 不可达时后端回 502/503，页面显示错误横幅并提供重试，不再退回本机镜像。
    */
   busTopology: () => request<T.BusTopologyResponse>("/api/bus/topology"),
 
   /**
-   * 下发某个 agent 的队列配置（PUT /api/bus/agents/{stage}）。
-   * 后端已实现：服务端复核后写 .plans/bus-queues.json，422 带 contract_errors；可改的只有 4 个字段。
-   * 校验语义、生效条件见 web-ui/docs/event-bus-api.md 与 docs/api/README.md §11。
+   * 下发某个 mode 的队列配置（PUT /api/bus/agents/{key}）。
+   * key 写 "stage.mode" 只改那一条边界；裸 stage 会一次改该 stage 名下全部 mode。
+   * 422 时响应带 contract_errors（页面按字段显示，不吞掉）。
    */
-  busUpdate: (stage: string, body: T.BusUpdateRequest) =>
-    request<T.BusUpdateResult>(`/api/bus/agents/${encodeURIComponent(stage)}`, {
+  busUpdate: (key: string, body: T.BusUpdateRequest) =>
+    request<T.BusUpdateResult>(`/api/bus/agents/${encodeURIComponent(key)}`, {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+
+  /** 每条队列的运行状况（GET /api/bus/queues）：积压 / 未 ack / 消费者 / 绑定 */
+  busQueues: (prefix?: string) =>
+    request<T.BusQueuesResponse>(
+      `/api/bus/queues${prefix ? `?prefix=${encodeURIComponent(prefix)}` : ""}`,
+    ),
+
+  /** 队列最近消息摘要（GET /api/bus/queues/{queue}/peek，编排层内存环形缓冲） */
+  busQueuePeek: (queue: string, limit = 10) =>
+    request<T.BusPeekResponse>(
+      `/api/bus/queues/${encodeURIComponent(queue)}/peek?limit=${limit}`,
+    ),
+
+  /** Event Bus 改动台账（GET /api/bus/changes） */
+  busChanges: (limit = 20, stage?: string) =>
+    request<T.BusChangesResponse>(
+      `/api/bus/changes?limit=${limit}${stage ? `&stage=${encodeURIComponent(stage)}` : ""}`,
+    ),
 };

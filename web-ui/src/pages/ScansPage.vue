@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useMessage } from "naive-ui";
 import Icon from "../components/ui/Icon.vue";
 import PageLayout from "../components/ui/PageLayout.vue";
@@ -12,7 +12,10 @@ import { api } from "../api/client";
 import type {
   InspectionExec,
   InspectionPlan,
+  InspectionPipelineItem,
   InspectionStrategy,
+  JenkinsEnv,
+  JenkinsEnvTestResult,
   JenkinsStatus,
   JenkinsPipelines,
   Scan,
@@ -60,10 +63,31 @@ function tileTone(v: string | null | undefined): TileTone {
   return t;
 }
 
-/* ── 数据源：Jenkins 到底能不能读 ── */
+/* ── 数据源三层：Jenkins 环境 → pipeline → 地址（环境实体存库，见 jenkins_env_api） ── */
 const jenkins = ref<JenkinsStatus | null>(null);
-const pipelines = ref<JenkinsPipelines | null>(null);
+const envs = ref<JenkinsEnv[]>([]);
+/* 计划表单与一次性巡检各选各的环境、各拉各的 pipeline 清单，互不干扰 */
+const pipelines = ref<JenkinsPipelines | null>(null); // 计划表单（按 fEnvId 拉）
+const manualPipelinesList = ref<JenkinsPipelines | null>(null); // 一次性区（按 manualEnvId 拉）
 const pipelineQuery = ref("");
+
+const envOf = (id: string | null): JenkinsEnv | undefined =>
+  envs.value.find((e) => e.env_id === id) ?? undefined;
+const envLabel = (id: string | null): string => envOf(id)?.name ?? id ?? "";
+
+/** 人类可读的 pipeline 名（新对象形状取 name，旧字符串原样） */
+function pipeLabel(x: string | InspectionPipelineItem): string {
+  return typeof x === "string" ? x : x.name;
+}
+
+/** 已选 pipeline 的完整地址展示（不另存字段，保存形状不变） */
+function pipelineAddress(name: string): string {
+  if (/^https?:\/\//i.test(name)) return name;
+  const env = envOf(fEnvId.value);
+  if (!env) return name;
+  const segs = name.split("/").filter((x) => x && x.toLowerCase() !== "job");
+  return `${env.base_url}/job/${segs.join("/job/")}`;
+}
 
 const pipelineChoices = computed(() => {
   const all = pipelines.value?.items ?? [];
@@ -82,6 +106,12 @@ const editingId = ref<string | null>(null); // null = 新建
 const saving = ref(false);
 
 const fName = ref("");
+const fEnvId = ref<string | null>(null); // 不选 = 旧形状（纯名字/手填 URL）
+const newEnvOpen = ref(false);
+const ne = ref({ name: "", base_url: "", user: "", token: "" });
+const neSaving = ref(false);
+const envTesting = ref(false);
+const envTest = ref<JenkinsEnvTestResult | null>(null);
 const fPipelines = ref<string[]>([]);
 const fManual = ref("");
 const fStrategy = ref<InspectionStrategy>("interval");
@@ -118,6 +148,10 @@ function dropPipeline(name: string) {
 function openCreate() {
   editingId.value = null;
   fName.value = "";
+  fEnvId.value = null;
+  newEnvOpen.value = false;
+  ne.value = { name: "", base_url: "", user: "", token: "" };
+  envTest.value = null;
   fPipelines.value = [];
   fManual.value = "";
   fStrategy.value = "interval";
@@ -133,8 +167,19 @@ function openCreate() {
 function openEdit(p: InspectionPlan) {
   editingId.value = p.plan_id;
   fName.value = p.name;
-  fPipelines.value = [...p.pipelines];
-  fManual.value = "";
+  // pipelines 兼容三种历史形状：字符串（旧）、{name,url} 手填、{env_id,name,url} 新对象
+  fEnvId.value = null;
+  const names: string[] = [];
+  const manuals: string[] = [];
+  for (const it of p.pipelines) {
+    if (typeof it === "string") manuals.push(it);
+    else if (it.env_id) {
+      fEnvId.value = fEnvId.value ?? it.env_id;
+      names.push(it.name);
+    } else manuals.push(it.url || it.name);
+  }
+  fPipelines.value = names;
+  fManual.value = manuals.join(", ");
   fStrategy.value = (STRATEGY_LABELS.some((s) => s.value === p.strategy)
     ? p.strategy
     : "interval") as InspectionStrategy;
@@ -176,8 +221,15 @@ const schedulerEnabled = ref(true);
 const planName = (planId: string): string =>
   plans.value.find((p) => p.plan_id === planId)?.name ?? planId;
 
+function planEnvText(p: InspectionPlan): string {
+  const ids = Array.from(
+    new Set(p.pipelines.map((x) => (typeof x === "string" ? null : x.env_id)).filter(Boolean)),
+  ) as string[];
+  return ids.length ? ids.map(envLabel).join(" / ") : "全局配置";
+}
+
 function planDesc(p: InspectionPlan): string {
-  const parts = [p.strategy_text, pipelineSummary(p) || "没选 pipeline", `回看 ${p.lookback}`];
+  const parts = [`环境 ${planEnvText(p)}`, p.strategy_text, pipelineSummary(p) || "没选 pipeline", `回看 ${p.lookback}`];
   parts.push(p.enabled ? (p.next_run_at ? `下次 ${fmtTime(p.next_run_at, "md")}` : "不会自动再跑") : "已停用");
   parts.push(`已跑 ${p.run_count} 轮`);
   const err = p.last_error as { code?: string; detail?: string } | null;
@@ -217,7 +269,7 @@ function execDesc(e: InspectionExec): string {
 }
 
 function pipelineSummary(p: InspectionPlan): string {
-  const names = p.pipelines.slice(0, 3).join(" · ");
+  const names = p.pipelines.slice(0, 3).map(pipeLabel).join(" · ");
   const more = p.pipelines.length > 3 ? ` 等 ${p.pipelines.length} 条` : "";
   return names + more;
 }
@@ -276,19 +328,103 @@ async function loadAll(): Promise<void> {
 
 async function loadPipelines(): Promise<void> {
   try {
-    pipelines.value = await api.jenkinsPipelines(300);
+    pipelines.value = await api.jenkinsPipelines(300, fEnvId.value);
   } catch (e) {
     pipelines.value = null;
     message.error((e as Error).message);
   }
 }
 
+async function loadManualPipelines(): Promise<void> {
+  try {
+    manualPipelinesList.value = await api.jenkinsPipelines(300, manualEnvId.value);
+  } catch (e) {
+    manualPipelinesList.value = null;
+    message.error((e as Error).message);
+  }
+}
+
+async function loadEnvs(): Promise<void> {
+  try {
+    envs.value = (await api.jenkinsEnvs()).items;
+  } catch (e) {
+    envs.value = []; // 环境列表读不到不弹错：一次性/计划还能退回旧形状
+    void e;
+  }
+}
+
+async function createEnv() {
+  if (neSaving.value) return;
+  neSaving.value = true;
+  try {
+    const created = await api.createJenkinsEnv({
+      name: ne.value.name.trim(),
+      base_url: ne.value.base_url.trim(),
+      user: ne.value.user.trim(),
+      token: ne.value.token,
+    });
+    message.success(`环境「${created.name}」已建 · token ${created.has_token ? "已存" : "未配"}`);
+    await loadEnvs();
+    fEnvId.value = created.env_id; // 建完即选中，pipeline 列表随之按它刷新
+    newEnvOpen.value = false;
+    ne.value = { name: "", base_url: "", user: "", token: "" };
+  } catch (e) {
+    message.error((e as Error).message); // 409 同名 / 422 地址不合法都是后端的人话
+  } finally {
+    neSaving.value = false;
+  }
+}
+
+async function testEnv() {
+  if (!fEnvId.value || envTesting.value) return;
+  envTesting.value = true;
+  envTest.value = null;
+  try {
+    envTest.value = await api.testJenkinsEnv(fEnvId.value);
+  } catch (e) {
+    envTest.value = { ok: false, jobs: 0, names: [], error: (e as Error).message };
+  } finally {
+    envTesting.value = false;
+  }
+}
+
+// 换环境 = pipeline 清单换源；手填的选中项也清掉跨环境的旧名字
+watch(fEnvId, () => {
+  envTest.value = null;
+  fPipelines.value = [];
+  void loadPipelines();
+});
+
+/** 保存形状：选了环境的条目存 {env_id,name,url:null}（下发时实时解析凭据）；
+ *  手填的完整 URL 存 {name,url}；都没选环境的名字存 {name}。 */
+const selectedPipelineItems = computed<InspectionPipelineItem[]>(() => {
+  const out: InspectionPipelineItem[] = [];
+  const seen = new Set<string>();
+  const push = (item: InspectionPipelineItem) => {
+    const key = `${item.env_id ?? ""}|${item.url ?? ""}|${item.name}`;
+    if (!seen.has(key) && item.name) {
+      seen.add(key);
+      out.push(item);
+    }
+  };
+  for (const name of fPipelines.value) {
+    push(fEnvId.value ? { env_id: fEnvId.value, name, url: null } : { name });
+  }
+  for (const raw of fManual.value.split(",")) {
+    const s = raw.trim();
+    if (!s) continue;
+    if (/^https?:\/\//i.test(s)) push({ name: s, url: s });
+    else push(fEnvId.value ? { env_id: fEnvId.value, name: s, url: null } : { name: s });
+  }
+  return out;
+});
+
 async function savePlan() {
   if (saving.value) return;
   saving.value = true;
   const body = {
     name: fName.value.trim(),
-    pipelines: selectedPipelines.value,
+    pipelines: selectedPipelineItems.value,
     strategy: fStrategy.value,
     params: buildParams(),
     lookback: fLookback.value,
@@ -353,15 +489,20 @@ async function removePlan(p: InspectionPlan) {
   }
 }
 
-/* ── 一次性巡检（不建计划）：pipeline 多选 + 手填 URL，每个 pipeline 一个 task ── */
+/* ── 一次性巡检（不建计划）：环境 → pipeline 多选 → 手填 URL，每个 pipeline 一个 task ── */
+const manualEnvId = ref<string | null>(null);
 const manualPipelines = ref<string[]>([]);
 const manualPipelineQuery = ref("");
+watch(manualEnvId, () => {
+  manualPipelines.value = [];
+  void loadManualPipelines();
+});
 const manualUrls = ref("");
 const manualLookback = ref("24h");
 const manualRunning = ref(false);
 
 const manualPipelineChoices = computed(() => {
-  const all = pipelines.value?.items ?? [];
+  const all = manualPipelinesList.value?.items ?? [];
   const q = manualPipelineQuery.value.trim().toLowerCase();
   const hit = q ? all.filter((p) => p.name.toLowerCase().includes(q)) : all;
   return hit.slice(0, 40);
@@ -373,19 +514,18 @@ function toggleManualPipeline(name: string) {
   else manualPipelines.value.push(name);
 }
 
-/** 选中（含 url）+ 手填行（URL 或名字原样透传，不校验）合并成 pipelines 参数 */
-const manualPipelinePayload = computed(() => {
-  const out: { name: string; url?: string | null }[] = [];
-  const all = pipelines.value?.items ?? [];
+/** 选中（带 env_id 时凭据由编排层注入）+ 手填行（URL 自动识别）合并成 pipelines 参数 */
+const manualPipelinePayload = computed<InspectionPipelineItem[]>(() => {
+  const out: InspectionPipelineItem[] = [];
   for (const name of manualPipelines.value) {
-    const hit = all.find((p) => p.name === name);
-    out.push({ name, url: hit?.url ?? null });
+    out.push(manualEnvId.value ? { env_id: manualEnvId.value, name, url: null } : { name });
   }
   for (const line of manualUrls.value.split("\n")) {
     const s = line.trim();
     if (!s) continue;
-    // 完整 URL 就带 url 字段；名字按 Jenkins 路径处理（编排层原样透传）
-    out.push(/^https?:\/\//.test(s) ? { name: s, url: s } : { name: s });
+    // 完整 URL 就带 url 字段；名字选了环境按该环境拼，否则交给编排层/全局配置
+    if (/^https?:\/\//i.test(s)) out.push({ name: s, url: s });
+    else out.push(manualEnvId.value ? { env_id: manualEnvId.value, name: s, url: null } : { name: s });
   }
   return out;
 });
@@ -413,7 +553,8 @@ async function runOnce() {
 let timer: number | undefined;
 onMounted(() => {
   void loadAll();
-  void loadPipelines();
+  void loadEnvs().then(() => void loadPipelines());
+  void loadManualPipelines();
   // 计划页要能看见「下次执行」在往前走：轻量轮询，不引入 WebSocket
   timer = window.setInterval(() => void loadAll(), 20000);
 });
@@ -471,8 +612,45 @@ onBeforeUnmount(() => {
         <input v-model="fName" class="input" placeholder="例如：SUT 每日巡检" maxlength="80" />
       </div>
 
+      <!-- ① Jenkins 环境：下拉选已有 + 内联新建子表单 + 连通性测试（三层的第一层） -->
       <div class="field column">
-        <span class="field-label">巡检哪些 pipeline</span>
+        <span class="field-label">Jenkins 环境</span>
+        <div class="env-picker">
+          <select v-model="fEnvId" class="input env-select">
+            <option :value="null">不指定（用编排层 JENKINS_URL 环境变量 / 或手填地址）</option>
+            <option v-for="e in envs" :key="e.env_id" :value="e.env_id">
+              {{ e.name }} · {{ e.base_url }}{{ e.has_token ? "" : "（未配 token）" }}
+            </option>
+          </select>
+          <button class="btn-secondary" type="button" :disabled="!fEnvId || envTesting" @click="testEnv">
+            {{ envTesting ? "测试中…" : "测试连接" }}
+          </button>
+          <button class="link-btn" type="button" @click="newEnvOpen = !newEnvOpen">
+            <Icon name="plus" :size="14" /> 新建环境
+          </button>
+        </div>
+        <p v-if="envTest" :class="['env-test-result', envTest.ok ? 'ok' : 'bad']">
+          <Icon :name="envTest.ok ? 'check' : 'warning'" :size="13" />
+          {{ envTest.ok ? `连通 · 读到 ${envTest.jobs} 条 pipeline` : (envTest.error ?? "连不上") }}
+        </p>
+        <div v-if="newEnvOpen" class="env-new">
+          <div class="env-new-grid">
+            <input v-model="ne.name" class="input" placeholder="环境名（如：内网 Jenkins）" maxlength="40" />
+            <input v-model="ne.base_url" class="input" placeholder="地址 http://host:port（勿含账号密码）" />
+            <input v-model="ne.user" class="input" placeholder="user（Jenkins 用户名）" />
+            <input v-model="ne.token" class="input" type="password" placeholder="token（API Token / 密码）" autocomplete="new-password" />
+          </div>
+          <div class="env-new-foot">
+            <span class="field-note">token 存库、永不回显；编辑留空即保留原值。</span>
+            <button class="btn-primary sm" type="button" :disabled="neSaving" @click="createEnv">
+              {{ neSaving ? "创建中…" : "创建并选中" }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="field column">
+        <span class="field-label">② 巡检哪些 pipeline{{ fEnvId ? "（该环境下）" : "" }}</span>
         <input v-model="pipelineQuery" class="input jobs" placeholder="搜索 pipeline 名（从 Jenkins 读来的）" />
         <div v-if="pipelines?.configured && pipelines.items.length" class="chips">
           <button
@@ -507,8 +685,15 @@ onBeforeUnmount(() => {
             {{ name }} <Icon name="close" :size="13" label="移除" />
           </button>
         </div>
-        <input v-model="fManual" class="input jobs" placeholder="或直接写全名，逗号分隔" />
-        <span class="field-note">最多 20 条。名称用 Jenkins 上的路径（文件夹用 / 分隔）。</span>
+        <input v-model="fManual" class="input jobs" placeholder="或手填完整 URL / 全名，逗号分隔" />
+        <span class="field-note">最多 20 条。选了环境写路径名即可（下发时自动带该环境凭据）；不选环境可手填完整 URL。</span>
+        <!-- ③ 地址：每条已选 pipeline 展示将下发的完整地址 -->
+        <div v-if="selectedPipelines.length" class="addr-preview">
+          <span class="field-label">③ 下发地址</span>
+          <ul class="addr-list">
+            <li v-for="name in selectedPipelines" :key="name" class="mono">{{ pipelineAddress(name) }}</li>
+          </ul>
+        </div>
       </div>
 
       <div class="field">
@@ -717,9 +902,18 @@ onBeforeUnmount(() => {
         （观测会标 <code>mock-jenkins</code>），<strong>不是 Jenkins 真值</strong>。要看真值就建一条巡检计划。
       </p>
       <div class="field column">
+        <span class="field-label">Jenkins 环境</span>
+        <select v-model="manualEnvId" class="input env-select">
+          <option :value="null">不指定（用编排层 JENKINS_URL 环境变量 / 或手填地址）</option>
+          <option v-for="e in envs" :key="e.env_id" :value="e.env_id">
+            {{ e.name }} · {{ e.base_url }}{{ e.has_token ? "" : "（未配 token）" }}
+          </option>
+        </select>
+      </div>
+      <div class="field column">
         <span class="field-label">从 Jenkins 拉取</span>
         <input v-model="manualPipelineQuery" class="input jobs" placeholder="搜索 pipeline 名" />
-        <div v-if="pipelines?.configured && pipelines.items.length" class="chips">
+        <div v-if="manualPipelinesList?.configured && manualPipelinesList.items.length" class="chips">
           <button
             v-for="p in manualPipelineChoices"
             :key="p.name"
@@ -735,11 +929,11 @@ onBeforeUnmount(() => {
         <p v-else class="field-note">
           <Icon name="warning" :size="13" />
           {{
-            pipelines
-              ? `拉取不了 pipeline 列表：${pipelines.error ?? pipelines.message ?? "未配置 Jenkins"}`
+            manualPipelinesList
+              ? `拉取不了 pipeline 列表：${manualPipelinesList.error ?? manualPipelinesList.message ?? "未配置 Jenkins"}`
               : "读取 pipeline 列表…"
           }}
-          —— 可以直接在下面手填 URL
+          —— 选个环境，或直接在下面手填 URL
         </p>
         <div v-if="manualPipelines.length" class="chips">
           <button
@@ -949,4 +1143,69 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── Jenkins 环境三段式（环境 → pipeline → 地址）── */
+.env-picker {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-10, 10px);
+}
+.env-select {
+  flex: 1;
+  min-width: 0;
+}
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent, #4c8dff);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.link-btn:hover { text-decoration: underline; }
+.env-test-result {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 4px 0 0;
+}
+.env-test-result.ok { color: var(--success, #2e9e5b); }
+.env-test-result.bad { color: var(--danger, #d64545); }
+.env-new {
+  margin-top: var(--sp-10, 10px);
+  padding: var(--sp-12, 12px) var(--sp-14, 14px);
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  border-radius: 12px;
+}
+.env-new-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: var(--sp-10, 10px);
+}
+.env-new-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-10, 10px);
+  margin-top: var(--sp-10, 10px);
+}
+.btn-primary.sm {
+  padding: 6px 14px;
+  font-size: var(--fs-aux, 13px);
+}
+.addr-preview { margin-top: var(--sp-10, 10px); }
+.addr-list {
+  margin: 4px 0 0;
+  padding-left: 0;
+  list-style: none;
+  font-size: var(--fs-aux, 13px);
+  color: var(--text-secondary, #6b7280);
+  word-break: break-all;
+}
+.addr-list li { line-height: 1.7; }
+.addr-list li::before { content: "↳ "; }
 </style>

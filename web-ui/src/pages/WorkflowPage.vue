@@ -177,9 +177,10 @@ const canvasStyle = computed(() => ({
   transformOrigin: "0 0",
 }));
 
-/* 缩放：canvas 用 transform 缩放，外层 scaler 承担真实滚动尺寸，坐标换算统一除以 zoom。 */
-const ZOOM_MIN = 0.4;
-const ZOOM_MAX = 1.4;
+/* 缩放：canvas 用 transform 缩放，外层 scaler 承担真实滚动尺寸，坐标换算统一除以 zoom。
+   上限原先是 1.4，放大后分支条件/端口文字仍然偏小；这里放宽到 2，下限给到 0.3 方便一次看全 12 节点。 */
+const ZOOM_MIN = 0.3;
+const ZOOM_MAX = 2;
 const zoom = ref(1);
 
 const scalerStyle = computed(() => ({
@@ -187,16 +188,23 @@ const scalerStyle = computed(() => ({
   height: `${canvasSize.value.h * zoom.value}px`,
 }));
 
-function setZoom(next: number) {
+/**
+ * 缩放并锁住锚点。anchor 传客户端坐标（滚轮/捏合时是光标位置，画面跟着手指走）；
+ * 不传则锚在可见区中心（工具栏按钮、键盘缩放应保持视野中心不动）。
+ */
+function setZoom(next: number, anchor?: { x: number; y: number }) {
   const wrap = wrapEl.value;
   const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next));
   if (!wrap || Math.abs(z - zoom.value) < 0.001) return;
-  const cx = (wrap.scrollLeft + wrap.clientWidth / 2) / zoom.value;
-  const cy = (wrap.scrollTop + wrap.clientHeight / 2) / zoom.value;
+  const rect = wrap.getBoundingClientRect();
+  const ax = anchor ? anchor.x - rect.left : wrap.clientWidth / 2;
+  const ay = anchor ? anchor.y - rect.top : wrap.clientHeight / 2;
+  const cx = (wrap.scrollLeft + ax) / zoom.value;
+  const cy = (wrap.scrollTop + ay) / zoom.value;
   zoom.value = z;
   void nextTick(() => {
-    wrap.scrollLeft = Math.max(0, cx * z - wrap.clientWidth / 2);
-    wrap.scrollTop = Math.max(0, cy * z - wrap.clientHeight / 2);
+    wrap.scrollLeft = Math.max(0, cx * z - ax);
+    wrap.scrollTop = Math.max(0, cy * z - ay);
   });
 }
 
@@ -206,7 +214,7 @@ function zoomStep(dir: number) {
 
 /**
  * 全部节点落进视口（留呼吸位）。首次进入不让缩得过小（保持可读），
- * 点「适应」才允许压到 40% 看全图。
+ * 点「适应」才允许压到下限（ZOOM_MIN）看全图。
  */
 function fitView(allowSmall = true) {
   const wrap = wrapEl.value;
@@ -234,10 +242,24 @@ function fitView(allowSmall = true) {
   });
 }
 
+/**
+ * 滚轮 = 缩放（跟随光标），这是编辑器通用手感；找不到的 Agent 靠抓取平移或 Shift+滚轮滚动。
+ * 触控板捏合被浏览器报成 ctrl+wheel 且 delta 很小，必须按 delta 连续化，
+ * 否则每次事件都硬跳 10%，捏一下就直接冲到边界。
+ */
 function onWheel(e: WheelEvent) {
-  if (!e.ctrlKey && !e.metaKey) return;
+  const wrap = wrapEl.value;
+  if (!wrap) return;
+  if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    wrap.scrollTop += e.deltaY;
+    wrap.scrollLeft += e.deltaX || e.deltaY;
+    return;
+  }
   e.preventDefault();
-  setZoom(zoom.value + (e.deltaY > 0 ? -0.1 : 0.1));
+  const raw = e.ctrlKey || e.metaKey ? e.deltaY * 0.2 : e.deltaY;
+  const step = Math.max(-0.12, Math.min(0.12, -raw * 0.0025));
+  setZoom(zoom.value * (1 + step), { x: e.clientX, y: e.clientY });
 }
 
 interface EdgeGeom {
@@ -323,8 +345,65 @@ function selectEdge(id: string) {
   selected.value = { type: "edge", id };
 }
 
+/* ---------------------------------------------------------------- 抓取平移 */
+
+/** 空格按住 = 节点上也能抓（标准画布编辑器习惯）；grabbing 用于锁手型与禁选中。 */
+const spaceDown = ref(false);
+const grabbing = ref(false);
+let pan: { sx: number; sy: number; sl: number; st: number; moved: boolean; bg: boolean } | null = null;
+/** 抓取落点是否踩在节点卡片正文上（这种情况按下时节点自己已选中，松手不能再清掉选中） */
+const panOverNode = ref(false);
+
+/**
+ * 哪些面可以「抓取平移」。
+ * 只排除真正有拖拽语义的东西：节点标题栏（移动节点）、分支端口（拉线）、连线本体（选中）。
+ * 放大到 200% 时背景缝隙只剩几像素，若要求"必须抓空白处"基本拖不动，所以节点卡片的
+ * 正文区（meta / 分支文字）也允许抓取——按下时仍会照常选中，只有真拖了才平移。
+ */
+function isPanSurface(target: EventTarget | null): boolean {
+  const el = target as Element | null;
+  if (!el) return false;
+  if (el.closest(".head, .port, .edge-hit, button, a, input, textarea, select")) return false;
+  return !!el.closest(".canvas-wrap");
+}
+
 function onStagePointerDown(e: PointerEvent) {
-  if (e.target === wrapEl.value || e.target === canvasEl.value) selected.value = null;
+  const wrap = wrapEl.value;
+  if (!wrap) return;
+  const bg = isPanSurface(e.target);
+  // 起手式：可抓面左键（含节点正文）、任意处中键、空格+左键
+  if (!(e.button === 1 || (e.button === 0 && (spaceDown.value || bg)))) return;
+  // 取消 pointerdown 会一并抑制派生的 mousedown：中键自动滚动、Linux 中键粘贴都不会触发
+  e.preventDefault();
+  panOverNode.value = !!(e.target as Element | null)?.closest?.("[data-node-id]");
+  pan = { sx: e.clientX, sy: e.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop, moved: false, bg };
+  grabbing.value = true;
+  window.addEventListener("pointermove", onPanMove);
+  window.addEventListener("pointerup", onPanEnd, { once: true });
+}
+
+function onPanMove(e: PointerEvent) {
+  const wrap = wrapEl.value;
+  if (!wrap || !pan) return;
+  const dx = e.clientX - pan.sx;
+  const dy = e.clientY - pan.sy;
+  // 3px 死区：手抖不该被当成平移，否则点空白取消选中就废了
+  if (!pan.moved && Math.hypot(dx, dy) < 3) return;
+  pan.moved = true;
+  wrap.scrollLeft = pan.sl - dx;
+  wrap.scrollTop = pan.st - dy;
+}
+
+function onPanEnd() {
+  // 真·点击画布空白（没移动、且落点不在节点上）才取消选中；平移过程保留选中，检视面板不闪断
+  if (
+    pan && !pan.moved && pan.bg &&
+    !(panOverNode.value)
+  ) selected.value = null;
+  panOverNode.value = false;
+  pan = null;
+  grabbing.value = false;
+  window.removeEventListener("pointermove", onPanMove);
 }
 
 function focusIssue(issue: FlowIssue) {
@@ -773,6 +852,13 @@ async function load() {
 function onKeydown(e: KeyboardEvent) {
   const t = e.target as HTMLElement | null;
   if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+  if (e.code === "Space") {
+    spaceDown.value = true;
+    // 焦点在按钮/链接/弹窗里时空格是「激活」语义，不能拦；只有画布上才拿来当抓取修饰键
+    const ae = document.activeElement as HTMLElement | null;
+    if (!ae || !ae.closest("button, a, [role='dialog']")) e.preventDefault();
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
     e.preventDefault();
     void save();
@@ -789,14 +875,26 @@ function onKeydown(e: KeyboardEvent) {
   else removeEdge(selected.value.id);
 }
 
+function onKeyup(e: KeyboardEvent) {
+  if (e.code === "Space") spaceDown.value = false;
+}
+
 onMounted(() => {
-  void load();
+  // 节点是 load() 异步灌进来的：原先这里在 onMounted 同步排一次 fitView，那一刻 nodes 还是空数组，
+  // fitView 直接 return，首屏就停在 100% —— 12 个 Agent 只露 3 个，看起来像「节点被裁掉了」。
+  // 放到 load 之后再 fit，首屏即整图可见（floor 0.65 保证文字仍可读），要看细节再抓取平移/滚轮放大。
+  void load().finally(() => {
+    void nextTick(() => requestAnimationFrame(() => fitView(false)));
+  });
   window.addEventListener("keydown", onKeydown);
-  void nextTick(() => requestAnimationFrame(() => fitView(false)));
+  window.addEventListener("keyup", onKeyup);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
+  window.removeEventListener("keyup", onKeyup);
+  window.removeEventListener("pointermove", onPanMove);
+  spaceDown.value = false;
   window.clearTimeout(saveTimer);
   if (dirty.value) saveLocal();
 });
@@ -868,6 +966,8 @@ onBeforeUnmount(() => {
         <div
           ref="wrapEl"
           class="canvas-wrap"
+          :data-grabbing="grabbing"
+          :data-space="spaceDown"
           @dragover.prevent
           @drop="onDrop"
           @wheel="onWheel"
@@ -912,6 +1012,7 @@ onBeforeUnmount(() => {
                 :node="n"
                 :contract="contractOf(n.modeKey)"
                 :selected="selected?.type === 'node' && selected.id === n.id"
+                :pan-mode="spaceDown"
                 @select="selectNode"
                 @drag-start="onNodeDragStart"
                 @port-down="onPortDown"
@@ -933,7 +1034,10 @@ onBeforeUnmount(() => {
         <p v-if="!nodes.length" class="stage-empty">从左侧拖入 Agent 开始编排</p>
 
         <aside v-if="!selected" class="issues-dock" aria-label="编排提示与校验">
-          <p class="dock-hint">拖节点标题移动 · 右圆点拉线到目标节点 · 点节点编辑分支 · ⌘/Ctrl + S 保存</p>
+          <p class="dock-hint">
+            拖空白或节点正文平移（中键 / 空格+拖拽亦可） · 滚轮以光标为锚缩放，Shift+滚轮滚动 · 拖节点标题移动 ·
+            右圆点拉线到目标节点 · 点节点编辑分支 · ⌘/Ctrl + S 保存
+          </p>
           <section class="ins-block issues">
             <h3>编排校验 <span>{{ errors }} 错误 · {{ warns }} 提示</span></h3>
             <button
@@ -1297,6 +1401,23 @@ onBeforeUnmount(() => {
   inset: 0;
   display: flex;
   overflow: auto;
+}
+/* 空格待命 → 给"可抓"手型；平移中整块画布锁 grabbing，并压掉拖出来的文本选中 */
+.canvas-wrap[data-space="true"],
+.canvas-wrap[data-space="true"] .canvas {
+  cursor: grab;
+}
+/* 节点正文也是可抓面：标题栏与端口保留各自手型，不被这里覆盖 */
+.canvas-wrap .canvas .node:not(:has(.head:hover)):not(:has(.port:hover)) {
+  cursor: grab;
+}
+.canvas-wrap[data-grabbing="true"] {
+  cursor: grabbing;
+  user-select: none;
+}
+.canvas-wrap[data-grabbing="true"] .canvas,
+.canvas-wrap[data-grabbing="true"] .node {
+  cursor: grabbing;
 }
 /* margin:auto 让内容小于视口时居中；flex:none 防止被 flex 压缩 */
 .canvas-scaler {

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import Icon from "./ui/Icon.vue";
 import { useChat } from "../stores/chat";
+import { openSettings, settingsOpen } from "../stores/settings";
 import { relTime } from "../utils/format";
 import type { IconName } from "./icons";
 
@@ -172,15 +173,16 @@ function openSession(id: string) {
         </div>
       </nav>
 
-      <RouterLink
-        :to="SETTINGS.to"
+      <button
+        type="button"
         class="rail-item rail-settings"
-        :data-active="isActive(SETTINGS)"
+        :data-active="settingsOpen"
         :aria-label="SETTINGS.label"
-        :aria-current="isActive(SETTINGS) ? 'page' : undefined"
+        aria-haspopup="dialog"
+        @click="openSettings"
       >
         <Icon :name="SETTINGS.icon" :size="20" />
-      </RouterLink>
+      </button>
     </div>
 
     <!-- 展开态：390 全功能侧栏 -->
@@ -291,15 +293,16 @@ function openSession(id: string) {
         </button>
       </div>
 
-      <RouterLink
-        :to="SETTINGS.to"
+      <button
+        type="button"
         class="nav-item sidebar-settings"
-        :data-active="isActive(SETTINGS)"
-        :aria-current="isActive(SETTINGS) ? 'page' : undefined"
+        :data-active="settingsOpen"
+        aria-haspopup="dialog"
+        @click="openSettings"
       >
         <Icon :name="SETTINGS.icon" :size="17" />
         <span class="nav-label">{{ SETTINGS.label }}</span>
-      </RouterLink>
+      </button>
     </div>
   </aside>
 </template>
@@ -353,6 +356,10 @@ function openSession(id: string) {
   gap: 8px;
 }
 .rail-item {
+  border: none; /* 入口是 <button>：清 UA 默认边框/底色/字体，观感与 <a> 一致 */
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
   position: relative;
   width: var(--rail-hit);
   margin-inline: auto;
@@ -470,6 +477,12 @@ function openSession(id: string) {
   flex: none;
 }
 .nav-item {
+  border: none; /* 同上：设置入口是 <button>，其余是 RouterLink(<a>)，共用这套类 */
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 10px;

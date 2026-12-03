@@ -1,13 +1,5 @@
 # 前端所需、后端未实现的接口清单
 
-> **更新（2026-12-01 合并之后）：本文的"缺口"基本清零，只剩会话域。** `feature/jsd_bigscreen_3d_bg` 已并进来，
-> §11 模拟投递（`POST /api/dev/agents/{stage}/send`）、§12 Event Bus 配置（`GET /api/bus/topology`、
-> `PUT /api/bus/agents/{key}`、`GET /api/bus/queues`、`GET /api/bus/queues/{queue}/peek`、`GET /api/bus/changes`）、
-> §13 大屏实时通道（`WS /ws/bigscreen` + `GET /api/bigscreen/snapshot`）**都已实现并实测通过**，
-> `client.ts` 里"接口未实现：现在拿到 404"的注释已按实况改掉。
-> 唯一的契约出处是 [`docs/api/README.md`](../../docs/api/README.md) §10 / §11（含实测响应示例），
-> 本文下面的盘点数字保留作历史依据，别再照它开发。
-
 > **更新（2026-12-01）：巡检改成"计划驱动"，本分支新增 9 个端点并已实现**——
 > `GET/POST /api/inspections`、`PUT/DELETE /api/inspections/{plan_id}`、`POST /api/inspections/{plan_id}/run`、
 > `GET /api/inspections/{plan_id}/execs`、`GET /api/inspection-executions`、`GET /api/jenkins/status`、
@@ -25,7 +17,7 @@
 > `POST /api/agents/contracts/publish`、`DELETE /api/workflows/drafts/{key}`、
 > `POST /api/workflows/validate|publish`、`POST /api/workflows/{key}/run`、
 > 模拟投递 `POST /api/dev/agents/{stage}/send`（**新增 §11**：前端 `/debug`「点我试试」页已按契约写好）、
-> Event Bus 配置 `GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}`（**新增 §12**：前端 `/bus` 页已按契约写好，读不到就退回本机镜像）、
+> Event Bus 配置 `GET /api/bus/topology` 与 `PUT /api/bus/agents/{stage}`（**§12：已实现**，前端 `/bus` 页已接真接口）、
 > 大屏实时通道 `WS /ws/bigscreen` 与队列等待量 `GET /api/bus/queues`（**§13**：两份大屏实现都按同一契约写，读不到就显示「未接入」或带「演示」标记）。
 > **2026-12-01 复核**：这两项已在**另一条分支** `feature/jsd_bigscreen_3d_bg` 实现并被本机 `:8080` 进程跑起来（实测见 §13）；
 > 但**不在本分支**，而且 `bigscreen3d/` 前端仍没有任何网络调用，所以大屏上还是模拟数。
@@ -146,7 +138,7 @@ HTTP / WebSocket 依赖。
     "output_schema": { /* 同理 */ },
     "required_input": ["case_id", "source", "job", "signal", "rca"],
     "required_output": ["case_id", "gate", "verdict", "decision"],
-    "sample_input": { /* 可选，demos/<agent>/demo.py 里 SAMPLE 的 payload */ },
+    "sample_input": { /* 可选，demos/<stage>/input.json 的 payload */ },
     "sample_output": { /* 可选 */ },
     "source": "default",
     "updated_at": null
@@ -318,7 +310,10 @@ HTTP / WebSocket 依赖。
 
 ---
 
-## 11. 模拟投递（1 个，2026-11-30 新增）
+## 11. 模拟投递（1 个，2026-11-30 新增）—— **已实现（2026-12-02）**
+
+> 更新：`POST /api/dev/agents/{stage}/send` 已在 dev 集群可用并端到端验证（真投 mock 得到证据回执）；
+> 前端 DebugPage 已改为 Agent 列表 + 投递弹层版式。以下为当时的缺口记录，保留作历史。
 
 契约正文已存在：**[debug-send-api.md](debug-send-api.md)**（请后端按该文件实现，不要另立形状）。
 
@@ -336,7 +331,12 @@ HTTP / WebSocket 依赖。
 
 ---
 
-## 12. Event Bus 配置（2 个，2026-11-30 新增）
+## 12. Event Bus 配置（2 个，2026-11-30 新增）—— **已实现（2026-12-02）**
+
+> 更新：`bus_api.py` 五个端点（topology / queues / peek / PUT agents / changes）都已在 dev 集群可用，
+> 形状按拆分后的 mode 粒度（12 行、命令+回程双队列）。前端 BusPage 已改成 Agent 队列列表 +
+> 配置弹层并接上真接口，本机镜像 `src/data/bus-topology.ts`、`src/utils/busConfig.ts` 已删除。
+> 以下原文是当时的缺口记录，保留作历史。
 
 契约正文已写好：**[event-bus-api.md](event-bus-api.md)**（请后端按它实现，不要另立形状）。
 实测：`curl http://127.0.0.1:8080/api/bus/topology` → `HTTP 404 {"detail":"Not Found"}`；

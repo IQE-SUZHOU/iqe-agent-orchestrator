@@ -78,7 +78,7 @@ export type InspectionStrategy = (typeof INSPECTION_STRATEGIES)[number];
 export interface InspectionPlan {
   plan_id: string;
   name: string;
-  pipelines: string[];
+  pipelines: (string | InspectionPipelineItem)[];
   strategy: string;
   params: Record<string, unknown>;
   strategy_text: string;
@@ -103,7 +103,7 @@ export interface InspectionPlanList {
 
 export interface InspectionPlanBody {
   name: string;
-  pipelines: string[];
+  pipelines: (string | InspectionPipelineItem)[];
   strategy: InspectionStrategy | string;
   params?: Record<string, unknown>;
   lookback?: string;
@@ -125,6 +125,41 @@ export interface InspectionExec {
   finished_at?: string | null;
 }
 
+/** 巡检计划 pipelines 的新条目形状（三层：环境 → pipeline → 地址）；旧计划是纯字符串数组，读取兼容。 */
+export interface InspectionPipelineItem {
+  /** 引用 jenkins_envs；下发时编排层实时解析成凭据注入命令，计划本身不存 token */
+  env_id?: string | null;
+  name: string;
+  url?: string | null;
+}
+
+/** Jenkins 环境实体（jenkins_envs 表）。token 永不回显，has_token 表示是否已配。 */
+export interface JenkinsEnv {
+  env_id: string;
+  name: string;
+  base_url: string;
+  user: string;
+  has_token: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface JenkinsEnvBody {
+  name: string;
+  base_url: string;
+  user?: string;
+  /** 更新时留空 = 保留原 token */
+  token?: string;
+}
+
+/** POST /api/jenkins/envs/{id}/test 回执 */
+export interface JenkinsEnvTestResult {
+  ok: boolean;
+  jobs: number;
+  names: string[];
+  error?: string | null;
+}
+
 /** GET /api/jenkins/status：配了没、连得上没。读不到照实说，不拿夹具冒充。 */
 export interface JenkinsStatus {
   configured: boolean;
@@ -139,6 +174,7 @@ export interface JenkinsStatus {
 /** GET /api/jenkins/pipelines：未配置/拉取失败也回 200，原因原样带回来（选择器要能显示）。 */
 export interface JenkinsPipelines {
   configured: boolean;
+  env_id?: string | null;
   message?: string | null;
   items: { name: string; url?: string | null; color?: string | null }[];
   count?: number;
@@ -521,8 +557,8 @@ export interface WorkflowModesResponse {
 
 /**
  * 「点我试试」：给单个 agent 投一条自定义模拟数据。
- * 契约见 web-ui/docs/debug-send-api.md —— **后端尚未实现**，现在调用返回 404，
- * 页面把它当「接口未接入」处理，不伪造结果。
+ * 契约见 web-ui/docs/debug-send-api.md —— 后端已实现（app.py 的 api_mock_send）：
+ * 校验失败 422、总线未接 503；页面仍区分「回执」与「没接入」两种空态，不伪造结果。
  */
 export interface MockSendRequest {
   /** 模式短名（scan / classify / gate1…），不是 monitor.scan 这种全名 */
@@ -554,15 +590,24 @@ export interface MockSendResult {
 }
 
 /**
- * Event Bus 配置：每个 agent 对接消息队列的参数（队列、绑定键、并发度、TTL、死信、账号）。
- * 契约见 web-ui/docs/event-bus-api.md —— **后端尚未实现**，现在两个接口都返回 404，
- * BusPage 据此退回「本机镜像」（src/data/bus-topology.ts 抄自仓库现有配置）并照常允许编辑。
+ * Event Bus：一行 = 一个 mode 进程（拆分后 12 个），每个进程有一对队列——
+ * 命令队列 q.agent.<mode_key> 与回程队列 q.reply.<mode_key>。
+ * 两条队列的声明参数同源（TTL / 死信指向同一个 mode 配置），配置按 mode 下发。
+ * 后端 GET /api/bus/topology 已实现：broker 实时态 + 仓库/覆盖文件配置一起回。
  */
 export interface BusAgentDto {
   stage: string;
+  mode: string;
+  mode_key: string;
+  /** 命令队列（= cmd_queue，兼容旧字段名） */
   queue: string;
+  cmd_queue: string;
+  /** 回程队列，与命令队列同参数源 */
+  reply_queue: string;
   exchange: string;
+  reply_exchange: string;
   binding_key: string;
+  reply_binding_key: string;
   prefetch: number;
   message_ttl_ms: number;
   dlq_exchange: string;
@@ -570,9 +615,20 @@ export interface BusAgentDto {
   account: string;
   http_port?: number;
   modes?: string[];
+  all_modes?: string[];
+  /** —— broker 实时态（agent 没起来时这些退回配置值 / 0，consumers=0 即是信号） —— */
+  queue_exists?: boolean;
+  reply_queue_exists?: boolean;
+  state?: string;
+  messages?: number;
+  messages_unacknowledged?: number;
+  consumers?: number;
+  binding_keys?: string[];
+  reply_messages?: number;
+  reply_consumers?: number;
 }
 
-/** GET /api/bus/topology 的预期响应（拓扑真值应来自运行中的 broker，不是仓库常量） */
+/** GET /api/bus/topology 的响应（broker 实时 + 配置源合并） */
 export interface BusTopologyResponse {
   vhost: string;
   exchanges: { name: string; type: string; writers: string; consumed_by: string }[];
@@ -584,11 +640,15 @@ export interface BusTopologyResponse {
     ttl_ms: number | null;
     max_length: number | null;
   }[];
-  /** 这批值的出处（broker 实时读取 / stage-contracts 常量 …），页面按它标注来源 */
+  /** 这批值的出处（broker 实时读取 / 仓库默认值 / 覆盖文件），页面按它标注来源 */
   source?: string;
+  /** 信封 TTL（消息体内字段，与队列 TTL 独立，只读展示） */
+  envelope_ttl_ms?: number;
+  /** 配置里应有、但 broker 上没找到的队列名 */
+  queues_missing?: string[];
 }
 
-/** PUT /api/bus/agents/{stage} 的请求体 */
+/** PUT /api/bus/agents/{key} 的请求体（key 写 "stage.mode" 只改一条边界；裸 stage 改该 stage 全部 mode） */
 export interface BusUpdateRequest {
   queue: string;
   exchange: string;
@@ -605,9 +665,117 @@ export interface BusUpdateRequest {
 /** 下发回执：关键在「要不要重启 / 要不要重建队列」，这决定改完是否真的生效 */
 export interface BusUpdateResult {
   stage: string;
+  /** 请求里的 key（stage 或 stage.mode） */
+  key: string;
+  /** key 精确到单 mode 时回 mode 名 */
+  mode?: string | null;
+  /** 实际触达的 mode_key 列表 */
+  targets?: string[];
   changed: string[];
   restart_required: boolean;
   /** true = 改了队列声明参数，必须先删旧队列（RabbitMQ 队列参数不可变） */
   requires_queue_recreate: boolean;
   broker_error?: string | null;
+  /** noop = 无字段变化；其余值说明写到了哪一层（config / broker） */
+  applied?: string;
+  dry_run?: boolean;
+  /** 给运维的补充说明（哪些边界没动、为什么要重建等） */
+  notes?: string[];
+  config_path?: string;
+}
+
+/** GET /api/bus/queues 的单条队列运行状况（大屏别名 queue/unacked 也在里面） */
+export interface BusQueueItem {
+  name: string;
+  queue: string;
+  /** 后端归类：agent_cmd / agent_reply / audit / dlq / legacy_stage / stale_mode / legacy_orch */
+  category?: string;
+  /** 该不该存在（按 .plans/bus-queues.json 台账判定）；false = 环境遗留 */
+  expected?: boolean;
+  note?: string;
+  state?: string;
+  durable?: boolean;
+  messages: number;
+  messages_ready?: number;
+  messages_unacknowledged?: number;
+  unacked?: number | null;
+  consumers?: number;
+  consumer_users?: string[];
+  prefetch?: number | null;
+  arguments?: Record<string, unknown>;
+  bindings?: { exchange: string; routing_key: string }[];
+  memory_bytes?: number;
+  deliver?: number;
+  ack?: number;
+  redeliver?: number;
+  publish_rate?: number | null;
+  deliver_rate?: number | null;
+}
+
+/** broker 身份：「不同机器数字不同」全靠它自证读的是哪一个 RabbitMQ */
+export interface BusBrokerDto {
+  /** 节点名是唯一的硬身份；4.x 的 overview 不带 node，后端会退到 cluster_name */
+  node: string | null;
+  identity_source?: string;
+  cluster_name?: string | null;
+  node_names?: string[];
+  /** /api/nodes 需要 monitoring 标签，业务账号读到 unauthorized 是正常降级不是故障 */
+  nodes_error?: string | null;
+  mgmt_url?: string;
+  mgmt_host?: string;
+  amqp_host?: string;
+  same_host_as_amqp?: boolean;
+  vhost?: string;
+  account?: string;
+  account_tags?: string[];
+  rabbitmq_version?: string | null;
+}
+
+/** GET /api/bus/queues 的分组计数：expected=台账该有的条数，unexpected=环境遗留 */
+export interface BusQueuesCounts {
+  total: number;
+  expected: number;
+  expected_total: number;
+  missing: string[];
+  unexpected?: string[];
+  by_category?: Record<string, number>;
+  consistency?: string;
+}
+
+/** GET /api/bus/queues?prefix= 的响应 */
+export interface BusQueuesResponse {
+  vhost: string;
+  collected_at: number;
+  config_source?: string;
+  broker?: BusBrokerDto;
+  counts?: BusQueuesCounts;
+  items: BusQueueItem[];
+}
+
+/** GET /api/bus/queues/{queue}/peek 的响应（编排层内存环形缓冲，不是 broker 现值） */
+export interface BusPeekResponse {
+  queue: string;
+  source: string;
+  collected_at: number;
+  broker_reachable?: boolean;
+  total: number;
+  items: Record<string, unknown>[];
+}
+
+/** GET /api/bus/changes 的响应（bus_config_changes 台账，PG 没连时 storage=none） */
+export interface BusChangesResponse {
+  items: {
+    id?: number;
+    created_at?: string;
+    stage: string;
+    changed?: string[] | string;
+    before?: Record<string, unknown>;
+    after?: Record<string, unknown>;
+    note?: string | null;
+    actor?: string | null;
+    applied?: string | null;
+    detail?: string | null;
+  }[];
+  storage: string;
+  note?: string;
 }

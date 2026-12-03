@@ -1,9 +1,10 @@
 # 模拟投递接口契约（「点我试试」页）
 
-> **状态：后端未实现。** 前端 `DebugPage.vue`（`/ui/debug`，侧栏「点我试试」）已经按本契约写好，
-> 调用 `POST /api/dev/agents/{stage}/send` 现在必然拿 404 —— 页面把「接口未接入」写在界面上，
-> 并给出完整请求预览与 curl，接口补齐后前端**一行都不用改**。
-> 缺口同时记在 [backend-api-gaps.md](backend-api-gaps.md) §11。
+> **状态（2026-12-02 更新）：后端已实现并上线 dev 集群**（`app.py` 的 `api_mock_send`：先契约校验、
+> 落 mock subtask、投递命令、等回程、回读 evidence/stage_runs）。前端 `DebugPage.vue` 已改为
+> **Agent 模拟投递列表 + 配置弹层**（版式对齐 Event Bus 页）：点模式行 → 编输入 → 真投 → 看回执；
+> 「接口未接入」的兜底文案与「缺的接口」说明卡已随之下线。实测
+> `POST /api/dev/agents/monitor/send`（mode=scan + 后端样例输入）→ `status=ok · evidence_rows=1 · 463ms`。
 
 ## 1. 为什么需要它（实测依据，2026-11-30）
 
