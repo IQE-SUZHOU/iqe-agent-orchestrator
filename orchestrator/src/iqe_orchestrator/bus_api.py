@@ -32,7 +32,7 @@ from iqe_orchestrator.common import bus_config
 from iqe_orchestrator.common.logs import log_with
 
 from .bigscreen_hub import HUB
-from .broker_mgmt import BrokerError, MgmtClient
+from .broker_mgmt import BrokerError, MgmtClient, amqp_host_only, summarize_queues
 
 log = logging.getLogger("orchestrator.bus_api")
 
@@ -391,8 +391,11 @@ async def bus_topology() -> dict:
                 "http_port": _int_or_none(cfg.get("http_port")),
                 # 兼容旧字段：前端把它当「这个 agent 提供哪些 mode」。拆分后一行就是一个 mode。
                 "modes": [mode_key],
+                # 同 stage 名下全部 mode 的**全名**（stage.mode）：前端拿它提示
+                # 「改这一格属于哪一族」。写 str(c["mode"]) 只会给出 "scan"，
+                # 一族里 reviewer 的三个闸门就全撞成 gate1/gate2/gate3 三个没法区分的词。
                 "all_modes": [
-                    str(c.get("mode")) for c in modes_cfg.values() if c.get("stage") == stage
+                    str(mk) for mk, c in modes_cfg.items() if (c or {}).get("stage") == stage
                 ],
                 # —— 以下为附加字段（前端 TS 类型会忽略），排障时很有用 ——
                 "queue_exists": q is not None,
@@ -489,6 +492,26 @@ def _rate(stats: dict, *keys: str) -> float | None:
     return None
 
 
+async def _broker_identity(client: MgmtClient) -> dict[str, Any]:
+    """「这份数据是从哪个 broker 读的」（只含地址与节点名，不含口令）。
+
+    管理口身份拿不到时**不让接口失败**：队列主体已经读到了，身份只是解释性字段，
+    降级成 ``identity_error`` 让页面写「身份未知」，比整个 500 有用得多 —— 排查时
+    最需要的恰恰是「拿到了数据，但说不清是谁的数据」这一层的线索。
+    """
+    try:
+        ident = await client.identity()
+    except Exception as exc:  # 管理口 overview 失败不影响队列主体
+        ident = {
+            "mgmt_url": getattr(client, "base", None),
+            "vhost": getattr(client, "vhost", None),
+            "account": getattr(client, "account", None),
+            "amqp_host": amqp_host_only(),
+        }
+        ident["identity_error"] = f"{type(exc).__name__}: {exc}"
+    return ident
+
+
 # --------------------------------------------------------------------------- GET /api/bus/queues
 @router.get("/queues")
 async def bus_queues(
@@ -498,6 +521,8 @@ async def bus_queues(
 ) -> dict:
     """每条队列的运行状况：积压、未 ack、消费者、绑定（「运行状态」页用它看积压）。
 
+    响应另带 ``broker``（读的是哪个 broker）、``counts``（该有的/多出的/缺的分组计数）、每条队列的
+    ``category``/``expected``/``note`` 定性：这些是大屏「不同机器队列数不同」的唯一自证途径。
     ``queue`` / ``unacked`` / ``publish_rate`` / ``deliver_rate`` / ``collected_at`` 是给大屏的
     别名与增量（契约 ``bigscreen3d/docs/backend-api.md`` §3）：**老字段一个都不改名**，
     Event Bus 页与 2D 大屏同时在读这份响应，改名等于把两个页面一起弄坏。
@@ -520,10 +545,17 @@ async def bus_queues(
         ]
         stats = q.get("message_stats") or {}
         unacked = _int_or_none(q.get("messages_unacknowledged"))
+        cls = bus_config.classify_queue(str(name))
         items.append(
             {
                 "name": name,
                 "queue": name,
+                # 定性三兄弟：这条队列在不在拓扑表里、不在的话该怎么解释。
+                # 光给条数没用——「本机 39 条、那台 27 条」的差异必须落到「多出的是哪 12 条、
+                # 各自是旧 stage 级遗留还是别人的应用」，否则页面上永远是一个说不清的总数。
+                "category": cls["category"],
+                "expected": cls["expected"],
+                "note": cls["note"],
                 "state": q.get("state"),
                 "durable": bool(q.get("durable")),
                 "messages": _int_or_none(q.get("messages")) or 0,
@@ -548,7 +580,16 @@ async def bus_queues(
             }
         )
     items.sort(key=lambda r: (not r["name"].startswith("q.agent."), r["name"]))
-    return {"vhost": client.vhost, "collected_at": int(time.time() * 1000), "items": items}
+    # counts 按 vhost 全量算，不受 prefix 影响：它回答的是「这个 broker 上有几条该有、几条不该有」，
+    # 跟着筛选条件变就会变成「筛完就干净了」的假象。
+    return {
+        "vhost": client.vhost,
+        "collected_at": int(time.time() * 1000),
+        "items": items,
+        "broker": await _broker_identity(client),
+        "counts": summarize_queues(list(snap["queues"].keys())),
+        "config_source": bus_config.source_label(),
+    }
 
 
 # --------------------------------------------------------------------------- GET /api/bus/queues/{queue}/peek

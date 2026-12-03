@@ -43,6 +43,9 @@ const liveSrc = new Live(onEvent);
 let feed = sim; // 开局先让画面有东西；后端连上后切成实时层，模拟引擎就此停摆
 
 function selectNode(id) {
+  // 抽屉不能只靠动画帧喂：标签页被遮挡／演示机停在别的应用上时 rAF 会停摆，
+  // 这一句保证「点开的抽屉」读的是当前数据源，而不是停在模拟引擎那一份旧账本
+  hud.update(feed, $("tm-fps").textContent || "--");
   hud.openDrawer(id);
   if (world.mode !== "orbit") {
     world.setMode("orbit");

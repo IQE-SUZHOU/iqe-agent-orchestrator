@@ -233,6 +233,69 @@ def mode_of_reply_queue(queue: str) -> str | None:
     return _by_queue("reply_queue").get(queue)
 
 
+#: 队列名前缀：拆分后业务队列只有这几个来源，其余一律是遗留或别人的东西。
+_OWN_PREFIXES = ("q.agent.", "q.reply.", "q.orch.", "q.audit.", "q.dlq")
+
+
+def classify_queue(name: str) -> dict[str, Any]:
+    """给 broker 上的一条队列**定性**：它是谁、在不在拓扑表里、不在的话该怎么解释。
+
+    返回 ``{"category": str, "expected": bool, "note": str | None}``。
+
+    为什么要有这个函数：不同机器连的是不同 broker（本机 dev 容器 / 集群 allinone 内嵌 /
+    第三方旁路），而 ``/api/bus/queues`` 原先只把 vhost 里的队列**全量**吐回去，
+    页面上就只剩一个「本机 39 条、那台 27 条」的总数差，谁也说不出多出来的是些什么。
+    定性之后每个数都有出处：表里该有的、旧 stage 级遗留、mode 改名残留、别人的队列。
+
+    类别口径（与 ``tools/migrate_bus_to_modes.py`` 的清理清单一致）：
+
+    - ``agent_cmd`` / ``agent_reply``：拓扑表里的 mode 级收/发队列，**expected**
+    - ``audit`` / ``dlq``：``shared_queues`` 声明的审计镜像与死信队列，**expected**
+    - ``legacy_stage``：``q.agent.<stage>``（三段都没有），拆分前的老队列，还有绑定就还能收消息
+    - ``stale_mode``：``q.agent.<stage>.<mode>`` 形状但 mode 已改名/下线（如 reporting.case）
+    - ``legacy_orch``：``q.orch.*``，编排层自用队列，回程改按 mode 分队列后不再声明
+    - ``foreign``：不属于以上任何前缀，是复用集群里别人的队列，**任何工具都不许碰**
+    """
+    cmd = _by_queue("cmd_queue")
+    reply = _by_queue("reply_queue")
+    if name in cmd:
+        return {"category": "agent_cmd", "expected": True, "note": None}
+    if name in reply:
+        return {"category": "agent_reply", "expected": True, "note": None}
+    for row in shared_queues():
+        if str(row.get("name")) == name:
+            cat = "dlq" if name == "q.dlq" else "audit"
+            return {"category": cat, "expected": True, "note": None}
+    if name.startswith("q.orch."):
+        return {
+            "category": "legacy_orch",
+            "expected": False,
+            "note": "编排层自用的旧队列：回程已按 mode 拆到 q.reply.<stage>.<mode>，本进程不再消费它",
+        }
+    for prefix, kind in (("q.agent.", "cmd"), ("q.reply.", "reply")):
+        if not name.startswith(prefix):
+            continue
+        rest = name[len(prefix) :]
+        if "." not in rest:
+            return {
+                "category": "legacy_stage",
+                "expected": False,
+                "note": f"旧 stage 级{kind}队列（docs/architecture/12 之前按 stage 建），现在按 mode 建",
+            }
+        return {
+            "category": "stale_mode",
+            "expected": False,
+            "note": f"mode 级{kind}队列但 {rest} 已不在拓扑表里（改名或下线后的残留）",
+        }
+    if name.startswith(_OWN_PREFIXES):
+        return {"category": "untracked", "expected": False, "note": "我们的前缀，但拓扑表里没有这一条"}
+    return {
+        "category": "foreign",
+        "expected": False,
+        "note": "不是本流水线的队列（复用集群里的其他应用），清理工具一律不动它",
+    }
+
+
 def all_queue_names() -> list[str]:
     """对外 25 条 + 审计镜像：broker 上应该存在的全部队列名，契约检查按它断言。"""
     names: list[str] = []
@@ -371,6 +434,7 @@ __all__ = [
     "apply_agent_patch",
     "apply_bus_patch",
     "apply_mode_patch",
+    "classify_queue",
     "config_path",
     "envelope_ttl_ms",
     "exchanges",

@@ -212,8 +212,13 @@ async def lifespan(app: FastAPI):
     # 重启后办公室要等到下一个事件才亮灯，而画面上一秒前还亮着——看起来像丢了数据。
     try:
         async with RT.db.pool.acquire() as conn:
+            # task_id 一起带上：大屏的帧要标「这一跳属于哪个 task」，而 task 只在编排层
+            # 落库时生成、信封里没有，所以只能从 subtasks 表 join 出来（004 迁移后 subtasks.task_id 可空，
+            # legacy 行给 null，前端显示「未归属」而不是拿 subtask 号顶替）。
             rows = await conn.fetch(
-                "select stage, mode, subtask_id, started_at from stage_runs where status = 'dispatched'"
+                "select r.stage, r.mode, r.subtask_id, r.started_at, s.task_id"
+                " from stage_runs r left join subtasks s on s.subtask_id = r.subtask_id"
+                " where r.status = 'dispatched'"
             )
         bigscreen_hub.HUB.prime_processing([dict(r) for r in rows])
     except Exception:
@@ -227,7 +232,12 @@ async def lifespan(app: FastAPI):
         plan_mode=cfg.plan_mode,
         pg=cfg.pg_dsn.split("@")[-1],
         amqp=cfg.amqp_url.split("@")[-1],
+        mq_mgmt=cfg.mq_mgmt_url,
     )
+    # 大屏「不同机器看到的队列数不一样」的第一嫌疑就是管理口指到了另一个 broker：
+    # 环境里有三个 RabbitMQ（本机 dev 容器 / 集群 allinone 内嵌 / 第三方旁路 port-forward），
+    # 而 15672 恰好是 port-forward 最爱占的端口。启动时自证一次，比事后翻聊天记录猜便宜得多。
+    await _mq_mgmt_selfcheck()
     yield
     await RT.scheduler.stop_all()
     await bigscreen_hub.HUB.stop()
@@ -1084,6 +1094,48 @@ async def api_subtask_detail(subtask_id: str):
     }
 
 
+async def _mq_mgmt_selfcheck() -> None:
+    """启动时回显「队列数据到底从哪个 broker 读」，并把与拓扑表不符的部分点名。
+
+    只打日志、不拦启动：管理口挂了 / 指错了，业务投递（AMQP 口）照样能跑，
+    这时把进程拉起来反而会把一个「页面数字不对」升级成「服务起不来」。
+    """
+    from .broker_mgmt import BrokerError, MgmtClient, summarize_queues
+
+    client = MgmtClient()
+    try:
+        rows = await client.queues()
+        ident = await client.identity()
+    except BrokerError as exc:
+        log_with(
+            log, "warn", "mq_mgmt_unreachable", mgmt=client.base, kind=exc.kind, err=str(exc)[:160]
+        )
+        return
+    except Exception:
+        log.warning("mq_mgmt_selfcheck_failed", exc_info=True)
+        return
+    counts = summarize_queues([r.get("name") for r in rows if r.get("name")])
+    level = "info" if counts["consistency"] in ("ok", "partial") else "warn"
+    log_with(
+        log,
+        level,
+        "mq_mgmt_selfcheck",
+        mgmt=client.base,
+        node=ident.get("node"),
+        cluster=ident.get("cluster_name"),
+        amqp=cfg.amqp_url.split("@")[-1],
+        queues=counts["total"],
+        expected=f'{counts["expected"]}/{counts["expected_total"]}',
+        stale=len(counts["unexpected"]),
+        consistency=counts["consistency"],
+    )
+    if counts["unexpected"]:
+        log_with(
+            log, "info", "mq_mgmt_stale_queues",
+            names=",".join(counts["unexpected"][:12]), more=max(0, len(counts["unexpected"]) - 12),
+        )
+
+
 @app.get("/api/totals")
 async def api_totals():
     """首页 KPI 计数。
@@ -1097,6 +1149,7 @@ async def api_totals():
     """
     async with RT.db.pool.acquire() as conn:
         subtasks_n = await conn.fetchval("select count(*) from subtasks")
+        tasks_n = await conn.fetchval("select count(*) from tasks")
         runs_n = await conn.fetchval("select count(*) from stage_runs")
         plans_n = await conn.fetchval("select count(*) from plans")
         ev_n = await conn.fetchval("select count(*) from evidence")
@@ -1107,8 +1160,11 @@ async def api_totals():
         )
     avg_ms = e2e["avg_ms"] if e2e else None
     return {
-        # 键名保持大屏 wire 契约的 "cases"（backend-api.md §2.4）；数据源已是 subtasks 表
+        # 键名保持大屏 wire 契约的 "cases"（backend-api.md §2.4）；数据源已是 subtasks 表，
+        # 所以 cases/subtasks 同值双出：老前端继续读 cases，新读者按 task/subtask 两级看。
         "cases": subtasks_n,
+        "subtasks": subtasks_n,
+        "tasks": tasks_n,
         "stage_runs": runs_n,
         "plans": plans_n,
         "evidence": ev_n,

@@ -1,6 +1,12 @@
 # 星际驿站 3D 大屏（bigscreen3d）· 后端接口需求文档
 
-> 版本：v1.1（2026-12-01）　状态：**后端已实现（在 `feature/jsd_bigscreen_3d_bg` 上），3D 前端已接（`js/live.js`）**
+> 版本：v1.2（2026-12-02）　状态：**后端已实现（在 `feature/jsd_bigscreen_3d_bg` 上），3D 前端已接（`js/live.js`）**
+>
+> ⚠️ **口径已随 case→task/subtask 重构 + agent 按 mode 拆分更新（本文各节据此改写）**：
+> - 逐条流转/节点状态不再带 `case_id`，改带 **`subtask_id` + `task_id`**（`task_id` 由编排层从 PG `subtasks.task_id` 回填，查不到给 `null`，绝不拿子任务号顶替）。
+> - 队列从「8 条 stage 级 `q.agent.<stage>`」拆成 **每 mode 一对**：命令队列 `q.agent.<mode_key>` + 回程队列 `q.reply.<mode_key>`（`mode_key` 是 `stage.mode` 全名，如 `q.agent.triage.classify`）。台账该有的共 **27 条**（12 命令 + 12 回程 + `q.dlq` + 2 `q.audit.*`）。
+> - 单案抽屉端点 `GET /api/cases/{id}` 已改名 **`GET /api/subtasks/{id}`（含 `/trace`）**，返回体键 `case`→`subtask`。`/api/cases*` 现返回 404。
+> - `GET /api/bus/queues` 响应新增 **`broker`（身份自证）与 `counts`（该有/遗留分组计数）**，用于回答「不同机器看到的队列数为什么不一样」——先对 `broker.node`，再对数字。
 > 徽章四态与「无真值不编造」的实测口径见 `web-ui/docs/bigscreen-api.md`；帧解析自测：`make bs3d-live`。
 > 读者：后端实现者。本文自包含：要实现哪些接口、每个字段什么口径、做完怎么验收，照做即可。
 > 3D 大屏源码：`bigscreen3d/`（纯静态，Three.js r160 + 模拟引擎 `js/sim.js`，无构建步骤）。
@@ -24,12 +30,12 @@
 | 3 | 处理进度柱（该办公室头顶） | `progress` 0..1 或 `started_at`（前端估算） | ⛔ 新增 WS `node_status` 帧（§4.4） | P0 |
 | 4 | 收件室包裹堆高度 + 待办徽章 | `q.agent.<stage>` 的 messages/unacked/consumers | ⛔ 新增 `GET /api/bus/queues`（§3） | P0 |
 | 5 | 发件室徽章（累计发件/速率） | `ci_dispatch_total{stage,mode}` 累计与 60s 增量 | ✅ 已有 `GET /api/counters`（§2.2） | — |
-| 6 | 驿使投递动画（从 A 楼到 B 楼） | 逐条流转 `from_mode/to_mode/case_id/latency_ms` | ⛔ 新增 WS `flow` 帧（§4.3） | P0 |
+| 6 | 驿使投递动画（从 A 楼到 B 楼） | 逐条流转 `from_mode/to_mode/subtask_id/task_id/latency_ms` | ⛔ 新增 WS `flow` 帧（§4.3） | P0 |
 | 7 | 驿使包裹颜色（案件场景） | case 的 `signal`（如 new_failure） | ⛔ WS `flow` 帧扩展字段 `signal`（§5.2） | P1 |
 | 8 | 驿使去向（正常送达/回炉/进死信井） | 流转结果 `outcome`（ok/blocked/retryable/dlq） | ⛔ WS `flow` 帧扩展字段 `outcome`（§5.2） | P1 |
 | 9 | 死信井包裹堆 + 计数 | 死信累计 + 明细 | ✅ 已有 `GET /api/totals` + `GET /api/dlq`（§2.4/2.5）；WS `dlq` 帧实时增量（§4.5） | P0 |
 | 10 | 顶栏 KPI（案件/阶段执行/死信/计划数） | 五个总数 | ✅ 已有 `GET /api/totals`（§2.4） | — |
-| 11 | 点击办公室 → 案件最近动态/轨迹抽屉 | 单案详情 + 阶段时间线 | ✅ 已有 `GET /api/cases/{id}` 与 `/trace`（§2.6） | — |
+| 11 | 点击办公室 → 子任务最近动态/轨迹抽屉 | 单任务详情 + 阶段时间线 | ✅ 已有 `GET /api/subtasks/{id}` 与 `/trace`（§2.6） | — |
 | 12 | 点击收件室 → 队列内前 N 条消息预览 | 队列 peek（只读） | ⛔ 可选 `GET /api/bus/queues/{queue}/peek`（§6.1） | P2 |
 | 13 | 顶栏端到端平均时延 | case 生命周期均值 | ⛔ 可选 `/api/totals` 扩展 `e2e_avg_ms`（§6.2） | P2 |
 | 14 | 无 WS 部署下的降级快照 | 一次性聚合 | ⛔ 可选 `GET /api/bigscreen/snapshot`（§6.3） | P2 |
@@ -69,17 +75,19 @@
 
 ### 2.4 `GET /api/totals` — 五个总数
 
-`{ "cases": 514, "stage_runs": 2642, "plans": 12, "evidence": 5051, "dlq": 33 }` → 顶栏 KPI 与死信井计数。
+`{ "cases": 630, "subtasks": 630, "tasks": 503, "stage_runs": 2852, "plans": 627, "evidence": 5752, "dlq": 2488 }` → 顶栏 KPI 与死信井计数。**重构后新增 `subtasks`/`tasks` 两个键**：`cases` 与 `subtasks` 同值（历史别名，保留兼容），顶栏「子任务总数」读 `subtasks`、「任务数」读 `tasks`（旧后端无 `tasks` 时前端显示「—」而非 0）。
 
 ### 2.5 `GET /api/dlq` — 死信明细
 
-`{ "items": [ { "id": 41, "stage": "triage", "case_id": "case-…", "reason": "contract_violation: …", "created_at": "…" } ] }` → 死信井弹层。
+`{ "items": [ { "id": 41, "stage": "triage", "subtask_id": "task_…", "reason": "contract_violation: …", "created_at": "…" } ] }` → 死信井弹层（`/api/dlq` 每行给 `subtask_id`，不再给 `case_id`）。
 
-### 2.6 `GET /api/cases/{case_id}` 与 `GET /api/cases/{case_id}/trace` — 案件抽屉（**已存在，勿重复建设**）
+### 2.6 `GET /api/subtasks/{subtask_id}` 与 `GET /api/subtasks/{subtask_id}/trace` — 子任务抽屉（**已存在，勿重复建设**）
 
-- `/api/cases/{case_id}` → `{ "case": {...}, "plan": {...}, "trace": [...], "evidence": [...] }`：大屏点击办公室弹的「该楼最近案件」抽屉一次拿全。
-- `/api/cases/{case_id}/trace` → `{ "items": [ { "stage": "triage", "status": "done", "latency_ms": 379, "created_at": "…" } ] }`：包裹背面印的「旅程时间线」。
-- 列表过滤：`GET /api/cases?status=…&signal=…&limit=…` 已支持，活跃案件用它（`status` 取值以 `/api/stats.cases[].status` 实测为准）。
+> 旧名 `/api/cases/{case_id}` 已随 case→task/subtask 重构删除，现返回 404；大屏/前端一律改读 subtasks。
+
+- `/api/subtasks/{subtask_id}` → `{ "subtask": {...}, "plan": {...}, "trace": [...], "evidence": [...] }`：大屏点击办公室弹的「该楼最近子任务」抽屉一次拿全。
+- `/api/subtasks/{subtask_id}/trace` → `{ "items": [ { "stage": "triage", "mode": "classify", "status": "done", "latency_ms": 379, "started_at": "…", "finished_at": "…" } ] }`：包裹背面印的「旅程时间线」（按 stage+mode 记录，不再是裸 stage）。
+- 列表过滤：`GET /api/subtasks?status=…&signal=…&limit=…` 已支持，每行含 `subtask_id`/`task_id`/`status`/`signal`/`progress`；另有 `GET /api/tasks`、`GET /api/tasks/{task_id}` 按任务聚合。
 
 ## 3. P0 新增①：`GET /api/bus/queues`（队列等待量）
 
@@ -89,13 +97,32 @@
 GET /api/bus/queues?prefix=q.agent.
 → 200 {
   "vhost": "ci",
-  "collected_at": "2026-11-30T19:30:00+08:00",
+  "collected_at": 1764500000000,                 // 毫秒时间戳（前端算「几秒前」）
+  "config_source": ".plans/bus-queues.json",      // 该有清单的出处
+  "broker": {                                     // ★ 身份自证：数字对不上先对这里
+    "node": "rabbit@67c795e2541b", "identity_source": "cluster_name",
+    "cluster_name": "rabbit@67c795e2541b", "mgmt_url": "http://127.0.0.1:15673",
+    "vhost": "ci", "account": "ci_orch", "rabbitmq_version": "4.0.5",
+    "same_host_as_amqp": true
+  },
+  "counts": {                                     // ★ 分组计数：区分「该有」与「环境遗留」
+    "total": 39, "expected": 27, "expected_total": 27, "missing": [],
+    "unexpected": ["q.agent.monitor", "q.orch.results", …],
+    "by_category": { "agent_cmd": 12, "agent_reply": 12, "dlq": 1, "audit": 2,
+                     "legacy_stage": 8, "stale_mode": 2, "legacy_orch": 2 },
+    "consistency": "ok"
+  },
   "items": [
-    { "queue": "q.agent.monitor",     "messages": 7, "messages_ready": 5, "unacked": 2, "consumers": 1, "publish_rate": 0.4, "deliver_rate": 0.4 },
-    { "queue": "q.agent.triage",      "messages": 3, "messages_ready": 3, "unacked": 0, "consumers": 1, … },
-    … 8 条 q.agent.* …
-    { "queue": "q.orch.results", … }, { "queue": "q.orch.events", … }, { "queue": "q.dlq", … },
-    { "queue": "q.audit.results", … }, { "queue": "q.audit.events", … }
+    { "name": "q.agent.triage.classify", "queue": "q.agent.triage.classify",
+      "category": "agent_cmd", "expected": true,
+      "messages": 3, "messages_ready": 3, "unacked": 0, "consumers": 1,
+      "publish_rate": 0.4, "deliver_rate": 0.4 },
+    { "name": "q.reply.triage.classify", "category": "agent_reply", "expected": true, … },
+    … 每 mode 一对，共 12 命令 + 12 回程 …
+    { "name": "q.dlq", "category": "dlq", "expected": true, … },
+    { "name": "q.audit.results", "category": "audit", "expected": true, … },
+    { "name": "q.agent.monitor", "category": "legacy_stage", "expected": false,
+      "note": "旧 stage 级遗留" }                 // 遗留队列：expected=false，不计入该有数
   ]
 }
 ```
@@ -105,8 +132,8 @@ GET /api/bus/queues?prefix=q.agent.
 1. 上游：RabbitMQ management API `GET http://<broker>:15672/api/queues/ci?columns=…`（vhost `ci`，只读账号；**与 Event Bus 那套共用同一个 broker 客户端**）。
 2. **broker 不可达必须回 503**（不是 200 空数组）——大屏要把「读不到」和「真的 0 条」分开。
 3. 建议缓存 2s、单次 broker 调用超时 1.5s。
-4. 查询参数 `prefix` 可选；不带则返回全部 13 条。
-5. 大屏消费映射：办公室（modeKey `<stage>.<mode>`）→ 收件队列 `q.agent.<stage>`，**8 条队列对 12 间办公室，映射表见 §7**；reviewer 的 3 间闸门办公室显示同一队列深度（真实同源），脚注注明。
+4. 查询参数 `prefix` 可选；不带则返回该 vhost 全部队列（台账该有 27 条，环境里可能还挂着旧 stage 级/编排层遗留队列，用 `counts.unexpected` 如实列出，不隐藏）。
+5. 大屏消费映射：办公室（modeKey `<stage>.<mode>`）→ **收件队列 `q.agent.<mode_key>`、回程队列 `q.reply.<mode_key>`（一 mode 一对，不再是同 stage 共用）**，映射表见 §7。12 间办公室对 12 条命令队列，深度各自独立。
 
 ## 4. P0 新增②：`WS /ws/bigscreen`（实时推送）
 
@@ -126,16 +153,17 @@ GET /api/bus/queues?prefix=q.agent.
   "topology_version": "2026.11.30.031104",
   "agents": [
     { "mode_key": "triage.classify", "agent": "triage", "mode": "classify", "label": "分诊归因", "order": "2", "lane": "shared",
-      "queue": "q.agent.triage", "queue_depth": 3, "unacked": 0, "consumers": 1,
+      "queue": "q.agent.triage.classify", "reply_queue": "q.reply.triage.classify",
+      "queue_depth": 3, "unacked": 0, "consumers": 1, "reply_depth": 0, "reply_consumers": 1,
       "dispatch_total": 18, "rate_per_min": 6.0, "avg_ms": 379.69,
       "done_n": 559, "late_n": 0, "blocked_n": 0, "dlq_total": 0,
-      "status": "idle", "progress": null }
+      "status": "idle", "progress": null, "subtask_id": null, "task_id": null }
   ],
-  "totals": { "cases": 514, "stage_runs": 2642, "plans": 12, "evidence": 5051, "dlq": 33 }
+  "totals": { "cases": 630, "subtasks": 630, "tasks": 503, "stage_runs": 2852, "plans": 627, "evidence": 5752, "dlq": 2488 }
 }
 ```
 
-3D 版新增字段：agents[] 里的 `status`、`progress`（口径见 §5.1）；`queue` 直接给队列名，免得前端再拼。
+3D 版新增字段：agents[] 里的 `status`、`progress`（口径见 §5.1）；`queue`/`reply_queue` 直接给 mode 级队列全名（`q.agent.<mode_key>` / `q.reply.<mode_key>`），免得前端再拼；`subtask_id`/`task_id` 为当前在办归属（无则 `null`）。
 
 ### 4.2 `agent_metrics`（每 2s，同 snapshot.agents 形状，可只发变化项）
 
@@ -147,9 +175,10 @@ GET /api/bus/queues?prefix=q.agent.
   "items": [
     { "ts": 1764500001180, "edge_id": "e4",
       "from_mode": "reviewer.gate1", "to_mode": "reproduction.evidence",
-      "kind": "command", "case_id": "case-01M8N1…", "count": 1, "latency_ms": 412,
-      "queue": "q.agent.reproduction", "routing_key": "ci.cmd.reproduction.evidence",
-      "signal": "new_failure", "outcome": "ok" }
+      "kind": "command", "subtask_id": "task_…_695d4a82", "task_id": "task_…_4e7d2845",
+      "count": 1, "latency_ms": 412,
+      "queue": "q.agent.reproduction.evidence", "routing_key": "ci.cmd.reproduction.evidence",
+      "signal": "new_failure", "scenario_hint": "external", "outcome": "ok" }
   ]
 }
 ```
@@ -171,9 +200,9 @@ GET /api/bus/queues?prefix=q.agent.
 ```json
 { "type": "node_status", "ts": 1764500002400, "items": [
   { "mode_key": "remediation.fix", "status": "processing", "progress": null,
-    "started_at": 1764500001000, "case_id": "case-01M8N1…", "last_decision": null },
+    "started_at": 1764500001000, "subtask_id": "task_…_695d4a82", "task_id": "task_…_4e7d2845", "last_decision": null },
   { "mode_key": "reviewer.gate1", "status": "processing", "progress": 0.5,
-    "started_at": 1764500001900, "case_id": "case-01M8N1…", "last_decision": "decision==internal?" }
+    "started_at": 1764500001900, "subtask_id": "task_…_695d4a82", "task_id": "task_…_4e7d2845", "last_decision": "decision==internal?" }
 ] }
 ```
 
@@ -194,7 +223,7 @@ GET /api/bus/queues?prefix=q.agent.
 
 ### 4.5 `dlq`（新增死信增量推）
 
-`{ "type": "dlq", "items": [ { "stage": "triage", "case_id": "…", "reason": "contract_violation: …" } ] }`
+`{ "type": "dlq", "items": [ { "stage": "triage", "subtask_id": "…", "task_id": "…", "reason": "contract_violation: …" } ] }`
 
 ## 5. P1 扩展（在 P0 之上加字段，不改协议）
 
@@ -211,29 +240,29 @@ GET /api/bus/queues?prefix=q.agent.
 
 ## 7. 队列拓扑矩阵（实现 §3/§4 直接抄的对照表）
 
-真源：`orchestrator/src/iqe_orchestrator/common/bus.py` 的 `AGENT_QUEUES`（队列名/绑定/prefetch）与 `setup_broker.py`。exchange：`ci.cmd` / `ci.result` / `ci.event` / `ci.dlx`（routing key 复用完整 subject）。
+真源：`orchestrator/src/iqe_orchestrator/common/bus_config.py`（每 mode 的 `cmd_queue`=`q.agent.<mode_key>`、`reply_queue`=`q.reply.<mode_key>`、`cmd_binding_key`=`ci.cmd.<mode_key>`、`reply_binding_key`=`ci.result.<mode_key>`）与 `.plans/bus-queues.json` 台账。exchange：`ci.cmd` / `ci.result` / `ci.event` / `ci.dlx`。**agent 已按 mode 拆分，下表「收件队列」为 mode 级全名（不再是 stage 级共用）**。
 
-| 办公室 id | modeKey | stage | 收件队列（queue_in） | 发件路由（queue_out） | prefetch | 泳道 |
-|---|---|---|---|---|---|---|
-| a1 | monitor.scan | monitor | `q.agent.monitor` | `ci.result.monitor` | 1 | entry |
-| a2 | triage.classify | triage | `q.agent.triage` | `ci.result.triage` | 4 | shared |
-| a3 | reviewer.gate1 | reviewer | `q.agent.reviewer` | `ci.result.reviewer` | 4 | shared |
-| a4a | remediation.fix | remediation | `q.agent.remediation` | `ci.result.remediation` | 2 | internal |
-| a5a | reproduction.verify | reproduction | `q.agent.reproduction` | `ci.result.reproduction` | 4 | internal |
-| a6a | reviewer.gate2 | reviewer | `q.agent.reviewer` | `ci.result.reviewer` | 4 | internal |
-| a4b | reproduction.evidence | reproduction | `q.agent.reproduction` | `ci.result.reproduction` | 4 | external |
-| a5b | regression.check | regression | `q.agent.regression` | `ci.result.regression` | 2 | external |
-| a6c | regression.bisect | regression | `q.agent.regression` | `ci.result.regression` | 2 | external |
-| a7b | ticketing.create | ticketing | `q.agent.ticketing` | `ci.result.ticketing` | 2 | external |
-| a8b | reviewer.gate3 | reviewer | `q.agent.reviewer` | `ci.result.reviewer` | 4 | external |
-| a9 | reporting.case | reporting | `q.agent.reporting` | `ci.result.reporting` | 2 | output |
+| 办公室 id | modeKey | stage | 命令队列（cmd_queue） | 回程队列（reply_queue） | 命令路由（cmd binding） | prefetch | 泳道 |
+|---|---|---|---|---|---|---|---|
+| a1 | monitor.scan | monitor | `q.agent.monitor.scan` | `q.reply.monitor.scan` | `ci.cmd.monitor.scan` | 1 | entry |
+| a2 | triage.classify | triage | `q.agent.triage.classify` | `q.reply.triage.classify` | `ci.cmd.triage.classify` | 4 | shared |
+| a3 | reviewer.gate1 | reviewer | `q.agent.reviewer.gate1` | `q.reply.reviewer.gate1` | `ci.cmd.reviewer.gate1` | 4 | shared |
+| a4a | remediation.fix | remediation | `q.agent.remediation.fix` | `q.reply.remediation.fix` | `ci.cmd.remediation.fix` | 2 | internal |
+| a5a | reproduction.verify | reproduction | `q.agent.reproduction.verify` | `q.reply.reproduction.verify` | `ci.cmd.reproduction.verify` | 4 | internal |
+| a6a | reviewer.gate2 | reviewer | `q.agent.reviewer.gate2` | `q.reply.reviewer.gate2` | `ci.cmd.reviewer.gate2` | 4 | internal |
+| a4b | reproduction.evidence | reproduction | `q.agent.reproduction.evidence` | `q.reply.reproduction.evidence` | `ci.cmd.reproduction.evidence` | 4 | external |
+| a5b | regression.check | regression | `q.agent.regression.check` | `q.reply.regression.check` | `ci.cmd.regression.check` | 2 | external |
+| a6c | regression.bisect | regression | `q.agent.regression.bisect` | `q.reply.regression.bisect` | `ci.cmd.regression.bisect` | 2 | external |
+| a7b | ticketing.create | ticketing | `q.agent.ticketing.create` | `q.reply.ticketing.create` | `ci.cmd.ticketing.create` | 2 | external |
+| a8b | reviewer.gate3 | reviewer | `q.agent.reviewer.gate3` | `q.reply.reviewer.gate3` | `ci.cmd.reviewer.gate3` | 4 | external |
+| a9 | reporting.subtask | reporting | `q.agent.reporting.subtask` | `q.reply.reporting.subtask` | `ci.cmd.reporting.subtask` | 2 | output |
 
 补充事实（写后端时直接用）：
 
-- durable 队列共 13 条：8 × `q.agent.<stage>` + `q.orch.results` + `q.orch.events` + `q.dlq` + `q.audit.results` + `q.audit.events`。
-- **发件侧没有队列**：agent 把结果发布到 exchange `ci.result`，routing key `ci.result.<stage>`，由编排层 `q.orch.results` 消费（影子队列 `q.audit.*` 无消费者，`x-message-ttl` 留档）。大屏「发件室徽章」用的是计数器（§2.2），不是队列深度。
+- 台账该有的 durable 队列共 **27 条**：12 × `q.agent.<mode_key>`（命令）+ 12 × `q.reply.<mode_key>`（回程）+ `q.dlq` + `q.audit.results` + `q.audit.events`。broker 上若还多出 `q.agent.<stage>`（旧 stage 级）、`q.orch.results`/`q.orch.events`（旧编排层队列）等，属**环境遗留**，`counts.expected=false` 如实标出，不计入「该有数」。
+- **回程有独立队列**：agent 把结果发布到 exchange `ci.result`，routing key `ci.result.<mode_key>`，落到该 mode 的 `q.reply.<mode_key>` 由编排层消费（旧 `q.orch.results` 已废弃，仅在遗留环境可见）。影子队列 `q.audit.*` 无消费者、`x-message-ttl` 留档。大屏「发件室徽章」用的是计数器（§2.2），回程堆积看 `q.reply.<mode_key>` 深度。
 - 死信：agent 队列配 `x-dead-letter-exchange=ci.dlx`、`x-dead-letter-routing-key=ci.dlq.<stage>`，`q.dlq` 兜底。大屏死信井 = `q.dlq` 深度 + `GET /api/dlq` 明细。
-- 同 stage 多办公室（reviewer×3、reproduction×2、regression×2）**共用同一收件队列**：包裹堆/徽章显示同一深度值；驿使落到哪间办公室由 case 走的分支决定（WS flow 的 `to_mode` 已给到 modeKey，前端无歧义）。
+- **同 stage 多办公室（reviewer×3、reproduction×2、regression×2）已拆成各自独立的 mode 队列**：每间办公室的包裹堆/徽章读自己的 `q.agent.<mode_key>` 深度，互不串数；驿使落到哪间由 WS flow 的 `to_mode`（modeKey）决定，前端无歧义。
 
 ## 8. 实现路径建议
 
@@ -263,10 +292,10 @@ GET /api/bus/queues?prefix=q.agent.
 
 ## 10. 验收清单（后端做完照此打勾）
 
-1. `curl -s localhost:8080/api/bus/queues | jq '.items | length'` → **13**（8 agent 队列 + 5 共享）。
+1. `curl -s localhost:8080/api/bus/queues | jq '.counts.expected, .counts.total, .broker.node'` → **该有 27**、总量随环境遗留浮动（本机 39）、`broker.node` 非空。断言读的是 `.counts.expected`（台账口径），不是 `.items | length`（含遗留，不同机器不等）。
 2. 停 broker 后 `curl -i localhost:8080/api/bus/queues` → `503`，大屏收发室徽章显示「未接入」而非 0。
 3. `websocat ws://localhost:8080/ws/bigscreen` 发 §4 subscribe 帧：1s 内收到 `snapshot`（agents[].status 存在）；2s 内收到 `node_status`。
-4. `POST /api/ops/inject` 注入一轮流量后：1s 内 `flow` 帧出现带 `case_id`、`edge_id` 非空的逐条记录（多前驱节点 a7b/a9 的 edge_id 必须真实）。
+4. `POST /api/ops/inject` 注入一轮流量后：1s 内 `flow` 帧出现带 `subtask_id`（`task_id` 待 PG 回填，首帧可能为 `null`）、`edge_id` 非空的逐条记录（多前驱节点 a7b/a9 的 edge_id 必须真实）。
 5. 3D 视觉断言：数据源徽章从「演示模拟」变「实时接口」；办公室状态灯随 inject 亮起；驿使路径与 `flow.to_mode` 对应的办公室一致；死信井计数与 `GET /api/totals.dlq` 增量一致。
 6. 挂载：`app.mount("/bigscreen3d", StaticFiles(directory=<bigscreen3d>, html=True))` 后，`GET /bigscreen3d/` → 200；`GET /bigscreen3d/js/scene.js` → 200。（**建议把 three.js 三件套本地化**：大屏 importmap 现指 jsdelivr CDN，内网无外网环境会 404——部署时 vendored 进静态目录并改 importmap 指向本地。）
 7. 接口全绿后再往 `api_contract_check.py` 加断言（现在加了会让 `make ui-check` 红）。
@@ -277,10 +306,10 @@ GET /api/bus/queues?prefix=q.agent.
 |---|---|---|
 | WS 订阅 topics | topology / agent_metrics / flow / dlq | 多一个 **node_status** |
 | WS 新帧 | — | **node_status**（状态机 + progress + last_decision） |
-| flow 字段 | ts/edge_id/from_mode/to_mode/kind/count/latency_ms/case_id/queue/routing_key | 扩展 **signal**、**outcome**（P1） |
-| agent 队列数量口径 | 文中写「12 条 agent 队列 + 3 条共享」（按 mode 估） | **更正为 8 条 `q.agent.<stage>` + 5 条共享 = 13**（以 bus.py 为真源） |
+| flow 字段 | ts/edge_id/from_mode/to_mode/kind/count/latency_ms/subtask_id/task_id/queue/routing_key | 扩展 **signal**、**scenario_hint**、**outcome** |
+| agent 队列数量口径 | 早期按 mode 估 | **按 mode 拆分：12 `q.agent.<mode_key>` + 12 `q.reply.<mode_key>` + `q.dlq` + 2 `q.audit.*` = 27 该有**（以 bus_config.py / `.plans/bus-queues.json` 为真源，遗留队列另计） |
 | 办公室 ↔ 队列 | 未给矩阵 | §7 给出 12 行完整映射矩阵 |
-| 案件抽屉 | 未涉及 | 复用已有 `GET /api/cases/{id}`、`/trace`（勿重复建设） |
+| 子任务抽屉 | 未涉及 | 复用已有 `GET /api/subtasks/{id}`、`/trace`（case→subtask 改名后，勿重复建设） |
 | 静态挂载 | `/bigscreen`（vite 构建产物 dist-bigscreen） | `/bigscreen3d`（纯静态目录，无构建；需 vendored three.js） |
 | peek 禁区 | 未涉及 | 明确禁止 mgmt `get` 实现（§6.1） |
 
