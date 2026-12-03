@@ -20,6 +20,9 @@ const TONE_MAP: Record<string, Tone> = {
   verified: "success",
   running: "running",
   starting: "running",
+  // 大屏快照的 agent 状态灯（bigscreen_hub.OUTCOME_TO_NODE）
+  processing: "running",
+  idle: "muted",
   pending: "muted",
   waiting: "muted",
   timeout: "danger",

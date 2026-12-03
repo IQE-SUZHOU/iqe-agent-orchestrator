@@ -58,6 +58,12 @@ export const api = {
   totals: () => request<T.Totals>("/api/totals"),
   stats: () => request<T.Stats>("/api/stats"),
 
+  /**
+   * 大屏一帧（GET /api/bigscreen/snapshot）：12 个 agent 的运行态 + 台账 KPI + 全链路均值。
+   * 队列字段是 RabbitMQ 现值，stage 统计来自 stage_runs 聚合；编排层重启后内存态计数清零。
+   */
+  bigscreenSnapshot: () => request<T.BigscreenSnapshot>("/api/bigscreen/snapshot"),
+
   scans: (limit = 8) => request<{ items: T.Scan[] }>(`/api/scans${q({ limit })}`),
   runScan: (body: {
     scenario?: string;

@@ -339,13 +339,75 @@ export interface Stats {
   counters?: string;
 }
 
-/** 兼容旧首页 KPI 形状 */
+/** GET /api/bigscreen/snapshot 的一个 agent 运行态（后端 bigscreen_hub.agent_rows()）。
+ *  字段口径，别自己发挥：
+ *  - `consumers` / `queue_depth` / `reply_depth` 是 RabbitMQ 现值，broker 不可达时为 null；
+ *  - `done_n` / `late_n` / `blocked_n` / `avg_ms` 来自 stage_runs 按 **stage** 聚合，
+ *    同一个 stage 的多个 mode（reviewer.gate1/2/3）共用同一份数字；avg_ms 只统计 done 行；
+ *  - `rate_per_min` 是编排层内存里近 60 秒的派发计数（重启清零）；
+ *  - `status` 是编排层状态灯：idle / processing / blocked / error；
+ *  - `progress` 目前没有真值来源，后端给 null（不要用 0 冒充）。 */
+export interface SnapshotAgent {
+  mode_key: string;
+  /** stage 名（agent 字段就是 stage） */
+  agent: string;
+  mode: string;
+  label?: string | null;
+  order?: string | null;
+  lane?: string | null;
+  queue: string;
+  queue_depth?: number | null;
+  unacked?: number | null;
+  consumers?: number | null;
+  reply_queue: string;
+  reply_depth?: number | null;
+  reply_consumers?: number | null;
+  dispatch_total?: number | null;
+  rate_per_min?: number | null;
+  avg_ms?: number | null;
+  done_n: number;
+  late_n: number;
+  blocked_n: number;
+  dlq_total?: number | null;
+  status: string;
+  progress?: string | number | null;
+  started_at?: number | null;
+  subtask_id?: string | null;
+  task_id?: string | null;
+  last_decision?: string | null;
+}
+
+/** GET /api/bigscreen/snapshot：3D 大屏的一帧，也是工作台上半页便签墙的数据源。 */
+export interface BigscreenSnapshot {
+  type?: string;
+  /** 服务端采集时刻（ms） */
+  ts?: number;
+  topology_version?: string | null;
+  agents: SnapshotAgent[];
+  /** 与 /api/totals 同一批计数（大屏那份只挑了 7 个键） */
+  totals?: Partial<Totals> | null;
+  /** 已收口子任务从创建到最后一次更新的平均时长 */
+  e2e_avg_ms?: number | null;
+  e2e_n?: number | null;
+  broker_reachable?: boolean;
+  broker?: Record<string, unknown> | null;
+}
+
+/** 兼容旧首页 KPI 形状。
+ *  实测 GET /api/totals 本机返回 9 个键（2026-12-03），但 docs/bigscreen-api.md 只写了 5 个，
+ *  所以多出来的四个按「可能有」声明，用到它们的地方都要能接受 undefined。
+ *  `cases` 与 `subtasks` 同值（大屏 wire 契约遗留），新代码读 subtasks / tasks。 */
 export interface Totals {
   subtasks: number;
   stage_runs: number;
   plans: number;
   evidence: number;
   dlq: number;
+  cases?: number;
+  tasks?: number;
+  /** 已收口子任务从创建到最后一次更新的平均时长 */
+  e2e_avg_ms?: number | null;
+  e2e_n?: number | null;
 }
 
 export interface ScenarioInfo {

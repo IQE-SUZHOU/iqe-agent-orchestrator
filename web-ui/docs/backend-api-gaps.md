@@ -438,3 +438,15 @@ curl -s localhost:8080/api/bus/queues/q.agent.triage/peek | head -c 200
 `GET /api/subtasks?task_id=` **过滤参数被静默忽略**（P1，实测返回 100 条含 5 个 task_id）、
 task 级无 `workflow_key`（P1）、`/api/workflows` 不标默认流程（P2，已有 `modes.default_flow` 兜底）、
 `task_id` 内嵌时间戳的格式与默认排序未写进契约（P2）。
+
+---
+
+## 15. 工作台上半页（便签墙 `/ui/`）新增缺口 — 2026-12-03
+
+本轮只改前端，缺口与实测证据记在 **[backend-gaps-dashboard.md](backend-gaps-dashboard.md)**：
+编排层没有一等的「agent 运行态」接口（只能借 3D 大屏的 `snapshot` wire 契约，P1）、
+耗时统计 `group by stage` 缺 `mode` 维度（实测 12 个 mode 只有 8 个不同的 `avg_ms`，P1）、
+`rate_per_min` 是进程内存近 60 秒派发计数且无 histogram 可算分位（P2 口径）、
+`agents[].dlq_total` 读的是进程内 `ci_dlq_total`（实测恒 0）与台账 `dlq=3141` 同页并排会误导（P2 口径）、
+`/api/totals` 实发 9 键但契约文档只写 5 键（P3，前端 `Totals` 类型已补可选键）、
+巡检缺「最近将触发的那一条」的全局视图（P3）。
