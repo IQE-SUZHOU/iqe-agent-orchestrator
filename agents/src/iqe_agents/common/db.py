@@ -885,6 +885,78 @@ class DB:
             )
         return [dict(r) for r in rows]
 
+    # ---------- Jenkins 环境（见 migrations/005_jenkins_envs.sql） ----------
+    async def jenkins_env_upsert(
+        self, *, env_id: str, name: str, base_url: str, username: str, token: str
+    ) -> dict:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """insert into jenkins_envs(env_id, name, base_url, username, token)
+                   values($1,$2,$3,$4,$5)
+                   on conflict (env_id) do update set
+                     name=$2, base_url=$3, username=$4, token=$5, updated_at=now()
+                   returning *""",
+                env_id,
+                name,
+                base_url,
+                username,
+                token,
+            )
+        return dict(row)
+
+    async def list_jenkins_envs(self) -> list[dict]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("select * from jenkins_envs order by created_at")
+        return [dict(r) for r in rows]
+
+    async def jenkins_env_get(self, env_id: str) -> dict | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("select * from jenkins_envs where env_id=$1", env_id)
+        return dict(row) if row else None
+
+    async def jenkins_env_find_by_name(self, name: str) -> dict | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("select * from jenkins_envs where name=$1", name)
+        return dict(row) if row else None
+
+    async def jenkins_env_update(self, env_id: str, **fields) -> dict | None:
+        """白名单字段更新；token 传 None 表示不变更（编辑时留空即保留原值）。"""
+        allowed = {"name", "base_url", "username", "token"}
+        cols, args = [], []
+        for i, (k, v) in enumerate(fields.items(), start=1):
+            if k not in allowed:
+                raise ValueError(f"Jenkins 环境没有这个字段: {k}")
+            if k == "token" and v is None:
+                continue  # 留空 = 不改 token
+            cols.append(f"{k}=${i}")
+            args.append(v)
+        if not cols:
+            return await self.jenkins_env_get(env_id)
+        args.append(env_id)
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"update jenkins_envs set {', '.join(cols)}, updated_at=now() "
+                f"where env_id=${len(args)} returning *",
+                *args,
+            )
+        return dict(row) if row else None
+
+    async def jenkins_env_delete(self, env_id: str) -> bool:
+        async with self.pool.acquire() as conn:
+            res = await conn.execute("delete from jenkins_envs where env_id=$1", env_id)
+        return res.endswith("1")
+
+    async def jenkins_env_referenced(self, env_id: str) -> list[str]:
+        """返回 pipelines 数组里引用了该环境的巡检计划 id（旧字符串元素 ->> 得 NULL，天然跳过）。"""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """select p.plan_id from inspection_plans p,
+                          jsonb_array_elements(p.pipelines) as e
+                   where jsonb_typeof(p.pipelines) = 'array' and e->>'env_id' = $1""",
+                env_id,
+            )
+        return [r["plan_id"] for r in rows]
+
     # ---------- 工单 / 复核 / 日报 ----------
     async def save_ticket(self, *, subtask_id: str, backend: str, output: dict) -> None:
         async with self.pool.acquire() as conn:

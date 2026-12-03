@@ -116,16 +116,33 @@ def _iso_ms(ts_ms) -> str | None:
     return datetime.fromtimestamp(ts_ms / 1000, tz=UTC).isoformat()
 
 
-def _jenkins_session():
-    """Jenkins REST 会话；凭据只来自 env，未配置即 Blocked(source_unavailable)。"""
+# URL 里的 userinfo 段（http://user:pass@host）在日志与 Blocked 消息里一律打码
+_REDACT_RE = re.compile(r"(https?://)[^/@\s]+@", re.I)
+
+
+def _redact(text: str) -> str:
+    """脱敏一段文本里所有 URL 的 userinfo（token 可能随异常回显进消息）。"""
+    return _REDACT_RE.sub(r"\1***@", str(text))
+
+
+def _jenkins_session(jenkins_env: dict | None = None):
+    """Jenkins REST 会话：命令里的 ``input.jenkins``（环境分层）优先于进程 env。
+
+    jenkins_env 由编排层下发时按 env_id 实时解析（{base_url, username, token}），
+    每请求级生效；没带环境时才退回 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN。
+    """
     import requests
 
-    base = (os.environ.get("JENKINS_URL") or "").rstrip("/")
-    user, token = os.environ.get("JENKINS_USER") or "", os.environ.get("JENKINS_TOKEN") or ""
+    base = str((jenkins_env or {}).get("base_url") or "").rstrip("/")
+    user = str((jenkins_env or {}).get("username") or "")
+    token = str((jenkins_env or {}).get("token") or "")
+    if not base:
+        base = (os.environ.get("JENKINS_URL") or "").rstrip("/")
+        user, token = os.environ.get("JENKINS_USER") or "", os.environ.get("JENKINS_TOKEN") or ""
     if not base:
         raise Blocked(
             "source_unavailable",
-            "Jenkins 未配置：需要 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN 环境变量",
+            "Jenkins 未配置：命令未携带环境凭据，且无 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN 环境变量",
         )
     sess = requests.Session()
     if user:
@@ -134,9 +151,16 @@ def _jenkins_session():
 
 
 def _pipeline_api(base: str, pipeline: str | None, pipeline_url: str | None) -> str:
-    """pipeline 的 api/json 地址：手填 URL 原样拼接（不校验合法性）；仅名字按 JENKINS_URL 拼 job 路径。"""
+    """pipeline 的 api/json 地址：手填 URL 原样拼接（不校验合法性）；仅名字按 JENKINS_URL 拼 job 路径。
+
+    pipeline 字段本身是完整 URL 时也直接当地址用：旧巡检计划把 URL 存进了名字
+    字段（scan._normalize_pipeline 已修，这里是 agent 侧双保险），按名字拼会产出
+    {base}/job/http:/... 这种坏地址。
+    """
     if pipeline_url:
         return f"{pipeline_url.rstrip('/')}/api/json"
+    if re.match(r"^https?://", str(pipeline or ""), re.I):
+        return f"{str(pipeline).rstrip('/')}/api/json"
     segs = [s for s in str(pipeline or "").split("/") if s and s.lower() != "job"]
     if not segs:
         raise Blocked("source_unavailable", f"pipeline 标识不可用: {pipeline!r}")
@@ -152,7 +176,7 @@ def _console_tail(sess, build_url, number: Any) -> str:
         return resp.text[-CONSOLE_TAIL:]
     except Exception as exc:
         log.warning(
-            "jenkins_console_failed", extra={"ctx": {"build": number, "err": str(exc)[:200]}}
+            "jenkins_console_failed", extra={"ctx": {"build": number, "err": _redact(exc)[:200]}}
         )
         return ""
 
@@ -171,7 +195,7 @@ def _build_rows_from(doc: dict, job_hint: str, sess, *, depth: int = 0) -> list[
                 raise
             except Exception as exc:
                 raise Blocked(
-                    "source_unavailable", f"Jenkins 子 job 请求失败 {j.get('name')}: {exc}"
+                    "source_unavailable", _redact(f"Jenkins 子 job 请求失败 {j.get('name')}: {exc}")
                 ) from exc
             rows.extend(_build_rows_from(resp.json(), str(j.get("name") or ""), sess, depth=depth + 1))
         return rows
@@ -197,10 +221,13 @@ def _build_rows_from(doc: dict, job_hint: str, sess, *, depth: int = 0) -> list[
 
 
 def _fetch_jenkins_builds(
-    pipeline: str | None, pipeline_url: str | None, lookback: str
+    pipeline: str | None,
+    pipeline_url: str | None,
+    lookback: str,
+    jenkins_env: dict | None = None,
 ) -> list[dict[str, Any]]:
     """Jenkins REST 拉最近 builds，归一成 feed 兼容行；请求失败走 Blocked(source_unavailable)。"""
-    sess, base = _jenkins_session()
+    sess, base = _jenkins_session(jenkins_env)
     api = _pipeline_api(base, pipeline, pipeline_url)
     try:
         resp = sess.get(api, params={"tree": JENKINS_TREE}, timeout=15)
@@ -209,7 +236,7 @@ def _fetch_jenkins_builds(
     except Exception as exc:
         if isinstance(exc, Blocked):
             raise
-        raise Blocked("source_unavailable", f"Jenkins 请求失败 {api}: {exc}") from exc
+        raise Blocked("source_unavailable", _redact(f"Jenkins 请求失败 {api}: {exc}")) from exc
     job_hint = str(doc.get("name") or pipeline or "jenkins")
     rows = _build_rows_from(doc, job_hint, sess)
     seconds = _lookback_seconds(lookback)
@@ -248,9 +275,12 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     pipeline = src.get("pipeline")
     pipeline_url = src.get("pipeline_url")
     source = src.get("source") or ("jenkins" if (pipeline or pipeline_url) else "mock")
+    jenkins_env = src.get("jenkins") if isinstance(src.get("jenkins"), dict) else None
 
     if source == "jenkins":  # 真实 Jenkins 巡检：REST 拉取（阻塞 REST 放线程池，不卡事件循环）
-        builds = await asyncio.to_thread(_fetch_jenkins_builds, pipeline, pipeline_url, lookback)
+        builds = await asyncio.to_thread(
+            _fetch_jenkins_builds, pipeline, pipeline_url, lookback, jenkins_env
+        )
         feed_name = pipeline or pipeline_url or "jenkins"
         job_default = str(pipeline) if pipeline else SOURCE_NAME
     else:

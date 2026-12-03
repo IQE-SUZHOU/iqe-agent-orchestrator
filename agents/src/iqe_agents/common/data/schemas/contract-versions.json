@@ -7,15 +7,15 @@
   "pin": "full-version",
   "behind": "warn-if-compatible"
  },
- "updated_at": "2026-12-02T05:53:28.510Z",
+ "updated_at": "2026-12-02T08:32:03.798Z",
  "modes": {
   "monitor.scan": {
-   "version": "2026.12.02.054342",
-   "digest": "c3c83de6a117",
+   "version": "2026.12.02.083203",
+   "digest": "fe1bbf764355",
    "level": "compatible",
-   "note": "合并 develop：monitor.scan 巡检计划契约（inspection 上下文）与 Case→task/subtask 重构字段共存，nodes.json 重生成 2026-12.02.2",
+   "note": "monitor.scan 输入新增可选 jenkins 环境凭据字段（巡检环境分层：编排层按 env_id 注入 base/凭据，agent 每请求级覆盖进程 env；老命令形状不变）",
    "actor": "cli",
-   "at": "2026-12-02T05:43:42.674Z",
+   "at": "2026-12-02T08:32:03.798Z",
    "spec": {
     "input": {
      "fields": {
@@ -23,6 +23,9 @@
        "type": "boolean"
       },
       "inspection": {
+       "type": "object"
+      },
+      "jenkins": {
        "type": "object"
       },
       "jobs_filter": {
@@ -114,6 +117,111 @@
     }
    },
    "history": [
+    {
+     "version": "2026.12.02.054342",
+     "digest": "c3c83de6a117",
+     "level": "compatible",
+     "note": "合并 develop：monitor.scan 巡检计划契约（inspection 上下文）与 Case→task/subtask 重构字段共存，nodes.json 重生成 2026-12.02.2",
+     "actor": "cli",
+     "at": "2026-12-02T05:43:42.674Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "dry_run": {
+         "type": "boolean"
+        },
+        "inspection": {
+         "type": "object"
+        },
+        "jobs_filter": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "lookback": {
+         "type": "string"
+        },
+        "pipeline": {
+         "type": "string"
+        },
+        "pipeline_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "lookback"
+       ]
+      },
+      "output": {
+       "fields": {
+        "counts": {
+         "type": "object"
+        },
+        "observations": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "pipeline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "scan_window": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "source_status": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "task_id": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "scan_id",
+        "observations",
+        "counts"
+       ]
+      }
+     }
+    },
     {
      "version": "2026.12.02.044637",
      "digest": "8d52d8db8a34",

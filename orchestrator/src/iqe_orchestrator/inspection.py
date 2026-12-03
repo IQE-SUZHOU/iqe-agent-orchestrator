@@ -61,6 +61,14 @@ _LOOKBACK_RE = re.compile(r"^(\d{1,4})([smhd])$")
 _HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
+def _pipeline_label(item: object) -> str:
+    """jobs_filter 用的展示名：字符串原样，对象取 name/url 第一个非空。"""
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict):
+        return str(item.get("name") or item.get("url") or item.get("pipeline") or "")
+    return str(item or "")
+
 class StrategyError(ValueError):
     """计划本身不合法（API 层直接 422，不落库）。"""
 
@@ -228,8 +236,25 @@ def normalize_plan(
 
     if not isinstance(pipelines, list) or not pipelines:
         raise StrategyError("必须至少选一条 Jenkins pipeline（巡检要有明确对象）")
-    cleaned: list[str] = []
+    cleaned: list = []
     for item in pipelines:
+        if isinstance(item, dict):
+            # 三层新形状 {env_id?, name, url?}：原样收敛落库，下发时按 env_id 现查凭据
+            job = str(item.get("name") or "").strip()
+            if not job:
+                continue
+            if len(job) > 128 or "\n" in job:
+                raise StrategyError(f"pipeline 名不合法（1-128 字、不能换行）：{job[:40]!r}")
+            url = str(item.get("url") or "").strip()
+            if len(url) > 512:
+                raise StrategyError(f"pipeline url 过长（≤512）：{url[:60]!r}")
+            env_id = str(item.get("env_id") or "").strip()
+            entry: dict = {"name": job, "url": url or None}
+            if env_id:
+                entry["env_id"] = env_id
+            if entry not in cleaned:
+                cleaned.append(entry)
+            continue
         job = str(item or "").strip()
         if not job:
             continue
@@ -401,9 +426,10 @@ class InspectionRunner:
                 scan_id=scan_id,
                 scenario=plan.get("scenario") or None,
                 lookback=plan.get("lookback") or "24h",
-                jobs_filter=pipelines,
-                # 计划的 pipeline 就是拆分对象：逐 pipeline 一个 task，并视为 Jenkins 巡检意图
-                pipelines=[{"name": p} for p in pipelines],
+                jobs_filter=[_pipeline_label(p) for p in pipelines],
+                # 计划的 pipeline 原样透传（字符串或 {env_id,name,url} 对象均可）：
+                # 逐 pipeline 一个 task，并视为 Jenkins 巡检意图；URL/env_id 的归一化在 scan 侧
+                pipelines=list(pipelines),
                 wait_cases=wait,
                 inspection={
                     "plan_id": plan_id,

@@ -191,6 +191,28 @@
                   }
                 },
                 "description": "巡检计划的上下文。出现这个键 = 这轮是计划驱动的巡检，jobs_filter 里的 pipeline 必须真去 Jenkins 读；读不到就 Blocked，不回落夹具。缺这个键 = 手工扫描/场景演示，走夹具并标 source=mock-jenkins。"
+              },
+              "jenkins": {
+                "type": "object",
+                "description": "Jenkins 环境凭据（可选，巡检环境分层）：编排层下发时按 pipeline 条目的 env_id 实时解析出 {name, base_url, username, token} 注入；agent 每请求级优先用它，缺省退回进程 env（JENKINS_URL/JENKINS_USER/JENKINS_TOKEN）。token 只在命令载荷内，日志与 Blocked 消息脱敏。",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "base_url": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "username": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "token": {
+                    "type": "string",
+                    "maxLength": 512
+                  }
+                }
               }
             }
           }
@@ -1491,6 +1513,28 @@
                 }
               },
               "description": "巡检计划的上下文。出现这个键 = 这轮是计划驱动的巡检，jobs_filter 里的 pipeline 必须真去 Jenkins 读；读不到就 Blocked，不回落夹具。缺这个键 = 手工扫描/场景演示，走夹具并标 source=mock-jenkins。"
+            },
+            "jenkins": {
+              "type": "object",
+              "description": "Jenkins 环境凭据（可选，巡检环境分层）：编排层下发时按 pipeline 条目的 env_id 实时解析出 {name, base_url, username, token} 注入；agent 每请求级优先用它，缺省退回进程 env（JENKINS_URL/JENKINS_USER/JENKINS_TOKEN）。token 只在命令载荷内，日志与 Blocked 消息脱敏。",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "base_url": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "username": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "token": {
+                  "type": "string",
+                  "maxLength": 512
+                }
+              }
             }
           }
         },

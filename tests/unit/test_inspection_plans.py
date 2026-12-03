@@ -106,6 +106,40 @@ def test_bad_strategy_input_is_rejected(strategy, params, why):
 
 
 @pytest.mark.unit
+def test_plan_pipelines_accept_env_layered_objects():
+    """三层新形状 {env_id, name, url} 原样直通落库；空 env_id 归一为 None。"""
+    plan = normalize_plan(
+        name="env layered",
+        pipelines=[
+            {"env_id": "01ENV", "name": "folder/job-a", "url": None},
+            {"env_id": "01ENV", "name": "folder/job-a", "url": None},
+            {"name": "http://x/job/y", "url": "http://x/job/y", "env_id": ""},
+            "legacy-plain",
+        ],
+        strategy="interval",
+        params={"interval_s": 600},
+        lookback="24h",
+        scenario=None,
+        enabled=True,
+    )
+    assert plan["pipelines"] == [
+        {"name": "folder/job-a", "url": None, "env_id": "01ENV"},
+        {"name": "http://x/job/y", "url": "http://x/job/y"},
+        "legacy-plain",
+    ], "对象去重直通、空 env_id 不落键；字符串元素保持旧行为"
+    with pytest.raises(StrategyError):
+        normalize_plan(
+            name="too long",
+            pipelines=[{"name": "a", "url": "u" * 513}],
+            strategy="interval",
+            params={"interval_s": 600},
+            lookback="24h",
+            scenario=None,
+            enabled=True,
+        )
+
+
+@pytest.mark.unit
 def test_plan_validation_is_strict_where_silence_would_be_expensive():
     plan = normalize_plan(
         name="  SUT 每日巡检  ",
