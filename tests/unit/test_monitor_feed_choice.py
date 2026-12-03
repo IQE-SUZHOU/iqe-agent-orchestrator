@@ -145,7 +145,7 @@ def test_pipeline_command_switches_the_source_and_labels_it(monkeypatch):
     """命令点名 pipeline：走 Jenkins REST，顶层 source=jenkins，观测行 context.source 标真源。"""
     seen: dict = {}
 
-    def fake_fetch(pipeline, pipeline_url, lookback):
+    def fake_fetch(pipeline, pipeline_url, lookback, jenkins_env=None):
         seen["pipeline"] = pipeline
         seen["pipeline_url"] = pipeline_url
         seen["lookback"] = lookback
@@ -206,7 +206,7 @@ def test_jenkins_path_and_fixture_path_share_the_signature(monkeypatch):
     excerpt = "ERROR in module/drivers/gpu.c: segfault at 0x0 in function probe_pci"
     builds[0]["log_excerpt"] = excerpt
 
-    def fake_fetch(pipeline, pipeline_url, lookback):
+    def fake_fetch(pipeline, pipeline_url, lookback, jenkins_env=None):
         return [dict(builds[0], context=dict(builds[0]["context"], source="jenkins"))]
 
     monkeypatch.setattr(playbook, "_fetch_jenkins_builds", fake_fetch)

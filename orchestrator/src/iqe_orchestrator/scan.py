@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from iqe_orchestrator.common.envelope import ulid
 from iqe_orchestrator.common.ids import new_subtask_id, new_task_id
@@ -31,16 +32,28 @@ log = logging.getLogger("orchestrator.scan")
 
 PIPELINES_FILE = "jenkins_pipelines.json"
 
+# 手填条目是不是完整地址，就看这个头；合法与否不在这里校验
+_URL_RE = re.compile(r"^https?://", re.I)
+
 
 def _normalize_pipeline(item: dict | str) -> dict:
-    """归一化 pipeline 条目为 {name, url}；手填内容原样透传，不校验 URL 合法性。"""
+    """归一化 pipeline 条目为 {name, url, env_id}；手填内容原样透传，不校验 URL 合法性。
+
+    http(s):// 开头的条目一律把 url 字段填上：只进 name 的话，Monitor 会把整条
+    URL 当 job 名拼出 {base}/job/http:/... 这种坏地址，整轮 blocked·source_unavailable。
+    env_id 是 Jenkins 环境的引用（巡检计划新形状），下发时由 run_scan 解析成凭据。
+    """
     if isinstance(item, str):
-        return {"name": item.strip(), "url": None}
+        s = item.strip()
+        url = s if _URL_RE.match(s) else None
+        return {"name": s, "url": url, "env_id": None}
     name = str(item.get("name") or item.get("pipeline") or "").strip()
     url = str(item.get("url") or item.get("pipeline_url") or "").strip()
+    if not url and _URL_RE.match(name):
+        url = name  # dict 条目同口径：name 是完整地址时把 url 也补上
     if not name:
         name = url  # 只有 URL 的条目：pipeline 名就用 URL 本身
-    return {"name": name, "url": url or None}
+    return {"name": name, "url": url or None, "env_id": item.get("env_id") or None}
 
 
 def _feed_names(scenario: str) -> list[str]:
@@ -80,7 +93,12 @@ def _pipeline_manifest(pipelines: list[dict] | None, fx: Fixtures, scenario: str
             return
         seen.add(key)
         manifest.append(
-            {"pipeline": entry["name"], "pipeline_url": entry["url"], "source": source}
+            {
+                "pipeline": entry["name"],
+                "pipeline_url": entry["url"],
+                "source": source,
+                "env_id": entry["env_id"],
+            }
         )
 
     for item in pipelines or []:
@@ -158,6 +176,25 @@ class ScanRunner:
                 "error": err,
             }
         # ---- 拆分：每个 pipeline 一个 task、一条 monitor 命令 ----
+        # 环境凭据下发时实时解析（token 不落进计划本身）：同一 env_id 一轮只查一次库。
+        env_cache: dict[str, dict | None] = {}
+
+        async def _jenkins_creds(env_id: str | None) -> dict | None:
+            if not env_id:
+                return None
+            if env_id not in env_cache:
+                env_cache[env_id] = await self.db.jenkins_env_get(env_id)
+            env = env_cache[env_id]
+            if not env:
+                log_with(log, "warn", "scan_env_missing", scan_id=scan_id, env_id=env_id)
+                return None
+            return {
+                "name": env["name"],
+                "base_url": env["base_url"],
+                "username": env.get("username") or "",
+                "token": env.get("token") or "",
+            }
+
         tasks: list[dict] = []
         dispatches = []
         for i, entry in enumerate(manifest):
@@ -170,6 +207,7 @@ class ScanRunner:
                 source=entry["source"],
             )
             tasks.append({"task_id": task_id, **entry})
+            jenkins_env = await _jenkins_creds(entry.get("env_id"))
             dispatches.append(
                 self.gw.dispatch(
                     stage="monitor",
@@ -182,6 +220,7 @@ class ScanRunner:
                         "source": entry["source"],
                         "lookback": lookback,
                         "jobs_filter": jobs_filter or [],
+                        **({"jenkins": jenkins_env} if jenkins_env else {}),
                         **({"inspection": inspection} if inspection else {}),
                     },
                     run_id=run_id,

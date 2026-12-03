@@ -35,6 +35,7 @@ from . import agents_catalog
 from . import bigscreen
 from . import bigscreen_hub
 from . import bus_api
+from . import jenkins_env_api
 from .dispatch import BusGateway, UnroutableCommand
 from .graph import SubtaskEngine
 from .inspection import InspectionRunner, StrategyError, STRATEGIES
@@ -74,7 +75,8 @@ class InspectionPlanRequest(BaseModel):
     """建一条巡检计划：选哪些 pipeline + 用什么策略跑。"""
 
     name: str
-    pipelines: list[str]
+    # 对象数组 [{env_id, name, url}] 为三层新形状；旧字符串元素读取侧兼容
+    pipelines: list[str | dict]
     strategy: str
     params: dict | None = None
     lookback: str = "24h"
@@ -86,7 +88,7 @@ class InspectionPlanPatch(BaseModel):
     """改计划：只改传上来的字段（启停就是把 enabled 传进来）。"""
 
     name: str | None = None
-    pipelines: list[str] | None = None
+    pipelines: list[str | dict] | None = None
     strategy: str | None = None
     params: dict | None = None
     lookback: str | None = None
@@ -253,6 +255,8 @@ app = FastAPI(title="CI Triage Orchestrator", lifespan=lifespan)
 # Event Bus 配置页（GET /api/bus/topology · PUT /api/bus/agents/{stage} …）单独一个模块，
 # 它要读 RabbitMQ 管理 API，与主编排链路互不相干。见 bus_api.py 头部说明。
 app.include_router(bus_api.router)
+# Jenkins 环境 CRUD + 连通性测试（巡检三层的第一层），见 jenkins_env_api.py。
+app.include_router(jenkins_env_api.router)
 # 大屏实时通道 ``WS /ws/bigscreen`` + 一次性快照 ``GET /api/bigscreen/snapshot``（2D/3D 共用）。
 # 同样必须排在 ``mount_web_ui`` 之前：静态托管带 SPA 回落，会把没注册的路径当前端路由回 HTML。
 app.include_router(bigscreen.router)
@@ -504,14 +508,31 @@ async def api_task(task_id: str):
 
 
 @app.get("/api/jenkins/pipelines")
-async def api_jenkins_pipelines(limit: int = 300):
+async def api_jenkins_pipelines(limit: int = 300, env_id: str | None = None):
     """从 Jenkins 拉 pipeline（job）清单供前端选择：folders 展开两层。
 
-    凭据只来自环境变量（JENKINS_URL/JENKINS_USER/JENKINS_TOKEN），不进仓库；
-    未配置时返回 configured=false，前端提示改用手填 URL。手填 URL 与拉取列表
-    共用 POST /api/scan 的 pipelines 参数，走同一编排逻辑。
+    带 ``env_id`` 时用该 Jenkins 环境的库内凭据（见 jenkins_env_api）；不带时
+    保持旧行为——凭据只来自环境变量（JENKINS_URL/JENKINS_USER/JENKINS_TOKEN），
+    未配置返回 configured=false，老前端不受影响。手填 URL 与拉取列表共用
+    POST /api/scan 的 pipelines 参数，走同一编排逻辑。
     """
     import os
+
+    if env_id:
+        env = await RT.db.jenkins_env_get(env_id)
+        if env is None:
+            raise HTTPException(404, f"没有这个 Jenkins 环境：{env_id}")
+        try:
+            items = await asyncio.to_thread(
+                jenkins_env_api.fetch_job_tree,
+                env["base_url"],
+                env.get("username") or "",
+                env.get("token") or "",
+            )
+        except jenkins_env_api.JenkinsEnvFetchError as exc:
+            return {"configured": True, "env_id": env_id, "items": [], "error": str(exc)}
+        items = items[: max(1, min(int(limit), 300))]
+        return {"configured": True, "env_id": env_id, "items": items, "count": len(items)}
 
     base = (os.environ.get("JENKINS_URL") or "").rstrip("/")
     user, token = os.environ.get("JENKINS_USER") or "", os.environ.get("JENKINS_TOKEN") or ""
