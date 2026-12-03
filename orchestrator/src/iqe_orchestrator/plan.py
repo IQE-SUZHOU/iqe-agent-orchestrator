@@ -149,6 +149,38 @@ class Plan:
         return yaml.safe_dump(self.to_dict(), sort_keys=False, allow_unicode=True)
 
 
+def resolve_start_cursor(plan: Plan, ref: str | None) -> int:
+    """把手动触发的起始节点解析成计划游标（不裁剪步骤，计划本身保持完整）。
+
+    支持三种写法（都只认计划里真实存在的 step）：
+
+    - step id：``"r1"``；
+    - stage：``"remediation"``（同名 stage 有多步时取最靠前的一步）；
+    - ``stage.mode``：``"reviewer.gate2"``（同名 stage 多步时用来消歧）。
+
+    ``None`` / 空串 = 从计划第一步开始。解析不到直接报错——宁可不跑，
+    也不静默从第一步跑（否则「从中间节点触发」会被悄悄演成整链重跑）。
+    """
+    ref = str(ref or "").strip()
+    if not ref:
+        return 0
+    idx = plan.index_of(ref)
+    if idx >= 0:
+        return idx
+    if "." in ref:
+        stage, mode = ref.split(".", 1)
+        for i, st in enumerate(plan.steps):
+            if st.stage == stage and st.mode == mode:
+                return i
+    for i, st in enumerate(plan.steps):
+        if st.stage == ref:
+            return i
+    known = "、".join(f"{s.id}({s.stage}.{s.mode})" for s in plan.steps)
+    raise ValueError(
+        f"workflow {plan.workflow_key or plan.plan_id} 没有节点 {ref!r}；可用：{known}"
+    )
+
+
 # --------------------------------------------------------------------------- 校验器 V0–V9
 def validate_plan(plan_dict: dict, *, max_steps: int | None = None) -> list[str]:
     """返回违规列表；空列表 = 合法。JSON Schema 打底 + V1–V9 语义规则。"""
@@ -427,6 +459,21 @@ class PlanResolver:
             return None
         cands.sort(key=lambda w: (-w.priority, w.key))
         return cands[0]
+
+    def plan_by_key(self, key: str, *, signal: str) -> Plan | None:
+        """按显式 key 实例化计划（手动触发用，不经过 match 规则）。"""
+        wf = self.workflows.get(key)
+        if not wf or not wf.enabled:
+            return None
+        return Plan(
+            plan_id=ulid(),
+            source="workflow",
+            workflow_key=wf.key,
+            steps=[Step.parse(s) for s in wf.steps],
+            signal=signal,
+            rationale=f"manual trigger workflow {wf.key}",
+            created_at=now_iso(),
+        )
 
     def plan_for(self, *, signal: str, job: str, signature: str | None) -> Plan | None:
         wf = self.match(signal=signal, job=job, signature=signature)

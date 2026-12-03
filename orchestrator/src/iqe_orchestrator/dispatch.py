@@ -24,7 +24,7 @@ from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common import bus_config
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.db import DB
-from iqe_orchestrator.common.envelope import age_ms, load, make_command, now_iso
+from iqe_orchestrator.common.envelope import age_ms, has_task_ref, load, make_command, now_iso
 from iqe_orchestrator.common.logs import counters, log_io, log_with
 
 # 大屏实时中枢的三个埋点（命令投递 / 结果回传 / 死信归档）。三个 ``on_*`` 都是同步、
@@ -73,10 +73,12 @@ class StepResult:
 def _dlq_reason(env: dict | None, headers: dict, original_rk: str) -> str:
     """DLQ 归档时判定「为什么进死信」：编排层自己再判一次（不依赖 Agent 权限，也不依赖
     basic.nack 里并不存在的 reason 字段）。"""
-    from iqe_orchestrator.common.envelope import age_ms
+    from iqe_orchestrator.common.envelope import age_ms, has_task_ref
 
     if env is None:
         return "envelope_invalid"
+    if not has_task_ref(env):
+        return "missing_task_ref: 消息未携带 task_id / subtask_id（违反与 Agent 的追踪约定）"
     if age_ms(env) > cfg.ttl_ms:
         return "expired"
     # 队列归属（L3）：死信路由键 ci.dlq.<stage>.<mode> 说清了这条消息死在**哪个 mode 的队列**，
@@ -180,6 +182,7 @@ class BusGateway:
         step_id: str,
         attempt: int,
         subtask_id: str | None = None,
+        task_id: str | None = None,
         scan_id: str | None = None,
         scenario_hint: str | None = None,
         signal: str | None = None,
@@ -193,6 +196,7 @@ class BusGateway:
             stage=stage,
             action=mode,
             subtask_id=subtask_id,
+            task_id=task_id,
             run_id=run_id,
             step_id=step_id,
             attempt=attempt,
@@ -230,6 +234,7 @@ class BusGateway:
                 "cmd_published",
                 stage=stage,
                 subtask_id=subtask_id,
+                task_id=env.get("task_id"),
                 key=key,
                 subject=routing_key,
                 mode=mode,
@@ -316,6 +321,7 @@ class BusGateway:
             "step_result",
             stage=stage,
             subtask_id=subtask_id,
+            task_id=task_id or env.get("task_id"),
             key=key,
             status=status,
             dur_ms=dur,
@@ -596,6 +602,21 @@ class BusGateway:
         except Exception as exc:
             log_with(log, "error", "result_envelope_invalid", mode_key=mode_key, err=str(exc)[:300])
             return False
+        # 追踪契约：回执必须带回 task_id 或 subtask_id，否则这条结果无法对号入座到任何任务。
+        # 与「迟到/重复」不同，缺 id 不是重投能修好的，直接 nack 进死信留证（reason=missing_task_ref）。
+        if not has_task_ref(env):
+            counters.inc(
+                "ci_results_missing_task_ref_total", stage=str(env.get("stage") or "unknown")
+            )
+            log_with(
+                log,
+                "error",
+                "result_missing_task_ref",
+                mode_key=mode_key,
+                stage=env.get("stage"),
+                key=env.get("idempotency_key"),
+            )
+            return True
         # L3 核对：这条消息来自 <mode_key> 的回程队列，信封的 stage 就必须是它的 stage，
         # 路由键的第四段就必须是它的 mode。对不上说明有人往别人的回程队列里发东西
         # （配置写错 / 手工塞消息 / 别的团队改了 mode 没同步）。这种结果即使内容合法，
@@ -629,6 +650,7 @@ class BusGateway:
             stage=env["stage"],
             mode=expected_mode,
             subtask_id=env.get("subtask_id"),
+            task_id=env.get("task_id"),
             key=key,
             status=status,
             age_ms=age_ms(env),

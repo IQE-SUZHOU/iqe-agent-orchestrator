@@ -1,9 +1,9 @@
 {
   "$schema": "./nodes.schema.json",
   "meta": {
-    "version": "2026-12-02.3",
+    "version": "2026-12-03.1",
     "source": "gen:tools/gen_nodes_v1.py",
-    "sha": "6ada937e1f8eaef9e1f95eb97a24492d8e506ec7aa601cf41ba6c1406564fe7c"
+    "sha": "b43a9405a7bf398987d8a612a4e2998985407fc3e0b578f87832e26fb9e038a2"
   },
   "kernel": {
     "name": "orch-kernel",
@@ -185,6 +185,11 @@
     },
     "nodes_version": {
       "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "plan_pinned": {
+      "type": "boolean",
       "default": null,
       "persist": true
     }

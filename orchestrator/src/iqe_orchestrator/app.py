@@ -28,6 +28,7 @@ from iqe_orchestrator.common.contracts import (
 )
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
+from iqe_orchestrator.common.ids import new_subtask_id, new_task_id
 from iqe_orchestrator.common.logs import counters, log_with, setup_logging
 from iqe_orchestrator.common.mock import Fixtures
 
@@ -39,7 +40,7 @@ from . import jenkins_env_api
 from .dispatch import BusGateway, UnroutableCommand
 from .graph import SubtaskEngine
 from .inspection import InspectionRunner, StrategyError, STRATEGIES
-from .plan import LLMPlanner, PlanResolver, PlanStore
+from .plan import LLMPlanner, PlanResolver, PlanStore, resolve_start_cursor
 from .reporting import trigger_daily
 from .scan import ScanRunner
 from .scheduler import Scheduler
@@ -69,6 +70,26 @@ class ScanRequest(BaseModel):
     jobs_filter: list[str] | None = None
     pipelines: list[dict] | None = None  # [{name, url?}]：手填完整 Jenkins pipeline URL 或名字，不校验合法性
     wait: bool = True
+
+
+class WorkflowRunRequest(BaseModel):
+    """手动触发一条 workflow：从首节点或指定中间节点一路跑到末节点。
+
+    这是「试跑」而不是新调度入口：task/subtask 照常落库，命令信封照常带
+    task_id/subtask_id，链路与调度器触发时完全一致。
+    """
+
+    #: 调用方指定的任务唯一标识；缺省按 ``task_<ts32>_<rand16>`` 生成
+    task_id: str | None = None
+    #: 起始节点：step id / stage / stage.mode；缺省从计划第一步开始
+    from_step: str | None = None
+    job: str | None = None
+    build: int | None = None
+    signal: str = "error"  # none | error
+    #: 染色/夹具场景：写进 observation.context.mock_scenario
+    scenario: str | None = None
+    wait: bool = False
+    timeout_s: float = 900.0
 
 
 class InspectionPlanRequest(BaseModel):
@@ -161,6 +182,9 @@ class Runtime:
 
 
 RT = Runtime()
+
+#: 手动触发的 task 收口协程：持住引用，避免被 GC 提前回收（RUF006）
+_BG_TASKS: set[asyncio.Task] = set()
 
 
 @asynccontextmanager
@@ -657,6 +681,111 @@ async def api_workflows():
         "mode_rules": {stage: list(modes) for stage, modes in mode_authority().items()},
         "path_matrix": path_matrix(),
     }
+
+
+async def _watch_manual_task(task_id: str, subtask_id: str) -> None:
+    """手动触发的 task 没有 scan 收口，这里跟着 subtask 终态补一笔。
+
+    巡检链路由 scan 汇总后写 task 状态；手动触发只有一条 subtask，
+    不补的话 task 台账会一直停在 running。
+    """
+    for _ in range(1800):  # 最多盯 1 小时（2s 一次）
+        row = await RT.db.get_subtask(subtask_id)
+        if row and row.get("status") in ("closed", "closed_rejected", "blocked"):
+            await RT.db.set_task_status(
+                task_id,
+                "done" if row["status"] == "closed" else row["status"],
+                counts={"subtasks_created": 1},
+            )
+            return
+        await asyncio.sleep(2)
+
+
+@app.post("/api/workflows/{key}/run")
+async def api_workflow_run(key: str, req: WorkflowRunRequest):
+    """手动触发一条已注册 workflow：显式起始节点 + 可选 task_id，跑到末节点。
+
+    与 ``/api/scan`` 的分工：scan 从调度器视角推 monitor（首节点）；
+    本接口直接在计划层起跑，用于「从中间节点验证剩余链路」。
+    """
+    if RT.engine is None or RT.db is None or RT.resolver is None:
+        raise HTTPException(503, "编排层尚未就绪（计划层/引擎未初始化）")
+    if req.signal not in ("none", "error"):
+        raise HTTPException(422, "signal 只能是 none 或 error")
+    plan = RT.resolver.plan_by_key(key, signal=req.signal)
+    if plan is None:
+        raise HTTPException(404, f"没有可运行的 workflow：{key}")
+    try:
+        start_cursor = resolve_start_cursor(plan, req.from_step)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    task_id = (req.task_id or "").strip() or new_task_id()
+    subtask_id = new_subtask_id(task_id)
+    run_id = ulid()
+    await RT.db.create_task(
+        task_id=task_id,
+        scan_id=None,
+        pipeline=f"workflow:{key}",
+        pipeline_url=None,
+        source="manual",
+    )
+    obs = {
+        "job": (req.job or f"{key}-manual").strip(),
+        "build": req.build,
+        "signal": req.signal,
+        "source": "manual",
+        "signature": f"{key}:{task_id[-8:]}",
+        "context": {"mock_scenario": req.scenario} if req.scenario else {},
+    }
+    sid = await RT.engine.start_subtask(
+        obs=obs,
+        run_id=run_id,
+        scan_id=None,
+        subtask_id=subtask_id,
+        task_id=task_id,
+        plan_key=key,
+        start_step=req.from_step,
+    )
+    watcher = asyncio.create_task(_watch_manual_task(task_id, sid))
+    _BG_TASKS.add(watcher)
+    watcher.add_done_callback(_BG_TASKS.discard)
+    log_with(
+        log,
+        "info",
+        "workflow_run_triggered",
+        workflow_key=key,
+        task_id=task_id,
+        subtask_id=sid,
+        from_step=req.from_step or "",
+        start_step_id=plan.steps[start_cursor].id,
+        start_cursor=start_cursor,
+    )
+    result = {
+        "ok": True,
+        "workflow_key": key,
+        "task_id": task_id,
+        "subtask_id": sid,
+        "run_id": run_id,
+        "from_step": req.from_step,
+        "start_cursor": start_cursor,
+        "start_step_id": plan.steps[start_cursor].id,
+        "status": "started",
+    }
+    if req.wait:
+        try:
+            await asyncio.wait_for(RT.engine.drain(), timeout=max(float(req.timeout_s), 1.0))
+        except TimeoutError:
+            result["status"] = "running"
+            result["detail"] = (
+                f"等待超过 {req.timeout_s:.0f}s，任务仍在跑；"
+                f"请轮询 /api/subtasks/{sid} 或 /api/tasks/{task_id}"
+            )
+            return result
+        row = await RT.db.get_subtask(sid) or {}
+        result["status"] = row.get("status") or "unknown"
+        result["trace"] = await RT.db.trace(sid)
+    return result
 
 
 # --------------------------------------------------------------------------- Agent 契约 / 编排草稿

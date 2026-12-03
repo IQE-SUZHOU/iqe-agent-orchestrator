@@ -31,11 +31,13 @@ from iqe_orchestrator.common import node_registry as node_reg
 from .dispatch import BusGateway
 from .plan import (
     LLMPlanner,
+    Plan,
     PlanResolver,
     PlanStore,
     builtin_key,
     builtin_plan,
     plan_from_dict,
+    resolve_start_cursor,
     validate_plan,
 )
 
@@ -84,6 +86,8 @@ class SubtaskState(TypedDict, total=False):
     gen: int
     #: 本轮 subtask 钉住的节点世代（doc 09 决策 D2）：整轮只认这一版配置。
     nodes_version: str
+    #: true = 计划由手动触发显式钉住（workflow + 起始节点），_resolve_plan 不再重新匹配。
+    plan_pinned: bool
 
 
 class SubtaskEngine:
@@ -115,11 +119,22 @@ class SubtaskEngine:
         scan_id: str | None,
         subtask_id: str | None = None,
         task_id: str | None = None,
+        plan_key: str | None = None,
+        start_step: str | None = None,
     ) -> str:
         # subtaskid 规则：巡检链路传入 ``<taskid>_<rand16>``；未走巡检的入口（注入/冒烟）
         # 退回 ULID，保持 legacy 兼容。
         subtask_id = subtask_id or ulid()
         signal = obs["signal"]
+        # 手动触发：显式钉住 workflow 与起始节点（origin_step）。不钉的话 _resolve_plan
+        # 会按 signal 重新 match，把「从中间节点起跑」演成整链重跑。
+        pinned_plan: Plan | None = None
+        start_cursor = 0
+        if plan_key:
+            pinned_plan = self.resolver.plan_by_key(plan_key, signal=signal)
+            if pinned_plan is None:
+                raise ValueError(f"workflow 不存在或已停用：{plan_key}")
+            start_cursor = resolve_start_cursor(pinned_plan, start_step)
         await self.db.create_subtask(
             subtask_id=subtask_id,
             task_id=task_id,
@@ -161,7 +176,32 @@ class SubtaskEngine:
             "trace": [],
             "gen": 1,
             "plan_violations": [],
+            **(
+                {
+                    "plan": pinned_plan.to_dict(),
+                    "plan_id": pinned_plan.plan_id,
+                    "plan_source": "workflow",
+                    "workflow_key": pinned_plan.workflow_key,
+                    "degraded": False,
+                    "plan_pinned": True,
+                    "cursor": start_cursor,
+                }
+                if pinned_plan
+                else {}
+            ),
         }
+        if pinned_plan:
+            log_with(
+                log,
+                "info",
+                "workflow_manual_start",
+                subtask_id=subtask_id,
+                task_id=task_id,
+                workflow_key=plan_key,
+                from_step=start_step or "",
+                start_step_id=pinned_plan.steps[start_cursor].id,
+                start_cursor=start_cursor,
+            )
         task = asyncio.create_task(self._run(subtask_id, state, resume=False))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -322,6 +362,17 @@ class SubtaskEngine:
 
     # ------------------------------------------------------------- 节点
     async def _resolve_plan(self, s: SubtaskState) -> dict:
+        if s.get("plan_pinned") and s.get("plan"):
+            # 手动触发显式钉住的计划：起始节点由调用方指定，这里不再按 signal 重新匹配
+            log_with(
+                log,
+                "info",
+                "plan_pinned_skip",
+                subtask_id=s["subtask_id"],
+                workflow_key=s.get("workflow_key"),
+                cursor=s.get("cursor", 0),
+            )
+            return {}
         signal, job, sig = s["signal"], s["job"], s.get("signature")
         wf = self.resolver.match(signal=signal, job=job, signature=sig)
         if wf and cfg.plan_mode != "llm_only":
@@ -511,6 +562,7 @@ class SubtaskEngine:
                 step_id=step_id,
                 attempt=attempt,
                 subtask_id=s["subtask_id"],
+                task_id=s.get("task_id"),
                 scan_id=s.get("scan_id"),
                 scenario_hint=s.get("scenario_hint"),
                 # signal 不进命令信封（schema 没这个字段），只给大屏埋点染色用：

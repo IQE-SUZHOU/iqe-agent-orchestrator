@@ -75,6 +75,7 @@ def test_blocked_result_with_code_passes_envelope_validation(code: str) -> None:
         run_id=ulid(),
         step_id="scan",
         attempt=1,
+        task_id=ulid(),
     )
     result = make_result(
         command=command,
