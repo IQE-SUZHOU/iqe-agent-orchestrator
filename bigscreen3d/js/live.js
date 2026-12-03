@@ -97,9 +97,11 @@ export class Live {
       outCount: 0, processed: 0,
       status: "idle", progress: 0, progressReal: null, current: null, recentEvents: [],
       depth: null, unacked: null, consumers: null,
+      // 后端给的队列现值名（拆分后一 mode 两条）：抽屉与左栏优先读这里，不再本地拼字符串
+      queue: null, replyQueue: null, replyDepth: null, replyConsumers: null,
       dispatchTotal: null, doneN: null, lateN: null, blockedN: null, dlqTotal: null,
       avgMs: null, ratePerMin: null, startedAt: null, lastDecision: null,
-      backendLabel: null,
+      backendLabel: null, caseId: null, taskId: null,
     }]));
     this.couriers = [];
     this.stats = { done: 0, dlq: 0, rejected: 0, spawned: 0, latencies: [], deliveries: [] };
@@ -112,7 +114,8 @@ export class Live {
     this.topoDiff = [];           // 本机镜像与后端拓扑不一致的地方（要如实报出来）
     this.totals = null;           // snapshot.totals（真实累计）
     this.e2e = null;              // {avg_ms, n}
-    this.broker = { reachable: null, vhost: "", collectedAt: 0 };
+    // identity = snapshot.broker / GET /api/bus/queues 的 broker：这台机器读的是哪个 broker
+    this.broker = { reachable: null, vhost: "", collectedAt: 0, identity: null };
     this.cycles = { flowMs: 1000, agentMetricsMs: 2000, pingMs: 15000 };
     this.agentCount = { got: 0, want: NODES.length };
 
@@ -275,6 +278,7 @@ export class Live {
   _snapshot(s) {
     if (s.topology_version) this.topologyVersion = String(s.topology_version);
     if (s.broker_reachable != null) this.broker.reachable = !!s.broker_reachable;
+    if (s.broker) this.broker.identity = s.broker;
     if (s.totals) {
       this.totals = s.totals;
       // 顶栏「死信」直接吃后端累计真值；「已投递」用 dispatch_total 之和（见 _agents），
@@ -298,6 +302,10 @@ export class Live {
       st.depth = a.queue_depth ?? null;
       st.unacked = a.unacked ?? null;
       st.consumers = a.consumers ?? null;
+      st.queue = a.queue ?? st.queue;
+      st.replyQueue = a.reply_queue ?? st.replyQueue;
+      st.replyDepth = a.reply_depth ?? null;
+      st.replyConsumers = a.reply_consumers ?? null;
       st.dispatchTotal = a.dispatch_total ?? null;
       st.doneN = a.done_n ?? null;
       st.lateN = a.late_n ?? null;
@@ -325,14 +333,20 @@ export class Live {
       const st = this.nodes[id];
       st.status = it.status ?? "idle";
       st.startedAt = it.started_at ?? null;
-      st.caseId = it.subtask_id ?? null;
+      // 容错读旧键：后端已经全量改叫 subtask_id，但线上可能同时跑着没重启的旧进程/旧副本，
+      // 只认新键会让那一屏的事件流全空——空屏比旧键更难查。
+      st.caseId = it.subtask_id ?? it.case_id ?? null;
+      st.taskId = it.task_id ?? st.taskId;
       st.lastDecision = it.last_decision ?? st.lastDecision;
       st.progressReal = it.progress ?? null; // 后端恒 null（裁决 D6）：不编造
       st.progress = this._estimateProgress(st);
-      if (st.status === "processing" && it.subtask_id && !this._seenProcess.has(`${it.mode_key}|${it.subtask_id}`)) {
-        this._seenProcess.add(`${it.mode_key}|${it.subtask_id}`);
+      const sid = it.subtask_id ?? it.case_id ?? null;
+      if (st.status === "processing" && sid && !this._seenProcess.has(`${it.mode_key}|${sid}`)) {
+        this._seenProcess.add(`${it.mode_key}|${sid}`);
         if (this._seenProcess.size > 2000) this._seenProcess.clear();
-        this.pushEvent("process", id, `${BY_ID[id].label} 开始处理 ${it.subtask_id}`, it.subtask_id);
+        const tk = it.task_id ?? st.taskId;
+        this.pushEvent("process", id,
+          `${BY_ID[id].label} 开始处理 ${sid}${tk ? `（任务 ${tk}）` : "（未归属任务）"}`, sid);
       }
     }
   }
@@ -350,7 +364,8 @@ export class Live {
   _flow(items) {
     if (!Array.isArray(items)) return;
     for (const it of items) {
-      const key = `${it.ts}|${it.subtask_id}|${it.kind}|${it.from_mode}|${it.to_mode}`;
+      const sid = it.subtask_id ?? it.case_id ?? null;
+      const key = `${it.ts}|${sid}|${it.kind}|${it.from_mode}|${it.to_mode}`;
       if (this._seenFlow.has(key)) continue;
       this._seenFlow.add(key);
       if (this._seenFlow.size > 3000) this._seenFlow.clear();
@@ -360,7 +375,7 @@ export class Live {
       const outcome = it.outcome ?? null;
       const scenario = scenarioOf(it.scenario_hint, it.from_mode, outcome);
       const latency = typeof it.latency_ms === "number" ? it.latency_ms : null;
-      const caseId = it.subtask_id ?? "（无 subtask_id）";
+      const caseId = sid ?? "（无 subtask_id）";
 
       if (kind === "command") {
         const toId = MODE_TO_ID[it.to_mode];
@@ -408,7 +423,8 @@ export class Live {
     if (!Array.isArray(items)) return;
     for (const it of items) {
       const fromId = MODE_TO_ID[it.mode_key ?? ""] ?? NODES.find((n) => n.agent === it.stage)?.id ?? "a1";
-      this.pushEvent("dlq", fromId, `死信 ${it.subtask_id ?? "?"} · ${it.stage ?? "?"} · ${it.reason ?? "原因未给出"}`, it.subtask_id);
+      const sid = it.subtask_id ?? it.case_id ?? "?";
+      this.pushEvent("dlq", fromId, `死信 ${sid} · ${it.stage ?? "?"} · ${it.reason ?? "原因未给出"}`, sid);
       this.stats.dlq = num(it.total, this.stats.dlq + 1);
     }
   }
@@ -424,8 +440,17 @@ export class Live {
 
   get flight() { return this.couriers.length; }
 
-  /** 实时模式下顶栏这一格显示后端 totals 的案件总数（main.js 会把标签改成「案件总数」） */
-  get activeCases() { return this.totals ? num(this.totals.cases) : 0; }
+  /** 顶栏「子任务总数」：数据源是 subtasks 表；cases 是同值别名（旧 wire 键），留着兜底 */
+  get activeCases() {
+    return this.totals ? num(this.totals.subtasks ?? this.totals.cases) : 0;
+  }
+
+  /** 顶栏「任务数」：一次扫描按 pipeline 拆出的 task 条数（tasks 表）。旧后端没这个键 → null，
+   *  显示成「—」而不是 0：0 在屏幕上等于「一条任务都没有」，是假消息。 */
+  get totalTasks() {
+    if (!this.totals || this.totals.tasks == null) return null;
+    return num(this.totals.tasks);
+  }
 
   get ratePerMin() {
     let sum = 0, any = false;
@@ -457,9 +482,11 @@ export class Live {
         this.lastError || "",
         this.topoDiff.length ? `拓扑差异 ${this.topoDiff.length} 处：${this.topoDiff.join("；")}` : "",
         `agent ${this.agentCount.got}/${this.agentCount.want}`,
-        this.totals ? `cases ${this.totals.cases} · dlq ${this.totals.dlq}` : "无 totals",
+        this.totals
+          ? `任务 ${this.totals.tasks ?? "—"} · 子任务 ${this.totals.subtasks ?? this.totals.cases} · dlq ${this.totals.dlq}`
+          : "无 totals",
         `topology ${this.topologyVersion || "未知"}`,
-        `broker ${this.broker.reachable == null ? "未知" : this.broker.reachable ? "可达" : "不可达"}`,
+        this._brokerLine(),
       ].filter(Boolean).join("\n"),
     };
   }
@@ -529,12 +556,38 @@ export class Live {
     return null;
   }
 
+  /** 「读的是哪个 broker」：两台大屏数字不同，先比这一行（节点名是硬身份，IP 可能是 port-forward） */
+  _brokerLine() {
+    if (this.broker.reachable == null) return "broker 未知";
+    if (!this.broker.reachable) return "broker 不可达";
+    const id = this.broker.identity || {};
+    const c = id.counts || {};
+    const bits = [id.node || id.mgmt_url || "身份未知"];
+    // 账号只有 management 标签时读不到 /api/nodes，后端会退到 cluster_name 顶节点名 —— 这句得让人看见
+    if (id.identity_source === "cluster_name") bits.push("（按集群名识别）");
+    if (id.same_host_as_amqp === false) bits.push("⚠ 管理口与 AMQP 不同主机");
+    if (c.total != null) bits.push(`队列 ${c.expected ?? "?"}/${c.expected_total ?? "?"} 该有、共 ${c.total} 条`);
+    if (c.unexpected?.length) bits.push(`遗留 ${c.unexpected.length} 条`);
+    if (c.consistency && c.consistency !== "ok") bits.push(`口径 ${c.consistency}`);
+    return bits.join(" · ");
+  }
+
   /** HUD 抽屉要用的真实队列信息 */
   brokerOf(nodeId) {
     const st = this.nodes[nodeId];
     if (!st) return null;
-    const q = queueIn(BY_ID[nodeId]);
-    const shared = NODES.filter((n) => queueIn(n) === q).map((n) => n.modeKey);
-    return { queue: q, depth: st.depth, unacked: st.unacked, consumers: st.consumers, shared: shared.length > 1 ? shared : null };
+    // 队列名以后端现值为准（拆分后一 mode 一条），拼出来的只在后端没给时兜底
+    const q = st.queue || queueIn(BY_ID[nodeId]);
+    const shared = NODES.filter((n) => (this.nodes[n.id].queue || queueIn(n)) === q).map((n) => n.modeKey);
+    return {
+      queue: q,
+      replyQueue: st.replyQueue || queueOut(BY_ID[nodeId]),
+      depth: st.depth,
+      unacked: st.unacked,
+      consumers: st.consumers,
+      replyDepth: st.replyDepth,
+      replyConsumers: st.replyConsumers,
+      shared: shared.length > 1 ? shared : null,
+    };
   }
 }

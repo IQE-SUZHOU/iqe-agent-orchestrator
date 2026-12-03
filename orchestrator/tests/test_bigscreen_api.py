@@ -32,6 +32,7 @@ class FakeMgmt:
     def __init__(self, *a, **kw) -> None:
         self.vhost = "ci"
         self.base = "http://fake:15672"
+        self.account = "guest"
 
     async def queues(self):
         if FakeMgmt.error:
@@ -49,6 +50,20 @@ class FakeMgmt:
 
     async def queue(self, name):
         return {}
+
+    async def identity(self):
+        # 真客户端里这个方法会打 /api/overview；测试给一个稳定的假节点身份
+        return {
+            "mgmt_url": self.base,
+            "mgmt_host": "fake",
+            "amqp_host": "127.0.0.1:5672",
+            "same_host_as_amqp": False,
+            "vhost": self.vhost,
+            "account": self.account,
+            "node": "rabbit@fake",
+            "cluster_name": "fake-cluster",
+            "rabbitmq_version": "3.13.0",
+        }
 
 
 def one(rows, **kv):
@@ -95,6 +110,10 @@ def fake_mgmt(monkeypatch):
         _q("q.agent.triage.classify", 3, 1, publish=2.5, deliver=1.75),
         _q("q.reply.triage.classify", 1, 0, publish=0.5),
         _q("q.agent.reviewer.gate1", 0, 0),
+        # 三条「不该还在」的：旧 stage 级、编排层自用旧队列、别人的应用
+        _q("q.agent.monitor", 40, 0),
+        _q("q.orch.results", 179, 0),
+        _q("harbor.scan", 1, 0),
     ]
     FakeMgmt.error = None
     monkeypatch.setattr(bus_api, "MgmtClient", FakeMgmt)
@@ -125,6 +144,8 @@ def _reset_hub() -> None:
     HUB._nodes.clear()
     HUB._subtask_mode.clear()
     HUB._subtask_meta.clear()
+    HUB._subtask_task.clear()
+    HUB._broker_meta.clear()
     HUB._pending.clear()
     HUB._peek.clear()
     HUB._cmd_ts.clear()
@@ -165,6 +186,37 @@ def test_queues_adds_bigscreen_fields_without_renaming_old_ones(fake_mgmt):
     assert row["deliver_rate"] == 1.75
 
 
+def test_queues_say_which_broker_and_classify_each_queue(fake_mgmt):
+    """「不同机器看到的队列数不同」的自证：响应要说清读的是谁、多出来的是什么。"""
+    body = client.get("/api/bus/queues").json()
+    broker = body["broker"]
+    assert broker["mgmt_url"] == "http://fake:15672"
+    assert broker["node"] == "rabbit@fake"  # 节点名才是硬身份：三个 broker 都可能叫 127.0.0.1
+    assert "account" not in broker or broker["account"] == "guest"
+    assert all(sep not in str(v) for v in broker.values() if isinstance(v, str) for sep in ("pass", "token"))
+
+    counts = body["counts"]
+    assert counts["total"] == 6
+    assert counts["expected_total"] == 27  # 拓扑表里该有的条数，与 broker 现状无关
+    assert counts["expected"] == 3  # 这次 fake 里只有 3 条在表上
+    assert counts["by_category"] == {
+        "agent_cmd": 2,
+        "agent_reply": 1,
+        "legacy_orch": 1,
+        "legacy_stage": 1,
+        "foreign": 1,
+    }
+    assert sorted(counts["unexpected"]) == ["harbor.scan", "q.agent.monitor", "q.orch.results"]
+    # 一条都不在表上 = 管理口指错了 broker，这比「条数不同」更该被单独标出来
+    assert counts["consistency"] == "partial"
+
+    row = one(body["items"], name="q.agent.monitor")
+    assert row["expected"] is False and row["category"] == "legacy_stage"
+    assert "stage" in row["note"]
+    assert one(body["items"], name="harbor.scan")["category"] == "foreign"
+    assert one(body["items"], name="q.agent.triage.classify")["expected"] is True
+
+
 def test_queues_rates_are_null_not_zero_when_mgmt_has_no_sample(fake_mgmt):
     res = client.get("/api/bus/queues")
     row = one(res.json()["items"], name="q.agent.reviewer.gate1")
@@ -174,8 +226,12 @@ def test_queues_rates_are_null_not_zero_when_mgmt_has_no_sample(fake_mgmt):
 
 def test_queues_prefix_filter(fake_mgmt):
     res = client.get("/api/bus/queues", params={"prefix": "q.agent."})
-    names = [r["name"] for r in res.json()["items"]]
-    assert names == ["q.agent.reviewer.gate1", "q.agent.triage.classify"]
+    body = res.json()
+    names = [r["name"] for r in body["items"]]
+    # 旧的 stage 级队列也在 q.agent.* 里：筛完它照样看得见（靠 category 认，不是靠看不见就当没有）
+    assert names == ["q.agent.monitor", "q.agent.reviewer.gate1", "q.agent.triage.classify"]
+    # 但 counts 是全 vhost 口径：跟着 prefix 变就会出现「筛完就干净了」的假象
+    assert body["counts"]["total"] == 6
     # 回程队列自成一族（q.reply.<stage>.<mode>）：大屏要能单独把它筛出来看积压
     reply = client.get("/api/bus/queues", params={"prefix": "q.reply."}).json()
     assert [r["name"] for r in reply["items"]] == ["q.reply.triage.classify"]

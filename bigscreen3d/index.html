@@ -64,7 +64,8 @@
     <div class="kpis">
       <div class="kpi"><span class="kpi-v" id="kpi-rate">0</span><span class="kpi-k">件 / 分钟</span></div>
       <div class="kpi"><span class="kpi-v" id="kpi-latency">--</span><span class="kpi-k">平均端到端</span></div>
-      <div class="kpi"><span class="kpi-v" id="kpi-cases">0</span><span class="kpi-k" id="kpi-cases-k">活跃案件</span></div>
+      <div class="kpi"><span class="kpi-v" id="kpi-tasks">—</span><span class="kpi-k">任务数</span></div>
+      <div class="kpi"><span class="kpi-v" id="kpi-cases">0</span><span class="kpi-k" id="kpi-cases-k">活跃子任务</span></div>
     </div>
     <div id="event-log" class="scroll"></div>
   </aside>
@@ -86,13 +87,18 @@
       </div>
       <div class="queue-card out">
         <span class="q-label">发件室</span>
-        <code id="drawer-qout">ci.result.--</code>
+        <code id="drawer-qout">q.reply.--</code>
         <span class="q-depth" id="drawer-out-depth">0 件已发</span>
       </div>
       <div class="queue-card broker">
         <span class="q-label">Broker 真值</span>
         <code id="drawer-broker">未接入</code>
         <span class="q-depth" id="drawer-broker-note">后端没给 broker 数据时这里不会编数</span>
+      </div>
+      <div class="queue-card ids">
+        <span class="q-label">在办归属</span>
+        <code id="drawer-subtask">子任务 --</code>
+        <span class="q-depth" id="drawer-task">任务 --</span>
       </div>
       <div class="drawer-stats">
         <div><span id="drawer-processed">0</span><em>已处理</em></div>

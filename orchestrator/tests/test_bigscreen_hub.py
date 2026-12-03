@@ -12,7 +12,14 @@ import asyncio
 import pytest
 
 from iqe_orchestrator import agents_catalog
-from iqe_orchestrator.bigscreen_hub import DLQ_NODE, MAX_FLOW_BUFFER, ORCH, BigscreenHub, Client
+from iqe_orchestrator.bigscreen_hub import (
+    DLQ_NODE,
+    MAX_FLOW_BUFFER,
+    ORCH,
+    TASK_WAIT_TRIES,
+    BigscreenHub,
+    Client,
+)
 from iqe_orchestrator.common import bus_config
 
 pytestmark = pytest.mark.unit
@@ -300,6 +307,78 @@ def test_prime_processing_picks_up_inflight_rows():
     )
     assert node(hub, "reproduction.verify")["status"] == "processing"
     assert node(hub, "reproduction.verify")["subtask_id"] == "case-1"
+
+
+def test_task_id_rides_every_frame_once_resolved():
+    """subtask→task 一经回填，四类帧都要带上它（大屏按 task 分组，只有 subtask 就分不起来）。"""
+    hub = BigscreenHub()
+    hub.remember_task("case-1", "task-9")
+    cmd(hub, "triage", "classify")
+    assert last_flow(hub)["task_id"] == "task-9"
+    assert node(hub, "triage.classify")["task_id"] == "task-9"
+    assert one(hub.agent_rows(), mode_key="triage.classify")["task_id"] == "task-9"
+    hub.on_result(stage="triage", status="ok", key="case-1:triage.classify:1", subtask_id="case-1")
+    assert last_flow(hub)["task_id"] == "task-9"
+    hub.on_dlq(stage="triage", reason="x", subtask_id="case-1")
+    assert last_flow(hub)["task_id"] == "task-9"
+
+
+def test_unknown_task_stays_null_instead_of_borrowing_subtask_id():
+    """legacy 行没有 task_id：给 null，不许拿 subtask 号顶替（顶替=屏幕上假的归属）。"""
+    hub = BigscreenHub()
+    cmd(hub, "triage", "classify", subtask_id="legacy-1")
+    assert hub._task_of("legacy-1") is None
+    assert last_flow(hub)["task_id"] is None
+    assert node(hub, "triage.classify")["task_id"] is None
+    # 空 subtask_id 也不能误命中别人的映射
+    hub.remember_task("case-2", "task-8")
+    assert hub._task_of(None) is None and hub._task_of("") is None
+    hub.remember_task("case-3", None)  # 库里 task_id 为 NULL
+    assert hub._task_of("case-3") is None
+
+
+def test_unresolved_subtask_is_queued_for_a_recheck_not_dropped():
+    """帧不等库：查不到先给 null，但要把 id 记进待查表，下一轮 _refresh_pg 顺带补上。
+
+    钉住三点：同一个 id 只排一次队（别把表撑爆）；库里真没这行时等几轮再定性，
+    定性之后不再重查（legacy 行每 2s 打一次库纯属浪费）；查到 NULL 也算定性。
+    """
+    hub = BigscreenHub()
+    assert hub._task_of("race-1") is None
+    assert hub._task_wait["race-1"] == TASK_WAIT_TRIES
+    hub._task_of("race-1")
+    assert hub._task_wait["race-1"] == TASK_WAIT_TRIES  # 不叠加
+
+    # 库里没这行：一轮查不到就扣一次，扣完才认它是 legacy
+    for _ in range(TASK_WAIT_TRIES):
+        hub._task_wait["race-1"] -= 1
+        if hub._task_wait["race-1"] <= 0:
+            hub._mark_task("race-1", None)
+    assert hub._task_of("race-1") is None
+    assert "race-1" not in hub._task_wait
+    hub._task_of("race-1")
+    assert "race-1" not in hub._task_wait  # 已经定性，不再回库
+
+    # 有归属：立刻出队，帧里也就有了
+    hub._mark_task("race-2", "task-77")
+    assert hub._task_of("race-2") == "task-77" and "race-2" not in hub._task_wait
+
+
+def test_prime_processing_carries_task_id_from_the_join():
+    """冷启动那份 inflight 查询已经 join 出 task_id：不接住它，重启后第一轮全是「未归属」。"""
+    hub = BigscreenHub()
+    hub.prime_processing(
+        [
+            {
+                "stage": "reproduction",
+                "mode": "verify",
+                "subtask_id": "case-1",
+                "task_id": "task-3",
+                "started_at": None,
+            }
+        ]
+    )
+    assert node(hub, "reproduction.verify")["task_id"] == "task-3"
 
 
 # --------------------------------------------------------------------------- 攒批与丢弃

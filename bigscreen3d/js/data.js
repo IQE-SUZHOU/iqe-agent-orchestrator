@@ -19,7 +19,7 @@ export const NODES = [
   { id: "a6c", modeKey: "regression.bisect",   agent: "regression",   mode: "bisect",   order: "6c", label: "二分定位",       lane: "external", x: 1340, y: 480, dur: 3.2 },
   { id: "a7b", modeKey: "ticketing.create",    agent: "ticketing",    mode: "create",   order: "7b", label: "工单建单",       lane: "external", x: 1600, y: 480, dur: 2.4 },
   { id: "a8b", modeKey: "reviewer.gate3",      agent: "reviewer",     mode: "gate3",    order: "8b", label: "闸门三 · 建单复核", lane: "external", x: 1860, y: 480, dur: 1.8 },
-  { id: "a9",  modeKey: "reporting.case",      agent: "reporting",    mode: "case",     order: "9",  label: "报告收口",       lane: "output",   x: 2160, y: 270, dur: 2.0 },
+  { id: "a9",  modeKey: "reporting.subtask",   agent: "reporting",    mode: "subtask",  order: "9",  label: "报告收口",       lane: "output",   x: 2160, y: 270, dur: 2.0 },
 ];
 
 /** DAG 边（13 条）+ 闸门回炉环（rework，虚线琥珀） */
@@ -72,11 +72,15 @@ export function pickScenario(forced) {
   return "external";
 }
 
-/** 队列名口径与生产 MQ 一致（orchestrator/common/bus.py AGENT_QUEUES）：收件 q.agent.<stage>
- * （8 条 durable 队列，同 stage 多个 mode 办公室共用，如 gate1/gate2/gate3 共用 q.agent.reviewer）；
- * 发件无独立队列，是 exchange ci.result 上的路由键 ci.result.<stage>，由编排层 q.orch.results 消费。 */
-export const queueIn = (n) => `q.agent.${n.agent}`;
-export const queueOut = (n) => `ci.result.${n.agent}`;
+/** 队列名口径与生产 MQ 一致（common/data/bus-queues.json，docs/architecture/12）：
+ * 拆分后**一个 mode 一条收队列 + 一条回程队列**——q.agent.<stage>.<mode> / q.reply.<stage>.<mode>，
+ * gate1/gate2/gate3 各自独立，不再共用 q.agent.reviewer（那是拆分前的旧口径，broker 上若还挂着
+ * 就是遗留队列，/api/bus/queues 会把它们标成 expected=false 并给出原因）。
+ *
+ * 这里只是**兜底拼法**：live 层优先用后端 snapshot.agents[] 直接给的 queue / reply_queue 现值，
+ * 配置改了名字前端跟着动，不用回来改这份镜像。 */
+export const queueIn = (n) => `q.agent.${n.modeKey}`;
+export const queueOut = (n) => `q.reply.${n.modeKey}`;
 
 export const STATUS_TEXT = { idle: "空闲", processing: "处理中", blocked: "等待补料", error: "拒收" };
 

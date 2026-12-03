@@ -55,11 +55,35 @@ DETAIL_KEYS = {
     "regressions",
     "kb_entries",
 }
-TOTALS_KEYS = {"cases", "stage_runs", "plans", "evidence", "dlq"}  # 大屏 wire 键（backend-api.md §2.4），与表名解耦
+# 大屏 wire 键（backend-api.md §2.4），与表名解耦：cases 是 subtasks 的同值别名（历史契约），
+# subtasks/tasks 是 case→task/subtask 重构后的正名，两个都要在，少一个就说明接口和文档又分叉了。
+TOTALS_KEYS = {"cases", "subtasks", "tasks", "stage_runs", "plans", "evidence", "dlq"}
 
 #: 大屏（2D/3D 共用）读的队列字段。``queue``/``unacked`` 是别名，两个速率是增量。
 #: 契约 bigscreen3d/docs/backend-api.md §3；改这些名字等于把大屏和 Event Bus 页一起弄坏。
-BUS_QUEUE_KEYS = {"name", "queue", "unacked", "consumers", "publish_rate", "deliver_rate"}
+BUS_QUEUE_KEYS = {
+    "name",
+    "queue",
+    "unacked",
+    "consumers",
+    "publish_rate",
+    "deliver_rate",
+    # 定性三件套：换台机器队列数不同时，页面必须能说清多出的是哪几条、算不算遗留
+    "category",
+    "expected",
+    "note",
+}
+# 响应顶层：读的是哪个 broker（身份）+ 按拓扑表归堆的计数
+BUS_QUEUE_TOP_KEYS = {"vhost", "collected_at", "items", "broker", "counts", "config_source"}
+BUS_COUNTS_KEYS = {
+    "total",
+    "expected",
+    "expected_total",
+    "unexpected",
+    "by_category",
+    "missing",
+    "consistency",
+}
 #: 27 条队列 = 12 个 mode ×（收 + 回） + 死信井 + 2 条审计镜像。
 #: 对外说的是 **25 条**：审计那两条是我们自己的影子（复制一份留着查），不在交付合同里。
 #: 旧的 13 条（8 agent + q.orch.results/events + dlq + audit×2）已随拆分删除，
@@ -82,7 +106,7 @@ BUS_QUEUE_NAMES = {
             "regression.check",
             "regression.bisect",
             "ticketing.create",
-            "reporting.case",
+            "reporting.subtask",
         )
     ),
     *(
@@ -99,7 +123,7 @@ BUS_QUEUE_NAMES = {
             "regression.check",
             "regression.bisect",
             "ticketing.create",
-            "reporting.case",
+            "reporting.subtask",
         )
     ),
 }
@@ -113,6 +137,8 @@ BS_SNAPSHOT_KEYS = {
     "e2e_avg_ms",
     "e2e_n",
     "broker_reachable",
+    # 「本机这份数据是谁的」：两台大屏对不上时的第一处对照点
+    "broker",
 }
 #: ``snapshot.agents[]`` 每项必填键（2D 的 normalizeAgentItem + 3D 新读的 status/progress）
 BS_AGENT_KEYS = {
@@ -136,6 +162,11 @@ BS_AGENT_KEYS = {
     "status",
     "progress",
     "started_at",
+    "subtask_id",
+    "task_id",
+    "reply_queue",
+    "reply_depth",
+    "reply_consumers",
 }
 #: ``flow.items[]`` 每项必填键（§4.3 + P1 的 signal/outcome）。
 #: ``from_mode``/``to_mode`` 永不为 null：2D 的 normalizeFlowItem 缺一个就整条丢掉。
@@ -145,7 +176,8 @@ BS_FLOW_KEYS = {
     "from_mode",
     "to_mode",
     "kind",
-    "case_id",
+    "subtask_id",
+    "task_id",
     "count",
     "latency_ms",
     "queue",
@@ -156,10 +188,18 @@ BS_FLOW_KEYS = {
     "status",
 }
 #: ``node_status.items[]``（§4.4）：3D 办公室的状态灯，只有这四种
-BS_NODE_STATUS_KEYS = {"mode_key", "status", "progress", "started_at", "case_id", "last_decision"}
+BS_NODE_STATUS_KEYS = {
+    "mode_key",
+    "status",
+    "progress",
+    "started_at",
+    "subtask_id",
+    "task_id",
+    "last_decision",
+}
 BS_NODE_STATES = {"idle", "processing", "blocked", "error"}
 #: ``dlq.items[]``（§4.5）：死信井里涨的那一格
-BS_DLQ_KEYS = {"ts", "queue", "stage", "case_id", "reason"}
+BS_DLQ_KEYS = {"ts", "queue", "stage", "subtask_id", "task_id", "reason"}
 #: ``GET /api/bus/queues/{queue}/peek``（§6.1：只能读编排进程内存，不许用 mgmt /get 掏队列）
 BS_PEEK_KEYS = {"queue", "source", "collected_at", "broker_reachable", "total", "items"}
 
@@ -457,7 +497,50 @@ async def _bus_checks() -> None:
             f"缺 {sorted(BUS_QUEUE_NAMES - names)[:6]}",
         )
         check(
-            "旧的 stage 级队列已经没了（q.agent.reviewer / q.orch.* 不该还在）",
+            "响应自证「读的是哪个 broker」+ 队列按拓扑表归堆（不同机器数字不同的排查入口）",
+            set(queues) >= BUS_QUEUE_TOP_KEYS
+            and set(queues.get("counts") or {}) >= BUS_COUNTS_KEYS
+            and bool((queues.get("broker") or {}).get("mgmt_url")),
+            str(
+                {
+                    "broker": {
+                        k: (queues.get("broker") or {}).get(k)
+                        for k in ("mgmt_url", "node", "amqp_host")
+                    },
+                    "counts": {
+                        k: (queues.get("counts") or {}).get(k)
+                        for k in ("total", "expected", "expected_total", "consistency")
+                    },
+                }
+            ),
+        )
+        check(
+            "每条队列的 category 落在已知类别里（冒出没见过的类别=分类器该更新了）",
+            all(
+                i.get("category")
+                in {
+                    "agent_cmd",
+                    "agent_reply",
+                    "audit",
+                    "dlq",
+                    "legacy_stage",
+                    "stale_mode",
+                    "legacy_orch",
+                    "untracked",
+                    "foreign",
+                }
+                for i in items
+            ),
+            str(sorted({i.get("category") for i in items})),
+        )
+        check(
+            "expected 与 category 自相矛盾不算数：表里该有的才 expected=True",
+            all(bool(i.get("expected")) == (i.get("category") in {"agent_cmd", "agent_reply", "audit", "dlq"}) for i in items),
+            str([(i.get("name"), i.get("category"), i.get("expected")) for i in items if not i.get("expected")][:4]),
+        )
+        check(
+            "旧的 stage 级队列已经没了（q.agent.reviewer / q.orch.* 不该还在；"
+            "还在就是**环境里的遗留**，代码侧无解：停掉旧进程后跑 tools/migrate_bus_to_modes.py --apply）",
             not {
                 "q.agent.monitor",
                 "q.agent.triage",
@@ -471,7 +554,9 @@ async def _bus_checks() -> None:
                 "q.orch.events",
             }
             & names,
-            str(sorted(names & {"q.agent.reviewer", "q.orch.results", "q.orch.events"})),
+            # 失败信息直接把定性结果摊开：还活着的是旧 stage 级、还是改名残留、还是别人的队列
+            str((queues.get("counts") or {}).get("by_category"))
+            + f" 多出={sorted((queues.get('counts') or {}).get('unexpected') or [])[:8]}",
         )
         check(
             "queues.items[] 键覆盖大屏要读的那几个（queue/unacked/publish_rate/deliver_rate）",
@@ -667,12 +752,15 @@ async def _bigscreen_checks() -> None:
 
     # ---- flow / node_status / dlq 三种推流帧的形状：直接喂事件给 hub 看它吐什么。
     # 不连 broker、也不走 WS，所以这一段在任何环境都能跑；取缓冲不排空，别抢 WS 的帧。
-    case = "UI-BS-1"
+    subtask, task = "UI-BS-1", "task-ui-bs-1"
+    # task_id 不从信封来（信封里没有），是中枢从 PG 回填的；这里直接喂缓存，
+    # 验的是「回填之后帧里确实带着它」，不是「hub 会自己变出一个 task」。
+    hub.remember_task(subtask, task)
     hub.on_command(
         stage="monitor",
         mode="scan",
         key="ui-bs-1",
-        case_id=case,
+        subtask_id=subtask,
         routing_key="ci.cmd.monitor.scan",
         queue="q.agent.monitor.scan",
         signal="none",
@@ -692,7 +780,7 @@ async def _bigscreen_checks() -> None:
         and first.get("kind") == "command",
         f"{first.get('from_mode')} -> {first.get('to_mode')}",
     )
-    hub.on_result(stage="monitor", status="ok", key="ui-bs-1", case_id=case, latency_ms=42)
+    hub.on_result(stage="monitor", status="ok", key="ui-bs-1", subtask_id=subtask, latency_ms=42)
     res = list(hub._flow)[-1] if len(list(hub._flow)) > len(frames) else {}
     check(
         "结果帧带 outcome=ok + latency_ms（2D 只在有 from/to 时才画，3D 按 outcome 上色）",
@@ -704,7 +792,7 @@ async def _bigscreen_checks() -> None:
     hub.on_dlq(
         stage="monitor",
         reason="ui-check 故意投坏消息",
-        case_id=case,
+        subtask_id=subtask,
         original_routing_key="ci.cmd.monitor.scan",
     )
     dead = list(hub._flow)[-1]
@@ -720,6 +808,16 @@ async def _bigscreen_checks() -> None:
         "node_status.items[] 键齐全（§4.4）且覆盖 12 个 mode",
         len(rows) == 12 and all(set(r) >= BS_NODE_STATUS_KEYS for r in rows.values()),
         str(sorted(next(iter(rows.values())))) if rows else "空",
+    )
+    check(
+        "flow 帧同时带 subtask_id 与 task_id（case→task/subtask 重构后前端按这两级分组）",
+        first.get("subtask_id") == subtask and first.get("task_id") == task,
+        f"{first.get('task_id')} / {first.get('subtask_id')}",
+    )
+    check(
+        "task 映射查不到时给 null，不拿 subtask 号顶替（顶替=屏幕上假的归属）",
+        hub._task_of("NO-SUCH-SUBTASK") is None,
+        str(hub._task_of("NO-SUCH-SUBTASK")),
     )
     check(
         "死信把对应 mode 的状态灯打成 error（否则屏幕上还在跑，其实是掉井了）",
@@ -738,7 +836,7 @@ async def _bigscreen_checks() -> None:
         "peek 最新在前（刚投的那条排第一），total 等于 items 条数",
         peeked.get("total") == len(peeked.get("items") or [])
         and bool(peeked.get("items"))
-        and peeked["items"][0].get("case_id") == case,
+        and peeked["items"][0].get("subtask_id") == subtask,
         str((peeked.get("items") or [{}])[0]),
     )
     if hub.broker_reachable():

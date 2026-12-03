@@ -333,9 +333,10 @@ def test_topology_shape_matches_frontend_contract(fake_broker, tmp_config):
         ):
             assert key in a, f"{a.get('mode_key')} 缺字段 {key}"
         assert a["modes"] == [a["mode_key"]], "拆分后一行就是一个 mode"
+        # 全名口径（stage.mode）：与 modes=[mode_key] 一致，页面按族分组才不撞名
         assert sorted(a["all_modes"]) == sorted(
-            bus_config.stage_modes(a["stage"])
-        ), "all_modes 要回该 stage 全部 mode"
+            mk for mk in bus_config.mode_keys() if mk.startswith(f"{a['stage']}.")
+        ), "all_modes 要回该 stage 全部 mode 的 stage.mode 全名"
         assert a["dlq_binding_key"] == f"ci.dlq.{a['mode_key']}"
         assert "#" not in " ".join(a["binding_keys"]), "命令队列上不该再有通配绑定（D3）"
     for e in body["exchanges"]:

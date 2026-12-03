@@ -207,6 +207,8 @@ body {
 .queue-card.in { border-left: 3px solid var(--cyan); }
 .queue-card.out { border-left: 3px solid var(--amber); }
 .queue-card.broker { border-left: 3px solid var(--green); }
+.queue-card.ids { border-left: 3px solid #7aa2ff; }
+.queue-card.ids code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-label { font-size: 11px; letter-spacing: 2px; color: var(--ink-dim); }
 .queue-card code { font-family: var(--mono); font-size: 12px; color: var(--ink); }
 .q-depth { font-size: 11px; color: var(--ink-faint); font-family: var(--mono); }

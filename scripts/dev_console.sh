@@ -58,6 +58,12 @@ MQ_PASS="${MQ_PASS:-ci-demo-pass}"
 # 会把“源码本机调试”悄悄连到集群库去。要连别处用 --amqp-host / --pg-dsn 或 CI_DEV_*。
 PG_HOST="${CI_DEV_PG_HOST:-127.0.0.1:5432}"
 AMQP_HOST="${CI_DEV_AMQP_HOST:-127.0.0.1:5672}"
+# 管理 HTTP 口口径要和 AMQP 一致：config 里 MQ_MGMT_URL 默认是 15672，那是容器内端口，
+# 而本机 15672 常被 kubectl port-forward 占着（指向集群 broker）。不显式传就会发生
+# 「AMQP 连本机、Event Bus 页读集群」的分裂：页面 401 Not management user，排查半天。
+# 本机 dev 容器（scripts/dev_infra.sh）把管理口发布成 15673，这里跟着它走。
+MGMT_PORT="${CI_DEV_MGMT_PORT:-15673}"
+export MQ_MGMT_URL="${MQ_MGMT_URL:-http://127.0.0.1:$MGMT_PORT}"
 PG_DB="${PG_DB:-ci_triage}"
 PG_DSN_ARG=""
 SUBCMD="start"
@@ -198,6 +204,22 @@ PY
 }
 
 # ---------------------------------------------------------------- 凭据（显式 env > 容器 env > deploy/secrets.env）
+# secrets.env 是人手写的：值可能带引号、行尾还留着对齐用的空格。
+# 这里的手工解析不像 `source` 会替我剥掉这些，留着就会拼出
+# "amqp://u:pass'   @host:5672" 这种串，而 yarl 只报 "port can't be converted to integer"，
+# 排查半天想不到是口令尾部多了三个空格。引号内的值取到闭合引号为止（闭合引号之后
+# 那段是行尾注释，source 会丢、我们手工解析也必须丢）；无引号的值只去尾随空白。
+strip_secret_value() {
+  local v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"
+  case "$v" in
+    \"*) v="${v#\"}"; v="${v%%\"*}" ;;
+    \'*) v="${v#\'}"; v="${v%%\'*}" ;;
+    *)   v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
+  printf '%s' "$v"
+}
+
 load_creds() {
   if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx ci-dev-infra; then
     eval "$(docker exec ci-dev-infra env 2>/dev/null \
@@ -209,7 +231,7 @@ load_creds() {
       line="${line#export }"                     # secrets.env 用 export KEY=VALUE
       [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
       k="${BASH_REMATCH[1]}"
-      [ -n "${!k:-}" ] || export "$k=${BASH_REMATCH[2]}"
+      [ -n "${!k:-}" ] || export "$k=$(strip_secret_value "${BASH_REMATCH[2]}")"
     done < "$f"
   fi
   if [ -n "$PG_DSN_ARG" ]; then
@@ -274,7 +296,7 @@ start_one() { # name module amqp_url port svc [mode]
   # AGENT_MODE 是硬要求：runtime 拿它和自己要消费的那条队列对账，取不到就直接拒绝启动，
   # 不会退化成"随便挑一个 mode 跑"——那样跨团队的边界就等于没有。
   [ -n "$mode" ] && mode_env="AGENT_MODE='$mode'"
-  cmd="cd '$HERE'; env PG_DSN='$PG_DSN' AMQP_URL='$amqp' SVC='$svc' $mode_env HTTP_PORT='$port' \
+  cmd="cd '$HERE'; env PG_DSN='$PG_DSN' AMQP_URL='$amqp' SVC='$svc' $mode_env HTTP_PORT='$port' MQ_MGMT_URL='$MQ_MGMT_URL' \
 LOG_IO='$LOG_IO' LOG_JSON=true PYTHONUNBUFFERED=1 '$VENV' -m '$module' 2>&1 \
 | stdbuf -oL tee -a '$LOG_DIR/raw-$name.log' \
 | '$VENV' -u '$FMT' '$name' \
