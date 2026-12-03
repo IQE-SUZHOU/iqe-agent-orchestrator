@@ -62,6 +62,23 @@ def _amqp_part(name: str, default: str) -> str:
     return val or default
 
 
+def _mgmt_default_url() -> str:
+    """没配 ``MQ_MGMT_URL`` 时的兜底：host 取 ``AMQP_URL`` 的 host，端口取 ``MQ_MGMT_PORT``（默认 15672）。
+
+    管理口和 AMQP 口必须是同一个 broker，否则 Event Bus 页 / 大屏显示的是「另一个集群的队列」，
+    而投递发生在手上这个 —— 这正是「换台机器看到的队列数不一样」的成因之一。
+    """
+    from urllib.parse import urlparse
+
+    host = ""
+    try:
+        host = urlparse(_s("AMQP_URL", DEFAULT_AMQP_URL)).hostname or ""
+    except ValueError:
+        host = ""
+    port = _s("MQ_MGMT_PORT", "15672") or "15672"
+    return f"http://{host or '127.0.0.1'}:{port}"
+
+
 @dataclass
 class Config:
     """演示用配置（设计文档 design/05 §4 的旋钮）。"""
@@ -74,7 +91,10 @@ class Config:
     # Event Bus 配置页需要读 broker 现值（队列绑定 / 深度 / prefetch / 消费者 / 账号），
     # 这些只有 RabbitMQ 管理 HTTP API 有，AMQP 连接本身拿不到。
     # 本地 ci-dev-infra 把 15672 映到宿主 15673，容器里则是 15672，所以端口要能覆盖。
-    mq_mgmt_url: str = field(default_factory=lambda: _s("MQ_MGMT_URL", "http://127.0.0.1:15672"))
+    # 默认值跟 AMQP_URL 的 host 走（端口仍是 15672，可用 MQ_MGMT_PORT 覆盖）：
+    # 写死 127.0.0.1 会踩两个坑——① 本机有 kubectl port-forward 占着 15672，读回来的是别人的
+    # broker，队列数与真实拓扑对不上；② AMQP 指向远端时管理口还留在本地，页面永远显示「队列不存在」。
+    mq_mgmt_url: str = field(default_factory=lambda: _s("MQ_MGMT_URL", _mgmt_default_url()))
     mq_mgmt_user: str = field(
         default_factory=lambda: _s("MQ_MGMT_USER", _amqp_part("user", "guest"))
     )
