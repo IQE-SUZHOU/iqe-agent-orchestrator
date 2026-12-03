@@ -14,6 +14,7 @@ import { api } from "../api/client";
 import type { IconName } from "../components/icons";
 import type { Scan, Stats, Totals } from "../api/types";
 import { fmtNum, fmtTime, statusTone, textOf } from "../utils/format";
+import { t } from "../i18n";
 
 /** B 型功能列表页（规范 §4.2 §5.2–§5.8 §8.2）：工作台。
  *  指标 + 「需要注意」入口 + /api/stats 七组分布 + 最近扫描。本页无主按钮（§8.2 #4）。 */
@@ -25,10 +26,10 @@ const SCAN_LIMIT = 6;
 type TileTone = "neutral" | "accent" | "success" | "warning" | "danger";
 /** 状态点色归 StatusTag（§2.1）；图标块只取 §5.5 的五档 tone。 */
 function tileTone(v: string | null | undefined): TileTone {
-  const t = statusTone(v);
-  if (t === "running") return "accent";
-  if (t === "muted") return "neutral";
-  return t;
+  const tone = statusTone(v);
+  if (tone === "running") return "accent";
+  if (tone === "muted") return "neutral";
+  return tone;
 }
 
 interface Attention {
@@ -52,23 +53,23 @@ const error = ref<string | null>(null);
 const auto = ref(false);
 
 const statItems = computed(() => {
-  const t = totals.value;
-  if (!t) return [];
+  const tot = totals.value;
+  if (!tot) return [];
   return [
-    { label: "子任务", value: fmtNum(t.subtasks) },
-    { label: "Stage 执行", value: fmtNum(t.stage_runs) },
-    { label: "计划", value: fmtNum(t.plans) },
-    { label: "证据", value: fmtNum(t.evidence) },
-    { label: "DLQ", value: fmtNum(t.dlq) },
+    { label: t("common.statSubtasks"), value: fmtNum(tot.subtasks) },
+    { label: t("common.statStageRuns"), value: fmtNum(tot.stage_runs) },
+    { label: t("nav.plans"), value: fmtNum(tot.plans) },
+    { label: t("common.statEvidence"), value: fmtNum(tot.evidence) },
+    { label: "DLQ", value: fmtNum(tot.dlq) },
   ];
 });
 
 /** 「需要注意」：只列有情况的一项，全部干净时用 EmptyState。 */
 const attention = computed<Attention[]>(() => {
   const out: Attention[] = [];
-  const t = totals.value;
+  const tot = totals.value;
   const s = stats.value;
-  const dlq = t?.dlq ?? 0;
+  const dlq = tot?.dlq ?? 0;
   const blocked = s
     ? s.subtasks.filter((c) => c.status === "blocked").reduce((acc, c) => acc + c.n, 0)
     : 0;
@@ -82,8 +83,8 @@ const attention = computed<Attention[]>(() => {
       to: "/ops",
       icon: "inbox",
       tone: "danger",
-      title: `DLQ 待处理 ${dlq} 条`,
-      description: "死信队列有消息未收口 · 到运行状态页看失败原因",
+      title: t("dash.attentionDlq", { n: dlq }),
+      description: t("dash.attentionDlqDesc"),
     });
   }
   if (blocked > 0) {
@@ -92,8 +93,8 @@ const attention = computed<Attention[]>(() => {
       to: "/tasks",
       icon: "warning",
       tone: "warning",
-      title: `${blocked} 个子任务处于 blocked`,
-      description: "编排被阻断 · 到任务台账按 blocked 筛选定位",
+      title: t("dash.attentionBlocked", { n: blocked }),
+      description: t("dash.attentionBlockedDesc"),
     });
   }
   if (degraded > 0) {
@@ -102,8 +103,8 @@ const attention = computed<Attention[]>(() => {
       to: "/plans",
       icon: "bolt",
       tone: "warning",
-      title: `${degraded} 个计划为 degraded`,
-      description: "计划走了降级路径 · 到计划页核对步骤链",
+      title: t("dash.attentionDegraded", { n: degraded }),
+      description: t("dash.attentionDegradedDesc"),
     });
   }
   return out;
@@ -117,34 +118,37 @@ const subtaskRows = computed<KVRow[]>(() =>
 );
 
 const ticketReviewRows = computed<KVRow[]>(() => [
-  ...(stats.value?.tickets ?? []).map((t) => ({
-    k: `工单 ${t.ticket_status}`,
-    v: String(t.n),
+  ...(stats.value?.tickets ?? []).map((tk) => ({
+    k: t("dash.rowTicket", { status: tk.ticket_status }),
+    v: String(tk.n),
   })),
   ...(stats.value?.reviews ?? []).map((r) => ({
-    k: `评审 ${r.gate ?? "-"} · ${r.verdict}`,
+    k: t("dash.rowReview", { gate: r.gate ?? "-", verdict: r.verdict }),
     v: String(r.n),
   })),
 ]);
 
 const fixRows = computed<KVRow[]>(() => [
   ...(stats.value?.remediations ?? []).map((r) => ({
-    k: `修复 ${r.change_type}`,
+    k: t("dash.rowFix", { type: r.change_type }),
     v: String(r.n),
   })),
   ...(stats.value?.regressions ?? []).map((r) => ({
-    k: `回归 ${r.mode} · 是否回归：${r.is_regression ? "是" : "否"}`,
+    k: t("dash.rowRegression", {
+      mode: r.mode,
+      flag: r.is_regression ? t("common.yes") : t("common.no"),
+    }),
     v: String(r.n),
   })),
 ]);
 
 const knowledgeRows = computed<KVRow[]>(() => [
   ...(stats.value?.kb_entries ?? []).map((e) => ({
-    k: `知识 ${e.kind}`,
+    k: t("dash.rowKnowledge", { kind: e.kind }),
     v: String(e.n),
   })),
   ...(stats.value?.plans ?? []).map((p) => ({
-    k: `计划 ${p.source}`,
+    k: t("dash.rowPlan", { source: p.source }),
     v: `${p.n}${p.degraded ? " (degraded)" : ""}`,
   })),
 ]);
@@ -158,9 +162,9 @@ async function load(opts: { quiet?: boolean } = {}): Promise<void> {
   const mine = ++seq;
   loading.value = true;
   try {
-    const [t, s, sc] = await Promise.all([api.totals(), api.stats(), api.scans(SCAN_LIMIT)]);
+    const [tot, s, sc] = await Promise.all([api.totals(), api.stats(), api.scans(SCAN_LIMIT)]);
     if (mine !== seq) return; // 丢弃过期响应
-    totals.value = t;
+    totals.value = tot;
     stats.value = s;
     recentScans.value = sc.items;
     error.value = null;
@@ -205,28 +209,28 @@ onBeforeUnmount(stopTimer);
   <PageLayout type="B">
     <template #head>
       <PageHeader
-        title="工作台"
-        subtitle="编排运行概览：指标、分布与需要注意的事"
-        hint="数据来自 /api/totals 与 /api/stats"
+        :title="t('nav.dashboard')"
+        :subtitle="t('dash.subtitle')"
+        :hint="t('dash.hint')"
       >
         <template #actions>
-          <span class="auto-note">自动刷新 5s</span>
-          <SpecSwitch v-model:checked="auto" label="自动刷新工作台（每 5 秒）" />
-          <button type="button" class="btn-icon" aria-label="刷新工作台数据" @click="refreshNow">
+          <span class="auto-note">{{ t("dash.autoNote") }}</span>
+          <SpecSwitch v-model:checked="auto" :label="t('dash.autoLabel')" />
+          <button type="button" class="btn-icon" :aria-label="t('dash.refreshAria')" @click="refreshNow">
             <Icon name="refresh" :size="20" />
           </button>
         </template>
       </PageHeader>
     </template>
 
-    <p v-if="error" class="err">读取失败：{{ error }}</p>
-    <p v-if="error" class="err-hint">已保留上一次读取结果，可稍后重试。</p>
+    <p v-if="error" class="err">{{ t("dash.loadFailed", { msg: error }) }}</p>
+    <p v-if="error" class="err-hint">{{ t("dash.loadFailedHint") }}</p>
 
-    <SectionHeader title="指标" />
+    <SectionHeader :title="t('dash.metrics')" />
     <StatRow v-if="totals" :items="statItems" />
     <div v-else-if="loading" class="skeleton sk-stat" aria-hidden="true" />
 
-    <SectionHeader title="需要注意" :count="attention.length" />
+    <SectionHeader :title="t('dash.attention')" :count="attention.length" />
     <div v-if="attention.length" class="list">
       <ListItem
         v-for="a in attention"
@@ -238,45 +242,49 @@ onBeforeUnmount(stopTimer);
         :description="a.description"
       />
     </div>
-    <EmptyState v-else title="没有需要注意的异常" hint="DLQ、blocked 子任务与降级计划都为 0。" />
+    <EmptyState
+      v-else
+      :title="t('dash.noAttention')"
+      :hint="t('dash.noAttentionHint')"
+    />
 
-    <SectionHeader title="子任务分布" :count="subtaskRows.length" />
+    <SectionHeader :title="t('dash.subtaskDist')" :count="subtaskRows.length" />
     <div v-if="subtaskRows.length" class="kv">
       <div v-for="row in subtaskRows" :key="row.k" class="kv-row">
         <span class="k">{{ row.k }}</span>
         <span class="v tnum">{{ row.v }}</span>
       </div>
     </div>
-    <p v-else class="none">暂无子任务分布</p>
+    <p v-else class="none">{{ t("dash.noSubtaskDist") }}</p>
 
-    <SectionHeader title="工单与评审" :count="ticketReviewRows.length" />
+    <SectionHeader :title="t('dash.ticketsReviews')" :count="ticketReviewRows.length" />
     <div v-if="ticketReviewRows.length" class="kv">
       <div v-for="row in ticketReviewRows" :key="row.k" class="kv-row">
         <span class="k">{{ row.k }}</span>
         <span class="v tnum">{{ row.v }}</span>
       </div>
     </div>
-    <p v-else class="none">暂无工单与评审记录</p>
+    <p v-else class="none">{{ t("dash.noTickets") }}</p>
 
-    <SectionHeader title="修复与回归" :count="fixRows.length" />
+    <SectionHeader :title="t('dash.fixRegressions')" :count="fixRows.length" />
     <div v-if="fixRows.length" class="kv">
       <div v-for="row in fixRows" :key="row.k" class="kv-row">
         <span class="k">{{ row.k }}</span>
         <span class="v tnum">{{ row.v }}</span>
       </div>
     </div>
-    <p v-else class="none">暂无修复与回归记录</p>
+    <p v-else class="none">{{ t("dash.noFix") }}</p>
 
-    <SectionHeader title="知识与计划" :count="knowledgeRows.length" />
+    <SectionHeader :title="t('dash.kbPlans')" :count="knowledgeRows.length" />
     <div v-if="knowledgeRows.length" class="kv">
       <div v-for="row in knowledgeRows" :key="row.k" class="kv-row">
         <span class="k">{{ row.k }}</span>
         <span class="v tnum">{{ row.v }}</span>
       </div>
     </div>
-    <p v-else class="none">暂无知识与计划统计</p>
+    <p v-else class="none">{{ t("dash.noKb") }}</p>
 
-    <SectionHeader title="最近扫描" :count="recentScans.length" />
+    <SectionHeader :title="t('dash.recentScans')" :count="recentScans.length" />
     <div v-if="loading && !recentScans.length" class="list" aria-busy="true">
       <div v-for="i in 2" :key="i" class="skeleton sk-row" aria-hidden="true" />
     </div>
@@ -294,7 +302,7 @@ onBeforeUnmount(stopTimer);
         </template>
       </ListItem>
     </div>
-    <p v-else class="none">暂无扫描记录</p>
+    <p v-else class="none">{{ t("dash.noScans") }}</p>
   </PageLayout>
 </template>
 

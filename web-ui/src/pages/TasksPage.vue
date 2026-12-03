@@ -13,6 +13,7 @@ import EmptyState from "../components/ui/EmptyState.vue";
 import { api } from "../api/client";
 import type { SubtaskRow, TaskRow, Totals } from "../api/types";
 import { fmtNum, relTime, statusTone } from "../utils/format";
+import { t } from "../i18n";
 
 /** B 型功能列表页（规范 §4.2 §5.2–§5.8 §8.2）：巡检任务台账。
  *  两级视图：上层是 pipeline 级 task 台账（GET /api/tasks，每 pipeline 一条），
@@ -26,10 +27,10 @@ const TASK_LIMIT = 100;
 type TileTone = "neutral" | "accent" | "success" | "warning" | "danger";
 /** 状态点色由 StatusTag 自己出（§2.1）；图标块只取 §5.5 的五档 tone。 */
 function tileTone(v: string | null | undefined): TileTone {
-  const t = statusTone(v);
-  if (t === "running") return "accent";
-  if (t === "muted") return "neutral";
-  return t;
+  const tone = statusTone(v);
+  if (tone === "running") return "accent";
+  if (tone === "muted") return "neutral";
+  return tone;
 }
 
 /* ── task 台账 ── */
@@ -42,14 +43,14 @@ const taskQuery = ref("");
 const selectedTaskId = ref<string | null>(null);
 
 const statItems = computed(() => {
-  const t = totals.value;
-  if (!t) return [];
+  const tot = totals.value;
+  if (!tot) return [];
   return [
-    { label: "子任务", value: fmtNum(t.subtasks) },
-    { label: "Stage 执行", value: fmtNum(t.stage_runs) },
-    { label: "计划", value: fmtNum(t.plans) },
-    { label: "证据", value: fmtNum(t.evidence) },
-    { label: "DLQ", value: fmtNum(t.dlq) },
+    { label: t("common.statSubtasks"), value: fmtNum(tot.subtasks) },
+    { label: t("common.statStageRuns"), value: fmtNum(tot.stage_runs) },
+    { label: t("nav.plans"), value: fmtNum(tot.plans) },
+    { label: t("common.statEvidence"), value: fmtNum(tot.evidence) },
+    { label: "DLQ", value: fmtNum(tot.dlq) },
   ];
 });
 
@@ -57,26 +58,26 @@ const filteredTasks = computed(() => {
   const q = taskQuery.value.trim().toLowerCase();
   if (!q) return tasks.value;
   return tasks.value.filter(
-    (t) =>
-      t.task_id.toLowerCase().includes(q) ||
-      t.pipeline.toLowerCase().includes(q) ||
-      (t.scan_id ?? "").toLowerCase().includes(q),
+    (row) =>
+      row.task_id.toLowerCase().includes(q) ||
+      row.pipeline.toLowerCase().includes(q) ||
+      (row.scan_id ?? "").toLowerCase().includes(q),
   );
 });
 
 const selectedTask = computed(
-  () => tasks.value.find((t) => t.task_id === selectedTaskId.value) ?? null,
+  () => tasks.value.find((row) => row.task_id === selectedTaskId.value) ?? null,
 );
 
-function taskDesc(t: TaskRow): string {
-  const n = t.subtask_count ?? 0;
-  const done = t.subtask_closed ?? 0;
+function taskDesc(row: TaskRow): string {
+  const n = row.subtask_count ?? 0;
+  const done = row.subtask_closed ?? 0;
   const parts = [
-    t.source ?? "-",
-    `子任务 ${done}/${n}`,
-    relTime(t.updated_at ?? t.created_at),
+    row.source ?? "-",
+    t("tasks.subtaskCount", { done, n }),
+    relTime(row.updated_at ?? row.created_at),
   ];
-  const err = t.error as { code?: string } | null;
+  const err = row.error as { code?: string } | null;
   if (err?.code) parts.push(err.code);
   return parts.join(" · ");
 }
@@ -90,12 +91,17 @@ const subtasks = ref<SubtaskRow[]>([]);
 const subtasksLoading = ref(false);
 
 type FilterKey = "status" | "signal" | "source";
-const CHIP_GROUPS: { key: FilterKey; label: string; chips: { value: string; label: string }[] }[] = [
+// chip 的 label 是后端原始值（closed/blocked…）不翻译；分组名与「全部」是文案，存键
+const CHIP_GROUPS: {
+  key: FilterKey;
+  labelKey: string;
+  chips: { value: string; label?: string; labelKey?: string }[];
+}[] = [
   {
     key: "status",
-    label: "状态",
+    labelKey: "common.status",
     chips: [
-      { value: "", label: "全部" },
+      { value: "", labelKey: "common.all" },
       { value: "closed", label: "closed" },
       { value: "triaged", label: "triaged" },
       { value: "in_progress", label: "in_progress" },
@@ -105,9 +111,9 @@ const CHIP_GROUPS: { key: FilterKey; label: string; chips: { value: string; labe
   },
   {
     key: "signal",
-    label: "信号",
+    labelKey: "common.signal",
     chips: [
-      { value: "", label: "全部" },
+      { value: "", labelKey: "common.all" },
       { value: "error", label: "error" },
       { value: "warn", label: "warn" },
       { value: "info", label: "info" },
@@ -115,9 +121,9 @@ const CHIP_GROUPS: { key: FilterKey; label: string; chips: { value: string; labe
   },
   {
     key: "source",
-    label: "计划来源",
+    labelKey: "common.planSource",
     chips: [
-      { value: "", label: "全部" },
+      { value: "", labelKey: "common.all" },
       { value: "workflow", label: "workflow" },
       { value: "llm", label: "llm" },
     ],
@@ -147,8 +153,8 @@ const filteredSubtasks = computed(() => {
 /** 本地过滤后没有结果 ≠ 没有数据：文案区分两种情况。 */
 const emptyTitle = computed(() =>
   query.value.trim() || filters.value.status || filters.value.signal || filters.value.source
-    ? "没有匹配的子任务"
-    : "这条 task 下还没有子任务",
+    ? t("tasks.noMatch")
+    : t("tasks.noSubtasksYet"),
 );
 
 function subtaskDesc(c: SubtaskRow): string {
@@ -166,10 +172,10 @@ async function load(opts: { quiet?: boolean } = {}): Promise<void> {
   const mine = ++seq;
   loading.value = true;
   try {
-    const [res, t] = await Promise.all([api.tasks({ limit: TASK_LIMIT }), api.totals()]);
+    const [res, tot] = await Promise.all([api.tasks({ limit: TASK_LIMIT }), api.totals()]);
     if (mine !== seq) return; // 丢弃过期响应（自动刷新与手动点击可能交错）
     tasks.value = res.items;
-    totals.value = t;
+    totals.value = tot;
     error.value = null;
     // 选中行不在最新台账里（比如刚被清库）就取消选中
     if (selectedTaskId.value && !res.items.some((x) => x.task_id === selectedTaskId.value)) {
@@ -203,16 +209,16 @@ async function loadSubtasks(taskId: string, opts: { quiet?: boolean } = {}): Pro
   }
 }
 
-function toggleTask(t: TaskRow) {
-  if (selectedTaskId.value === t.task_id) {
+function toggleTask(row: TaskRow) {
+  if (selectedTaskId.value === row.task_id) {
     selectedTaskId.value = null;
     subtasks.value = [];
     return;
   }
-  selectedTaskId.value = t.task_id;
+  selectedTaskId.value = row.task_id;
   filters.value = { status: "", signal: "", source: "" };
   query.value = "";
-  void loadSubtasks(t.task_id);
+  void loadSubtasks(row.task_id);
 }
 
 function clearFilters() {
@@ -253,14 +259,14 @@ onBeforeUnmount(stopTimer);
   <PageLayout type="B">
     <template #head>
       <PageHeader
-        title="任务"
-        subtitle="巡检任务台账：pipeline 级 task，点开看 job 级 subtask"
-        hint="数据来自 GET /api/tasks"
+        :title="t('nav.tasks')"
+        :subtitle="t('tasks.subtitle')"
+        :hint="t('tasks.hint')"
       >
         <template #actions>
-          <span class="auto-note">自动刷新 5s</span>
-          <SpecSwitch v-model:checked="auto" label="自动刷新任务台账（每 5 秒）" />
-          <button type="button" class="btn-icon" aria-label="刷新任务与指标" @click="refreshNow">
+          <span class="auto-note">{{ t("dash.autoNote") }}</span>
+          <SpecSwitch v-model:checked="auto" :label="t('tasks.autoLabel')" />
+          <button type="button" class="btn-icon" :aria-label="t('tasks.refreshAria')" @click="refreshNow">
             <Icon name="refresh" :size="20" />
           </button>
         </template>
@@ -273,19 +279,19 @@ onBeforeUnmount(stopTimer);
       <div v-else-if="loading" class="skeleton sk-stat" aria-hidden="true" />
     </div>
 
-    <p v-if="error" class="err">读取失败：{{ error }}</p>
-    <p v-if="error" class="err-hint">已保留上一次读取结果，可稍后重试。</p>
+    <p v-if="error" class="err">{{ t("dash.loadFailed", { msg: error }) }}</p>
+    <p v-if="error" class="err-hint">{{ t("dash.loadFailedHint") }}</p>
 
-    <SectionHeader title="巡检任务" :count="filteredTasks.length" />
+    <SectionHeader :title="t('tasks.inspections')" :count="filteredTasks.length" />
     <div class="filter-row">
-      <label class="filter-label" for="task-filter">本地搜索</label>
+      <label class="filter-label" for="task-filter">{{ t("tasks.localSearch") }}</label>
       <input
         id="task-filter"
         v-model="taskQuery"
         class="input search"
         type="search"
-        placeholder="按 taskid / pipeline / scan 过滤"
-        aria-label="按 taskid 或 pipeline 过滤"
+        :placeholder="t('tasks.taskFilterPlaceholder')"
+        :aria-label="t('tasks.taskFilterAria')"
       />
     </div>
     <div v-if="loading && !tasks.length" class="list" aria-busy="true">
@@ -293,36 +299,36 @@ onBeforeUnmount(stopTimer);
     </div>
     <div v-else-if="filteredTasks.length" class="list">
       <button
-        v-for="t in filteredTasks"
-        :key="t.task_id"
+        v-for="row in filteredTasks"
+        :key="row.task_id"
         type="button"
         class="task-row"
-        :class="{ picked: selectedTaskId === t.task_id }"
-        :aria-pressed="selectedTaskId === t.task_id"
-        @click="toggleTask(t)"
+        :class="{ picked: selectedTaskId === row.task_id }"
+        :aria-pressed="selectedTaskId === row.task_id"
+        @click="toggleTask(row)"
       >
         <span class="task-main">
-          <span class="task-title mono">{{ t.pipeline }}</span>
-          <span class="task-desc mono">{{ taskDesc(t) }}</span>
+          <span class="task-title mono">{{ row.pipeline }}</span>
+          <span class="task-desc mono">{{ taskDesc(row) }}</span>
         </span>
-        <span class="task-id mono">{{ t.task_id }}</span>
-        <StatusTag :value="t.status" />
+        <span class="task-id mono">{{ row.task_id }}</span>
+        <StatusTag :value="row.status" />
       </button>
     </div>
     <EmptyState
       v-else
-      title="还没有巡检任务"
-      hint="去巡检页建一条巡检计划（到点自动下发），或直接「手动跑一轮」——每个 pipeline 会拆出一个 task。"
+      :title="t('tasks.noTasks')"
+      :hint="t('tasks.noTasksHint')"
     >
       <template #action>
-        <button type="button" class="btn-secondary" @click="clearFilters">清除过滤</button>
+        <button type="button" class="btn-secondary" @click="clearFilters">{{ t("tasks.clearFilter") }}</button>
       </template>
     </EmptyState>
 
     <!-- 选中 task 后内嵌的 subtask 视图（原 Case 台账逻辑，筛选/搜索沿用） -->
     <template v-if="selectedTask">
       <SectionHeader
-        :title="`子任务 · ${selectedTask.pipeline}`"
+        :title="t('tasks.subtasksOf', { pipeline: selectedTask.pipeline })"
         :count="filteredSubtasks.length"
       />
       <p class="task-context mono">
@@ -335,9 +341,9 @@ onBeforeUnmount(stopTimer);
           :key="g.key"
           class="filter-row"
           role="group"
-          :aria-label="`${g.label}筛选`"
+          :aria-label="t('tasks.groupAria', { group: t(g.labelKey) })"
         >
-          <span class="filter-label">{{ g.label }}</span>
+          <span class="filter-label">{{ t(g.labelKey) }}</span>
           <button
             v-for="c in g.chips"
             :key="c.value || 'all'"
@@ -346,18 +352,18 @@ onBeforeUnmount(stopTimer);
             :aria-pressed="filters[g.key] === c.value"
             @click="pick(filters, g.key, c.value)"
           >
-            {{ c.label }}
+            {{ c.labelKey ? t(c.labelKey) : c.label ?? c.value }}
           </button>
         </div>
         <div class="filter-row">
-          <label class="filter-label" for="subtask-filter">本地搜索</label>
+          <label class="filter-label" for="subtask-filter">{{ t("tasks.localSearch") }}</label>
           <input
             id="subtask-filter"
             v-model="query"
             class="input search"
             type="search"
-            placeholder="按 subtaskid 或 job 过滤"
-            aria-label="按 subtaskid 或 job 过滤"
+            :placeholder="t('tasks.subtaskFilterPlaceholder')"
+            :aria-label="t('tasks.subtaskFilterAria')"
           />
         </div>
       </div>
@@ -379,9 +385,9 @@ onBeforeUnmount(stopTimer);
           </template>
         </ListItem>
       </div>
-      <EmptyState v-else :title="emptyTitle" hint="放宽筛选条件，或回到巡检页再跑一轮。">
+      <EmptyState v-else :title="emptyTitle" :hint="t('tasks.noSubtasksHint')">
         <template #action>
-          <button type="button" class="btn-secondary" @click="clearFilters">清除筛选</button>
+          <button type="button" class="btn-secondary" @click="clearFilters">{{ t("tasks.clearChipFilters") }}</button>
         </template>
       </EmptyState>
     </template>

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import Icon from "../ui/Icon.vue";
+import { t } from "../../i18n";
 import type { AgentContract } from "../../data/agent-contracts";
-import { NODE_W, branchLabel, type FlowNode } from "../../data/workflow";
+import { NODE_W, type FlowNode } from "../../data/workflow";
+import { branchText } from "../../utils/branchText";
 
 /**
  * 画布节点卡片：左端口收、右端口按分支发（一个分支 = 一个输出口）。
@@ -42,6 +44,7 @@ function onCardDown(ev: PointerEvent) {
   if (ev.button !== 0) return;
   emit("select", props.node.id);
 }
+
 </script>
 
 <template>
@@ -64,18 +67,18 @@ function onCardDown(ev: PointerEvent) {
 
     <div class="branches">
       <div v-for="b in node.branches" :key="b.id" class="branch">
-        <span class="branch-label" :data-fallback="b.fallback === true" :title="branchLabel(b)">
-          {{ branchLabel(b) }}
+        <span class="branch-label" :data-fallback="b.fallback === true" :title="branchText(b)">
+          {{ branchText(b) }}
         </span>
         <button
           type="button"
           class="port"
-          :aria-label="`从分支 ${branchLabel(b)} 拉线`"
-          :title="`拖到目标节点：${branchLabel(b)}`"
+          :aria-label="t('workflow.portAria', { branch: branchText(b) })"
+          :title="t('workflow.portDragTitle', { branch: branchText(b) })"
           @pointerdown="onPortDown($event, b.id)"
         />
       </div>
-      <p v-if="!node.branches.length" class="branch empty">未配置分支</p>
+      <p v-if="!node.branches.length" class="branch empty">{{ t("workflow.noBranches") }}</p>
     </div>
 
     <span class="port-in" aria-hidden="true" />

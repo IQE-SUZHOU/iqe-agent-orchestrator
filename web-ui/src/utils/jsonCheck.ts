@@ -6,6 +6,8 @@
  * 供编辑器状态条显示，无需引入编辑器依赖。
  */
 
+import { isEn, t } from "../i18n";
+
 export type CheckLevel = "ok" | "warn" | "error";
 
 export interface JsonCheck {
@@ -23,21 +25,24 @@ export interface JsonCheck {
 
 const EMPTY: JsonCheck = { level: "ok", message: "", line: 0, column: 0, keys: 0, missing: [] };
 
-/** 把 V8 的英文报错折成中文说明（位置信息由调用方拼到前缀里）。 */
+/** 把 V8 的英文报错换成本地语言的说明（位置信息由调用方拼到前缀里）。
+ *  表里存键；`$1` 交给 replace 的回调填进 `{tok}` 占位符。 */
 function humanize(raw: string): string {
   const stripped = raw.replace(/\s+(in JSON )?at position \d+.*$/, "");
   const table: [RegExp, string][] = [
-    [/Unexpected end of JSON input/, "JSON 未闭合（缺少 } 或 ]）"],
-    [/Unterminated string/, "字符串缺少结束引号"],
-    [/Expected property name or '}'/, "此处应为属性名或 }（属性名要双引号，或此处多了逗号）"],
-    [/Expected double-quoted property name/, "此处应为属性名或 }（属性名要双引号，或此处多了逗号）"],
-    [/Expected ',' or '}' after property value/, "属性值后缺少逗号或 }"],
-    [/Expected ',' or ']' after array element/, "数组元素后缺少逗号或 ]"],
-    [/Unexpected non-whitespace character after JSON/, "JSON 结束后还有多余字符"],
-    [/Unexpected token (\S+)/, "出现非法字符 $1"],
+    [/Unexpected end of JSON input/, "util.jsonUnclosed"],
+    [/Unterminated string/, "util.jsonUnterminatedString"],
+    [/Expected property name or '}'/, "util.jsonBadPropertyName"],
+    [/Expected double-quoted property name/, "util.jsonBadPropertyName"],
+    [/Expected ',' or '}' after property value/, "util.jsonMissingCommaValue"],
+    [/Expected ',' or ']' after array element/, "util.jsonMissingCommaArray"],
+    [/Unexpected non-whitespace character after JSON/, "util.jsonTrailingChars"],
+    [/Unexpected token (\S+)/, "util.jsonBadToken"],
   ];
-  for (const [re, zh] of table) {
-    if (re.test(stripped)) return stripped.replace(re, zh);
+  for (const [re, key] of table) {
+    if (re.test(stripped)) {
+      return stripped.replace(re, (whole, group?: string) => t(key, { tok: group ?? whole }));
+    }
   }
   return stripped;
 }
@@ -67,8 +72,8 @@ function locate(text: string, offset: number): { line: number; column: number } 
 
 function typeName(v: unknown): string {
   if (v === null) return "null";
-  if (Array.isArray(v)) return "数组";
-  return typeof v === "number" ? "数字" : typeof v === "string" ? "字符串" : typeof v;
+  if (Array.isArray(v)) return t("util.typeArray");
+  return typeof v === "number" ? t("util.typeNumber") : typeof v === "string" ? t("util.typeString") : typeof v;
 }
 
 /**
@@ -77,7 +82,8 @@ function typeName(v: unknown): string {
  * @param required  契约要求存在的顶层字段（缺失只告警，不阻止保存）
  */
 export function checkJson(text: string, required: string[] = []): JsonCheck {
-  if (!text.trim()) return { ...EMPTY, level: "error", message: "内容为空", line: 1, column: 1 };
+  if (!text.trim())
+    return { ...EMPTY, level: "error", message: t("util.jsonEmpty"), line: 1, column: 1 };
 
   let value: unknown;
   try {
@@ -85,7 +91,7 @@ export function checkJson(text: string, required: string[] = []): JsonCheck {
   } catch (e) {
     const raw = (e as Error).message;
     const { line, column } = locate(text, offsetOf(raw, text));
-    const where = line ? `第 ${line} 行第 ${column} 列 · ` : "";
+    const where = line ? t("util.jsonPosition", { line, column }) : "";
     return { ...EMPTY, level: "error", message: where + humanize(raw), line, column };
   }
 
@@ -93,7 +99,7 @@ export function checkJson(text: string, required: string[] = []): JsonCheck {
     return {
       ...EMPTY,
       level: "error",
-      message: `顶层必须是对象，当前是${typeName(value)}`,
+      message: t("util.jsonTopLevelMustBeObject", { type: typeName(value) }),
       line: 1,
       column: 1,
     };
@@ -105,7 +111,8 @@ export function checkJson(text: string, required: string[] = []): JsonCheck {
   if (missing.length) {
     return {
       level: "warn",
-      message: `语法合法，但缺少契约字段：${missing.join("、")}`,
+      // 分隔符也分语言：中文顿号，英文逗号
+      message: t("util.jsonMissingContractFields", { fields: missing.join(isEn() ? ", " : "、") }),
       line: 0,
       column: 0,
       keys: keys.length,
@@ -114,7 +121,7 @@ export function checkJson(text: string, required: string[] = []): JsonCheck {
   }
   return {
     level: "ok",
-    message: `JSON 合法 · ${keys.length} 个顶层字段`,
+    message: t("util.jsonOk", { n: keys.length }),
     line: 0,
     column: 0,
     keys: keys.length,

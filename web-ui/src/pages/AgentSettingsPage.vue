@@ -14,6 +14,7 @@ import {
   type ContractDirection,
 } from "../data/agent-contracts";
 import { checkJson, formatJson, type CheckLevel } from "../utils/jsonCheck";
+import { t } from "../i18n";
 
 /**
  * Agent 契约设置：PageLayout B 骨架 + 列表 + 弹层（版式与 Event Bus 页同构）。
@@ -36,10 +37,11 @@ const connected = ref(false);
 const saving = ref(false);
 /** 用户在拉取回来之前已经编辑过的格子：重灌样例时不要冲掉 */
 const edited = new Set<string>();
-const TABS: { dir: ContractDirection; label: string }[] = [
-  { dir: "input", label: "输入格式" },
-  { dir: "output", label: "输出格式" },
-];
+/** 标签文案存键，切语言时重算 */
+const TABS = computed<{ dir: ContractDirection; label: string }[]>(() => [
+  { dir: "input", label: t("agentSettings.dirInput") },
+  { dir: "output", label: t("agentSettings.dirOutput") },
+]);
 
 const cellId = (key: string, dir: ContractDirection) => `${key}:${dir}`;
 
@@ -81,10 +83,10 @@ const gutter = ref<HTMLElement | null>(null);
 /** 用某份契约清单填充编辑器：本机存档优先，其次 demos 默认样例。 */
 function seedTexts(list: AgentContract[], onlyMissing = false) {
   for (const a of list) {
-    for (const t of TABS) {
-      const id = cellId(a.key, t.dir);
+    for (const tab of TABS.value) {
+      const id = cellId(a.key, tab.dir);
       if (onlyMissing && edited.has(id)) continue;
-      texts[id] = saved.value[id] ?? defaultText(a, t.dir);
+      texts[id] = saved.value[id] ?? defaultText(a, tab.dir);
     }
   }
 }
@@ -149,7 +151,9 @@ async function loadContracts() {
   } catch (e) {
     connected.value = false;
     storage.value = "none";
-    message.warning(`未连上编排层，先用本机样例：${e instanceof ApiError ? e.message : String(e)}`);
+    message.warning(
+      t("agentSettings.loadFallback", { err: e instanceof ApiError ? e.message : String(e) }),
+    );
   }
 }
 
@@ -159,16 +163,35 @@ const roleShort = computed(() => {
   return r.length > 26 ? `${r.slice(0, 26)}…` : r;
 });
 
-const LANE_LABELS: Record<string, string> = {
-  entry: "入口泳道",
-  shared: "共用泳道",
-  internal: "内修路径",
-  external: "外派路径",
-  output: "收口泳道",
+/** lane 的原始值是后端标识（不翻译），这里只存展示名的键。 */
+const LANE_LABEL_KEYS: Record<string, string> = {
+  entry: "agentSettings.laneEntry",
+  shared: "agentSettings.laneShared",
+  internal: "agentSettings.laneInternal",
+  external: "agentSettings.laneExternal",
+  output: "agentSettings.laneOutput",
 };
+
+function laneLabel(lane: string): string {
+  const key = LANE_LABEL_KEYS[lane];
+  return key ? t(key) : lane;
+}
 
 function enumText(v: unknown[] | undefined): string {
   return (v ?? []).slice(0, 6).map((x) => String(x)).join(" / ");
+}
+
+/** 卡片里的必填字段摘要：最多列 3 个，一个都没有就写「无必填字段」。 */
+function requiredSummary(agent: AgentContract, direction: ContractDirection): string {
+  return requiredOf(agent, direction).slice(0, 3).join(" / ") || t("agentSettings.noRequiredFields");
+}
+
+/** 字段芯片的悬浮说明：来源标签是后端原文，只有「必填」是本机文案。 */
+function fieldTitle(f: AgentContractField): string {
+  const parts = [f.source_label];
+  if (f.source_key) parts.push(f.source_key);
+  if (f.required) parts.push(t("agentSettings.required"));
+  return parts.join(" · ");
 }
 
 const active = computed(
@@ -199,8 +222,8 @@ const levels = computed<Record<string, CheckLevel>>(() => {
   const out: Record<string, CheckLevel> = {};
   for (const a of AGENTS.value) {
     let level: CheckLevel = "ok";
-    for (const t of TABS) {
-      const c = checkJson(texts[cellId(a.key, t.dir)] ?? "", requiredOf(a, t.dir));
+    for (const tab of TABS.value) {
+      const c = checkJson(texts[cellId(a.key, tab.dir)] ?? "", requiredOf(a, tab.dir));
       if (c.level === "error") {
         level = "error";
         break;
@@ -211,6 +234,11 @@ const levels = computed<Record<string, CheckLevel>>(() => {
   }
   return out;
 });
+/** 导航点的悬浮说明：error 是 JSON 语法错，warn 是缺契约字段。 */
+function stateTitle(level: CheckLevel): string {
+  return level === "error" ? t("agentSettings.jsonSyntaxError") : t("agentSettings.missingContractFields");
+}
+
 const issueCount = computed(() => Object.values(levels.value).filter((l) => l !== "ok").length);
 
 watch(currentId, async () => {
@@ -251,7 +279,7 @@ function onKeydown(e: KeyboardEvent) {
 
 async function save() {
   if (check.value.level === "error") {
-    message.error("JSON 有语法错误，先修正再保存");
+    message.error(t("agentSettings.jsonErrorFixFirst"));
     gotoIssue();
     return;
   }
@@ -261,14 +289,16 @@ async function save() {
   if (!connected.value || storage.value !== "config_revisions") {
     saved.value = { ...saved.value, [currentId.value]: text.value };
     persist();
-    message.warning(connected.value ? "后端没连库，改动只存在本机" : "未连上编排层，改动只存在本机");
+    message.warning(
+      connected.value ? t("agentSettings.saveLocalNoDb") : t("agentSettings.saveLocalNoOrchestrator"),
+    );
     return;
   }
   let content: Record<string, unknown>;
   try {
     content = JSON.parse(text.value) as Record<string, unknown>;
   } catch {
-    message.error("JSON 有语法错误，先修正再保存");
+    message.error(t("agentSettings.jsonErrorFixFirst"));
     gotoIssue();
     return;
   }
@@ -279,11 +309,12 @@ async function save() {
     saved.value = { ...saved.value, [currentId.value]: text.value };
     persist();
     edited.delete(currentId.value);
-    message.success(`已写入服务端 · ${res.version} · ${res.sha256.slice(0, 8)}`);
+    message.success(t("agentSettings.savedToServer", { version: res.version, sha: res.sha256.slice(0, 8) }));
   } catch (e) {
-    if (e instanceof ApiError && e.status === 422) message.error(`字段校验未通过：${e.message}`);
-    else if (e instanceof ApiError && e.status === 503) message.error("后端没连库，暂时存不了");
-    else message.error(`保存失败：${e instanceof ApiError ? e.message : String(e)}`);
+    if (e instanceof ApiError && e.status === 422)
+      message.error(t("agentSettings.validationRejected", { err: e.message }));
+    else if (e instanceof ApiError && e.status === 503) message.error(t("agentSettings.saveNoDb"));
+    else message.error(t("agentSettings.saveFailed", { err: e instanceof ApiError ? e.message : String(e) }));
   } finally {
     saving.value = false;
   }
@@ -292,37 +323,37 @@ async function save() {
 function format() {
   const out = formatJson(text.value);
   if (out === null) {
-    message.error("JSON 有语法错误，无法格式化");
+    message.error(t("agentSettings.jsonErrorNoFormat"));
     gotoIssue();
     return;
   }
   text.value = out;
-  message.success("已格式化为 2 空格缩进");
+  message.success(t("agentSettings.formatted"));
 }
 
 /** 只丢当前这一份的修改：回到 demos 样例，按保存才写回服务端。 */
 function restore() {
   texts[currentId.value] = sampleText(active.value, dir.value);
   edited.add(currentId.value);
-  message.info("已恢复为 demos 默认样例，保存后生效");
+  message.info(t("agentSettings.restoredSample"));
 }
 
 function resetAll() {
   dialog.warning({
-    title: "恢复全部默认",
-    content: "将清空本机保存的所有修改（12 个模式 × 输入/输出共 24 份），确定吗？",
-    positiveText: "恢复",
-    negativeText: "取消",
+    title: t("agentSettings.resetAll"),
+    content: t("agentSettings.resetAllContent"),
+    positiveText: t("agentSettings.restore"),
+    negativeText: t("common.cancel"),
     onPositiveClick: () => {
       saved.value = {};
       persist();
       for (const a of AGENTS.value) {
-        for (const t of TABS) {
-          texts[cellId(a.key, t.dir)] = sampleText(a, t.dir);
-          edited.add(cellId(a.key, t.dir));
+        for (const tab of TABS.value) {
+          texts[cellId(a.key, tab.dir)] = sampleText(a, tab.dir);
+          edited.add(cellId(a.key, tab.dir));
         }
       }
-      message.success("已恢复全部默认样例，逐个保存后写回服务端");
+      message.success(t("agentSettings.resetAllDone"));
     },
   });
 }
@@ -331,13 +362,13 @@ function resetAll() {
 function validateAll() {
   const bad: { key: string; dir: ContractDirection }[] = [];
   for (const a of AGENTS.value) {
-    for (const t of TABS) {
-      const c = checkJson(texts[cellId(a.key, t.dir)] ?? "", requiredOf(a, t.dir));
-      if (c.level !== "ok") bad.push({ key: a.key, dir: t.dir });
+    for (const tab of TABS.value) {
+      const c = checkJson(texts[cellId(a.key, tab.dir)] ?? "", requiredOf(a, tab.dir));
+      if (c.level !== "ok") bad.push({ key: a.key, dir: tab.dir });
     }
   }
   if (!bad.length) {
-    message.success(`24 份契约全部通过校验（${AGENTS.value.length} 个模式 × 2）`);
+    message.success(t("agentSettings.validateAllPass", { n: AGENTS.value.length }));
     return;
   }
   const first = bad[0];
@@ -345,7 +376,9 @@ function validateAll() {
   activeKey.value = first.key;
   dir.value = first.dir;
   dlgOpen.value = true;
-  message.warning(`发现 ${bad.length} 处问题，已跳到第一处：${target?.label ?? first.key}`);
+  message.warning(
+    t("agentSettings.issuesFound", { n: bad.length, name: target?.label ?? first.key }),
+  );
   nextTick(gotoIssue);
 }
 
@@ -385,32 +418,35 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
 <template>
   <PageLayout type="B">
     <template #head>
-      <PageHeader
-        title="Agent 设置"
-        subtitle="12 个 agent 契约列表：每个 agent 两份可编辑格式（输入 / 输出），点格式弹出层编辑 · GET/PUT /api/agents/contracts"
-      >
+      <PageHeader :title="t('nav.agents')" :subtitle="t('agentSettings.subtitle')">
         <template #actions>
           <span
             class="tag"
             :data-level="connected && storage === 'config_revisions' ? 'ok' : 'warn'"
-            :title="connected ? '配置世代表 config_revisions' : '未连上 orchestrator'"
+            :title="connected ? t('agentSettings.storageTitle') : t('agentSettings.notConnectedTitle')"
           >
-            {{ connected ? (storage === "config_revisions" ? "已连后端 · 可写" : "已连后端 · 未连库") : "本机模式" }}
+            {{
+              connected
+                ? storage === "config_revisions"
+                  ? t("agentSettings.connectedWritable")
+                  : t("agentSettings.connectedNoDb")
+                : t("agentSettings.localMode")
+            }}
           </span>
           <span class="tag" :data-level="issueCount ? 'warn' : 'ok'">
-            {{ issueCount ? `${issueCount} 个模式待修` : "全部合法" }}
+            {{ issueCount ? t("agentSettings.modesToFix", { n: issueCount }) : t("agentSettings.allValid") }}
           </span>
           <button type="button" class="btn-secondary" @click="validateAll">
             <Icon name="check" :size="15" />
-            全部校验
+            {{ t("agentSettings.validateAll") }}
           </button>
-          <button type="button" class="btn-secondary" @click="resetAll">恢复全部默认</button>
+          <button type="button" class="btn-secondary" @click="resetAll">{{ t("agentSettings.resetAll") }}</button>
         </template>
       </PageHeader>
     </template>
 
-    <section class="block" aria-label="Agent 契约设置">
-      <SectionHeader title="Agent 契约" :count="AGENTS.length" />
+    <section class="block" :aria-label="t('agentSettings.sectionAria')">
+      <SectionHeader :title="t('agentSettings.contracts')" :count="AGENTS.length" />
       <div class="list">
         <div v-for="a in AGENTS" :key="a.key" class="agent-row">
           <div class="who">
@@ -423,26 +459,26 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
                 v-if="levels[a.key] !== 'ok'"
                 class="state"
                 :data-level="levels[a.key]"
-                :title="levels[a.key] === 'error' ? 'JSON 语法错误' : '缺少契约字段'"
+                :title="stateTitle(levels[a.key])"
               ></span>
             </div>
             <p class="summary aux">{{ a.summary }}</p>
           </div>
           <div class="queues">
             <button type="button" class="qbtn" @click="openDlg(a.key, 'input')">
-              <span class="qside">输入格式 · 收</span>
-              <span class="qname mono">{{ requiredOf(a, "input").slice(0, 3).join(" / ") || "无必填字段" }}</span>
+              <span class="qside">{{ t("agentSettings.inputSide") }}</span>
+              <span class="qname mono">{{ requiredSummary(a, "input") }}</span>
               <span class="qstat tnum">
-                必填 {{ requiredOf(a, "input").length }} · demos/{{ a.source }}
-                <template v-if="a.sourceKind === 'custom'"> · 已定制</template>
+                {{ t("agentSettings.requiredCount", { n: requiredOf(a, "input").length }) }} · demos/{{ a.source }}
+                <template v-if="a.sourceKind === 'custom'"> · {{ t("agentSettings.customized") }}</template>
               </span>
             </button>
             <button type="button" class="qbtn" @click="openDlg(a.key, 'output')">
-              <span class="qside">输出格式 · 发</span>
-              <span class="qname mono">{{ requiredOf(a, "output").slice(0, 3).join(" / ") || "无必填字段" }}</span>
+              <span class="qside">{{ t("agentSettings.outputSide") }}</span>
+              <span class="qname mono">{{ requiredSummary(a, "output") }}</span>
               <span class="qstat tnum">
-                必填 {{ requiredOf(a, "output").length }}
-                <template v-if="a.sourceKind === 'custom'"> · 已定制</template>
+                {{ t("agentSettings.requiredCount", { n: requiredOf(a, "output").length }) }}
+                <template v-if="a.sourceKind === 'custom'"> · {{ t("agentSettings.customized") }}</template>
               </span>
             </button>
           </div>
@@ -452,7 +488,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
 
     <!-- 契约编辑弹层：版式对齐 Event Bus 的队列配置弹层 -->
     <div v-if="dlgOpen" class="overlay" @click.self="dlgOpen = false">
-      <section class="dlg-card" role="dialog" aria-modal="true" :aria-label="`编辑 ${active.key} 的契约`">
+      <section
+        class="dlg-card"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="t('agentSettings.editContractAria', { key: active.key })"
+      >
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">
@@ -468,51 +509,54 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
             <div class="tags">
               <span class="tag mono">{{ active.key }}</span>
               <span v-if="active.role" class="tag" :title="active.role">{{ roleShort }}</span>
-              <span v-if="active.lane" class="tag">{{ LANE_LABELS[active.lane] ?? active.lane }}</span>
-              <span v-if="active.contract?.version" class="tag mono" title="契约账本版本">
+              <span v-if="active.lane" class="tag">{{ laneLabel(active.lane) }}</span>
+              <span
+                v-if="active.contract?.version"
+                class="tag mono"
+                :title="t('agentSettings.contractLedgerVersion')"
+              >
                 {{ active.contract.version }}
               </span>
-              <button type="button" class="x" aria-label="关闭" @click="dlgOpen = false">×</button>
+              <button type="button" class="x" :aria-label="t('common.close')" @click="dlgOpen = false">×</button>
             </div>
           </div>
 
-          <div class="tabs" role="tablist" aria-label="格式方向">
+          <div class="tabs" role="tablist" :aria-label="t('agentSettings.dirAria')">
             <button
-              v-for="t in TABS"
-              :key="t.dir"
+              v-for="tab in TABS"
+              :key="tab.dir"
               type="button"
               role="tab"
               class="tab"
-              :data-active="dir === t.dir"
-              :aria-selected="dir === t.dir"
-              @click="dir = t.dir"
+              :data-active="dir === tab.dir"
+              :aria-selected="dir === tab.dir"
+              @click="dir = tab.dir"
             >
-              {{ t.label }}
-              <span class="tab-count tnum">{{ requiredOf(active, t.dir).length }}</span>
+              {{ tab.label }}
+              <span class="tab-count tnum">{{ requiredOf(active, tab.dir).length }}</span>
             </button>
             <span class="tabs-note">
-              样例 demos/{{ active.source }}<template v-if="active.sourceKind === 'custom'"> · 已定制</template>
+              {{ t("agentSettings.sampleSource", { src: active.source })
+              }}<template v-if="active.sourceKind === 'custom'"> · {{ t("agentSettings.customized") }}</template>
             </span>
           </div>
 
-          <div v-if="activeFields.length" class="fields" aria-label="默认字段">
-            <span class="fields-title">默认字段 {{ activeFields.length }}</span>
+          <div v-if="activeFields.length" class="fields" :aria-label="t('agentSettings.defaultFieldsAria')">
+            <span class="fields-title">{{ t("agentSettings.defaultFieldsCount", { n: activeFields.length }) }}</span>
             <span
               v-for="f in activeFields"
               :key="f.name"
               class="field"
               :data-source="f.source"
               :data-required="f.required ? 'true' : undefined"
-              :title="`${f.source_label}${f.source_key ? ' · ' + f.source_key : ''}${f.required ? ' · 必填' : ''}`"
+              :title="fieldTitle(f)"
             >
               <span class="field-name mono">{{ f.name }}</span>
               <span class="field-type">{{ f.type }}</span>
               <span v-if="f.enum?.length" class="field-enum mono">{{ enumText(f.enum) }}</span>
             </span>
           </div>
-          <p v-else class="fields-empty">
-            本机兜底样例没有字段表：连上编排层后，这里按 stage-contracts.json + nodes.json 显示默认字段。
-          </p>
+          <p v-else class="fields-empty">{{ t("agentSettings.fieldsEmpty") }}</p>
 
           <div class="editor" :data-level="check.level">
             <div ref="gutter" class="gutter" aria-hidden="true">
@@ -526,7 +570,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
               autocapitalize="off"
               autocomplete="off"
               wrap="off"
-              aria-label="JSON 内容"
+              :aria-label="t('agentSettings.jsonAria')"
               @scroll="syncScroll"
               @keydown="onKeydown"
             />
@@ -539,7 +583,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
               v-if="check.level === 'error' && check.line"
               type="button"
               class="loc"
-              title="跳到出错位置"
+              :title="t('agentSettings.gotoIssue')"
               @click="gotoIssue"
             >
               {{ check.line }}:{{ check.column }}
@@ -547,18 +591,20 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
           </div>
 
           <div class="panel-foot">
-            <span class="hint">⌘/Ctrl + S 保存 · Tab 缩进两格 · Esc 关闭</span>
+            <span class="hint">{{ t("agentSettings.editorHint") }}</span>
             <span class="spacer" />
-            <span v-if="dirty" class="hint dirty">未保存</span>
-            <button type="button" class="btn-secondary" @click="format">格式化</button>
-            <button type="button" class="btn-secondary" @click="restore">恢复默认</button>
+            <span v-if="dirty" class="hint dirty">{{ t("common.notSaved") }}</span>
+            <button type="button" class="btn-secondary" @click="format">{{ t("agentSettings.format") }}</button>
+            <button type="button" class="btn-secondary" @click="restore">
+              {{ t("agentSettings.restoreDefault") }}
+            </button>
             <button
               type="button"
               class="btn-primary"
               :disabled="!dirty || check.level === 'error' || saving"
               @click="save"
             >
-              {{ saving ? "保存中…" : "保存" }}
+              {{ saving ? t("common.saving") : t("common.save") }}
             </button>
           </div>
         </div>

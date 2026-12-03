@@ -1,4 +1,5 @@
 import type * as T from "./types";
+import { t } from "../i18n";
 
 export class ApiError extends Error {
   constructor(
@@ -20,7 +21,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
     });
   } catch (e) {
-    throw new ApiError(0, `网络错误：${(e as Error).message}（orchestrator 是否在运行？）`);
+    throw new ApiError(0, t("api.netError", { msg: (e as Error).message }));
   }
   if (!res.ok) {
     let detail = "";

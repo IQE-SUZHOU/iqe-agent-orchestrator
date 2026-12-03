@@ -10,13 +10,15 @@ import { ApiError, api } from "../api/client";
 import type { DailyReport } from "../api/types";
 import { fmtTime, textOf } from "../utils/format";
 import { renderMarkdown } from "../utils/markdown";
+import { t } from "../i18n";
 
 /** A 型长文页（规范 §4.1 §5.10）：日报正文按 Markdown 排版，数据按键值行。 */
 const message = useMessage();
-const TABS = [
-  { key: "md", label: "正文" },
-  { key: "data", label: "数据" },
-];
+// 标签文案存键，切语言时重算
+const TABS = computed(() => [
+  { key: "md", label: t("reports.tabBody") },
+  { key: "data", label: t("reports.tabData") },
+]);
 const tab = ref("md");
 
 function todayStr(): string {
@@ -35,7 +37,7 @@ const bodyHtml = computed(() => renderMarkdown(report.value?.report_md));
 const metricRows = computed(() =>
   Object.entries(report.value?.metrics ?? {}).map(([k, v]) => ({
     k,
-    v: Array.isArray(v) ? `${v.length} 条` : textOf(v, 80),
+    v: Array.isArray(v) ? t("reports.metricCount", { n: v.length }) : textOf(v, 80),
   })),
 );
 
@@ -69,10 +71,10 @@ async function generate() {
   generating.value = true;
   try {
     const res = await api.triggerDaily(day.value);
-    message.success(`已生成 ${day.value} 的日报（${res.status ?? "ok"}）`);
+    message.success(t("reports.generatedOk", { day: day.value, status: res.status ?? "ok" }));
     await load();
   } catch (e) {
-    message.error(`生成失败：${(e as Error).message}`);
+    message.error(t("reports.generateFailed", { msg: (e as Error).message }));
   } finally {
     generating.value = false;
   }
@@ -85,13 +87,13 @@ onMounted(load);
   <PageLayout type="A">
     <template #head>
       <div class="head-row">
-        <h1 class="title">日报</h1>
+        <h1 class="title">{{ t("reports.title") }}</h1>
         <div class="controls">
-          <button type="button" class="btn-icon" aria-label="前一天" @click="shiftDay(-1)">
+          <button type="button" class="btn-icon" :aria-label="t('reports.prevDay')" @click="shiftDay(-1)">
             <Icon name="chevronRight" :size="18" class="flip" />
           </button>
-          <input v-model="day" class="input tnum" type="date" aria-label="日报日期" @change="load" />
-          <button type="button" class="btn-icon" aria-label="后一天" @click="shiftDay(1)">
+          <input v-model="day" class="input tnum" type="date" :aria-label="t('reports.dateLabel')" @change="load" />
+          <button type="button" class="btn-icon" :aria-label="t('reports.nextDay')" @click="shiftDay(1)">
             <Icon name="chevronRight" :size="18" />
           </button>
           <button
@@ -100,7 +102,7 @@ onMounted(load);
             :disabled="generating"
             @click="generate"
           >
-            {{ generating ? "生成中…" : "生成这一天日报" }}
+            {{ generating ? t("reports.generating") : t("reports.generateDay") }}
           </button>
         </div>
       </div>
@@ -114,17 +116,21 @@ onMounted(load);
       <div class="skeleton line-60" />
     </div>
 
-    <EmptyState v-else-if="missing" :title="`没有 ${missing} 的日报`" hint="日报由 reporting.daily 生成；也可以点上方按钮立刻出一版。">
+    <EmptyState
+      v-else-if="missing"
+      :title="t('reports.missingTitle', { day: missing })"
+      :hint="t('reports.missingHint')"
+    >
       <template #action>
         <button type="button" class="btn-secondary" :disabled="generating" @click="generate">
-          生成 {{ missing }} 的日报
+          {{ t("reports.generateFor", { day: missing }) }}
         </button>
       </template>
     </EmptyState>
 
     <template v-else-if="report">
       <p class="meta tnum">
-        报表日 {{ report.day }} · 发布 {{ fmtTime(report.published_at) }}
+        {{ t("reports.metaLine", { day: report.day, time: fmtTime(report.published_at) }) }}
       </p>
 
       <div v-if="tab === 'md'" class="md-body" v-html="bodyHtml" />
@@ -137,7 +143,7 @@ onMounted(load);
           </div>
         </div>
 
-        <p v-if="report.subtasks.length" class="sub">这一天的子任务</p>
+        <p v-if="report.subtasks.length" class="sub">{{ t("reports.subtasksTitle") }}</p>
         <div class="list">
           <ListItem
             v-for="cid in report.subtasks"
@@ -145,10 +151,10 @@ onMounted(load);
             :to="`/subtasks/${cid}`"
             icon="flask"
             :title="cid"
-            description="查看该子任务的分诊过程"
+            :description="t('reports.subtaskDesc')"
           />
         </div>
-        <EmptyState v-if="!report.subtasks.length" title="这天没有记录到子任务" />
+        <EmptyState v-if="!report.subtasks.length" :title="t('reports.noSubtasks')" />
       </template>
     </template>
   </PageLayout>

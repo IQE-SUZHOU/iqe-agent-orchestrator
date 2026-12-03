@@ -23,6 +23,7 @@ import type {
   TaskRow,
 } from "../api/types";
 import { fmtTime, statusTone, textOf } from "../utils/format";
+import { t } from "../i18n";
 
 /** B 型功能列表页（规范 §4.2 §5.2–§5.8 §8.2）：巡检计划。
  *
@@ -37,30 +38,31 @@ const message = useMessage();
 
 const EXEC_LIMIT = 12;
 const LOOKBACKS = ["15m", "1h", "6h", "24h"];
-/** 与后端 STRATEGIES 对齐；文案是人话，不是策略名 */
-const STRATEGY_LABELS: { value: InspectionStrategy; label: string }[] = [
-  { value: "once", label: "跑一次" },
-  { value: "at", label: "指定时刻" },
-  { value: "interval", label: "固定间隔" },
-  { value: "daily", label: "每天" },
-  { value: "cron", label: "cron" },
+/** 与后端 STRATEGIES 对齐；文案是人话，不是策略名。常量只存键，模板里 t()，
+ *  否则语言切换不会重算（规范 §3 坑 1）。 */
+const STRATEGY_LABELS: { value: InspectionStrategy; labelKey: string }[] = [
+  { value: "once", labelKey: "scans.strategyOnce" },
+  { value: "at", labelKey: "scans.strategyAt" },
+  { value: "interval", labelKey: "scans.strategyInterval" },
+  { value: "daily", labelKey: "scans.strategyDaily" },
+  { value: "cron", labelKey: "scans.strategyCron" },
 ];
 /** 间隔只给常用档：太密的计划会把 Jenkins 和 Monitor 一起打爆（后端 30 秒起） */
 const INTERVALS = [
-  { label: "5 分钟", value: 300 },
-  { label: "15 分钟", value: 900 },
-  { label: "1 小时", value: 3600 },
-  { label: "6 小时", value: 21600 },
-  { label: "24 小时", value: 86400 },
+  { labelKey: "scans.interval5m", value: 300 },
+  { labelKey: "scans.interval15m", value: 900 },
+  { labelKey: "scans.interval1h", value: 3600 },
+  { labelKey: "scans.interval6h", value: 21600 },
+  { labelKey: "scans.interval24h", value: 86400 },
 ];
 
 type TileTone = "neutral" | "accent" | "success" | "warning" | "danger";
 /** 状态点色归 StatusTag（§2.1）；图标块只取 §5.5 的五档 tone。 */
 function tileTone(v: string | null | undefined): TileTone {
-  const t = statusTone(v);
-  if (t === "running") return "accent";
-  if (t === "muted") return "neutral";
-  return t;
+  const tone = statusTone(v);
+  if (tone === "running") return "accent";
+  if (tone === "muted") return "neutral";
+  return tone;
 }
 
 /* ── 数据源三层：Jenkins 环境 → pipeline → 地址（环境实体存库，见 jenkins_env_api） ── */
@@ -225,26 +227,37 @@ function planEnvText(p: InspectionPlan): string {
   const ids = Array.from(
     new Set(p.pipelines.map((x) => (typeof x === "string" ? null : x.env_id)).filter(Boolean)),
   ) as string[];
-  return ids.length ? ids.map(envLabel).join(" / ") : "全局配置";
+  return ids.length ? ids.map(envLabel).join(" / ") : t("scans.globalConfig");
 }
 
 function planDesc(p: InspectionPlan): string {
-  const parts = [`环境 ${planEnvText(p)}`, p.strategy_text, pipelineSummary(p) || "没选 pipeline", `回看 ${p.lookback}`];
-  parts.push(p.enabled ? (p.next_run_at ? `下次 ${fmtTime(p.next_run_at, "md")}` : "不会自动再跑") : "已停用");
-  parts.push(`已跑 ${p.run_count} 轮`);
+  const parts = [
+    t("scans.sumEnv", { env: planEnvText(p) }),
+    p.strategy_text,
+    pipelineSummary(p) || t("scans.sumNoPipelines"),
+    t("scans.sumLookback", { lookback: p.lookback }),
+  ];
+  parts.push(
+    p.enabled
+      ? p.next_run_at
+        ? t("scans.sumNext", { time: fmtTime(p.next_run_at, "md") })
+        : t("scans.sumNoAutoRun")
+      : t("common.disabled"),
+  );
+  parts.push(t("scans.sumRuns", { n: p.run_count }));
   const err = p.last_error as { code?: string; detail?: string } | null;
-  if (err?.code) parts.push(`上一轮 ${err.code}`);
+  if (err?.code) parts.push(t("scans.sumLastRun", { code: err.code }));
   return parts.join(" · ");
 }
 
 const COUNT_LABELS: Record<string, string> = {
-  tasks: "task",
-  observed: "观察",
-  promoted: "立案",
-  suppressed: "抑制",
-  subtasks_created: "建子任务",
-  errors_promoted: "错误立案",
-  observed_only: "仅观察",
+  tasks: "scans.countTasks",
+  observed: "scans.countObserved",
+  promoted: "scans.countPromoted",
+  suppressed: "scans.countSuppressed",
+  subtasks_created: "scans.countSubtasksCreated",
+  errors_promoted: "scans.countErrorsPromoted",
+  observed_only: "scans.countObservedOnly",
 };
 
 /** 台账里的计数说人话；没有计数就写「-」，不写 0（0 会被读成「这一轮很干净」）。 */
@@ -252,14 +265,17 @@ function countsText(c: Record<string, number> | null | undefined): string {
   if (!c) return "-";
   const parts = Object.entries(c)
     .filter(([k]) => k !== "plan_id")
-    .map(([k, v]) => (Number.isNaN(Number(v)) ? `${COUNT_LABELS[k] ?? k}` : `${COUNT_LABELS[k] ?? k} ${v}`));
+    .map(([k, v]) => {
+      const label = COUNT_LABELS[k] ? t(COUNT_LABELS[k]) : k;
+      return Number.isNaN(Number(v)) ? label : `${label} ${v}`;
+    });
   return parts.length ? parts.join(" · ") : "-";
 }
 
 function execDesc(e: InspectionExec): string {
   const parts = [
-    e.fire_reason === "manual" ? "人工触发" : "按策略到点",
-    `${e.pipelines.length} 条 pipeline`,
+    e.fire_reason === "manual" ? t("scans.execManual") : t("scans.execScheduled"),
+    t("scans.execPipelineCount", { n: e.pipelines.length }),
     countsText(e.counts),
     fmtTime(e.started_at, "md"),
   ];
@@ -270,7 +286,8 @@ function execDesc(e: InspectionExec): string {
 
 function pipelineSummary(p: InspectionPlan): string {
   const names = p.pipelines.slice(0, 3).map(pipeLabel).join(" · ");
-  const more = p.pipelines.length > 3 ? ` 等 ${p.pipelines.length} 条` : "";
+  const more =
+    p.pipelines.length > 3 ? t("scans.moreCount", { n: p.pipelines.length }) : "";
   return names + more;
 }
 
@@ -363,7 +380,12 @@ async function createEnv() {
       user: ne.value.user.trim(),
       token: ne.value.token,
     });
-    message.success(`环境「${created.name}」已建 · token ${created.has_token ? "已存" : "未配"}`);
+    message.success(
+      t("scans.envCreatedMsg", {
+        name: created.name,
+        state: created.has_token ? t("scans.tokenSaved") : t("scans.tokenNotConfigured"),
+      }),
+    );
     await loadEnvs();
     fEnvId.value = created.env_id; // 建完即选中，pipeline 列表随之按它刷新
     newEnvOpen.value = false;
@@ -433,10 +455,14 @@ async function savePlan() {
   try {
     if (editingId.value) {
       const updated = await api.updateInspection(editingId.value, body);
-      message.success(`计划「${updated.name}」已更新 · ${updated.strategy_text}`);
+      message.success(
+        t("scans.planUpdatedMsg", { name: updated.name, strategy: updated.strategy_text }),
+      );
     } else {
       const created = await api.createInspection(body);
-      message.success(`计划「${created.name}」已建 · ${created.strategy_text}`);
+      message.success(
+        t("scans.planCreatedMsg", { name: created.name, strategy: created.strategy_text }),
+      );
     }
     closeForm();
     await loadAll(); // 只刷新本页数据（不取 totals）
@@ -455,9 +481,18 @@ async function runNow(p: InspectionPlan) {
     const r: ScanResult = await api.runInspection(p.plan_id, false);
     const err = r.error as { code?: string; detail?: string } | null;
     if (r.status === "done") {
-      message.success(`${p.name}：${r.status} · ${countsText(r.counts)}`);
+      message.success(
+        t("scans.runDone", { name: p.name, status: r.status, counts: countsText(r.counts) }),
+      );
     } else {
-      message.error(`${p.name}：${r.status} · ${err?.code ?? ""} ${String(err?.detail ?? "").slice(0, 120)}`);
+      message.error(
+        t("scans.runFailed", {
+          name: p.name,
+          status: r.status,
+          code: err?.code ?? "",
+          detail: String(err?.detail ?? "").slice(0, 120),
+        }),
+      );
     }
     await loadAll();
   } catch (e) {
@@ -470,7 +505,11 @@ async function runNow(p: InspectionPlan) {
 async function toggleEnabled(p: InspectionPlan) {
   try {
     const updated = await api.updateInspection(p.plan_id, { enabled: !p.enabled });
-    message.success(`「${updated.name}」${updated.enabled ? "已启用" : "已停用"}`);
+    message.success(
+      updated.enabled
+        ? t("scans.planEnabledMsg", { name: updated.name })
+        : t("scans.planDisabledMsg", { name: updated.name }),
+    );
     await loadAll();
   } catch (e) {
     message.error((e as Error).message);
@@ -478,10 +517,10 @@ async function toggleEnabled(p: InspectionPlan) {
 }
 
 async function removePlan(p: InspectionPlan) {
-  if (!window.confirm(`删除巡检计划「${p.name}」？执行台账会留下。`)) return;
+  if (!window.confirm(t("scans.deleteConfirm", { name: p.name }))) return;
   try {
     await api.deleteInspection(p.plan_id);
-    message.success(`已删除「${p.name}」`);
+    message.success(t("scans.deletedMsg", { name: p.name }));
     if (editingId.value === p.plan_id) closeForm();
     await loadAll();
   } catch (e) {
@@ -540,8 +579,13 @@ async function runOnce() {
       pipelines: pipelinesArg.length ? pipelinesArg : undefined,
       wait: true,
     });
-    const split = r.tasks?.length ? ` · 拆 ${r.tasks.length} 个 task / ${r.subtasks?.length ?? 0} 个子任务` : "";
-    message.success(`一轮扫描 ${r.scan_id} · ${r.status} · ${countsText(r.counts)}${split}`);
+    const split = r.tasks?.length
+      ? t("scans.scanSplit", { tasks: r.tasks.length, subtasks: r.subtasks?.length ?? 0 })
+      : "";
+    message.success(
+      t("scans.scanRoundMsg", { scanId: r.scan_id, status: r.status, counts: countsText(r.counts) }) +
+        split,
+    );
     await loadAll();
   } catch (e) {
     message.error((e as Error).message);
@@ -566,92 +610,92 @@ onBeforeUnmount(() => {
 <template>
   <PageLayout type="B">
     <PageHeader
-      title="巡检"
-      subtitle="选 pipeline、定策略；到点把 JSON 任务下发给 Monitor"
-      :hint="`编排层每 ${tickS} 秒查一次有没有计划到点（INSPECTION_TICK_S）`"
+      :title="t('scans.title')"
+      :subtitle="t('scans.subtitle')"
+      :hint="t('scans.tickHint', { n: tickS })"
     >
       <template #actions>
         <button class="btn-icon" type="button" @click="loadAll" :disabled="loading">
-          <Icon name="refresh" :size="18" label="刷新" />
+          <Icon name="refresh" :size="18" :label="t('common.refresh')" />
         </button>
         <button class="btn-secondary" type="button" @click="formOpen ? closeForm() : openCreate()">
           <Icon name="plus" :size="16" />
-          {{ formOpen ? "收起表单" : "新建巡检计划" }}
+          {{ formOpen ? t("scans.collapseForm") : t("scans.newPlan") }}
         </button>
       </template>
     </PageHeader>
 
     <!-- 数据源状态：这一行决定「巡检读到的是 Jenkins 真值还是夹具」 -->
     <p class="source-line">
-      <template v-if="!jenkins">读取 Jenkins 状态中…</template>
+      <template v-if="!jenkins">{{ t("scans.jenkinsReading") }}</template>
       <template v-else-if="jenkins.configured && jenkins.reachable">
-        Jenkins 已连上 · {{ jenkins.jobs }} 条 pipeline 可读 · {{ jenkins.server }}
-        <span v-if="jenkins.jenkins_version" class="muted">（{{ jenkins.jenkins_version }}）</span>
+        {{ t("scans.jenkinsConnected", { jobs: jenkins.jobs, server: jenkins.server }) }}
+        <span v-if="jenkins.jenkins_version" class="muted">· {{ jenkins.jenkins_version }}</span>
       </template>
       <template v-else-if="!jenkins.configured">
-        <Icon name="warning" :size="14" /> Jenkins 未配置（JENKINS_URL 为空）：计划照样能建，但到点那一轮
-        Monitor 会明确回 blocked，不会拿夹具冒充真值
+        <Icon name="warning" :size="14" /> {{ t("scans.jenkinsNotConfigured") }}
       </template>
       <template v-else>
-        <Icon name="warning" :size="14" /> Jenkins 连不上：{{ jenkins.error?.code ?? "unreachable" }} ·
+        <Icon name="warning" :size="14" />
+        {{ t("scans.jenkinsUnreachable", { code: jenkins.error?.code ?? "unreachable" }) }} ·
         {{ jenkins.detail ?? textOf(jenkins.error) }}
       </template>
     </p>
 
     <p v-if="error" class="err">{{ error }}</p>
     <p v-if="!schedulerEnabled" class="err-hint">
-      调度器没开（SCHEDULER_ENABLED=false）：计划会存下来，但到点不会自动下发，只能手动「立即跑一轮」。
+      {{ t("scans.schedulerOff") }}
     </p>
 
     <!-- 新建 / 编辑表单：无底色，只用留白分组（§2.4） -->
     <section v-if="formOpen" class="form">
-      <SectionHeader :title="editingId ? '编辑巡检计划' : '新建巡检计划'" />
+      <SectionHeader :title="editingId ? t('scans.editPlan') : t('scans.newPlan')" />
 
       <div class="field">
-        <span class="field-label">计划名</span>
-        <input v-model="fName" class="input" placeholder="例如：SUT 每日巡检" maxlength="80" />
+        <span class="field-label">{{ t("scans.name") }}</span>
+        <input v-model="fName" class="input" :placeholder="t('scans.namePlaceholder')" maxlength="80" />
       </div>
 
       <!-- ① Jenkins 环境：下拉选已有 + 内联新建子表单 + 连通性测试（三层的第一层） -->
       <div class="field column">
-        <span class="field-label">Jenkins 环境</span>
+        <span class="field-label">{{ t("scans.jenkinsEnv") }}</span>
         <div class="env-picker">
           <select v-model="fEnvId" class="input env-select">
-            <option :value="null">不指定（用编排层 JENKINS_URL 环境变量 / 或手填地址）</option>
+            <option :value="null">{{ t("scans.envNotSpecified") }}</option>
             <option v-for="e in envs" :key="e.env_id" :value="e.env_id">
-              {{ e.name }} · {{ e.base_url }}{{ e.has_token ? "" : "（未配 token）" }}
+              {{ e.name }} · {{ e.base_url }}{{ e.has_token ? "" : t("scans.tokenMissing") }}
             </option>
           </select>
           <button class="btn-secondary" type="button" :disabled="!fEnvId || envTesting" @click="testEnv">
-            {{ envTesting ? "测试中…" : "测试连接" }}
+            {{ envTesting ? t("scans.testing") : t("scans.testConnection") }}
           </button>
           <button class="link-btn" type="button" @click="newEnvOpen = !newEnvOpen">
-            <Icon name="plus" :size="14" /> 新建环境
+            <Icon name="plus" :size="14" /> {{ t("scans.newEnv") }}
           </button>
         </div>
         <p v-if="envTest" :class="['env-test-result', envTest.ok ? 'ok' : 'bad']">
           <Icon :name="envTest.ok ? 'check' : 'warning'" :size="13" />
-          {{ envTest.ok ? `连通 · 读到 ${envTest.jobs} 条 pipeline` : (envTest.error ?? "连不上") }}
+          {{ envTest.ok ? t("scans.envTestOk", { n: envTest.jobs }) : (envTest.error ?? t("scans.envTestFail")) }}
         </p>
         <div v-if="newEnvOpen" class="env-new">
           <div class="env-new-grid">
-            <input v-model="ne.name" class="input" placeholder="环境名（如：内网 Jenkins）" maxlength="40" />
-            <input v-model="ne.base_url" class="input" placeholder="地址 http://host:port（勿含账号密码）" />
-            <input v-model="ne.user" class="input" placeholder="user（Jenkins 用户名）" />
-            <input v-model="ne.token" class="input" type="password" placeholder="token（API Token / 密码）" autocomplete="new-password" />
+            <input v-model="ne.name" class="input" :placeholder="t('scans.newEnvNamePlaceholder')" maxlength="40" />
+            <input v-model="ne.base_url" class="input" :placeholder="t('scans.newEnvUrlPlaceholder')" />
+            <input v-model="ne.user" class="input" :placeholder="t('scans.newEnvUserPlaceholder')" />
+            <input v-model="ne.token" class="input" type="password" :placeholder="t('scans.newEnvTokenPlaceholder')" autocomplete="new-password" />
           </div>
           <div class="env-new-foot">
-            <span class="field-note">token 存库、永不回显；编辑留空即保留原值。</span>
+            <span class="field-note">{{ t("scans.tokenNote") }}</span>
             <button class="btn-primary sm" type="button" :disabled="neSaving" @click="createEnv">
-              {{ neSaving ? "创建中…" : "创建并选中" }}
+              {{ neSaving ? t("scans.envCreating") : t("scans.createAndSelect") }}
             </button>
           </div>
         </div>
       </div>
 
       <div class="field column">
-        <span class="field-label">② 巡检哪些 pipeline{{ fEnvId ? "（该环境下）" : "" }}</span>
-        <input v-model="pipelineQuery" class="input jobs" placeholder="搜索 pipeline 名（从 Jenkins 读来的）" />
+        <span class="field-label">{{ t("scans.fieldPipelines") }}{{ fEnvId ? t("scans.inThisEnv") : "" }}</span>
+        <input v-model="pipelineQuery" class="input jobs" :placeholder="t('scans.searchPipelinePlaceholder')" />
         <div v-if="pipelines?.configured && pipelines.items.length" class="chips">
           <button
             v-for="p in pipelineChoices"
@@ -663,16 +707,18 @@ onBeforeUnmount(() => {
           >
             {{ p.name }}
           </button>
-          <span v-if="!pipelineChoices.length" class="field-note">没有匹配的，换个关键词</span>
+          <span v-if="!pipelineChoices.length" class="field-note">{{ t("scans.noMatch") }}</span>
         </div>
         <p v-else class="field-note">
           <Icon name="warning" :size="13" />
           {{
             pipelines
-              ? `读不到 pipeline 列表：${pipelines.error ?? pipelines.message ?? "未配置 Jenkins"}`
-              : "读取 pipeline 列表…"
+              ? t("scans.pipelinesLoadFailed", {
+                  err: pipelines.error ?? pipelines.message ?? t("scans.jenkinsNotConfiguredShort"),
+                })
+              : t("scans.pipelinesLoading")
           }}
-          —— 也可以直接写全名（Jenkins 上的路径，例如 CI_Infra/deploy-linux-os）
+          {{ t("scans.fullnameHint") }}
         </p>
         <div v-if="selectedPipelines.length" class="chips">
           <button
@@ -682,14 +728,14 @@ onBeforeUnmount(() => {
             type="button"
             @click="dropPipeline(name)"
           >
-            {{ name }} <Icon name="close" :size="13" label="移除" />
+            {{ name }} <Icon name="close" :size="13" :label="t('scans.remove')" />
           </button>
         </div>
-        <input v-model="fManual" class="input jobs" placeholder="或手填完整 URL / 全名，逗号分隔" />
-        <span class="field-note">最多 20 条。选了环境写路径名即可（下发时自动带该环境凭据）；不选环境可手填完整 URL。</span>
+        <input v-model="fManual" class="input jobs" :placeholder="t('scans.manualPipelinePlaceholder')" />
+        <span class="field-note">{{ t("scans.pipelineMaxNote") }}</span>
         <!-- ③ 地址：每条已选 pipeline 展示将下发的完整地址 -->
         <div v-if="selectedPipelines.length" class="addr-preview">
-          <span class="field-label">③ 下发地址</span>
+          <span class="field-label">{{ t("scans.dispatchAddresses") }}</span>
           <ul class="addr-list">
             <li v-for="name in selectedPipelines" :key="name" class="mono">{{ pipelineAddress(name) }}</li>
           </ul>
@@ -697,7 +743,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="field">
-        <span class="field-label">策略</span>
+        <span class="field-label">{{ t("scans.strategy") }}</span>
         <div class="chips">
           <button
             v-for="s in STRATEGY_LABELS"
@@ -707,13 +753,13 @@ onBeforeUnmount(() => {
             :aria-pressed="fStrategy === s.value"
             @click="fStrategy = s.value"
           >
-            {{ s.label }}
+            {{ t(s.labelKey) }}
           </button>
         </div>
       </div>
 
       <div v-if="fStrategy === 'interval'" class="field">
-        <span class="field-label">间隔</span>
+        <span class="field-label">{{ t("scans.interval") }}</span>
         <div class="chips">
           <button
             v-for="it in INTERVALS"
@@ -723,39 +769,39 @@ onBeforeUnmount(() => {
             :aria-pressed="fInterval === it.value"
             @click="fInterval = it.value"
           >
-            {{ it.label }}
+            {{ t(it.labelKey) }}
           </button>
         </div>
         <input v-model.number="fInterval" class="input num" type="number" min="30" max="2592000" />
-        <span class="field-note">秒（30 秒起，30 天内）</span>
+        <span class="field-note">{{ t("scans.intervalNote") }}</span>
       </div>
 
       <div v-if="fStrategy === 'daily'" class="field">
-        <span class="field-label">每天</span>
+        <span class="field-label">{{ t("scans.strategyDaily") }}</span>
         <input v-model="fDailyAt" class="input num" type="time" />
-        <span class="field-note">按 {{ browserTz || "浏览器" }} 时刻判定</span>
+        <span class="field-note">{{ t("scans.judgeDaily", { tz: browserTz || t("scans.byBrowser") }) }}</span>
       </div>
 
       <div v-if="fStrategy === 'at'" class="field">
-        <span class="field-label">时刻</span>
+        <span class="field-label">{{ t("scans.atTime") }}</span>
         <input v-model="fAt" class="input wide" type="datetime-local" />
-        <span class="field-note">按 {{ browserTz || "浏览器" }} 时刻判定；跑完就不再自动跑</span>
+        <span class="field-note">{{ t("scans.judgeOnce", { tz: browserTz || t("scans.byBrowser") }) }}</span>
       </div>
 
       <div v-if="fStrategy === 'cron'" class="field">
         <span class="field-label">cron</span>
-        <input v-model="fCron" class="input wide" placeholder="分 时 日 月 周" />
+        <input v-model="fCron" class="input wide" :placeholder="t('scans.cronFieldsPlaceholder')" />
         <span class="field-note">
-          五段，按 {{ browserTz || "浏览器" }} 判定；周日写 0 或 7。例：30 9 * * 1-5
+          {{ t("scans.judgeCron", { tz: browserTz || t("scans.byBrowser") }) }}
         </span>
       </div>
 
       <div v-if="fStrategy === 'once'" class="field">
-        <span class="field-note">「跑一次」没有额外参数：保存后点「立即跑一轮」，跑完这条就不会再自动跑。</span>
+        <span class="field-note">{{ t("scans.onceNote") }}</span>
       </div>
 
       <div class="field">
-        <span class="field-label">回看窗口</span>
+        <span class="field-label">{{ t("scans.lookback") }}</span>
         <div class="chips">
           <button
             v-for="lb in LOOKBACKS"
@@ -768,37 +814,37 @@ onBeforeUnmount(() => {
             {{ lb }}
           </button>
         </div>
-        <span class="field-note">只处理这个窗口内的构建（最多 168h）</span>
+        <span class="field-note">{{ t("scans.lookbackNote") }}</span>
       </div>
 
       <div class="field">
-        <span class="field-label">自动巡检</span>
+        <span class="field-label">{{ t("scans.autoInspect") }}</span>
         <button class="chip" type="button" :aria-pressed="fEnabled" @click="fEnabled = !fEnabled">
-          {{ fEnabled ? "启用" : "停用" }}
+          {{ fEnabled ? t("scans.stateEnabled") : t("scans.stateDisabled") }}
         </button>
-        <span class="field-note">停用只是不再自动下发，计划与台账都留着</span>
+        <span class="field-note">{{ t("scans.toggleNote") }}</span>
       </div>
 
       <div class="field">
         <button class="btn-primary" type="button" @click="savePlan" :disabled="saving">
-          {{ saving ? "保存中…" : editingId ? "保存修改" : "保存计划" }}
+          {{ saving ? t("common.saving") : editingId ? t("scans.saveChanges") : t("scans.savePlan") }}
         </button>
-        <button class="btn-secondary" type="button" @click="closeForm">取消</button>
+        <button class="btn-secondary" type="button" @click="closeForm">{{ t("common.cancel") }}</button>
       </div>
     </section>
 
     <!-- 计划列表 -->
-    <SectionHeader title="巡检计划" :count="plans.length" />
+    <SectionHeader :title="t('scans.plansSection')" :count="plans.length" />
     <div v-if="loading && !plans.length" class="list">
       <div v-for="i in 3" :key="i" class="skeleton row-skeleton" />
     </div>
     <EmptyState
       v-else-if="!plans.length"
-      title="还没有巡检计划"
-      hint="建一条：选几条 pipeline，定个策略（跑一次 / 指定时刻 / 固定间隔 / 每天 / cron），到点编排层就把 JSON 任务发到 Monitor 的队列。"
+      :title="t('scans.plansEmptyTitle')"
+      :hint="t('scans.plansEmptyHint')"
     >
       <template #action>
-        <button class="btn-secondary" type="button" @click="openCreate">新建巡检计划</button>
+        <button class="btn-secondary" type="button" @click="openCreate">{{ t("scans.newPlan") }}</button>
       </template>
     </EmptyState>
     <div v-else class="list">
@@ -811,7 +857,7 @@ onBeforeUnmount(() => {
         :tone="tileTone(p.enabled ? (p.last_error ? 'blocked' : 'done') : 'skipped')"
       >
         <template #badge>
-          <StatusTag :value="p.enabled ? 'ready' : 'skipped'" :label="p.enabled ? '启用' : '停用'" />
+          <StatusTag :value="p.enabled ? 'ready' : 'skipped'" :label="p.enabled ? t('scans.stateEnabled') : t('scans.stateDisabled')" />
         </template>
         <template #control>
           <span class="row-actions">
@@ -822,24 +868,24 @@ onBeforeUnmount(() => {
               @click="runNow(p)"
             >
               <Icon name="replay" :size="14" />
-              {{ runningIds.has(p.plan_id) ? "下发中…" : "立即跑一轮" }}
+              {{ runningIds.has(p.plan_id) ? t("scans.dispatching") : t("scans.runNow") }}
             </button>
             <button class="row-btn" type="button" @click="toggleEnabled(p)">
-              {{ p.enabled ? "停用" : "启用" }}
+              {{ p.enabled ? t("scans.actionDisable") : t("scans.actionEnable") }}
             </button>
-            <button class="row-btn" type="button" @click="openEdit(p)">编辑</button>
-            <button class="row-btn danger" type="button" @click="removePlan(p)">删除</button>
+            <button class="row-btn" type="button" @click="openEdit(p)">{{ t("common.edit") }}</button>
+            <button class="row-btn danger" type="button" @click="removePlan(p)">{{ t("common.delete") }}</button>
           </span>
         </template>
       </ListItem>
       <p class="field-note">
-        「立即跑一轮」是人工补一轮，不会把计划自己的下次时刻挪走；按点跑的是策略。
+        {{ t("scans.runNowNote") }}
       </p>
     </div>
 
     <!-- 执行台账 -->
-    <SectionHeader title="最近执行" :count="execs.length" />
-    <EmptyState v-if="!execs.length" title="还没有巡检执行记录" hint="计划到点或被手动跑一轮以后，这里会出现台账。" />
+    <SectionHeader :title="t('scans.recentExecs')" :count="execs.length" />
+    <EmptyState v-if="!execs.length" :title="t('scans.execsEmptyTitle')" :hint="t('scans.execsEmptyHint')" />
     <div v-else class="list">
       <ListItem
         v-for="e in execs"
@@ -854,14 +900,13 @@ onBeforeUnmount(() => {
         </template>
       </ListItem>
       <p class="field-note">
-        每条 pipeline 的名字与数量都记在台账里（计划后来被改也不影响这轮的历史）；
-        scan_id 对应扫描台账那一轮。
+        {{ t("scans.execLedgerNote") }}
       </p>
     </div>
 
     <!-- 扫描台账（含夹具那类）：点行展开该轮的 task 拆分明细 -->
-    <SectionHeader title="扫描台账" :count="scans.length" />
-    <EmptyState v-if="!scans.length" title="还没有扫描记录" hint="巡检计划跑一轮，或下面手动跑一轮，都会留下记录。" />
+    <SectionHeader :title="t('scans.scanLedger')" :count="scans.length" />
+    <EmptyState v-if="!scans.length" :title="t('scans.scansEmptyTitle')" :hint="t('scans.scansEmptyHint')" />
     <div v-else class="list">
       <template v-for="s in scans" :key="s.scan_id">
         <ListItem
@@ -872,47 +917,47 @@ onBeforeUnmount(() => {
           @click="toggleScan(s.scan_id)"
         >
           <template #control>
-            <span class="scan-expand" aria-hidden="true">{{ expandedScanId === s.scan_id ? "收起" : "拆分" }}</span>
+            <span class="scan-expand" aria-hidden="true">{{ expandedScanId === s.scan_id ? t("scans.collapse") : t("scans.breakdown") }}</span>
             <StatusTag :value="s.status" />
           </template>
         </ListItem>
         <div v-if="expandedScanId === s.scan_id" class="scan-tasks">
-          <p v-if="scanTasksLoading" class="field-note">读取 task 拆分…</p>
+          <p v-if="scanTasksLoading" class="field-note">{{ t("scans.breakdownLoading") }}</p>
           <template v-else-if="scanTasks.length">
-            <p v-for="t in scanTasks" :key="t.task_id" class="scan-task mono">
-              <StatusTag :value="t.status" />
-              <span class="scan-task-pipeline">{{ t.pipeline }}</span>
+            <p v-for="task in scanTasks" :key="task.task_id" class="scan-task mono">
+              <StatusTag :value="task.status" />
+              <span class="scan-task-pipeline">{{ task.pipeline }}</span>
               <span class="scan-task-meta">
-                {{ t.source }} · 子任务 {{ t.subtask_closed ?? 0 }}/{{ t.subtask_count ?? 0 }}
+                {{ task.source }} · {{ t("scans.subtaskRatio", { closed: task.subtask_closed ?? 0, total: task.subtask_count ?? 0 }) }}
               </span>
-              <span class="scan-task-id">{{ t.task_id }}</span>
+              <span class="scan-task-id">{{ task.task_id }}</span>
             </p>
-            <p class="field-note">每个 pipeline 一个 task；subtask 明细在「任务」页点开这条 task 看。</p>
+            <p class="field-note">{{ t("scans.taskSplitNote") }}</p>
           </template>
-          <p v-else class="field-note">这一轮没有拆出 task（可能被 blocked 在数据源检查）。</p>
+          <p v-else class="field-note">{{ t("scans.noTaskNote") }}</p>
         </div>
       </template>
     </div>
 
     <!-- 一次性巡检：选 pipeline 或手填 URL，每个 pipeline 拆一个 task -->
     <section class="form manual">
-      <SectionHeader title="一次性巡检（不建计划）" />
+      <SectionHeader :title="t('scans.oneOffTitle')" />
       <p class="field-note">
-        每个 pipeline 拆一个 task 进 Monitor 队列；只选/填 pipeline 不选场景时，读的是演示夹具
-        （观测会标 <code>mock-jenkins</code>），<strong>不是 Jenkins 真值</strong>。要看真值就建一条巡检计划。
+        {{ t("scans.oneOffNoteA") }} <code>mock-jenkins</code>{{ t("scans.oneOffNoteB")
+        }}<strong>{{ t("scans.oneOffNoteC") }}</strong>{{ t("scans.oneOffNoteD") }}
       </p>
       <div class="field column">
-        <span class="field-label">Jenkins 环境</span>
+        <span class="field-label">{{ t("scans.jenkinsEnv") }}</span>
         <select v-model="manualEnvId" class="input env-select">
-          <option :value="null">不指定（用编排层 JENKINS_URL 环境变量 / 或手填地址）</option>
+          <option :value="null">{{ t("scans.envNotSpecified") }}</option>
           <option v-for="e in envs" :key="e.env_id" :value="e.env_id">
-            {{ e.name }} · {{ e.base_url }}{{ e.has_token ? "" : "（未配 token）" }}
+            {{ e.name }} · {{ e.base_url }}{{ e.has_token ? "" : t("scans.tokenMissing") }}
           </option>
         </select>
       </div>
       <div class="field column">
-        <span class="field-label">从 Jenkins 拉取</span>
-        <input v-model="manualPipelineQuery" class="input jobs" placeholder="搜索 pipeline 名" />
+        <span class="field-label">{{ t("scans.pullFromJenkins") }}</span>
+        <input v-model="manualPipelineQuery" class="input jobs" :placeholder="t('scans.searchPipelineShortPlaceholder')" />
         <div v-if="manualPipelinesList?.configured && manualPipelinesList.items.length" class="chips">
           <button
             v-for="p in manualPipelineChoices"
@@ -924,16 +969,21 @@ onBeforeUnmount(() => {
           >
             {{ p.name }}
           </button>
-          <span v-if="!manualPipelineChoices.length" class="field-note">没有匹配的，换个关键词</span>
+          <span v-if="!manualPipelineChoices.length" class="field-note">{{ t("scans.noMatch") }}</span>
         </div>
         <p v-else class="field-note">
           <Icon name="warning" :size="13" />
           {{
             manualPipelinesList
-              ? `拉取不了 pipeline 列表：${manualPipelinesList.error ?? manualPipelinesList.message ?? "未配置 Jenkins"}`
-              : "读取 pipeline 列表…"
+              ? t("scans.pipelinesFetchFailed", {
+                  err:
+                    manualPipelinesList.error ??
+                    manualPipelinesList.message ??
+                    t("scans.jenkinsNotConfiguredShort"),
+                })
+              : t("scans.pipelinesLoading")
           }}
-          —— 选个环境，或直接在下面手填 URL
+          {{ t("scans.pickEnvOrManual") }}
         </p>
         <div v-if="manualPipelines.length" class="chips">
           <button
@@ -943,22 +993,22 @@ onBeforeUnmount(() => {
             type="button"
             @click="toggleManualPipeline(name)"
           >
-            {{ name }} <Icon name="close" :size="13" label="移除" />
+            {{ name }} <Icon name="close" :size="13" :label="t('scans.remove')" />
           </button>
         </div>
       </div>
       <div class="field column">
-        <label class="field-label" for="manual-urls">手填 pipeline URL</label>
+        <label class="field-label" for="manual-urls">{{ t("scans.manualUrlsLabel") }}</label>
         <textarea
           id="manual-urls"
           v-model="manualUrls"
           class="input jobs urls"
           rows="3"
-          placeholder="每行一条：完整 Jenkins pipeline URL 或名字，不校验合法性，请求失败会明确回 blocked"
+          :placeholder="t('scans.manualUrlsPlaceholder')"
         />
       </div>
       <div class="field">
-        <span class="field-label">回看窗口</span>
+        <span class="field-label">{{ t("scans.lookback") }}</span>
         <div class="chips">
           <button
             v-for="lb in LOOKBACKS"
@@ -972,7 +1022,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <button class="btn-secondary" type="button" @click="runOnce" :disabled="manualRunning">
-          {{ manualRunning ? "巡检中…" : "手动跑一轮" }}
+          {{ manualRunning ? t("scans.inspecting") : t("scans.manualRun") }}
         </button>
       </div>
     </section>

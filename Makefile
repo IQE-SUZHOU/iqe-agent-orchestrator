@@ -6,7 +6,7 @@ PKGS   = orchestrator agents
 #: 接口审计要比对的运行实例（本机或 NodePort）
 ORCH_BASE ?= http://127.0.0.1:8080
 
-.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check bigscreen-probe bs3d-live ui-hosting web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
+.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check bigscreen-probe bs3d-live ui-hosting i18n-check web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -101,6 +101,11 @@ bigscreen-probe:
 # 需要先 `make web-ui` 或设置 IQE_WEB_DIST 指向已构建的 dist。
 ui-hosting:
 	$(PY) -m iqe_orchestrator.tools.hosting_smoke
+
+# 界面文案 i18n 自检（纯前端、离线）：zh/en 成对、键不跨文件重复、
+# 页面与组件里不留硬编码中文、t("…") 引用的键都必须存在。
+i18n-check:
+	cd web-ui && node scripts/i18n_audit.mjs
 
 # 大屏实时层（live.js）的离线契约自测：不连后端、不碰 broker，只验帧解析与「无真值不编造」。
 bs3d-live:

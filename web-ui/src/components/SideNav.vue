@@ -5,6 +5,7 @@ import Icon from "./ui/Icon.vue";
 import { useChat } from "../stores/chat";
 import { openSettings, settingsOpen } from "../stores/settings";
 import { relTime } from "../utils/format";
+import { t } from "../i18n";
 import type { IconName } from "./icons";
 
 /**
@@ -15,31 +16,37 @@ import type { IconName } from "./icons";
  */
 interface NavItem {
   key: string;
-  label: string;
+  /** 存文案键而非文案本身：常量在模块顶层求值，直接写 t() 会导致切语言后不变。 */
+  labelKey: string;
   icon: IconName;
   to: string;
 }
 
 const GROUPS: NavItem[][] = [
-  [{ key: "chat", label: "助手", icon: "chat", to: "/" }],
+  [{ key: "chat", labelKey: "nav.chat", icon: "chat", to: "/" }],
   [
-    { key: "dashboard", label: "工作台", icon: "dashboard", to: "/dashboard" },
-    { key: "tasks", label: "任务", icon: "tasks", to: "/tasks" },
-    { key: "plans", label: "计划", icon: "plans", to: "/plans" },
+    { key: "dashboard", labelKey: "nav.dashboard", icon: "dashboard", to: "/dashboard" },
+    { key: "tasks", labelKey: "nav.tasks", icon: "tasks", to: "/tasks" },
+    { key: "plans", labelKey: "nav.plans", icon: "plans", to: "/plans" },
   ],
   [
-    { key: "scans", label: "巡检", icon: "scans", to: "/scans" },
-    { key: "reports", label: "日报", icon: "report", to: "/reports" },
-    { key: "ops", label: "运行状态", icon: "ops", to: "/ops" },
-    { key: "workflows", label: "Workflow 编排", icon: "flow", to: "/workflows" },
-    { key: "agents", label: "Agent 设置", icon: "layers", to: "/agents" },
+    { key: "scans", labelKey: "nav.scans", icon: "scans", to: "/scans" },
+    { key: "reports", labelKey: "nav.reports", icon: "report", to: "/reports" },
+    { key: "ops", labelKey: "nav.ops", icon: "ops", to: "/ops" },
+    { key: "workflows", labelKey: "nav.workflows", icon: "flow", to: "/workflows" },
+    { key: "agents", labelKey: "nav.agents", icon: "layers", to: "/agents" },
     // 调试：给单个 agent 投模拟数据（发送接口待补，页面已把缺口写清楚）
-    { key: "debug", label: "点我试试", icon: "flask", to: "/debug" },
+    { key: "debug", labelKey: "nav.debug", icon: "flask", to: "/debug" },
     // Event Bus：每个 agent 对接消息队列的参数（读写接口待补，现值取自本机镜像）
-    { key: "bus", label: "Event Bus", icon: "inbox", to: "/bus" },
+    { key: "bus", labelKey: "nav.bus", icon: "inbox", to: "/bus" },
   ],
 ];
-const SETTINGS: NavItem = { key: "settings", label: "设置", icon: "settings", to: "/settings" };
+const SETTINGS: NavItem = {
+  key: "settings",
+  labelKey: "nav.settings",
+  icon: "settings",
+  to: "/settings",
+};
 const NAV = GROUPS.flat();
 
 const route = useRoute();
@@ -101,10 +108,11 @@ function isActive(item: NavItem): boolean {
 
 /* ---- 会话树 ---- */
 type SessionFilter = "all" | "unread" | "done";
+/** 存键，模板里 t()，切语言才跟得上。 */
 const FILTER_LABEL: Record<SessionFilter, string> = {
-  all: "全部会话",
-  unread: "只看待回应",
-  done: "只看已完成",
+  all: "nav.filterAll",
+  unread: "nav.filterUnread",
+  done: "nav.filterDone",
 };
 const searchOpen = ref(false);
 const search = ref("");
@@ -142,14 +150,14 @@ function openSession(id: string) {
 </script>
 
 <template>
-  <aside id="sidenav" class="sidenav" :data-expanded="expanded" aria-label="导航侧栏">
+  <aside id="sidenav" class="sidenav" :data-expanded="expanded" :aria-label="t('nav.sidenavAria')">
     <!-- 折叠态：图标轨 -->
     <div v-if="!expanded" class="rail">
       <button
         v-if="canExpand"
         type="button"
         class="rail-item"
-        aria-label="展开侧栏"
+        :aria-label="t('nav.expandSidebar')"
         aria-controls="sidenav"
         aria-expanded="false"
         @click="toggleSidebar"
@@ -157,7 +165,7 @@ function openSession(id: string) {
         <Icon name="panelLeft" :size="20" />
       </button>
 
-      <nav class="rail-nav" aria-label="功能导航">
+      <nav class="rail-nav" :aria-label="t('nav.funcNavAria')">
         <div v-for="(group, gi) in GROUPS" :key="gi" class="rail-group">
           <RouterLink
             v-for="item in group"
@@ -165,7 +173,7 @@ function openSession(id: string) {
             :to="item.to"
             class="rail-item"
             :data-active="isActive(item)"
-            :aria-label="item.label"
+            :aria-label="t(item.labelKey)"
             :aria-current="isActive(item) ? 'page' : undefined"
           >
             <Icon :name="item.icon" :size="20" />
@@ -177,7 +185,7 @@ function openSession(id: string) {
         type="button"
         class="rail-item rail-settings"
         :data-active="settingsOpen"
-        :aria-label="SETTINGS.label"
+        :aria-label="t(SETTINGS.labelKey)"
         aria-haspopup="dialog"
         @click="openSettings"
       >
@@ -189,13 +197,13 @@ function openSession(id: string) {
     <div v-else class="sidebar">
       <div class="brand">
         <Icon name="logo" :size="22" />
-        <span class="brand-name">IQE 控制台</span>
+        <span class="brand-name">{{ t("nav.brand") }}</span>
         <span class="brand-badge">ORCHESTRATOR</span>
         <button
           v-if="canExpand"
           type="button"
           class="collapse"
-          aria-label="收起侧栏"
+          :aria-label="t('nav.collapseSidebar')"
           aria-controls="sidenav"
           aria-expanded="true"
           @click="toggleSidebar"
@@ -206,10 +214,10 @@ function openSession(id: string) {
 
       <button type="button" class="new-session" @click="startSession">
         <Icon name="plus" :size="16" />
-        <span>New Session</span>
+        <span>{{ t("nav.newSession") }}</span>
       </button>
 
-      <nav class="nav" aria-label="功能导航">
+      <nav class="nav" :aria-label="t('nav.funcNavAria')">
         <RouterLink
           v-for="item in NAV"
           :key="item.key"
@@ -219,18 +227,18 @@ function openSession(id: string) {
           :aria-current="isActive(item) ? 'page' : undefined"
         >
           <Icon :name="item.icon" :size="17" />
-          <span class="nav-label">{{ item.label }}</span>
+          <span class="nav-label">{{ t(item.labelKey) }}</span>
         </RouterLink>
       </nav>
 
       <div class="group-head">
-        <span class="group-title">会话</span>
+        <span class="group-title">{{ t("nav.sessions") }}</span>
         <span class="group-tools">
           <button
             type="button"
             class="tool"
             :aria-pressed="searchOpen"
-            aria-label="搜索会话"
+            :aria-label="t('nav.searchSession')"
             @click="searchOpen = !searchOpen"
           >
             <Icon name="search" :size="16" />
@@ -238,13 +246,13 @@ function openSession(id: string) {
           <button
             type="button"
             class="tool"
-            :aria-label="FILTER_LABEL[filter]"
-            :title="FILTER_LABEL[filter]"
+            :aria-label="t(FILTER_LABEL[filter])"
+            :title="t(FILTER_LABEL[filter])"
             @click="cycleFilter"
           >
             <Icon name="filter" :size="16" />
           </button>
-          <button type="button" class="tool" aria-label="新建会话" @click="startSession">
+          <button type="button" class="tool" :aria-label="t('nav.newSession')" @click="startSession">
             <Icon name="plus" :size="16" />
           </button>
         </span>
@@ -255,8 +263,8 @@ function openSession(id: string) {
         v-model="search"
         class="input tree-search"
         type="search"
-        placeholder="搜索会话标题"
-        aria-label="搜索会话标题"
+        :placeholder="t('nav.searchPlaceholder')"
+        :aria-label="t('nav.searchPlaceholder')"
       />
 
       <!-- 树区是侧栏内唯一滚动容器（§3.2 规则 2） -->
@@ -272,24 +280,30 @@ function openSession(id: string) {
           <span
             class="dot"
             :data-status="statusOf(s)"
-            :title="statusOf(s) === 'unread' ? '待回应' : statusOf(s) === 'running' ? '进行中' : '已完成'"
+            :title="
+              statusOf(s) === 'unread'
+                ? t('nav.statusUnread')
+                : statusOf(s) === 'running'
+                  ? t('nav.statusRunning')
+                  : t('nav.statusDone')
+            "
           />
           <span class="session-title">{{ s.title }}</span>
           <span class="session-time tnum">{{ relTime(s.updated_at) }}</span>
         </button>
 
-        <p v-if="!filtered.length" class="tree-empty">还没有会话</p>
+        <p v-if="!filtered.length" class="tree-empty">{{ t("nav.treeEmpty") }}</p>
 
+        <button v-if="hiddenCount" type="button" class="more" @click="showAll = true">
+          {{ t("nav.showMore", { n: hiddenCount }) }}
+        </button>
         <button
-          v-if="hiddenCount"
+          v-else-if="showAll && filtered.length > TREE_LIMIT"
           type="button"
           class="more"
-          @click="showAll = true"
+          @click="showAll = false"
         >
-          显示另外 {{ hiddenCount }} 个会话
-        </button>
-        <button v-else-if="showAll && filtered.length > TREE_LIMIT" type="button" class="more" @click="showAll = false">
-          收起会话列表
+          {{ t("nav.collapseList") }}
         </button>
       </div>
 
@@ -301,7 +315,7 @@ function openSession(id: string) {
         @click="openSettings"
       >
         <Icon :name="SETTINGS.icon" :size="17" />
-        <span class="nav-label">{{ SETTINGS.label }}</span>
+        <span class="nav-label">{{ t(SETTINGS.labelKey) }}</span>
       </button>
     </div>
   </aside>
