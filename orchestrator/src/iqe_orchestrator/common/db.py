@@ -726,7 +726,146 @@ class DB:
             rows = await conn.fetch("select * from workflows order by key")
         return [dict(r) for r in rows]
 
+    # ---------- Workflow 版本（见 migrations/006_workflow_versions.sql） ----------
+    # 写权同「配置世代」段：只有编排层的发布路径写这张表，Agent 与其它服务只读。
+
+    async def workflow_revision_put(
+        self,
+        *,
+        key: str,
+        canvas: dict,
+        steps: list[dict],
+        branch_map: dict | None = None,
+        contract_pins: dict | None = None,
+        title: str | None = None,
+        validator: str | None = None,
+        violations: list[Any] | None = None,
+        note: str | None = None,
+        actor: str | None = None,
+    ) -> dict:
+        """存一版 workflow（``status='draft'``，version = 该 key 现有最大版本 + 1）。
+
+        与今天草稿用的 config_put 的关键区别：**不覆盖同 key 的旧版**——每存一次多一版，
+        历史、对比、回滚都有（config_put 把 key 塞进 version 列，再保存即覆盖，历史丢失）。
+        指纹永远由 {key, steps} 现算，不采信调用方传来的 sha。
+        """
+        payload = json.dumps({"key": key, "steps": steps}, ensure_ascii=False, sort_keys=True)
+        sha = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        async with self.pool.acquire() as conn, conn.transaction():
+            # 空表没有行可锁，用 advisory lock 把同 key 的取版本串行化，免得撞 unique(key, version)
+            await conn.execute("select pg_advisory_xact_lock(hashtext($1))", key)
+            row = await conn.fetchrow(
+                """insert into workflow_revisions
+                     (key, version, status, title, canvas, steps, branch_map, contract_pins,
+                      sha256, validator, step_count, violations, note, actor)
+                   values($1,
+                          (select coalesce(max(version), 0) + 1 from workflow_revisions where key = $1),
+                          'draft', $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb,
+                          $7, $8, $9, $10::jsonb, $11, $12)
+                   returning id, version, sha256, status""",
+                key,
+                title,
+                json.dumps(canvas or {}, ensure_ascii=False),
+                json.dumps(steps or [], ensure_ascii=False),
+                json.dumps(branch_map or {}, ensure_ascii=False),
+                json.dumps(contract_pins or {}, ensure_ascii=False),
+                sha,
+                validator,
+                len(steps or []),
+                json.dumps(violations or [], ensure_ascii=False),
+                note,
+                actor,
+            )
+        return dict(row) if row else {}
+
+    async def workflow_publish(
+        self,
+        *,
+        key: str,
+        version: int,
+        title: str | None = None,
+        actor: str | None = None,
+    ) -> dict:
+        """把某一版设为生效版本（draft → published，旧生效版转 retired），并刷新 workflows 投影行。
+
+        两步同事务（照 config_publish 的口径）：中途崩掉不会留下两个 active。
+        切换只决定「此后新建的 case 用哪一版」——进行中的 case 按自己绑定的版本跑完。
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """update workflow_revisions set active=false, status='retired'
+                   where key=$1 and active and version <> $2""",
+                key,
+                version,
+            )
+            row = await conn.fetchrow(
+                """update workflow_revisions
+                      set active=true, status='published', published_at=now(), actor=coalesce($3, actor)
+                    where key=$1 and version=$2
+                    returning id, key, version, sha256, status, active, steps, canvas, branch_map,
+                              contract_pins, step_count, title, published_at""",
+                key,
+                version,
+                actor,
+            )
+            if not row:
+                raise LookupError(f"workflow 版本不存在：{key} v{version}")
+            await conn.execute(
+                """insert into workflows(key, title, enabled, priority, match, steps, source, version,
+                                        active_version, canvas, step_count)
+                   values($1, coalesce($2, $1), true, 0, '{}'::jsonb, $3::jsonb, 'published', $4, $4, $5::jsonb, $6)
+                   on conflict (key) do update set
+                     title=coalesce($2, workflows.title),
+                     steps=$3::jsonb, source='published', version=$4, active_version=$4,
+                     canvas=$5::jsonb, step_count=$6, updated_at=now()""",
+                key,
+                title or row["title"],
+                json.dumps(row["steps"] or [], ensure_ascii=False),
+                version,
+                json.dumps(row["canvas"] or {}, ensure_ascii=False),
+                row["step_count"],
+            )
+        return dict(row)
+
+    async def workflow_active(self, key: str) -> dict | None:
+        """当前生效版本（整份：steps + branch_map + contract_pins）。唯一 workflow 的唯一计划来源。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """select id, key, version, sha256, status, title, steps, canvas, branch_map,
+                          contract_pins, step_count, validator, published_at
+                   from workflow_revisions
+                   where key=$1 and active
+                   order by published_at desc nulls last limit 1""",
+                key,
+            )
+        return dict(row) if row else None
+
+    async def workflow_revision(self, key: str, version: int) -> dict | None:
+        """按版本号取整份快照（排障与回滚用：这条 case 跑的到底是哪一版）。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select * from workflow_revisions where key=$1 and version=$2", key, version
+            )
+        return dict(row) if row else None
+
+    async def workflow_history(self, key: str | None = None, limit: int = 20) -> list[dict]:
+        """版本清单（不带正文，只给大小与时间）；不传 key 则跨 workflow。"""
+        sql = """select key, version, status, active, title, sha256, validator, step_count,
+                        note, actor, created_at, published_at,
+                        octet_length(canvas::text) as canvas_bytes
+                 from workflow_revisions"""
+        args: list[Any] = []
+        if key:
+            args.append(key)
+            sql += f" where key=${len(args)}"
+        args.append(limit)
+        sql += f" order by key, version desc limit ${len(args)}"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(sql, *args)
+        return [dict(r) for r in rows]
+
     # ---------- scans ----------
+
     async def scan_open(self, scan_id: str, run_id: str, scenario: str) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
