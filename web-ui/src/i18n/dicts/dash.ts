@@ -149,8 +149,8 @@ const dict = {
   },
   "dash.attentionDegraded": { zh: "{n} 个计划为 degraded", en: "{n} plans are degraded" },
   "dash.attentionDegradedDesc": {
-    zh: "计划走了降级路径 · 到计划页核对步骤链",
-    en: "Plans took a degraded path · check the step chain on the Plans page",
+    zh: "计划走了降级路径 · 到 Workflow 编排页核对步骤链",
+    en: "Plans took a degraded path · check the step chain on the Workflow page",
   },
   "dash.attentionBroker": {
     zh: "RabbitMQ 管理口不可达",
@@ -178,8 +178,8 @@ const dict = {
   },
   "dash.attentionSched": { zh: "{n} 个巡检计划上次执行失败", en: "{n} inspection plans failed their last run" },
   "dash.attentionSchedDesc": {
-    zh: "巡检没按时把任务推进来 · 到计划页看错误详情与下次触发",
-    en: "Inspections did not feed work on time · see the error and next run on the Plans page",
+    zh: "巡检没按时把任务推进来 · 到巡检页看错误码与下次触发",
+    en: "Inspections did not feed work on time · see the error code and next run on the Inspections page",
   },
 
   /* 分布表每行前缀：后面跟的都是后端原始值 */

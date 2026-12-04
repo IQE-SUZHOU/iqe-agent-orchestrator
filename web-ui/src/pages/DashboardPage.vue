@@ -380,7 +380,7 @@ const attention = computed<Attention[]>(() => {
   if (degraded > 0) {
     out.push({
       key: "degraded",
-      to: "/plans",
+      to: "/workflows",
       icon: "bolt",
       tone: "warning",
       title: t("dash.attentionDegraded", { n: degraded }),
@@ -390,7 +390,7 @@ const attention = computed<Attention[]>(() => {
   if (schedFailing.value > 0) {
     out.push({
       key: "sched",
-      to: "/plans",
+      to: "/scans",
       icon: "clock",
       tone: "warning",
       title: t("dash.attentionSched", { n: schedFailing.value }),
@@ -725,7 +725,7 @@ onBeforeUnmount(stopTimer);
         :tone="schedTotal ? (schedOn ? 'success' : 'warning') : 'neutral'"
         :title="t('dash.noteSchedule')"
         :hint="t('dash.noteScheduleHint')"
-        to="/plans"
+        to="/scans"
       >
         <template v-if="inspections">
           <p class="nt-line">

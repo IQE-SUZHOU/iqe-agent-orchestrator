@@ -32,7 +32,10 @@ export interface ChatAdapter {
  *  labelKey 才是界面文案。 */
 const ROUTES = [
   { kw: ["任务", "case", "用例", "分诊", "列表", "task"], to: "/tasks", labelKey: "nav.tasks" }, // i18n-allow
-  { kw: ["计划", "workflow", "编排", "步骤", "plan"], to: "/plans", labelKey: "nav.plans" }, // i18n-allow
+  // 「计划」页已下线（featureFlags.ts）：计划类问法走巡检页（含计划列表与执行台账），
+  // 步骤链/编排类问法走 Workflow 编排页。
+  { kw: ["计划", "plan"], to: "/scans", labelKey: "nav.scans" }, // i18n-allow
+  { kw: ["workflow", "编排", "步骤", "画布", "dag"], to: "/workflows", labelKey: "nav.workflows" }, // i18n-allow
   { kw: ["扫描", "巡检", "scan", "触发", "inspect"], to: "/scans", labelKey: "nav.scans" }, // i18n-allow
   { kw: ["日报", "报告", "报表", "report"], to: "/reports", labelKey: "nav.reports" }, // i18n-allow
   {

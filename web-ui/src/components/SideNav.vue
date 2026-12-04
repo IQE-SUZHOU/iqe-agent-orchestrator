@@ -5,6 +5,7 @@ import Icon from "./ui/Icon.vue";
 import { useChat } from "../stores/chat";
 import { openSettings, settingsOpen } from "../stores/settings";
 import { relTime } from "../utils/format";
+import { featureShown } from "../featureFlags";
 import { t } from "../i18n";
 import type { IconName } from "./icons";
 
@@ -22,11 +23,12 @@ interface NavItem {
   to: string;
 }
 
-const GROUPS: NavItem[][] = [
+const ALL_GROUPS: NavItem[][] = [
   [{ key: "chat", labelKey: "nav.chat", icon: "chat", to: "/" }],
   [
     { key: "dashboard", labelKey: "nav.dashboard", icon: "dashboard", to: "/dashboard" },
     { key: "tasks", labelKey: "nav.tasks", icon: "tasks", to: "/tasks" },
+    // 计划：现由 featureFlags.ts 下线，登记留着，恢复开关即回到侧栏
     { key: "plans", labelKey: "nav.plans", icon: "plans", to: "/plans" },
   ],
   [
@@ -47,6 +49,10 @@ const SETTINGS: NavItem = {
   icon: "settings",
   to: "/settings",
 };
+/** 已下线的功能不进侧栏；整组被清空就不留空白分组。 */
+const GROUPS: NavItem[][] = ALL_GROUPS.map((g) => g.filter((i) => featureShown(i.key))).filter(
+  (g) => g.length,
+);
 const NAV = GROUPS.flat();
 
 const route = useRoute();
