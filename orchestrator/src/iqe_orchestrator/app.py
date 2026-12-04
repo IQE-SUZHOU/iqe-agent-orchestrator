@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from contextlib import asynccontextmanager
 
 import jsonschema
@@ -28,7 +29,12 @@ from iqe_orchestrator.common.contracts import (
 )
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
-from iqe_orchestrator.common.ids import new_subtask_id, new_task_id
+from iqe_orchestrator.common.ids import (
+    dispatch_id_of,
+    new_dispatch_task_id,
+    new_task_id,
+    trigger_rand,
+)
 from iqe_orchestrator.common.logs import counters, log_with, setup_logging
 from iqe_orchestrator.common.mock import Fixtures
 
@@ -38,7 +44,7 @@ from . import bigscreen_hub
 from . import bus_api
 from . import jenkins_env_api
 from .dispatch import BusGateway, UnroutableCommand
-from .graph import SubtaskEngine
+from .graph import TaskEngine
 from .inspection import InspectionRunner, StrategyError, STRATEGIES
 from .plan import LLMPlanner, PlanResolver, PlanStore, resolve_start_cursor
 from .reporting import trigger_daily
@@ -75,11 +81,15 @@ class ScanRequest(BaseModel):
 class WorkflowRunRequest(BaseModel):
     """手动触发一条 workflow：从首节点或指定中间节点一路跑到末节点。
 
-    这是「试跑」而不是新调度入口：task/subtask 照常落库，命令信封照常带
-    task_id/subtask_id，链路与调度器触发时完全一致。
+    这是「试跑」而不是新调度入口：task 照常落库，命令信封照常带 task_id，
+    链路与调度器触发时完全一致。
+
+    任务标识只有一把尺：taskid 三段式（见 common/ids.py）。手动触发没有 monitor
+    下发，编排层自己造一次下发（``new_dispatch_task_id()``），再按「只回一个 job」
+    生成 ``task_<ts32>_<rand16>_0`` 落 tasks 表；调用方也可以直接指定完整 taskid。
     """
 
-    #: 调用方指定的任务唯一标识；缺省按 ``task_<ts32>_<rand16>`` 生成
+    #: 调用方指定的任务唯一标识（三段式 taskid）；缺省由编排层生成
     task_id: str | None = None
     #: 起始节点：step id / stage / stage.mode；缺省从计划第一步开始
     from_step: str | None = None
@@ -144,7 +154,7 @@ class InjectRequest(BaseModel):
     kind: str  # bad_command | bad_payload | duplicate_command
     stage: str = "triage"
     mode: str = "classify"
-    subtask_id: str | None = None
+    task_id: str | None = None
     step_id: str = "x1"
     attempt: int = 1
     publish_times: int = 2
@@ -158,7 +168,7 @@ class Runtime:
         self.resolver: PlanResolver | None = None
         self.planner: LLMPlanner | None = None
         self.store: PlanStore | None = None
-        self.engine: SubtaskEngine | None = None
+        self.engine: TaskEngine | None = None
         self.runner: ScanRunner | None = None
         self.inspections: InspectionRunner | None = None
         self.scheduler: Scheduler | None = None
@@ -229,7 +239,7 @@ async def lifespan(app: FastAPI):
     await RT.ckpt_pool.open(wait=True, timeout=30)
     RT.saver = AsyncPostgresSaver(RT.ckpt_pool)
     await RT.saver.setup()
-    RT.engine = SubtaskEngine(RT.db, RT.gw, RT.resolver, RT.planner, RT.store, RT.saver)
+    RT.engine = TaskEngine(RT.db, RT.gw, RT.resolver, RT.planner, RT.store, RT.saver)
     RT.runner = ScanRunner(RT.db, RT.gw, RT.engine)
     RT.inspections = InspectionRunner(RT.db, RT.runner)
     RT.scheduler = Scheduler(RT.runner, RT.db, RT.inspections)
@@ -239,11 +249,11 @@ async def lifespan(app: FastAPI):
     try:
         async with RT.db.pool.acquire() as conn:
             # task_id 一起带上：大屏的帧要标「这一跳属于哪个 task」，而 task 只在编排层
-            # 落库时生成、信封里没有，所以只能从 subtasks 表 join 出来（004 迁移后 subtasks.task_id 可空，
-            # legacy 行给 null，前端显示「未归属」而不是拿 subtask 号顶替）。
+            # 落库时生成、信封里没有，所以只能从 tasks 表 join 出来（004 迁移后 tasks.task_id 可空，
+            # legacy 行给 null，前端显示「未归属」而不是拿 task 号顶替）。
             rows = await conn.fetch(
-                "select r.stage, r.mode, r.subtask_id, r.started_at, s.task_id"
-                " from stage_runs r left join subtasks s on s.subtask_id = r.subtask_id"
+                "select r.stage, r.mode, r.task_id, r.started_at, s.task_id"
+                " from stage_runs r left join tasks s on s.task_id = r.task_id"
                 " where r.status = 'dispatched'"
             )
         bigscreen_hub.HUB.prime_processing([dict(r) for r in rows])
@@ -337,7 +347,7 @@ async def api_scan(req: ScanRequest):
         lookback=req.lookback,
         jobs_filter=req.jobs_filter,
         pipelines=req.pipelines,
-        wait_cases=req.wait,
+        wait_tasks=req.wait,
     )
     return res
 
@@ -512,23 +522,69 @@ async def api_daily_get(day: str | None = None):
     return row
 
 
-# --------------------------------------------------------------------------- Task / Subtask 查询
-@app.get("/api/tasks")
-async def api_tasks(scan_id: str | None = None, status: str | None = None, limit: int = 100):
-    """task 台账：pipeline 级巡检任务，附带每 task 的 subtask 总数与完成数。"""
-    items = await RT.db.list_tasks(scan_id=scan_id, status=status, limit=limit)
+# --------------------------------------------------------------------------- 下发（dispatch）/ 触发反查
+@app.get("/api/dispatches")
+async def api_dispatches(limit: int = 50):
+    """一次「下发给 monitor 的触发」的聚合台账（旧 pipeline 级 task 由这里承接）。
+
+    下发 id 本身不占 tasks 行，聚合来自它派生出的 task：``trigger_rand``（16 位随机段）、
+    ``dispatch_task_id``、``task_count``、``closed_count``、``first_at``、``last_at``。
+    """
+    items = await RT.db.list_dispatches(limit)
     return {"items": items, "count": len(items)}
 
 
-@app.get("/api/tasks/{task_id}")
-async def api_task(task_id: str):
-    task = await RT.db.get_task(task_id)
-    if not task:
-        raise HTTPException(404, "task_not_found")
-    subtasks = await RT.db.list_subtasks(task_id=task_id, limit=200)
-    for s in subtasks:
-        s["progress"] = s.get("progress") or {}
-    return {"task": task, "subtasks": subtasks, "count": len(subtasks)}
+@app.get("/api/trigger/{rand16}")
+async def api_trigger_rand(rand16: str):
+    """「只记得 taskid 最后 16 位」时的反查：回到当时触发的下发 id 与它派生的 task。
+
+    SQL 侧走表达式索引 ``idx_tasks_trigger on tasks ((split_part(task_id, '_', 3)))``。
+    """
+    if not re.fullmatch(r"[0-9a-f]{16}", rand16 or ""):
+        raise HTTPException(422, "rand16 需要 16 位十六进制小写")
+    rows = await RT.db.find_by_trigger_rand(rand16)
+    if not rows:
+        raise HTTPException(404, "trigger_rand_not_found")
+    return {
+        "trigger_rand": rand16,
+        "dispatch_task_id": dispatch_id_of(rows[0]["task_id"]),
+        "task_count": len(rows),
+        "items": rows,
+    }
+
+
+@app.get("/api/scans/{scan_id}")
+async def api_scan_detail(scan_id: str):
+    """一次巡检批次：scans 行 + 它的 dispatch_task_ids + 这批 dispatch 派生出的 task。
+
+    dispatch 段的权威来源是 tasks 表（下发不占行）；scans.dispatch_task_ids 是 007 之后
+    补的列，有值就一并给出，便于对账。
+    """
+    async with RT.db.pool.acquire() as conn:
+        row = await conn.fetchrow("select * from scans where scan_id=$1", scan_id)
+        derived = [
+            dict(r)
+            for r in await conn.fetch(
+                "select distinct dispatch_task_id from tasks where scan_id=$1"
+                " and dispatch_task_id is not null order by dispatch_task_id",
+                scan_id,
+            )
+        ]
+    if row is None:
+        raise HTTPException(404, "scan_not_found")
+    scan = dict(row)
+    stored = [str(x) for x in (scan.get("dispatch_task_ids") or [])]
+    tasks = await RT.db.list_tasks(scan_id=scan_id, limit=200)
+    for t in tasks:
+        t["progress"] = t.get("progress") or {}
+    dispatch_ids = stored or [d["dispatch_task_id"] for d in derived]
+    return {
+        "scan": scan,
+        "dispatch_task_ids": dispatch_ids,
+        "trigger_rands": [trigger_rand(d) for d in dispatch_ids],
+        "tasks": tasks,
+        "count": len(tasks),
+    }
 
 
 @app.get("/api/jenkins/pipelines")
@@ -600,61 +656,81 @@ async def api_jenkins_pipelines(limit: int = 300, env_id: str | None = None):
     return {"configured": True, "items": items, "count": len(items)}
 
 
-@app.get("/api/subtasks")
-async def api_subtasks(
+@app.get("/api/tasks")
+async def api_tasks(
     status: str | None = None,
     signal: str | None = None,
     plan_source: str | None = None,
+    scan_id: str | None = None,
+    dispatch_task_id: str | None = None,
     limit: int = 100,
 ):
-    items = await RT.db.list_subtasks(
-        status=status, signal=signal, plan_source=plan_source, limit=limit
+    """唯一 task 台账：库里 tasks 表只有 job 级这一级，一行就是一条任务。
+
+    按下发对账用 ``dispatch_task_id=task_<ts32>_<rand16>``；按批次对账用 ``scan_id``。
+    """
+    items = await RT.db.list_tasks(
+        status=status,
+        signal=signal,
+        plan_source=plan_source,
+        scan_id=scan_id,
+        dispatch_task_id=dispatch_task_id,
+        limit=limit,
     )
     for c in items:
         c["progress"] = c.get("progress") or {}
     return {"items": items, "count": len(items)}
 
 
-@app.get("/api/subtasks/{subtask_id}")
-async def api_subtask(subtask_id: str):
-    subtask = await RT.db.get_subtask(subtask_id)
-    if not subtask:
-        raise HTTPException(404, "subtask_not_found")
-    plan = await RT.db.get_plan(subtask_id)
-    trace = await RT.db.trace(subtask_id)
-    ev = await RT.db.evidence(subtask_id)
-    return {"subtask": subtask, "plan": plan, "trace": trace, "evidence": ev}
+@app.get("/api/tasks/{task_id}")
+async def api_task(task_id: str):
+    """单条 task：行 + progress + trace（不再挂二级清单——只有一把 taskid）。"""
+    task = await RT.db.get_task(task_id)
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    task["progress"] = task.get("progress") or {}
+    plan = await RT.db.get_plan(task_id)
+    trace = await RT.db.trace(task_id)
+    ev = await RT.db.evidence(task_id)
+    return {
+        "task": task,
+        "dispatch_task_id": task.get("dispatch_task_id"),
+        "trigger_rand": trigger_rand(task_id),
+        "plan": plan,
+        "trace": trace,
+        "evidence": ev,
+    }
 
 
-@app.get("/api/subtasks/{subtask_id}/trace")
-async def api_subtask_trace(subtask_id: str):
-    if not await RT.db.get_subtask(subtask_id):
-        raise HTTPException(404, "subtask_not_found")
-    return {"items": await RT.db.trace(subtask_id)}
+@app.get("/api/tasks/{task_id}/trace")
+async def api_task_trace(task_id: str):
+    if not await RT.db.get_task(task_id):
+        raise HTTPException(404, "task_not_found")
+    return {"items": await RT.db.trace(task_id)}
 
 
-@app.get("/api/subtasks/{subtask_id}/plan")
-async def api_subtask_plan(subtask_id: str):
-    row = await RT.db.get_plan(subtask_id)
+@app.get("/api/tasks/{task_id}/plan")
+async def api_task_plan(task_id: str):
+    row = await RT.db.get_plan(task_id)
     if not row:
         raise HTTPException(404, "plan_not_found")
     return row
 
 
-@app.get("/api/subtasks/{subtask_id}/plan.yaml", response_class=PlainTextResponse)
-async def api_subtask_plan_yaml(subtask_id: str):
-    row = await RT.db.get_plan(subtask_id)
+@app.get("/api/tasks/{task_id}/plan.yaml", response_class=PlainTextResponse)
+async def api_task_plan_yaml(task_id: str):
+    row = await RT.db.get_plan(task_id)
     if not row:
         raise HTTPException(404, "plan_not_found")
-    text = RT.store.read(subtask_id, row["plan_id"])
+    text = RT.store.read(task_id, row["plan_id"])
     if text is None:
         raise HTTPException(404, "plan_file_missing")
     return PlainTextResponse(text, media_type="application/yaml")
 
 
-@app.post("/api/subtasks/{subtask_id}/replay")
-async def api_subtask_replay(subtask_id: str):
-    res = await RT.engine.replay_subtask(subtask_id)
+@app.post("/api/tasks/{task_id}/replay")
+async def api_task_replay(task_id: str):
+    res = await RT.engine.replay_task(task_id)
     if not res.get("ok"):
         raise HTTPException(404, res.get("reason", "replay_failed"))
     await asyncio.sleep(0.2)
@@ -662,9 +738,9 @@ async def api_subtask_replay(subtask_id: str):
     return res
 
 
-@app.get("/api/subtasks/{subtask_id}/evidence")
-async def api_subtask_evidence(subtask_id: str):
-    return {"items": await RT.db.evidence(subtask_id)}
+@app.get("/api/tasks/{task_id}/evidence")
+async def api_task_evidence(task_id: str):
+    return {"items": await RT.db.evidence(task_id)}
 
 
 # --------------------------------------------------------------------------- 计划 / workflow / DLQ
@@ -683,19 +759,19 @@ async def api_workflows():
     }
 
 
-async def _watch_manual_task(task_id: str, subtask_id: str) -> None:
-    """手动触发的 task 没有 scan 收口，这里跟着 subtask 终态补一笔。
+async def _watch_manual_task(task_id: str) -> None:
+    """手动触发的 task 没有 scan 收口，这里跟着 task 终态补一笔。
 
-    巡检链路由 scan 汇总后写 task 状态；手动触发只有一条 subtask，
+    巡检链路由 scan 汇总后写 task 状态；手动触发只有一条 task，
     不补的话 task 台账会一直停在 running。
     """
     for _ in range(1800):  # 最多盯 1 小时（2s 一次）
-        row = await RT.db.get_subtask(subtask_id)
+        row = await RT.db.get_task(task_id)
         if row and row.get("status") in ("closed", "closed_rejected", "blocked"):
             await RT.db.set_task_status(
                 task_id,
                 "done" if row["status"] == "closed" else row["status"],
-                counts={"subtasks_created": 1},
+                counts={"tasks_created": 1},
             )
             return
         await asyncio.sleep(2)
@@ -707,6 +783,11 @@ async def api_workflow_run(key: str, req: WorkflowRunRequest):
 
     与 ``/api/scan`` 的分工：scan 从调度器视角推 monitor（首节点）；
     本接口直接在计划层起跑，用于「从中间节点验证剩余链路」。
+
+    id 口径与巡检一致：调用方没给 task_id 时，先造一次下发 id（``task_<ts32>_<rand16>``，
+    不占 tasks 行），手动触发只会产出一条 task，所以第三段固定 ``0``。调用方给了就照用，
+    归属从这把 id 自己算；形状不是三段式时 ``dispatch_task_id`` 为 null —— 凭空造一个下发 id
+    等于给这条任务安上一次没有发生过的 monitor 触发。
     """
     if RT.engine is None or RT.db is None or RT.resolver is None:
         raise HTTPException(503, "编排层尚未就绪（计划层/引擎未初始化）")
@@ -720,16 +801,10 @@ async def api_workflow_run(key: str, req: WorkflowRunRequest):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
-    task_id = (req.task_id or "").strip() or new_task_id()
-    subtask_id = new_subtask_id(task_id)
+    caller_task_id = (req.task_id or "").strip()
+    dispatch_id = dispatch_id_of(caller_task_id) if caller_task_id else new_dispatch_task_id()
+    task_id = caller_task_id or new_task_id(dispatch_id, single_job=True)
     run_id = ulid()
-    await RT.db.create_task(
-        task_id=task_id,
-        scan_id=None,
-        pipeline=f"workflow:{key}",
-        pipeline_url=None,
-        source="manual",
-    )
     obs = {
         "job": (req.job or f"{key}-manual").strip(),
         "build": req.build,
@@ -738,16 +813,18 @@ async def api_workflow_run(key: str, req: WorkflowRunRequest):
         "signature": f"{key}:{task_id[-8:]}",
         "context": {"mock_scenario": req.scenario} if req.scenario else {},
     }
-    sid = await RT.engine.start_subtask(
+    sid = await RT.engine.start_task(
         obs=obs,
         run_id=run_id,
         scan_id=None,
-        subtask_id=subtask_id,
         task_id=task_id,
+        dispatch_task_id=dispatch_id,
+        pipeline=f"workflow:{key}",
+        pipeline_url=None,
         plan_key=key,
         start_step=req.from_step,
     )
-    watcher = asyncio.create_task(_watch_manual_task(task_id, sid))
+    watcher = asyncio.create_task(_watch_manual_task(sid))
     _BG_TASKS.add(watcher)
     watcher.add_done_callback(_BG_TASKS.discard)
     log_with(
@@ -755,8 +832,8 @@ async def api_workflow_run(key: str, req: WorkflowRunRequest):
         "info",
         "workflow_run_triggered",
         workflow_key=key,
-        task_id=task_id,
-        subtask_id=sid,
+        task_id=sid,
+        dispatch_task_id=dispatch_id,
         from_step=req.from_step or "",
         start_step_id=plan.steps[start_cursor].id,
         start_cursor=start_cursor,
@@ -764,8 +841,9 @@ async def api_workflow_run(key: str, req: WorkflowRunRequest):
     result = {
         "ok": True,
         "workflow_key": key,
-        "task_id": task_id,
-        "subtask_id": sid,
+        "task_id": sid,
+        "dispatch_task_id": dispatch_id,
+        "trigger_rand": trigger_rand(sid),
         "run_id": run_id,
         "from_step": req.from_step,
         "start_cursor": start_cursor,
@@ -777,12 +855,9 @@ async def api_workflow_run(key: str, req: WorkflowRunRequest):
             await asyncio.wait_for(RT.engine.drain(), timeout=max(float(req.timeout_s), 1.0))
         except TimeoutError:
             result["status"] = "running"
-            result["detail"] = (
-                f"等待超过 {req.timeout_s:.0f}s，任务仍在跑；"
-                f"请轮询 /api/subtasks/{sid} 或 /api/tasks/{task_id}"
-            )
+            result["detail"] = f"等待超过 {req.timeout_s:.0f}s，任务仍在跑；请轮询 /api/tasks/{sid}"
             return result
-        row = await RT.db.get_subtask(sid) or {}
+        row = await RT.db.get_task(sid) or {}
         result["status"] = row.get("status") or "unknown"
         result["trace"] = await RT.db.trace(sid)
     return result
@@ -891,7 +966,7 @@ async def api_workflow_draft_put(key: str, body: WorkflowDraftBody):
 async def api_dlq(limit: int = 20):
     async with RT.db.pool.acquire() as conn:
         rows = await conn.fetch(
-            "select id, stage, idempotency_key, subtask_id, reason, left(body,600) as body,"
+            "select id, stage, idempotency_key, task_id, reason, left(body,600) as body,"
             " created_at from dlq order by id desc limit $1",
             limit,
         )
@@ -901,8 +976,8 @@ async def api_dlq(limit: int = 20):
 @app.get("/api/stats")
 async def api_stats():
     async with RT.db.pool.acquire() as conn:
-        subtasks = await conn.fetch(
-            "select status, signal, plan_source, count(*) n from subtasks group by 1,2,3"
+        tasks = await conn.fetch(
+            "select status, signal, plan_source, count(*) n from tasks group by 1,2,3"
         )
         stages = await conn.fetch(
             "select stage, status, count(*) n, avg(latency_ms) avg_ms from stage_runs"
@@ -917,7 +992,7 @@ async def api_stats():
         )
         kb = await conn.fetch("select kind, count(*) n from kb_entries group by 1")
     return {
-        "subtasks": [dict(r) for r in subtasks],
+        "tasks": [dict(r) for r in tasks],
         "stages": [dict(r) for r in stages],
         "tickets": [dict(r) for r in tickets],
         "reviews": [dict(r) for r in reviews],
@@ -932,7 +1007,7 @@ async def api_stats():
 # --------------------------------------------------------------------------- 故障注入（演示幂等与 DLQ）
 @app.post("/api/ops/inject")
 async def api_inject(req: InjectRequest):
-    subtask_id = req.subtask_id or f"inject-{ulid()[:12]}"
+    task_id = req.task_id or f"inject-{ulid()[:12]}"
     # 三种注入各有去向，拆开是因为**队列按 mode 拆了之后**（docs/architecture/12 D5）：
     #
     # * ``bad_command``：mode 不存在 → broker 无绑定可路由 → Basic.Return，编排层补死信行
@@ -956,7 +1031,7 @@ async def api_inject(req: InjectRequest):
             {}
             if bad_payload
             else {
-                "subtask_id": subtask_id,
+                "task_id": task_id,
                 "source": "mock",
                 "job": "inject-job",
                 "signal": "error",
@@ -968,7 +1043,7 @@ async def api_inject(req: InjectRequest):
                 # `duplicate_command` 就变成「必然被拒收」，幂等那条集成测试也就测不到幂等了。
                 "component": "driver",
                 "path": "/var/log/kern.log",
-                "signature": f"driver:crash:{subtask_id[-6:]}",
+                "signature": f"driver:crash:{task_id[-6:]}",
                 "repro_attempted": False,
                 "evidence_count": 1,
                 "loop_seq": 1,
@@ -978,7 +1053,7 @@ async def api_inject(req: InjectRequest):
     env = make_command(
         stage=req.stage,
         action=payload["mode"],
-        subtask_id=subtask_id,
+        task_id=task_id,
         run_id=f"inject-{ulid()[:8]}",
         step_id=req.step_id,
         attempt=req.attempt,
@@ -986,7 +1061,7 @@ async def api_inject(req: InjectRequest):
         mode=payload["mode"],
         scenario_hint="default",
     )
-    env["idempotency_key"] = f"{subtask_id}:{req.step_id}:{req.attempt}"
+    env["idempotency_key"] = f"{task_id}:{req.step_id}:{req.attempt}"
     times = req.publish_times if req.kind == "duplicate_command" else 1
     try:
         await RT.gw.publish_command_only(env)
@@ -1003,7 +1078,7 @@ async def api_inject(req: InjectRequest):
         return {
             "status": "unroutable",
             "idempotency_key": env["idempotency_key"],
-            "subtask_id": subtask_id,
+            "task_id": task_id,
             "published": 0,
             "routing_key": exc.routing_key,
             "mode_key": exc.mode_key,
@@ -1013,14 +1088,14 @@ async def api_inject(req: InjectRequest):
         }
     await asyncio.sleep(2.5)
     async with RT.db.pool.acquire() as conn:
-        ev = await conn.fetchval("select count(*) from evidence where subtask_id=$1", subtask_id)
+        ev = await conn.fetchval("select count(*) from evidence where task_id=$1", task_id)
         dlq = await conn.fetchval(
             "select count(*) from dlq where idempotency_key=$1", env["idempotency_key"]
         )
     return {
         "status": "published",
         "idempotency_key": env["idempotency_key"],
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "published": times,
         "evidence_rows": ev,
         "dlq_rows": dlq,
@@ -1033,7 +1108,7 @@ class MockSendRequest(BaseModel):
 
     mode: str  # 模式短名（scan / classify / gate1…），全名 monitor.scan 会被契约拒收
     input: dict | None = None
-    subtask_id: str | None = None
+    task_id: str | None = None
     scenario: str | None = None
     #: true = 跳过服务端契约校验直接投，用来演练 DLQ 路径
     skip_validation: bool = False
@@ -1094,15 +1169,15 @@ async def api_mock_send(stage: str, req: MockSendRequest):
     if RT.gw is None or RT.bus is None:
         raise HTTPException(503, "编排层尚未连上消息总线，无法投递（/readyz 现在应该也是未通过）")
     if RT.db is None:
-        raise HTTPException(503, "数据库未连接：mock subtask 与证据回读都不可用")
+        raise HTTPException(503, "数据库未连接：mock task 与证据回读都不可用")
 
-    subtask_id = req.subtask_id or f"mock-{ulid()[:12]}"
+    task_id = req.task_id or f"mock-{ulid()[:12]}"
     run_id = f"mock-run-{ulid()[:8]}"
-    # stage_runs.subtask_id 有外键指向 subtasks：不先落一行 subtasks，这条投递记录根本写不进去，
+    # stage_runs.task_id 有外键指向 tasks：不先落一行 tasks，这条投递记录根本写不进去，
     # 台账也搜不到这次点击。signal 的 CHECK 只允许 none|error；status 用 mock
-    # 让这些演示数据在按状态过滤时天然分在一堆（subtask_id 也统一 mock- 前缀，方便批量清）。
-    await RT.db.create_subtask(
-        subtask_id=subtask_id,
+    # 让这些演示数据在按状态过滤时天然分在一堆（task_id 也统一 mock- 前缀，方便批量清）。
+    await RT.db.create_task(
+        task_id=task_id,
         run_id=run_id,
         source="mock",
         job=f"mock-{stage}",
@@ -1120,7 +1195,7 @@ async def api_mock_send(stage: str, req: MockSendRequest):
     env = make_command(
         stage=stage,
         action=req.mode,
-        subtask_id=subtask_id,
+        task_id=task_id,
         run_id=run_id,
         step_id="s1",
         attempt=1,
@@ -1131,16 +1206,16 @@ async def api_mock_send(stage: str, req: MockSendRequest):
     try:
         probe = await RT.gw.send_probe(env, timeout_s=min(max(req.timeout_s or 20.0, 1.0), 120.0))
     except Exception as exc:
-        log_with(log, "error", "mock_send_failed", stage=stage, subtask_id=subtask_id, err=str(exc)[:300])
+        log_with(log, "error", "mock_send_failed", stage=stage, task_id=task_id, err=str(exc)[:300])
         raise HTTPException(502, f"投递失败：{str(exc)[:300]}") from exc
 
-    evidence_rows = await RT.db.evidence(subtask_id)
+    evidence_rows = await RT.db.evidence(task_id)
     trace = [
-        r for r in await RT.db.trace(subtask_id) if r.get("idempotency_key") == env["idempotency_key"]
+        r for r in await RT.db.trace(task_id) if r.get("idempotency_key") == env["idempotency_key"]
     ]
     status = probe["status"]
-    await RT.db.set_subtask_status(
-        subtask_id,
+    await RT.db.set_task_status(
+        task_id,
         (
             "mock_done"
             if status == "ok"
@@ -1155,7 +1230,7 @@ async def api_mock_send(stage: str, req: MockSendRequest):
         },
     )
     return {
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "idempotency_key": env["idempotency_key"],
         "stage": stage,
         "mode": req.mode,
@@ -1194,43 +1269,43 @@ async def api_mock_send(stage: str, req: MockSendRequest):
 
 
 # --------------------------------------------------------------------------- 聚合查询（Vue SPA 专用）
-@app.get("/api/subtasks/{subtask_id}/detail")
-async def api_subtask_detail(subtask_id: str):
-    """Subtask 详情页一次取齐的聚合视图（旧 Jinja 详情页的服务端拼装搬进 JSON API）。"""
-    subtask = await RT.db.get_subtask(subtask_id)
-    if not subtask:
-        raise HTTPException(404, "subtask_not_found")
-    plan = await RT.db.get_plan(subtask_id)
-    trace = await RT.db.trace(subtask_id)
-    ev = await RT.db.evidence(subtask_id)
+@app.get("/api/tasks/{task_id}/detail")
+async def api_task_detail(task_id: str):
+    """Task 详情页一次取齐的聚合视图（旧 Jinja 详情页的服务端拼装搬进 JSON API）。"""
+    task = await RT.db.get_task(task_id)
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    plan = await RT.db.get_plan(task_id)
+    trace = await RT.db.trace(task_id)
+    ev = await RT.db.evidence(task_id)
     async with RT.db.pool.acquire() as conn:
         tickets = [
-            dict(r) for r in await conn.fetch("select * from tickets where subtask_id=$1", subtask_id)
+            dict(r) for r in await conn.fetch("select * from tickets where task_id=$1", task_id)
         ]
         reviews = [
             dict(r)
-            for r in await conn.fetch("select * from reviews where subtask_id=$1 order by id", subtask_id)
+            for r in await conn.fetch("select * from reviews where task_id=$1 order by id", task_id)
         ]
         remediations = [
             dict(r)
-            for r in await conn.fetch("select * from remediations where subtask_id=$1", subtask_id)
+            for r in await conn.fetch("select * from remediations where task_id=$1", task_id)
         ]
         verifications = [
             dict(r)
-            for r in await conn.fetch("select * from verifications where subtask_id=$1", subtask_id)
+            for r in await conn.fetch("select * from verifications where task_id=$1", task_id)
         ]
         regressions = [
-            dict(r) for r in await conn.fetch("select * from regressions where subtask_id=$1", subtask_id)
+            dict(r) for r in await conn.fetch("select * from regressions where task_id=$1", task_id)
         ]
         kb_entries = [
             dict(r)
             for r in await conn.fetch(
-                "select * from kb_entries where subtask_id=$1 order by id desc", subtask_id
+                "select * from kb_entries where task_id=$1 order by id desc", task_id
             )
         ]
-    plan_yaml = RT.store.read(subtask_id, plan["plan_id"]) if plan else None
+    plan_yaml = RT.store.read(task_id, plan["plan_id"]) if plan else None
     return {
-        "subtask": subtask,
+        "task": task,
         "plan": plan,
         "plan_yaml": plan_yaml,
         "trace": trace,
@@ -1298,7 +1373,6 @@ async def api_totals():
     * 没有关单子任务时给 ``null``，不给 0：大屏要把「还没数据」和「快到 0 毫秒」分开显示。
     """
     async with RT.db.pool.acquire() as conn:
-        subtasks_n = await conn.fetchval("select count(*) from subtasks")
         tasks_n = await conn.fetchval("select count(*) from tasks")
         runs_n = await conn.fetchval("select count(*) from stage_runs")
         plans_n = await conn.fetchval("select count(*) from plans")
@@ -1306,14 +1380,13 @@ async def api_totals():
         dlq_n = await conn.fetchval("select count(*) from dlq")
         e2e = await conn.fetchrow(
             "select round(avg(extract(epoch from (updated_at - created_at)) * 1000)) as avg_ms,"
-            " count(*) as n from subtasks where status in ('closed','closed_rejected')"
+            " count(*) as n from tasks where status in ('closed','closed_rejected')"
         )
     avg_ms = e2e["avg_ms"] if e2e else None
     return {
-        # 键名保持大屏 wire 契约的 "cases"（backend-api.md §2.4）；数据源已是 subtasks 表，
-        # 所以 cases/subtasks 同值双出：老前端继续读 cases，新读者按 task/subtask 两级看。
-        "cases": subtasks_n,
-        "subtasks": subtasks_n,
+        # 键名保持大屏 wire 契约的 "cases"（backend-api.md §2.4）；数据源已是 tasks 表，
+        # 只有一级 task，所以 cases 与 tasks 同值：老前端继续读 cases，新读者读 tasks。
+        "cases": tasks_n,
         "tasks": tasks_n,
         "stage_runs": runs_n,
         "plans": plans_n,

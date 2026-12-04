@@ -1,5 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { chatAdapter, type ChatContext } from "../api/chat";
+import { t } from "../i18n";
 
 export type ChatStatus = "running" | "unread" | "done";
 
@@ -17,8 +18,17 @@ export interface ChatSession {
   title: string;
   created_at: string;
   updated_at: string;
-  subtask_id?: string | null;
+  task_id?: string | null;
   messages: ChatMessage[];
+  /** 还没发过第一条消息（标题还是默认值）；老数据没这个字段，见 isUntitled */
+  untitled?: boolean;
+}
+
+/** 老版本存进 localStorage 的默认标题，两种语言都要认，否则切过语言的旧会话永远改不了名。 */
+const LEGACY_UNTITLED = ["新会话", "New session"]; // i18n-allow 匹配的是历史数据，不是界面文案
+
+function isUntitled(s: ChatSession): boolean {
+  return s.untitled === true || LEGACY_UNTITLED.includes(s.title);
 }
 
 const STORE_KEY = "iqe.chat.sessions.v1";
@@ -70,14 +80,15 @@ const active = computed(
   () => sessions.value.find((s) => s.id === activeId.value) ?? sessions.value[0] ?? null,
 );
 
-function newSession(subtaskId?: string | null): ChatSession {
+function newSession(taskId?: string | null): ChatSession {
   const now = new Date().toISOString();
   const s: ChatSession = {
     id: uid(8),
-    title: "新会话",
+    title: t("chat.newTitle"),
+    untitled: true,
     created_at: now,
     updated_at: now,
-    subtask_id: subtaskId ?? null,
+    task_id: taskId ?? null,
     messages: [],
   };
   sessions.value = [s, ...sessions.value].slice(0, MAX_SESSIONS);
@@ -98,7 +109,7 @@ function ensureSession(): ChatSession {
   return active.value ?? newSession();
 }
 
-async function send(input: string, subtaskId?: string | null): Promise<void> {
+async function send(input: string, taskId?: string | null): Promise<void> {
   const text = input.trim();
   if (!text || sending.value) return;
   const s = ensureSession();
@@ -112,11 +123,14 @@ async function send(input: string, subtaskId?: string | null): Promise<void> {
     streaming: true,
   };
   s.messages = [...s.messages, userMsg, reply];
-  if (s.title === "新会话") s.title = text.slice(0, 28);
+  if (isUntitled(s)) {
+    s.title = text.slice(0, 28);
+    s.untitled = false;
+  }
   s.updated_at = now;
   sending.value = true;
 
-  const ctx: ChatContext = { sessionId: s.id, subtaskId: subtaskId ?? s.subtask_id ?? null };
+  const ctx: ChatContext = { sessionId: s.id, taskId: taskId ?? s.task_id ?? null };
   try {
     for await (const delta of chatAdapter.send(text, ctx)) {
       if (delta.text) reply.text += delta.text;

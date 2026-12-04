@@ -1,9 +1,9 @@
 """巡检执行：pipeline 拆分 → 逐 pipeline 推队 → 汇总分析。
 
-每个 pipeline 关联一个 task（taskid = ``task_<ts32>_<rand16>``）并各发一条 monitor
-命令进 ``q.agent.monitor``（prefetch=1 天然串行消费）；全部返回后编排层对每个 task
-的 observations 做提升分析，每个提升的 job 拆一个 subtask
-（subtaskid = ``<taskid>_<rand16>``，同一 pipeline 返回多个 job 时天然拆出多个）。
+  每个 pipeline 各发一条命令进 ``q.agent.monitor``（prefetch=1 天然串行消费），命令带的是触发 id
+  ``task_<ts32>_<rand16>``（不占 tasks 行，归档进 dispatch_detail）。全部返回后编排对 observations
+  做提升分析，每个提升的 job 建一条 task：只回一个 jenkins pipeline job 时 taskid 第三段固定 ``0``，
+  回多个 job 时每个 task 各带新的 16 位随机段（见 common/ids.py）。
 
 pipeline 清单（三者合并去重；均不校验 URL 合法性，按配置原样拼接推送）：
 1. 调用方请求参数 ``pipelines=[{name, url?}]``（手填完整 Jenkins pipeline URL 或名字）；
@@ -11,7 +11,7 @@ pipeline 清单（三者合并去重；均不校验 URL 合法性，按配置原
 3. 兜底：scenario mock feed 中出现过的 job 集合（mock 数据源，沿用旧行为）。
 
 前两类视为 Jenkins 巡检意图（source=jenkins），兜底为 mock 数据源（source=mock）。
-抑制规则不变：suppressed 的观测不建 subtask，只留 Monitor 证据与计数。
+抑制规则不变：suppressed 的观测不建 task，只留 Monitor 证据与计数。
 """
 
 from __future__ import annotations
@@ -21,12 +21,12 @@ import logging
 import re
 
 from iqe_orchestrator.common.envelope import ulid
-from iqe_orchestrator.common.ids import new_subtask_id, new_task_id
+from iqe_orchestrator.common.ids import new_dispatch_task_id, new_task_id, trigger_rand
 from iqe_orchestrator.common.logs import counters, log_with
 from iqe_orchestrator.common.mock import Fixtures
 
 from .dispatch import BusGateway
-from .graph import SubtaskEngine
+from .graph import TaskEngine
 
 log = logging.getLogger("orchestrator.scan")
 
@@ -116,7 +116,7 @@ def _pipeline_manifest(pipelines: list[dict] | None, fx: Fixtures, scenario: str
 
 
 class ScanRunner:
-    def __init__(self, db, gateway: BusGateway, engine: SubtaskEngine):
+    def __init__(self, db, gateway: BusGateway, engine: TaskEngine):
         self.db = db
         self.gw = gateway
         self.engine = engine
@@ -128,7 +128,7 @@ class ScanRunner:
         lookback: str = "24h",
         jobs_filter: list[str] | None = None,
         pipelines: list[dict] | None = None,
-        wait_cases: bool = False,
+        wait_tasks: bool = False,
         scan_id: str | None = None,
         inspection: dict | None = None,
     ) -> dict:
@@ -144,11 +144,11 @@ class ScanRunner:
         await self.db.scan_open(scan_id, run_id, scenario)
         manifest = _pipeline_manifest(pipelines, Fixtures(), scenario)
         zero_counts = {
-            "tasks": 0,
+            "dispatches": 0,
             "observed": 0,
             "promoted": 0,
             "suppressed": 0,
-            "subtasks_created": 0,
+            "tasks_created": 0,
         }
         if inspection:
             zero_counts["plan_id"] = inspection.get("plan_id")
@@ -170,9 +170,9 @@ class ScanRunner:
                 "scan_id": scan_id,
                 "status": "blocked",
                 "counts": zero_counts,
+                "dispatch_task_ids": [],
+                "dispatch_detail": [],
                 "tasks": [],
-                "tasks_detail": [],
-                "subtasks": [],
                 "error": err,
             }
         # ---- 拆分：每个 pipeline 一个 task、一条 monitor 命令 ----
@@ -195,26 +195,19 @@ class ScanRunner:
                 "token": env.get("token") or "",
             }
 
-        tasks: list[dict] = []
-        dispatches = []
+        dispatches: list[dict] = []  # 每个 pipeline 一次下发：dispatch_task_id 不占 tasks 行
+        pending = []
         for i, entry in enumerate(manifest):
-            task_id = new_task_id()
-            await self.db.create_task(
-                task_id=task_id,
-                scan_id=scan_id,
-                pipeline=entry["pipeline"],
-                pipeline_url=entry["pipeline_url"],
-                source=entry["source"],
-            )
-            tasks.append({"task_id": task_id, **entry})
+            dispatch_id = new_dispatch_task_id()
+            dispatches.append({"dispatch_task_id": dispatch_id, **entry})
             jenkins_env = await _jenkins_creds(entry.get("env_id"))
-            dispatches.append(
+            pending.append(
                 self.gw.dispatch(
                     stage="monitor",
                     mode="scan",
                     payload={
                         "scan_id": scan_id,
-                        "task_id": task_id,
+                        "task_id": dispatch_id,
                         "pipeline": entry["pipeline"],
                         "pipeline_url": entry["pipeline_url"],
                         "source": entry["source"],
@@ -226,86 +219,95 @@ class ScanRunner:
                     run_id=run_id,
                     step_id=f"scan{i}",  # idempotency_key 含 step_id，逐 pipeline 必须唯一
                     attempt=1,
-                    subtask_id=None,
-                    task_id=task_id,  # 一个 pipeline 一个 task：命令与回执都靠它追踪
+                    task_id=dispatch_id,  # 下发用的触发 id：回执与派生 task 都靠它对齐
                     scan_id=scan_id,
                     scenario_hint=scenario,
+                    # 触发 id 不占 tasks 台账（它归档在 scans.dispatch_task_ids）：
+                    # 这一条 stage_runs 记的是「这一轮对这条 pipeline 的下发」，task_id 必须留空，
+                    # 否则台账外键会把整轮扫描打死（见 dispatch() 的 occupies_ledger 注释）。
+                    occupies_ledger=False,
                 )
             )
-        log_with(log, "info", "scan_dispatched", scan_id=scan_id, tasks=len(tasks))
+        log_with(log, "info", "scan_dispatched", scan_id=scan_id, dispatches=len(dispatches))
 
         # ---- 汇总等待：agent 侧 prefetch=1 串行消费，编排层并发收口 ----
-        results = await asyncio.gather(*dispatches)
+        results = await asyncio.gather(*pending)
 
-        # ---- 逐 task 分析返回内容：沿提升规则拆 subtask ----
+        # ---- 逐次下发分析返回内容：沿提升规则，一个 job 一条 task ----
         counts = {
-            "tasks": len(tasks),
+            "dispatches": len(dispatches),
             "observed": 0,
             "promoted": 0,
             "suppressed": 0,
-            "subtasks_created": 0,
+            "tasks_created": 0,
         }
-        tasks_detail: list[dict] = []
-        subtasks_all: list[str] = []
+        dispatch_detail: list[dict] = []
+        tasks_all: list[str] = []
         observations_all: list[dict] = []
-        for entry, res in zip(tasks, results, strict=True):
-            tid = entry["task_id"]
+        for entry, res in zip(dispatches, results, strict=True):
+            did = entry["dispatch_task_id"]
             detail = {
-                "task_id": tid,
+                "dispatch_task_id": did,
                 "pipeline": entry["pipeline"],
                 "pipeline_url": entry["pipeline_url"],
                 "source": entry["source"],
                 "status": res.status,
-                "subtasks": [],
+                "tasks": [],
             }
             if res.status != "ok":
-                await self.db.set_task_status(
-                    tid, "blocked" if res.status == "blocked" else "failed", error=res.error
-                )
-                tasks_detail.append(detail)
+                detail["error"] = res.error
+                dispatch_detail.append(detail)
                 continue
             observations = (res.output or {}).get("observations") or []
             observations_all.extend(observations)
             errors = [o for o in observations if o.get("signal") == "error" and not o.get("suppressed")]
             nones = [o for o in observations if o.get("signal") == "none"]
+            jobs = errors + nones
+            # 第三段规则：这次下发只有一个 job → 固定 _0；多个 job → 每个 task 各带 16 位随机
+            single_job = len(jobs) == 1
             t_counts = {
                 "observed": len(observations),
                 "promoted": len(errors),
                 "suppressed": sum(1 for o in observations if o.get("suppressed")),
-                "subtasks_created": 0,
+                "tasks_created": len(jobs),
             }
-            for obs in errors + nones:
-                sid = new_subtask_id(tid)
-                sid = await self.engine.start_subtask(
-                    obs=obs, run_id=run_id, scan_id=scan_id, subtask_id=sid, task_id=tid
+            for obs in jobs:
+                tid = new_task_id(did, single_job=single_job)
+                tid = await self.engine.start_task(
+                    obs=obs,
+                    run_id=run_id,
+                    scan_id=scan_id,
+                    task_id=tid,
+                    dispatch_task_id=did,
+                    pipeline=entry["pipeline"],
+                    pipeline_url=entry["pipeline_url"],
                 )
-                detail["subtasks"].append(sid)
-                subtasks_all.append(sid)
-            t_counts["subtasks_created"] = len(detail["subtasks"])
+                detail["tasks"].append(tid)
+                tasks_all.append(tid)
             counts["promoted"] += t_counts["promoted"]
             counts["observed"] += t_counts["observed"]
             counts["suppressed"] += t_counts["suppressed"]
-            counts["subtasks_created"] += t_counts["subtasks_created"]
-            await self.db.set_task_status(tid, "done", counts=t_counts)
-            if detail["subtasks"]:
+            counts["tasks_created"] += t_counts["tasks_created"]
+            if detail["tasks"]:
                 await self.gw.publish_event(
-                    rk="ci.event.subtask.created",
+                    rk="ci.event.task.created",
                     correlation_id=scan_id,
                     data={
                         "scan_id": scan_id,
-                        "task_id": tid,
+                        "dispatch_task_id": did,
+                        "trigger_rand": trigger_rand(did),
                         "pipeline": entry["pipeline"],
-                        "subtasks": len(detail["subtasks"]),
+                        "tasks": len(detail["tasks"]),
                     },
                 )
-            tasks_detail.append(detail)
+            dispatch_detail.append(detail)
 
-        # ---- scan 收口：任一 task ok 即 done；全部未成功则 blocked ----
+        # ---- scan 收口：任一下发 ok 即 done；全部未成功则 blocked ----
         if inspection:
             counts["plan_id"] = inspection.get("plan_id")
         counts["errors_promoted"] = counts["promoted"]
         counts["observed_only"] = counts["observed"]
-        if any(d["status"] == "ok" for d in tasks_detail):
+        if any(d["status"] == "ok" for d in dispatch_detail):
             scan_status, scan_err = "done", None
         else:
             scan_status = "blocked"
@@ -313,19 +315,22 @@ class ScanRunner:
                 "code": "monitor_blocked",
                 "detail": "所有 pipeline 的 monitor 命令均未成功",
             }
-        await self.db.scan_close(scan_id, scan_status, counts, scan_err)
+        await self.db.scan_close(
+            scan_id, scan_status, counts, scan_err,
+            dispatch_task_ids=[d["dispatch_task_id"] for d in dispatches],
+        )
         counters.inc("ci_scans_total", status=scan_status)
         log_with(log, "info", "scan_done" if scan_status == "done" else "scan_blocked",
                  scan_id=scan_id, scenario=scenario, **counts)
-        if wait_cases and subtasks_all:
+        if wait_tasks and tasks_all:
             await self.engine.drain()
         return {
             "scan_id": scan_id,
             "status": scan_status,
             "counts": counts,
-            "tasks": [t["task_id"] for t in tasks],
-            "tasks_detail": tasks_detail,
-            "subtasks": subtasks_all,
+            "dispatch_task_ids": [d["dispatch_task_id"] for d in dispatches],
+            "dispatch_detail": dispatch_detail,
+            "tasks": tasks_all,
             "observations": observations_all,
             "error": scan_err,
             "run_id": run_id,

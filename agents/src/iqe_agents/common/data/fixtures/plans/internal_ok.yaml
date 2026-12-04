@@ -4,7 +4,7 @@ source: llm
 workflow_key: null
 degraded: false
 created_at: "2026-11-25T10:00:00Z"
-scope: subtask
+scope: task
 signal: error
 rationale: "内部自动化问题疑似：先分诊，闸门 1 放行后走修复→验证→复核"
 model: "mock-planner"

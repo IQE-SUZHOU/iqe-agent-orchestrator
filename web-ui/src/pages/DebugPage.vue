@@ -20,12 +20,13 @@ import PageHeader from "../components/ui/PageHeader.vue";
 import PageLayout from "../components/ui/PageLayout.vue";
 import SectionHeader from "../components/ui/SectionHeader.vue";
 import StatusTag from "../components/ui/StatusTag.vue";
+import { intlLocale, t } from "../i18n";
 
 /**
  * 「点我试试」——Agent 模拟投递列表（版式对齐 Event Bus 页）。
  *
  * 一行 = 一个 mode，点「模拟投递」弹出层：按契约造输入 → 本机预校验 →
- * `POST /api/dev/agents/{stage}/send` 真投 → 回执（subtask / evidence / DLQ）。
+ * `POST /api/dev/agents/{stage}/send` 真投 → 回执（task / evidence / DLQ）。
  * 发送通道与契约接口都已在后端实现（app.py api_mock_send）；
  * 后端没起时模式清单退回 data/agent-contracts.ts 本地样例，页面照常可读。
  */
@@ -40,15 +41,16 @@ const AGENT_ORDER = [
   "ticketing",
   "reporting",
 ];
-const AGENT_LABELS: Record<string, string> = {
-  monitor: "监视",
-  triage: "分类",
-  reviewer: "评审",
-  remediation: "修复",
-  reproduction: "复现",
-  regression: "回归",
-  ticketing: "建单",
-  reporting: "报告",
+/** 分组标题的展示名存键（stage 原始值仍是英文，切语言时重算） */
+const AGENT_LABEL_KEYS: Record<string, string> = {
+  monitor: "debug.agent.monitor",
+  triage: "debug.agent.triage",
+  reviewer: "debug.agent.reviewer",
+  remediation: "debug.agent.remediation",
+  reproduction: "debug.agent.reproduction",
+  regression: "debug.agent.regression",
+  ticketing: "debug.agent.ticketing",
+  reporting: "debug.agent.reporting",
 };
 
 interface ModeRow {
@@ -109,7 +111,7 @@ const groups = computed(() => {
   const extra = [...seen].filter((a) => !AGENT_ORDER.includes(a));
   return [...ordered, ...extra].map((agent) => ({
     agent,
-    label: AGENT_LABELS[agent] ?? agent,
+    label: AGENT_LABEL_KEYS[agent] ? t(AGENT_LABEL_KEYS[agent]) : agent,
     rows: modes.value.filter((m) => m.agent === agent),
   }));
 });
@@ -120,8 +122,8 @@ const current = computed<ModeRow | null>(
 );
 
 const text = ref("");
-/** 当前编辑器里的内容是哪来的：本机生成 / 后端样例 / 本地样例 / 已手工编辑 */
-const sourceLabel = ref("本机按契约字段生成");
+/** 当前编辑器里的内容是哪来的（存键）：本机生成 / 后端样例 / 本地样例 / 已手工编辑 */
+const sourceKey = ref("debug.sourceByContract");
 /** 用户改过编辑器内容后，后台拉到的新契约不覆盖它 */
 const dirty = ref(false);
 const includeOptional = ref(false);
@@ -131,8 +133,16 @@ const result = ref<MockSendResult | null>(null);
 const outcome = ref<{ value: string; label: string; detail: string } | null>(null);
 const history = ref<SendRecord[]>(readHistory());
 
-function fallbackLabel(): string {
-  return connected.value ? "后端下发的默认输入" : "本地兜底样例（后端未连接）";
+/** 兜底样例的来源标注（返回键，展示时再取文案） */
+function fallbackKey(): string {
+  return connected.value ? "debug.sourceBackendDefault" : "debug.sourceLocalFallback";
+}
+
+/** 必填字段摘要：最多列 3 个，超出用省略号；没有必填字段时整句走词典 */
+function requiredSummary(row: ModeRow): string {
+  if (!row.requiredIn.length) return t("debug.noRequiredFields");
+  const list = row.requiredIn.slice(0, 3).join(" / ") + (row.requiredIn.length > 3 ? " …" : "");
+  return t("debug.requiredList", { list });
 }
 
 function defaultsFor(row: ModeRow): string {
@@ -140,12 +150,12 @@ function defaultsFor(row: ModeRow): string {
     // 该模式一个必填字段都没有时，只填必填会得到空对象——直接带上可选字段才有得可编
     const noRequired = row.fieldsIn.every((f) => !f.required);
     const includeAll = includeOptional.value || noRequired;
-    sourceLabel.value = noRequired && !includeOptional.value
-      ? "本机按契约字段生成（该模式无必填字段，已含可选字段）"
-      : "本机按契约字段生成";
+    sourceKey.value = noRequired && !includeOptional.value
+      ? "debug.sourceByContractAll"
+      : "debug.sourceByContract";
     return JSON.stringify(generateMockInput(row.fieldsIn, includeAll), null, 2);
   }
-  sourceLabel.value = fallbackLabel();
+  sourceKey.value = fallbackKey();
   return JSON.stringify(row.sampleIn ?? {}, null, 2);
 }
 
@@ -189,10 +199,10 @@ const parsed = computed<{ data: Record<string, unknown> | null; message: string 
   try {
     const v = JSON.parse(text.value) as unknown;
     if (!v || typeof v !== "object" || Array.isArray(v))
-      return { data: null, message: "输入必须是 JSON 对象" };
+      return { data: null, message: t("debug.mustBeJsonObject") };
     return { data: v as Record<string, unknown>, message: "" };
   } catch (e) {
-    return { data: null, message: `JSON 语法有误：${(e as Error).message}` };
+    return { data: null, message: t("debug.jsonSyntaxError", { msg: (e as Error).message }) };
   }
 });
 
@@ -221,22 +231,22 @@ function regenerate() {
   dirty.value = false;
   const noRequired = current.value.fieldsIn.length > 0 && current.value.fieldsIn.every((f) => !f.required);
   message.info(
-    includeOptional.value || noRequired ? "已按全部契约字段重新生成" : "已按必填字段重新生成",
+    includeOptional.value || noRequired ? t("debug.regeneratedAll") : t("debug.regeneratedRequired"),
   );
 }
 
 function useSample() {
   if (!current.value?.sampleIn) {
-    message.warning("这个模式没有可用的样例输入");
+    message.warning(t("debug.noSample"));
     return;
   }
-  sourceLabel.value = fallbackLabel();
+  sourceKey.value = fallbackKey();
   text.value = JSON.stringify(current.value.sampleIn, null, 2);
   dirty.value = false;
 }
 
 function onEdit() {
-  sourceLabel.value = "已手工编辑（本机）";
+  sourceKey.value = "debug.sourceEdited";
   dirty.value = true;
 }
 
@@ -249,7 +259,7 @@ function toggleOptional() {
 function format() {
   const out = formatJson(text.value);
   if (out === null) {
-    message.error("JSON 语法有误，无法格式化");
+    message.error(t("debug.jsonNoFormat"));
     return;
   }
   text.value = out;
@@ -260,16 +270,16 @@ async function copy(what: string, note: string) {
     await navigator.clipboard.writeText(what);
     message.success(note);
   } catch {
-    message.error("复制失败，请手动选中复制");
+    message.error(t("debug.copyFailed"));
   }
 }
 
-function record(mode: ModeRow, o: SendRecord["outcome"], subtaskId: string, note: string) {
+function record(mode: ModeRow, o: SendRecord["outcome"], taskId: string, note: string) {
   history.value = pushHistory({
     at: Date.now(),
     agent: mode.agent,
     mode_key: mode.modeKey,
-    subtask_id: subtaskId,
+    task_id: taskId,
     outcome: o,
     note,
   });
@@ -285,11 +295,13 @@ async function send() {
   if (hardIssues.value.length && !skipValidation.value) {
     outcome.value = {
       value: "blocked",
-      label: "本机校验没通过，没有发出",
-      detail: hardIssues.value.map((i) => `${i.field}：${i.message}`).join("；"),
+      label: t("debug.blockedLocally"),
+      detail: hardIssues.value
+        .map((i) => t("debug.issueLine", { field: i.field, message: i.message }))
+        .join(t("debug.issueJoin")),
     };
     result.value = null;
-    message.error(`${hardIssues.value.length} 个字段不符合契约`);
+    message.error(t("debug.issuesCount", { n: hardIssues.value.length }));
     return;
   }
 
@@ -301,41 +313,41 @@ async function send() {
     if (r.dlq_rows > 0) {
       outcome.value = {
         value: "blocked",
-        label: "投出去了，但被 agent 拒收进 DLQ",
-        detail: r.dlq_reason ?? "DLQ 没给出原因",
+        label: t("debug.rejectedDlq"),
+        detail: r.dlq_reason ?? t("debug.noDlqReason"),
       };
-      record(row, "rejected", r.subtask_id, r.dlq_reason ?? "contract_violation");
+      record(row, "rejected", r.task_id, r.dlq_reason ?? "contract_violation");
     } else if (r.evidence_rows > 0) {
       outcome.value = {
         value: "ok",
-        label: `投出去了，agent 产出 ${r.evidence_rows} 条证据`,
-        detail: `subtask ${r.subtask_id} · 幂等键 ${r.idempotency_key}`,
+        label: t("debug.sentWithEvidence", { n: r.evidence_rows }),
+        detail: t("debug.detailIdempotency", { id: r.task_id, key: r.idempotency_key }),
       };
-      record(row, "sent", r.subtask_id, `evidence_rows=${r.evidence_rows}`);
+      record(row, "sent", r.task_id, `evidence_rows=${r.evidence_rows}`);
     } else {
       outcome.value = {
         value: "pending",
-        label: "投出去了，但这轮没看到产出",
-        detail: `subtask ${r.subtask_id} · 去任务台账搜这个 subtask_id 看后续`,
+        label: t("debug.sentNoOutput"),
+        detail: t("debug.detailFollowUp", { id: r.task_id }),
       };
-      record(row, "empty", r.subtask_id, "evidence_rows=0");
+      record(row, "empty", r.task_id, "evidence_rows=0");
     }
   } catch (e) {
     result.value = null;
     if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
       outcome.value = {
         value: "pending",
-        label: "接口未接入（404）",
-        detail: `${endpoint.value} 还不存在；契约见 web-ui/docs/debug-send-api.md`,
+        label: t("debug.endpointMissing"),
+        detail: t("debug.detailNoEndpoint", { path: endpoint.value }),
       };
       record(row, "no_endpoint", "", "404 not implemented");
     } else if (e instanceof ApiError && (e.status === 400 || e.status === 422)) {
-      outcome.value = { value: "blocked", label: "服务端拒绝", detail: e.message };
+      outcome.value = { value: "blocked", label: t("debug.serverRejected"), detail: e.message };
       record(row, "failed", "", `HTTP ${e.status}`);
     } else {
       outcome.value = {
         value: "failed",
-        label: "发送失败",
+        label: t("debug.sendFailed"),
         detail: e instanceof Error ? e.message : String(e),
       };
       record(row, "failed", "", e instanceof Error ? e.message : "unknown");
@@ -356,11 +368,9 @@ async function injectNow() {
   try {
     const r = await api.inject({ kind: "duplicate_command", stage: row.agent, mode: row.modeKey, publish_times: 1 });
     injectNote.value =
-      `已投 1 条（subtask ${r.subtask_id}）：evidence_rows=${r.evidence_rows} dlq_rows=${r.dlq_rows}。` +
-      (r.dlq_rows
-        ? " 这条被拒是预期的——inject 的 input 由后端写死，不满足该模式的 required_input。"
-        : "");
-    record(row, r.dlq_rows ? "rejected" : "sent", r.subtask_id, "via /api/ops/inject");
+      t("debug.injectDone", { id: r.task_id, evidence: r.evidence_rows, dlq: r.dlq_rows }) +
+      (r.dlq_rows ? " " + t("debug.injectRejectedExpected") : "");
+    record(row, r.dlq_rows ? "rejected" : "sent", r.task_id, "via /api/ops/inject");
   } catch (e) {
     injectNote.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -373,12 +383,13 @@ function wipeHistory() {
   history.value = [];
 }
 
-const OUTCOME_TEXT: Record<SendRecord["outcome"], string> = {
-  sent: "产出证据",
-  rejected: "被拒进 DLQ",
-  empty: "无产出",
-  no_endpoint: "接口未接入",
-  failed: "失败",
+/** 发送结果 → 文案键（顶层只存键，模板里取，切语言才会重算） */
+const OUTCOME_KEYS: Record<SendRecord["outcome"], string> = {
+  sent: "debug.outcome.sent",
+  rejected: "debug.outcome.rejected",
+  empty: "debug.outcome.empty",
+  no_endpoint: "debug.outcome.no_endpoint",
+  failed: "debug.outcome.failed",
 };
 </script>
 
@@ -386,23 +397,23 @@ const OUTCOME_TEXT: Record<SendRecord["outcome"], string> = {
   <PageLayout type="B">
     <template #head>
       <PageHeader
-        title="点我试试"
-        subtitle="Agent 模拟投递列表：一行一个模式，点开弹出层编数据、真投、看回执"
-        hint="模式清单与字段表来自 GET /api/agents/contracts；投递走 POST /api/dev/agents/{stage}/send，会真发命令并等结果。"
+        :title="t('nav.debug')"
+        :subtitle="t('debug.subtitle')"
+        :hint="t('debug.headerHint')"
       />
     </template>
 
     <div class="debug">
       <!-- Agent 投递列表：按 agent 分组，一行一个 mode -->
       <section class="block">
-        <SectionHeader title="可投的模式" :count="modes.length" />
+        <SectionHeader :title="t('debug.modesTitle')" :count="modes.length" />
         <p v-if="!connected" class="aux">
-          未连上编排层：下面是本地兜底样例的清单，弹层仍可比对字段，发送会明确报错。
+          {{ t("debug.notConnected") }}
         </p>
         <div v-for="g in groups" :key="g.agent" class="stage-group">
           <div class="stage-head">
             <span class="stage-name mono">{{ g.agent }}</span>
-            <span class="aux">{{ g.label }} · {{ g.rows.length }} 个模式</span>
+            <span class="aux">{{ g.label }} · {{ t("debug.modesCount", { n: g.rows.length }) }}</span>
           </div>
           <div v-for="m in g.rows" :key="m.modeKey" class="agent-row">
             <div class="who">
@@ -414,37 +425,39 @@ const OUTCOME_TEXT: Record<SendRecord["outcome"], string> = {
             </div>
             <div class="queues">
               <button type="button" class="qbtn" @click="openDlg(m)">
-                <span class="qside">模拟投递 · 一发一回</span>
+                <span class="qside">{{ t("debug.mockSendSide") }}</span>
                 <span class="qname mono">q.agent.{{ m.modeKey }}</span>
                 <span class="qstat tnum">
-                  必填 {{ m.requiredIn.length ? m.requiredIn.slice(0, 3).join(" / ") + (m.requiredIn.length > 3 ? " …" : "") : "无" }}
+                  {{ requiredSummary(m) }}
                 </span>
               </button>
             </div>
           </div>
         </div>
-        <EmptyState v-if="!modes.length" title="没有可投的模式" hint="契约接口与本地样例都空？" />
+        <EmptyState v-if="!modes.length" :title="t('debug.noModes')" :hint="t('debug.noModesHint')" />
       </section>
 
       <!-- 本机发送记录：这台机器的点击史，不是服务端台账 -->
       <section class="block">
         <div class="card">
-          <SectionHeader title="本机发送记录" :count="history.length" />
-          <p class="lead">存在这台机器的 localStorage 里，不是服务端台账。</p>
+          <SectionHeader :title="t('debug.historyTitle')" :count="history.length" />
+          <p class="lead">{{ t("debug.historyLead") }}</p>
           <div v-if="history.length" class="kv">
             <div v-for="(h, i) in history" :key="`${h.at}-${i}`" class="kv-row">
               <span class="k">
-                {{ new Date(h.at).toLocaleString("zh-CN", { hour12: false }) }} ·
+                {{ new Date(h.at).toLocaleString(intlLocale(), { hour12: false }) }} ·
                 <code class="mono">{{ h.mode_key }}</code>
               </span>
               <span class="v">
-                {{ OUTCOME_TEXT[h.outcome] }}
-                <span v-if="h.subtask_id" class="mono aux">{{ h.subtask_id }}</span>
+                {{ OUTCOME_KEYS[h.outcome] ? t(OUTCOME_KEYS[h.outcome]) : h.outcome }}
+                <span v-if="h.task_id" class="mono aux">{{ h.task_id }}</span>
               </span>
             </div>
           </div>
           <div class="btn-row">
-            <button type="button" class="btn-secondary" :disabled="!history.length" @click="wipeHistory">清空</button>
+            <button type="button" class="btn-secondary" :disabled="!history.length" @click="wipeHistory">
+              {{ t("debug.clear") }}
+            </button>
           </div>
         </div>
       </section>
@@ -452,20 +465,25 @@ const OUTCOME_TEXT: Record<SendRecord["outcome"], string> = {
 
     <!-- 投递弹层：编辑输入 → 发送 → 回执 -->
     <div v-if="dlgOpen && current" class="overlay" @click.self="dlgOpen = false">
-      <section class="dlg-card" role="dialog" aria-modal="true" :aria-label="`向 ${current.modeKey} 投递模拟数据`">
+      <section
+        class="dlg-card"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="t('debug.dialogAria', { key: current.modeKey })"
+      >
         <div class="card">
           <div class="card-head">
             <div class="card-title">
               <span class="t18">{{ current.label }}</span>
               <code class="mono t14">{{ current.modeKey }}</code>
-              <button type="button" class="x" aria-label="关闭" @click="dlgOpen = false">×</button>
+              <button type="button" class="x" :aria-label="t('common.close')" @click="dlgOpen = false">×</button>
             </div>
             <div class="card-actions">
               <button type="button" class="chip" :aria-pressed="includeOptional" @click="toggleOptional">
-                含可选字段
+                {{ t("debug.includeOptional") }}
               </button>
               <button type="button" class="chip" :aria-pressed="skipValidation" @click="skipValidation = !skipValidation">
-                跳过契约校验
+                {{ t("debug.skipValidation") }}
               </button>
             </div>
           </div>
@@ -473,18 +491,18 @@ const OUTCOME_TEXT: Record<SendRecord["outcome"], string> = {
 
           <div class="editor">
             <div class="editor-bar">
-              <span class="aux">模拟输入（JSON）</span>
-              <span class="aux">来源：{{ sourceLabel }}</span>
-              <button type="button" class="btn-secondary" @click="regenerate">按契约生成</button>
-              <button type="button" class="btn-secondary" @click="useSample">用样例输入</button>
-              <button type="button" class="btn-secondary" @click="format">格式化</button>
+              <span class="aux">{{ t("debug.mockInputLabel") }}</span>
+              <span class="aux">{{ t("debug.sourceLine", { source: t(sourceKey) }) }}</span>
+              <button type="button" class="btn-secondary" @click="regenerate">{{ t("debug.generateByContract") }}</button>
+              <button type="button" class="btn-secondary" @click="useSample">{{ t("debug.useSample") }}</button>
+              <button type="button" class="btn-secondary" @click="format">{{ t("debug.format") }}</button>
             </div>
             <textarea
               v-model="text"
               class="code mono"
               rows="12"
               spellcheck="false"
-              aria-label="模拟输入 JSON"
+              :aria-label="t('debug.jsonAria')"
               @input="onEdit"
             />
             <div class="check">
@@ -492,28 +510,28 @@ const OUTCOME_TEXT: Record<SendRecord["outcome"], string> = {
                 <code class="mono">{{ i.field }}</code>
                 <span>{{ i.message }}</span>
               </div>
-              <span v-if="!issues.length" class="aux">本机预校验：字段齐、类型对。</span>
+              <span v-if="!issues.length" class="aux">{{ t("debug.precheckOk") }}</span>
             </div>
           </div>
 
           <div class="send-row">
             <button type="button" class="btn-primary" :disabled="sending || !current" @click="send">
               <Icon name="send" :size="18" />
-              {{ sending ? "发送中…" : `发送到 ${current.agent}` }}
+              {{ sending ? t("debug.sending") : t("debug.sendTo", { agent: current.agent }) }}
             </button>
-            <span v-if="softIssues.length" class="aux">{{ softIssues.length }} 个字段契约里没有，可能被拒</span>
+            <span v-if="softIssues.length" class="aux">{{ t("debug.softIssueWarn", { n: softIssues.length }) }}</span>
           </div>
         </div>
 
         <div class="card">
-          <SectionHeader title="发送回执" />
+          <SectionHeader :title="t('debug.receiptTitle')" />
           <div v-if="outcome" class="outcome">
             <StatusTag :value="outcome.value" :label="outcome.label" />
             <p class="detail">{{ outcome.detail }}</p>
             <div class="kv">
               <div v-if="result" class="kv-row">
-                <span class="k">subtask_id / 幂等键</span>
-                <span class="v mono">{{ result.subtask_id }} · {{ result.idempotency_key }}</span>
+                <span class="k">{{ t("debug.kIdempotency") }}</span>
+                <span class="v mono">{{ result.task_id }} · {{ result.idempotency_key }}</span>
               </div>
               <div v-if="result" class="kv-row">
                 <span class="k">published / evidence / dlq</span>
@@ -528,26 +546,29 @@ const OUTCOME_TEXT: Record<SendRecord["outcome"], string> = {
             </div>
             <div v-if="result?.dlq_reason" class="reason mono">{{ result.dlq_reason }}</div>
           </div>
-          <EmptyState v-else title="还没投过" hint="改好上面的输入，点「发送」。" />
+          <EmptyState v-else :title="t('debug.notSentYet')" :hint="t('debug.notSentHint')" />
         </div>
 
         <details class="fold">
-          <summary>请求预览 / curl · 已知会被拒的 inject 演练</summary>
+          <summary>{{ t("debug.foldSummary") }}</summary>
           <div class="fold-body">
             <pre class="pre mono">{{ requestPreview }}</pre>
             <div class="btn-row">
-              <button type="button" class="btn-secondary" @click="copy(requestPreview, '已复制请求')">复制请求</button>
-              <button type="button" class="btn-secondary" @click="copy(curlPreview, '已复制 curl')">复制 curl</button>
+              <button type="button" class="btn-secondary" @click="copy(requestPreview, t('debug.copiedRequest'))">
+                {{ t("debug.copyRequest") }}
+              </button>
+              <button type="button" class="btn-secondary" @click="copy(curlPreview, t('debug.copiedCurl'))">
+                {{ t("debug.copyCurl") }}
+              </button>
             </div>
             <p class="lead">
-              <code class="mono">/api/ops/inject</code> 会真的往
-              <code class="mono">{{ current.agent }}</code> 的队列投一条后端写死的坏消息——
-              适合看 DLQ 与台账路径，不适合验 agent 的正常产出（实测 <code class="mono">dlq_rows=1</code>，
-              原因是 payload.mode 要短名）。
+              <code class="mono">/api/ops/inject</code> {{ t("debug.injectLeadA") }}
+              <code class="mono">{{ current.agent }}</code> {{ t("debug.injectLeadB") }}
+              <code class="mono">dlq_rows=1</code>{{ t("debug.injectLeadC") }}
             </p>
             <div class="btn-row">
               <button type="button" class="btn-secondary" :disabled="injecting" @click="injectNow">
-                {{ injecting ? "投送中…" : "投一条（已知会被拒）" }}
+                {{ injecting ? t("debug.injectBusy") : t("debug.injectOne") }}
               </button>
             </div>
             <p v-if="injectNote" class="detail mono">{{ injectNote }}</p>

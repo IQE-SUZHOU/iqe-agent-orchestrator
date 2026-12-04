@@ -58,7 +58,7 @@ FLOWS = {
         "渲染 markdown 日报，并把可复用的结论写进 kb_writes",
     ],
     "subtask": [
-        "按 subtask_id 取这条 subtask 的全链路结论（monitor → ticketing）",
+        "按 task_id 取这条 task 的全链路结论（monitor → ticketing）",
         "把每一步的 verdict / status / 关键字段串成单任务报告",
         "有可复用结论时写 kb_writes，否则留空",
     ],
@@ -67,19 +67,19 @@ FLOWS = {
 # ⑥⑧ 两步的必填清单，抄的是 stage-contracts.json 的 required
 REQUIRED_INPUT = {"daily": [], "subtask": []}
 REQUIRED_OUTPUT = {
-    "daily": ["subtask_id", "day", "report_md", "metrics", "kb_writes"],
-    "subtask": ["subtask_id", "day", "kb_writes", "metrics", "report_md"],
+    "daily": ["task_id", "day", "report_md", "metrics", "kb_writes"],
+    "subtask": ["task_id", "day", "kb_writes", "metrics", "report_md"],
 }
-SUMMARY = {"daily": ["day", "metrics"], "subtask": ["subtask_id", "day"]}
+SUMMARY = {"daily": ["day", "metrics"], "subtask": ["task_id", "day"]}
 
 SAMPLE = {
-    "daily": {"subtask_id": "demo-subtask-external", "day": None},
-    "subtask": {"subtask_id": "demo-subtask-external", "day": None},
+    "daily": {"task_id": "demo-task-external", "day": None},
+    "subtask": {"task_id": "demo-task-external", "day": None},
 }
 
 # 当天全量统计（真实实现从 DB 聚合，这里给一份可直接讲故事的夹具）
 DAY_STATS = {
-    "subtasks": 12,
+    "tasks": 12,
     "approved": 9,
     "rejected": 1,
     "needs_info": 2,
@@ -101,11 +101,11 @@ CASE_FACTS = [
 
 
 def _rates(stats: dict) -> dict:
-    subtasks = max(int(stats["subtasks"]), 1)
+    tasks = max(int(stats["tasks"]), 1)
     return {
-        "approve_rate": round(stats["approved"] / subtasks, 2),
-        "repro_rate": round(stats["reproducible"] / subtasks, 2),
-        "regression_rate": round(stats["regressions"] / subtasks, 2),
+        "approve_rate": round(stats["approved"] / tasks, 2),
+        "repro_rate": round(stats["reproducible"] / tasks, 2),
+        "regression_rate": round(stats["regressions"] / tasks, 2),
         "mttr_min": stats["mttr_min"],
     }
 
@@ -113,8 +113,8 @@ def _rates(stats: dict) -> dict:
 async def mock_process(
     mode: str, inp: dict, scenario: str, env: dict
 ) -> tuple[str, dict, list, dict | None]:
-    """daily 汇总全天，subtask 串单条链路；两者都按需写 kb_writes。"""
-    subtask_id = inp.get("subtask_id") or env.get("subtask_id") or "demo-subtask"
+    """daily 汇总全天，task 串单条链路；两者都按需写 kb_writes。"""
+    task_id = inp.get("task_id") or env.get("task_id") or "demo-task"
     day = inp.get("day") or dt.date.today().isoformat()
 
     if mode == "daily":
@@ -128,7 +128,7 @@ async def mock_process(
             [
                 f"# CI 分诊日报 {day}",
                 "",
-                f"- 子任务 {stats['subtasks']}：通过 {stats['approved']} / 打回 {stats['needs_info']}"
+                f"- 子任务 {stats['tasks']}：通过 {stats['approved']} / 打回 {stats['needs_info']}"
                 f" / 拒绝 {stats['rejected']}",
                 f"- 回归 {stats['regressions']}（占比 {rates['regression_rate']}）",
                 f"- 复现率 {rates['repro_rate']}，平均处理 {rates['mttr_min']} 分钟",
@@ -147,7 +147,7 @@ async def mock_process(
             ]
         )
         out = {
-            "subtask_id": subtask_id,
+            "task_id": task_id,
             "day": day,
             "metrics": {**stats, **rates},
             "report_md": report_md,
@@ -155,20 +155,20 @@ async def mock_process(
         }
         return "ok", out, [], None
 
-    # subtask：单任务报告
-    lines = [f"# 单任务报告 {subtask_id}", ""]
+    # task：单任务报告
+    lines = [f"# 单任务报告 {task_id}", ""]
     lines += [f"- {step}（{subject}）：{fact}" for step, subject, fact in CASE_FACTS]
     if scenario == "partial_chain":
         lines = [*lines[:4], "", "（链路未走完：缺 ticketing / gate3 结论）"]
     out = {
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "day": day,
         "metrics": {"steps": len(lines), "complete": scenario != "partial_chain"},
         "report_md": "\n".join(lines),
         "kb_writes": (
             []
             if scenario == "partial_chain"
-            else [{"kb_id": "KB-2026-1124", "action": "update", "title": f"{subtask_id} 复现步骤"}]
+            else [{"kb_id": "KB-2026-1124", "action": "update", "title": f"{task_id} 复现步骤"}]
         ),
     }
     return "ok", out, [], None
@@ -270,10 +270,10 @@ def load(body: bytes) -> dict:
     return env
 
 
-def make_command(*, mode: str, input_obj: dict, subtask_id: str | None, scenario: str) -> dict:
+def make_command(*, mode: str, input_obj: dict, task_id: str | None, scenario: str) -> dict:
     """编排层视角：一条命令 = stage + mode + input + 幂等键。"""
     step_id = f"{STEPS[mode]}_d{uuid.uuid4().hex[:4]}"
-    run_id = f"R-demo-{subtask_id or STAGE}"
+    run_id = f"R-demo-{task_id or STAGE}"
     return {
         "msg_id": uuid.uuid4().hex.upper()[:26],
         "msg_type": "command",
@@ -282,7 +282,7 @@ def make_command(*, mode: str, input_obj: dict, subtask_id: str | None, scenario
         "produced_by": "orchestrator",
         "correlation_id": run_id,
         "run_id": run_id,
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "stage": STAGE,
         "scenario_hint": scenario,
         "payload": {"mode": mode, "input": input_obj},
@@ -322,7 +322,7 @@ def make_result(
         "produced_by": STAGE,
         "correlation_id": command["correlation_id"],
         "run_id": command["run_id"],
-        "subtask_id": command.get("subtask_id"),
+        "task_id": command.get("task_id"),
         "stage": STAGE,
         "scenario_hint": command.get("scenario_hint"),
         "payload": payload,
@@ -573,7 +573,7 @@ class AgentWorker:
             await message.nack(requeue=False)
             await self._after()
             return
-        say("⑥ 入参", f"mode={mode} 契约通过（subtask_id={env.get('subtask_id')}）")
+        say("⑥ 入参", f"mode={mode} 契约通过（task_id={env.get('task_id')}）")
 
         # ⑦ mock 处理
         status, output, refs, error = await self._run_mock(env, mode, inp)
@@ -665,7 +665,7 @@ class AgentWorker:
             correlation_id=result["correlation_id"],
             headers={
                 "idempotency_key": result["idempotency_key"],
-                "subtask_id": result.get("subtask_id") or "",
+                "task_id": result.get("task_id") or "",
                 "attempt": result.get("attempt", 1),
             },
             content_type="application/json",
@@ -702,13 +702,13 @@ async def send_command(
     *,
     amqp_url: str,
     queue_hint: str,
-    subtask_id: str | None,
+    task_id: str | None,
     scenario: str,
     timeout: float,
     poison: str | None,
     probe_queue: bool,
 ) -> tuple[dict, dict | None]:
-    env = make_command(mode=mode, input_obj=input_obj, subtask_id=subtask_id, scenario=scenario)
+    env = make_command(mode=mode, input_obj=input_obj, task_id=task_id, scenario=scenario)
     body = dump(env)
     rk = f"ci.cmd.{STAGE}.{mode}"
     if poison == "envelope":
@@ -890,9 +890,9 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
 
     input_obj = dict(SAMPLE[mode])
-    if args.subtask_id:
-        input_obj["subtask_id"] = args.subtask_id
-    subtask_id = args.subtask_id or input_obj.get("subtask_id")
+    if args.task_id:
+        input_obj["task_id"] = args.task_id
+    task_id = args.task_id or input_obj.get("task_id")
     _print_header(
         mode,
         amqp_url,
@@ -918,7 +918,7 @@ async def _run(args: argparse.Namespace) -> int:
             input_obj,
             amqp_url=amqp_url,
             queue_hint=queue,
-            subtask_id=subtask_id,
+            task_id=task_id,
             scenario=args.scenario or DEFAULT_SCENARIO.get(mode, "default"),
             timeout=args.timeout,
             poison=args.poison,
@@ -949,7 +949,7 @@ def main(default_mode: str) -> int:
     )
     ap.add_argument("--as-agent", action="store_true", help="用生产队列 + Agent 账号口径")
     ap.add_argument("--amqp", default=None, help="MQ 地址；不给则读 AMQP_URL（都没有会提示怎么配）")
-    ap.add_argument("--subtask-id", default=None)
+    ap.add_argument("--task-id", default=None)
     ap.add_argument(
         "--scenario", default=None, help="剧本场景，如 gate1_reject / blocked_no_machine"
     )

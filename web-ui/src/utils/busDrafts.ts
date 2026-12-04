@@ -6,6 +6,8 @@
  * 关弹窗不丢；下发成功后由页面清掉。
  */
 
+import { t } from "../i18n";
+
 const STORE_KEY = "iqe.bus.drafts.v2";
 
 /** 可下发字段（与后端 bus_config.EDITABLE_FIELDS 对齐；队列名/交换机/绑定键/账号拆分后冻结） */
@@ -52,12 +54,12 @@ export function clearAllDrafts() {
 
 /** 毫秒 → 人话（弹窗与列表都要用，放这里避免两处各写一份） */
 export function fmtMs(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "不限";
-  if (ms < 1000) return `${ms} 毫秒`;
+  if (!Number.isFinite(ms) || ms <= 0) return t("util.durUnlimited");
+  if (ms < 1000) return t("util.durMs", { n: ms });
   const s = ms / 1000;
-  if (s < 60) return `${Number.isInteger(s) ? s : s.toFixed(1)} 秒`;
+  if (s < 60) return t("util.durSeconds", { n: Number.isInteger(s) ? s : s.toFixed(1) });
   const m = s / 60;
-  if (m < 60) return `${Number.isInteger(m) ? m : m.toFixed(1)} 分钟`;
+  if (m < 60) return t("util.durMinutes", { n: Number.isInteger(m) ? m : m.toFixed(1) });
   const h = m / 60;
-  return `${Number.isInteger(h) ? h : h.toFixed(1)} 小时`;
+  return t("util.durHours", { n: Number.isInteger(h) ? h : h.toFixed(1) });
 }

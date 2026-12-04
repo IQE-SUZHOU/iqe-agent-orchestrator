@@ -125,7 +125,7 @@ class Plan:
             "workflow_key": self.workflow_key,
             "degraded": self.degraded,
             "created_at": self.created_at,
-            "scope": "subtask",
+            "scope": "task",
             "signal": self.signal,
             "rationale": self.rationale,
             "model": self.model,
@@ -556,7 +556,7 @@ class LLMPlanner:
                     "degraded": False,
                     "created_at": now_iso(),
                     "signal": signal,
-                    "scope": "subtask",
+                    "scope": "task",
                     "model": cfg.plan_model,
                     "prompt_hash": hashlib.sha256(prompt.encode()).hexdigest()[:16],
                 }
@@ -711,7 +711,7 @@ def builtin_plan(key: str, signal: str) -> Plan:
         "workflow_key": key,
         "degraded": True,
         "created_at": now_iso(),
-        "scope": "subtask",
+        "scope": "task",
         "signal": signal,
         "rationale": f"degraded 安全网：使用内置 {key}",
         "steps": copy.deepcopy(BUILTIN_PLANS[key]["steps"]),
@@ -731,8 +731,8 @@ class PlanStore:
     def __init__(self, plans_dir: str | None = None):
         self.plans_dir = Path(plans_dir or cfg.plans_dir)
 
-    def seal(self, plan: Plan, subtask_id: str) -> Plan:
-        d = self.plans_dir / subtask_id
+    def seal(self, plan: Plan, task_id: str) -> Plan:
+        d = self.plans_dir / task_id
         d.mkdir(parents=True, exist_ok=True)
         path = d / f"{plan.plan_id}.yaml"
         text = plan.yaml_text()
@@ -741,8 +741,8 @@ class PlanStore:
         plan.sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
         return plan
 
-    def read(self, subtask_id: str, plan_id: str) -> str | None:
-        p = self.plans_dir / subtask_id / f"{plan_id}.yaml"
+    def read(self, task_id: str, plan_id: str) -> str | None:
+        p = self.plans_dir / task_id / f"{plan_id}.yaml"
         return p.read_text(encoding="utf-8") if p.exists() else None
 
 

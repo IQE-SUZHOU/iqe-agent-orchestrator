@@ -122,7 +122,7 @@
           "regression",
           "ticket",
           "kb_write",
-          "subtask_report"
+          "task_report"
         ]
       }
     },
@@ -255,7 +255,7 @@
             "ticket",
             "daily_report",
             "kb_write",
-            "subtask_report"
+            "task_report"
           ]
         },
         "args": { "type": "object" },

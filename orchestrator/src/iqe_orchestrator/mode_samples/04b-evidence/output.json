@@ -1,5 +1,5 @@
 {
-  "subtask_id": "demo-subtask-external",
+  "task_id": "demo-task-external",
   "mode": "evidence",
   "reproducible": "yes",
   "attempts": 2,

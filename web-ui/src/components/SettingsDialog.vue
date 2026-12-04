@@ -9,6 +9,7 @@ import { api } from "../api/client";
 import type { AppConfig } from "../api/types";
 import type { IconName } from "../components/icons";
 import * as runtime from "../stores/runtime";
+import { LANG_OPTIONS, lang, setLang, t } from "../i18n";
 import { fmtTime } from "../utils/format";
 
 /** 设置弹层（显示形态参考 DeepSeek Harness 的 Settings）：遮罩 + 居中圆角大卡，
@@ -22,46 +23,50 @@ type NavKey = SectionKey | "bigscreen";
  *  根路径与默认入口始终是 IQE；只有点这里才会跳过去。需要指向别处用 `VITE_BIGSCREEN_URL` 覆盖。 */
 const BIGSCREEN_URL = String(import.meta.env.VITE_BIGSCREEN_URL ?? "").trim() || "/bigscreen3d/";
 
-const SECTIONS: { key: NavKey; label: string; icon: IconName; href?: string }[] = [
-  { key: "general", label: "常规", icon: "settings" },
-  { key: "runtime", label: "编排运行态", icon: "gauge" },
-  { key: "models", label: "模型", icon: "sparkles" },
-  { key: "endpoints", label: "接口入口", icon: "link" },
-  { key: "bigscreen", label: "大屏", icon: "external", href: BIGSCREEN_URL },
-  { key: "about", label: "关于", icon: "info" },
+/** 这里一律存键，不存文案：常量在模块顶层求值，直接调 t() 会导致切换语言后不跟着变。 */
+const SECTIONS: { key: NavKey; labelKey: string; icon: IconName; href?: string }[] = [
+  { key: "general", labelKey: "settings.section.general", icon: "settings" },
+  { key: "runtime", labelKey: "settings.section.runtime", icon: "gauge" },
+  { key: "models", labelKey: "settings.section.models", icon: "sparkles" },
+  { key: "endpoints", labelKey: "settings.section.endpoints", icon: "link" },
+  { key: "bigscreen", labelKey: "settings.section.bigscreen", icon: "external", href: BIGSCREEN_URL },
+  { key: "about", labelKey: "settings.section.about", icon: "info" },
 ];
 
 /** 外观：深色 token 已预留，切换器第二期接入，当前固定浅色。 */
 const APPEARANCE = [
-  { key: "light", label: "浅色" },
-  { key: "dark", label: "深色" },
-  { key: "system", label: "跟随系统" },
+  { key: "light", labelKey: "settings.appearanceLight" },
+  { key: "dark", labelKey: "settings.appearanceDark" },
+  { key: "system", labelKey: "settings.appearanceSystem" },
 ];
 
+/** path 是接口路径（契约），noteKey 才是界面文案。 */
 const LINKS = [
-  { path: "/api/tasks", note: "task 台账（pipeline 级巡检任务，scan_id / status / limit 过滤）" },
-  { path: "/api/subtasks", note: "子任务台账（status / signal / plan_source / limit 过滤）" },
-  { path: "/api/subtasks/{id}/detail", note: "单个子任务的聚合详情（前端详情页用的就是它）" },
-  { path: "/api/jenkins/pipelines", note: "从 Jenkins 拉 pipeline 清单（未配置时回 configured=false）" },
-  { path: "/api/stats", note: "按维度分组的计数（subtasks / stages / tickets / reviews / …）" },
-  { path: "/api/totals", note: "总量指标（工作台顶部数字）" },
-  { path: "/api/plans", note: "已封存计划" },
-  { path: "/api/workflows", note: "Workflow 注册表 + 模式权威 + 路径矩阵" },
-  { path: "/api/scans", note: "扫描台账" },
-  { path: "/api/dlq", note: "死信队列" },
-  { path: "/api/config", note: "只读配置快照" },
-  { path: "/api/counters", note: "进程计数器（Prometheus 文本）" },
-  { path: "/api/daily-report", note: "某天日报正文（?day=YYYY-MM-DD）" },
-  { path: "/openapi.json", note: "接口全量 schema" },
-  { path: "/docs", note: "Swagger UI" },
-  { path: "/metrics", note: "监控指标" },
+  { path: "/api/tasks", noteKey: "settings.link.tasks" },
+  { path: "/api/tasks/{id}/detail", noteKey: "settings.link.taskDetail" },
+  { path: "/api/dispatches", noteKey: "settings.link.dispatches" },
+  { path: "/api/trigger/{rand16}", noteKey: "settings.link.trigger" },
+  { path: "/api/jenkins/pipelines", noteKey: "settings.link.pipelines" },
+  { path: "/api/stats", noteKey: "settings.link.stats" },
+  { path: "/api/totals", noteKey: "settings.link.totals" },
+  { path: "/api/plans", noteKey: "settings.link.plans" },
+  { path: "/api/workflows", noteKey: "settings.link.workflows" },
+  { path: "/api/scans", noteKey: "settings.link.scans" },
+  { path: "/api/dlq", noteKey: "settings.link.dlq" },
+  { path: "/api/config", noteKey: "settings.link.config" },
+  { path: "/api/counters", noteKey: "settings.link.counters" },
+  { path: "/api/daily-report", noteKey: "settings.link.dailyReport" },
+  { path: "/openapi.json", noteKey: "settings.link.openapi" },
+  { path: "/docs", noteKey: "settings.link.swagger" },
+  { path: "/metrics", noteKey: "settings.link.metrics" },
 ];
 
+/** 后两行的 v 是仓库里的文档路径，属于事实数据，中英文同一串。 */
 const ABOUT = [
-  { k: "前端栈", v: "Vue 3 + Naive UI + Vite（TS strict）" },
-  { k: "托管方式", v: "orchestrator 在 /ui/* 托管 dist，根路径 / 302 到 /ui/" },
-  { k: "设计规范", v: "架构设计 / Web界面布局与色调规划-聊天页-功能页-侧栏.md" },
-  { k: "本期实施计划", v: "web-ui/REDESIGN-PLAN.md" },
+  { kKey: "settings.about.frontendStack", vKey: "settings.about.frontendStackValue" },
+  { kKey: "settings.about.hosting", vKey: "settings.about.hostingValue" },
+  { kKey: "settings.about.designSpec", vKey: "settings.about.designSpecValue" },
+  { kKey: "settings.about.implPlan", vKey: "settings.about.implPlanValue" },
 ];
 
 const emit = defineEmits<{ (e: "close"): void }>();
@@ -103,39 +108,50 @@ const health = computed(() =>
 );
 
 function boolText(v: boolean | null): string {
-  return v === null ? "-" : v ? "开" : "关";
+  return v === null ? t("common.na") : v ? t("common.on") : t("common.off");
 }
 
 const runtimeRows = computed(() => [
   {
     k: "plan_mode",
-    v: runtime.planMode.value ?? "-",
-    note: "sealed=只用注册表 / llm=允许模型出计划",
+    v: runtime.planMode.value ?? t("common.na"),
+    noteKey: "settings.row.plan_mode",
   },
   {
     k: "scan_interval_s",
     v:
       runtime.scanIntervalS.value === null
-        ? "-"
+        ? t("common.na")
         : runtime.scanIntervalS.value > 0
           ? `${runtime.scanIntervalS.value}s`
-          : "已停用",
-    note: "旧的「全局定时扫描」间隔；0 表示停用，巡检改由计划驱动（巡检页）。>0 时那条扫描走演示夹具，不是 Jenkins 真值",
+          : t("settings.row.scan_seconds_off"),
+    noteKey: "settings.row.scan_seconds_note",
   },
   {
     k: "inspection_tick_s",
-    v: runtime.inspectionTickS.value === null ? "-" : `${runtime.inspectionTickS.value}s`,
-    note: "巡检计划到期检查间隔：到点后最多晚这么久下发，具体时刻仍由计划策略决定",
+    v:
+      runtime.inspectionTickS.value === null
+        ? t("common.na")
+        : `${runtime.inspectionTickS.value}s`,
+    noteKey: "settings.row.inspection_note",
   },
   {
     k: "jenkins_configured",
     v: boolText(runtime.jenkinsConfigured.value),
-    note: "是否配了 JENKINS_URL。没配的话巡检到点会明确 blocked，不会拿夹具冒充真值（能不能连上见巡检页）",
+    noteKey: "settings.row.jenkins_note",
   },
-  { k: "repro_enabled", v: boolText(runtime.reproEnabled.value), note: "是否允许复现阶段" },
-  { k: "ticket_autocreate", v: boolText(runtime.ticketAutocreate.value), note: "是否自动建工单" },
-  { k: "started_at", v: fmtTime(runtime.startedAt.value), note: "编排进程启动时间" },
-  { k: "workflows", v: runtime.workflowCount.value ?? "-", note: "已加载的 Workflow 数" },
+  { k: "repro_enabled", v: boolText(runtime.reproEnabled.value), noteKey: "settings.row.repro_enabled" },
+  {
+    k: "ticket_autocreate",
+    v: boolText(runtime.ticketAutocreate.value),
+    noteKey: "settings.row.ticket_autocreate",
+  },
+  { k: "started_at", v: fmtTime(runtime.startedAt.value), noteKey: "settings.row.started_at" },
+  {
+    k: "workflows",
+    v: runtime.workflowCount.value ?? t("common.na"),
+    noteKey: "settings.row.workflows",
+  },
 ]);
 
 /** 与原生「Open configuration file」同义：导出只读配置快照。 */
@@ -179,22 +195,28 @@ onMounted(async () => {
 
 <template>
   <div class="overlay" @click.self="close">
-    <section class="card" role="dialog" aria-modal="true" aria-label="设置">
+    <section class="card" role="dialog" aria-modal="true" :aria-label="t('settings.dialogAria')">
       <header class="card-head">
-        <h1 class="card-title">设置</h1>
+        <h1 class="card-title">{{ t("settings.dialogAria") }}</h1>
         <div class="head-actions">
           <button type="button" class="btn-secondary" @click="downloadConfig">
             <Icon name="download" :size="15" />
-            打开配置文件
+            {{ t("settings.openConfig") }}
           </button>
-          <button type="button" class="close" aria-label="关闭设置" title="关闭" @click="close">
+          <button
+            type="button"
+            class="close"
+            :aria-label="t('settings.close')"
+            :title="t('common.close')"
+            @click="close"
+          >
             <Icon name="close" :size="18" />
           </button>
         </div>
       </header>
 
       <div class="card-body">
-        <nav class="nav" aria-label="设置分区">
+        <nav class="nav" :aria-label="t('settings.sectionsAria')">
           <template v-for="s in SECTIONS" :key="s.key">
             <a
               v-if="s.href"
@@ -202,10 +224,10 @@ onMounted(async () => {
               :href="s.href"
               target="_blank"
               rel="noreferrer"
-              :title="`新标签打开大屏：${s.href}`"
+              :title="t('settings.openBigscreen', { href: s.href })"
             >
               <Icon :name="s.icon" :size="18" />
-              <span>{{ s.label }}</span>
+              <span>{{ t(s.labelKey) }}</span>
               <span class="nav-ext" aria-hidden="true">↗</span>
             </a>
             <button
@@ -217,7 +239,7 @@ onMounted(async () => {
               @click="pickSection(s.key)"
             >
               <Icon :name="s.icon" :size="18" />
-              <span>{{ s.label }}</span>
+              <span>{{ t(s.labelKey) }}</span>
             </button>
           </template>
         </nav>
@@ -226,18 +248,41 @@ onMounted(async () => {
           <!-- 常规 -->
           <template v-if="section === 'general'">
             <SettingsRow
-              label="展开左侧栏"
-              desc="窗口宽度 ≥1024 展开到 390，更窄的窗口强制折叠为图标轨"
+              :label="t('settings.sidebarLabel')"
+              :desc="t('settings.sidebarDesc')"
             >
-              <SpecSwitch :checked="sidebarOpen" label="展开左侧栏" @update:checked="setSidebar" />
+              <SpecSwitch
+                :checked="sidebarOpen"
+                :label="t('settings.sidebarLabel')"
+                @update:checked="setSidebar"
+              />
+            </SettingsRow>
+
+            <!-- 语言：点一下即生效（i18n 是响应式的，无需刷新），并写入 localStorage -->
+            <SettingsRow :label="t('settings.languageLabel')" :desc="t('settings.languageDesc')" stacked>
+              <div class="options" role="radiogroup" :aria-label="t('settings.languageLabel')">
+                <button
+                  v-for="o in LANG_OPTIONS"
+                  :key="o.key"
+                  type="button"
+                  role="radio"
+                  class="option"
+                  :data-active="o.key === lang"
+                  :aria-checked="o.key === lang"
+                  :title="t(o.noteKey)"
+                  @click="setLang(o.key)"
+                >
+                  <span class="option-label">{{ o.label }}</span>
+                </button>
+              </div>
             </SettingsRow>
 
             <SettingsRow
-              label="外观"
-              desc="深色与「跟随系统」在第二期接入，当前固定浅色"
+              :label="t('settings.appearanceLabel')"
+              :desc="t('settings.appearanceDesc')"
               stacked
             >
-              <div class="options" role="radiogroup" aria-label="外观">
+              <div class="options" role="radiogroup" :aria-label="t('settings.appearanceLabel')">
                 <button
                   v-for="o in APPEARANCE"
                   :key="o.key"
@@ -247,19 +292,16 @@ onMounted(async () => {
                   :data-active="o.key === 'light'"
                   :aria-checked="o.key === 'light'"
                   :disabled="o.key !== 'light'"
-                  :title="o.key === 'light' ? '当前外观' : '第二期接入'"
+                  :title="o.key === 'light' ? t('settings.currentAppearance') : t('settings.phase2Title')"
                 >
-                  <span class="option-label">{{ o.label }}</span>
-                  <span v-if="o.key !== 'light'" class="option-tag">第二期</span>
+                  <span class="option-label">{{ t(o.labelKey) }}</span>
+                  <span v-if="o.key !== 'light'" class="option-tag">{{ t("settings.phase2Tag") }}</span>
                 </button>
               </div>
             </SettingsRow>
 
-            <SettingsRow
-              label="主题实现方式"
-              desc="只覆盖 CSS 变量（--surface / --text / --border），组件结构不变"
-            >
-              <span class="val">变量级</span>
+            <SettingsRow :label="t('settings.themeImplLabel')" :desc="t('settings.themeImplDesc')">
+              <span class="val">{{ t("settings.themeImplValue") }}</span>
             </SettingsRow>
           </template>
 
@@ -267,7 +309,7 @@ onMounted(async () => {
           <template v-else-if="section === 'runtime'">
             <SettingsRow
               label="healthz / readyz"
-              :desc="runtime.healthNote.value ?? '编排进程的存活与就绪探针（/readyz）'"
+              :desc="runtime.healthNote.value ?? t('settings.runtimeDesc')"
             >
               <StatusTag :value="health" />
             </SettingsRow>
@@ -275,7 +317,7 @@ onMounted(async () => {
               v-for="row in runtimeRows"
               :key="row.k"
               :label="row.k"
-              :desc="row.note"
+              :desc="t(row.noteKey)"
               mono
             >
               <span class="val tnum">{{ row.v }}</span>
@@ -285,16 +327,16 @@ onMounted(async () => {
           <!-- 模型 -->
           <template v-else-if="section === 'models'">
             <SettingsRow
-              label="聊天通道"
-              desc="VITE_CHAT_BACKEND=http 时走 orchestrator 的 /api/chat，否则用本地演练适配器"
+              :label="t('settings.chatChannelLabel')"
+              :desc="t('settings.chatChannelDesc')"
             >
-              <StatusTag value="pending" label="未接入（本地演练）" />
+              <StatusTag value="pending" :label="t('settings.chatChannelValue')" />
             </SettingsRow>
-            <SettingsRow label="默认模型" desc="模型名与凭据由后端环境变量决定，前端不保存密钥">
-              <span class="val">未接入</span>
+            <SettingsRow :label="t('settings.defaultModelLabel')" :desc="t('settings.defaultModelDesc')">
+              <span class="val">{{ t("settings.defaultModelValue") }}</span>
             </SettingsRow>
-            <SettingsRow label="上下文" desc="会话只留在浏览器内存里，刷新即清空">
-              <span class="val">本地会话</span>
+            <SettingsRow :label="t('settings.contextLabel')" :desc="t('settings.contextDesc')">
+              <span class="val">{{ t("settings.contextValue") }}</span>
             </SettingsRow>
           </template>
 
@@ -304,7 +346,7 @@ onMounted(async () => {
               v-for="l in LINKS"
               :key="l.path"
               :label="l.path"
-              :desc="l.note"
+              :desc="t(l.noteKey)"
               mono
             >
               <a
@@ -312,7 +354,7 @@ onMounted(async () => {
                 :href="l.path"
                 target="_blank"
                 rel="noreferrer"
-                :aria-label="'打开 ' + l.path"
+                :aria-label="t('common.openPath', { path: l.path })"
               >
                 <Icon name="external" :size="16" />
               </a>
@@ -321,8 +363,8 @@ onMounted(async () => {
 
           <!-- 关于 -->
           <template v-else>
-            <SettingsRow v-for="row in ABOUT" :key="row.k" :label="row.k">
-              <span class="val">{{ row.v }}</span>
+            <SettingsRow v-for="row in ABOUT" :key="row.kKey" :label="t(row.kKey)">
+              <span class="val">{{ t(row.vKey) }}</span>
             </SettingsRow>
           </template>
         </div>

@@ -15,9 +15,9 @@ Jinja 模板页面。它不依赖任何 Python 代码，运行时只调用编排
 | 路由（SPA 内） | 页面类型 | 页面 | 数据来源 |
 |---|---|---|---|
 | `/` | A 型（680 列 + 输入区） | **助手**：预留聊天页，纯前端 mock 适配器 | 无（契约见 `docs/chat-contract.md`） |
-| `/dashboard` | B 型（1336 列） | 工作台：指标、需要注意、Case 分布、最近扫描 | `/api/totals` `/api/stats` `/api/scans` |
+| `/dashboard` | B 型（1336 列） | 工作台：上半页**系统状态便签墙**（最新任务进展 / 需要注意 / Agent 状态 / 台账总量 / 处理速度 / 巡检调度，每张可跳转）+ 下半页分布明细 | `/api/totals` `/api/stats` `/api/scans` `/api/bigscreen/snapshot` `/api/tasks` `/api/inspections` |
 | `/tasks` | B 型 | 任务：Case 台账 + 筛选 + 手动扫描 | `/api/cases` `/api/totals` `POST /api/scan` |
-| `/plans` | B 型 | 计划：Workflow 注册表 + 已封存计划 + 模式权威 | `/api/workflows` `/api/plans` |
+| `/plans` | B 型 | **暂时隐藏**（`src/featureFlags.ts` 里下线：侧栏入口去掉、路由回落 `/dashboard`；页面代码与接口调用原样保留，删登记即恢复）。计划：Workflow 注册表 + 已封存计划 + 模式权威 | `/api/workflows` `/api/plans` |
 | `/scans` | B 型 | **巡检计划**：计划卡片（pipeline + 策略 + 下次执行 + 立即跑一轮）+ 新建/编辑表单（pipeline 从 Jenkins 读，策略五种）+ 执行台账 + 扫描台账 + 「一次性巡检」（明确标注走夹具 `mock-jenkins`） | `GET/POST /api/inspections` `PUT/DELETE /api/inspections/{id}` `POST /api/inspections/{id}/run` `/api/inspection-executions` `/api/jenkins/status` `/api/jenkins/pipelines` `POST /api/scan` `/api/scans`；契约见 `docs/inspection-api.md` |
 | `/reports` | A 型 | 日报：按 Markdown 渲染正文 + 指标 / Case 列表 | `/api/daily-report` `POST /api/report/daily` |
 | `/ops` | B 型 | 运行状态：Stage 执行、DLQ、探活、计数器、故障注入演练 | `/api/stats` `/api/dlq` `/api/counters` `/healthz` `/readyz` `POST /api/ops/inject` |

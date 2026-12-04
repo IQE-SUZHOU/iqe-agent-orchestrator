@@ -1,7 +1,7 @@
 """Postgres 访问层（复用集群 infra-database/postgres）。
 
 写权分工（实现期收敛，避免双写竞态）：
-- 编排层拥有 tasks / subtasks（原 subtasks）/ scans / stage_runs / plans / workflows /
+- 编排层拥有 tasks / tasks（原 tasks）/ scans / stage_runs / plans / workflows /
 - daily_reports / reviews /
   tickets / remediations / verifications / regressions / kb_entries，以及
   config_revisions（节点配置的真源，只有发布路径会写，见 doc 09 §6.1）
@@ -136,7 +136,7 @@ class DB:
     async def save_evidence(
         self,
         *,
-        subtask_id: str | None,
+        task_id: str | None,
         stage: str,
         kind: str,
         meta: dict,
@@ -145,9 +145,9 @@ class DB:
     ) -> str:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "insert into evidence(subtask_id, scan_id, stage, kind, meta, body) "
+                "insert into evidence(task_id, scan_id, stage, kind, meta, body) "
                 "values($1,$2,$3,$4,$5::jsonb,$6) returning id",
-                subtask_id,
+                task_id,
                 scan_id,
                 stage,
                 kind,
@@ -156,37 +156,63 @@ class DB:
             )
         return f"db://evidence/{row['id']}"
 
-    async def evidence(self, subtask_id: str) -> list[dict]:
+    async def evidence(self, task_id: str) -> list[dict]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                "select id, subtask_id, scan_id, stage, kind, uri, meta, left(body,400) as excerpt, created_at "
-                "from evidence where subtask_id=$1 order by id",
-                subtask_id,
+                "select id, task_id, scan_id, stage, kind, uri, meta, left(body,400) as excerpt, created_at "
+                "from evidence where task_id=$1 order by id",
+                task_id,
             )
         return [dict(r) for r in rows]
 
-    # ---------- Task（pipeline 级巡检任务） ----------
+    # ---------- Task（唯一任务单元：一个 pipeline job 一条流程；见 common/ids.py 与 migrations/007） ----------
     async def create_task(
         self,
         *,
         task_id: str,
-        scan_id: str | None,
-        pipeline: str,
-        pipeline_url: str | None,
-        source: str,
-        status: str = "running",
+        run_id: str,
+        job: str,
+        signal: str,
+        status: str,
+        scan_id: str | None = None,
+        dispatch_task_id: str | None = None,
+        pipeline: str | None = None,
+        pipeline_url: str | None = None,
+        build: str | None = None,
+        signature: str | None = None,
+        source: str = "mock",
+        workflow_key: str | None = None,
+        plan_id: str | None = None,
+        plan_source: str | None = None,
+        priority: int = 1,
+        payload: dict | None = None,
+        scenario_hint: str | None = None,
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into tasks(task_id, scan_id, pipeline, pipeline_url, source, status)
-                   values($1,$2,$3,$4,$5,$6)
+                """insert into tasks(task_id, run_id, scan_id, dispatch_task_id, pipeline, pipeline_url,
+                                     source, job, build, signal, signature, status, workflow_key, plan_id,
+                                     plan_source, priority, payload, scenario_hint)
+                   values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18)
                    on conflict (task_id) do nothing""",
                 task_id,
+                run_id,
                 scan_id,
+                dispatch_task_id,
                 pipeline,
                 pipeline_url,
                 source,
+                job,
+                build,
+                signal,
+                signature,
                 status,
+                workflow_key,
+                plan_id,
+                plan_source,
+                priority,
+                json.dumps(payload or {}, ensure_ascii=False),
+                scenario_hint,
             )
 
     async def set_task_status(self, task_id: str, status: str, **extra) -> None:
@@ -203,81 +229,23 @@ class DB:
         return dict(row) if row else None
 
     async def list_tasks(
-        self, *, scan_id: str | None = None, status: str | None = None, limit: int = 100
-    ) -> list[dict]:
-        """task 台账：附带每个 task 下 subtask 的总数与完成数（前端列表直接用）。"""
-        where, args = "where true", []
-        for col, val in (("scan_id", scan_id), ("t.status", status)):
-            if val:
-                args.append(val)
-                where += f" and {col}=${len(args)}"
-        args.append(limit)
-        async with self.pool.acquire() as conn:
-            rows = await conn.fetch(
-                f"""select t.*,
-                       (select count(*) from subtasks s where s.task_id = t.task_id) as subtask_count,
-                       (select count(*) from subtasks s where s.task_id = t.task_id
-                          and s.status in ('closed','closed_rejected')) as subtask_closed
-                    from tasks t {where} order by t.created_at desc limit ${len(args)}""",
-                *args,
-            )
-        return [dict(r) for r in rows]
-
-    # ---------- Subtask（job 级分诊任务，原 Case） ----------
-    async def create_subtask(self, **kw) -> None:
-        async with self.pool.acquire() as conn:
-            await conn.execute(
-                """insert into subtasks(subtask_id, task_id, run_id, scan_id, source, job, build, signal, signature,
-                                     status, workflow_key, plan_id, plan_source, priority, payload,
-                                     scenario_hint)
-                   values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16)
-                   on conflict (subtask_id) do nothing""",
-                kw["subtask_id"],
-                kw.get("task_id"),
-                kw["run_id"],
-                kw.get("scan_id"),
-                kw.get("source", "mock"),
-                kw["job"],
-                kw.get("build"),
-                kw["signal"],
-                kw.get("signature"),
-                kw["status"],
-                kw.get("workflow_key"),
-                kw.get("plan_id"),
-                kw.get("plan_source"),
-                kw.get("priority", 1),
-                json.dumps(kw.get("payload", {}), ensure_ascii=False),
-                kw.get("scenario_hint"),
-            )
-
-    async def set_subtask_status(self, subtask_id: str, status: str, **extra) -> None:
-        sets, args = ["status=$2", "updated_at=now()"], [subtask_id, status]
-        for k, v in extra.items():
-            sets.append(f"{k}=${len(args) + 1}")
-            args.append(json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
-        async with self.pool.acquire() as conn:
-            await conn.execute(f"update subtasks set {', '.join(sets)} where subtask_id=$1", *args)
-
-    async def get_subtask(self, subtask_id: str) -> dict | None:
-        async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("select * from subtasks where subtask_id=$1", subtask_id)
-        return dict(row) if row else None
-
-    async def list_subtasks(
         self,
         *,
         status: str | None = None,
         signal: str | None = None,
         plan_source: str | None = None,
-        task_id: str | None = None,
+        scan_id: str | None = None,
+        dispatch_task_id: str | None = None,
         limit: int = 100,
     ) -> list[dict]:
+        """task 台账：附带每个 task 的 stage 次数与最后活动时间（前端列表直接用）。"""
         where, args = "where true", []
         for col, val in (
             ("status", status),
             ("signal", signal),
             ("plan_source", plan_source),
-            ("task_id", task_id),
+            ("scan_id", scan_id),
+            ("dispatch_task_id", dispatch_task_id),
         ):
             if val:
                 args.append(val)
@@ -285,19 +253,53 @@ class DB:
         args.append(limit)
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                f"select c.*, (select count(*) from stage_runs s where s.subtask_id=c.subtask_id) as stage_count,"
-                f" (select max(started_at) from stage_runs s where s.subtask_id=c.subtask_id) as last_at "
-                f"from subtasks c {where} order by c.created_at desc limit ${len(args)}",
+                f"""select t.*,
+                       (select count(*) from stage_runs s where s.task_id=t.task_id) as stage_count,
+                       (select max(started_at) from stage_runs s where s.task_id=t.task_id) as last_at
+                    from tasks t {where} order by t.created_at desc limit ${len(args)}""",
                 *args,
             )
         return [dict(r) for r in rows]
+
+    async def list_dispatches(self, limit: int = 50) -> list[dict]:
+        """一次下发（monitor 触发）聚合出它派生了哪些 task —— 「最后 16 位」反查的入口。"""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """select split_part(task_id, '_', 3) as trigger_rand,
+                          count(distinct dispatch_task_id) as dispatch_count,
+                          min(dispatch_task_id) as dispatch_task_id,
+                          count(*) as task_count,
+                          count(*) filter (where status in ('closed','closed_rejected')) as closed_count,
+                          min(created_at) as first_at, max(updated_at) as last_at
+                    from tasks
+                    group by trigger_rand
+                    order by min(created_at) desc limit $1""",
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+    async def find_by_trigger_rand(self, trigger_rand: str) -> list[dict]:
+        """给 16 位随机段（日志与 DLQ 里最常看到的那一段）→ 当时触发的下发 id 与它派生的 task。
+
+        走表达式索引 idx_tasks_trigger on tasks ((split_part(task_id, '_', 3)))。
+        """
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """select task_id, dispatch_task_id, job, build, signal, status, scan_id
+                     from tasks
+                    where split_part(task_id, '_', 3) = $1
+                    order by created_at""",
+                trigger_rand,
+            )
+        return [dict(r) for r in rows]
+
 
     # ---------- stage_runs（编排层唯一写者） ----------
     async def stage_run_open(
         self,
         *,
         key: str,
-        subtask_id: str | None,
+        task_id: str | None,
         run_id: str,
         scan_id: str | None,
         stage: str,
@@ -307,11 +309,11 @@ class DB:
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into stage_runs(subtask_id, run_id, scan_id, stage, step_id, mode, attempt,
+                """insert into stage_runs(task_id, run_id, scan_id, stage, step_id, mode, attempt,
                                           status, idempotency_key)
                    values($1,$2,$3,$4,$5,$6,$7,'dispatched',$8)
                    on conflict (idempotency_key) do update set status='dispatched', started_at=now()""",
-                subtask_id,
+                task_id,
                 run_id,
                 scan_id,
                 stage,
@@ -360,37 +362,37 @@ class DB:
         async with self.pool.acquire() as conn:
             return int(await conn.fetchval("select count(*) from workflows"))
 
-    async def max_attempt_by_step(self, subtask_id: str) -> dict[str, int]:
+    async def max_attempt_by_step(self, task_id: str) -> dict[str, int]:
         """回放（replay）时用它给 attempt 播种：新 attempt 必须比历史上限更大，
         这样 idempotency_key 全新，Agent 不会把重放当成重复消息丢弃。"""
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                "select step_id, max(attempt) a from stage_runs where subtask_id=$1 group by step_id",
-                subtask_id,
+                "select step_id, max(attempt) a from stage_runs where task_id=$1 group by step_id",
+                task_id,
             )
         return {r["step_id"]: int(r["a"]) for r in rows}
 
-    async def trace(self, subtask_id: str) -> list[dict]:
+    async def trace(self, task_id: str) -> list[dict]:
         async with self.pool.acquire() as conn:
-            subtask = await conn.fetchrow("select run_id from subtasks where subtask_id=$1", subtask_id)
-            if not subtask:
+            task = await conn.fetchrow("select run_id from tasks where task_id=$1", task_id)
+            if not task:
                 return []
             rows = await conn.fetch(
                 """select s.* from stage_runs s
-                   where s.subtask_id=$1 or (s.subtask_id is null and s.run_id=$2 and s.stage='monitor')
+                   where s.task_id=$1 or (s.task_id is null and s.run_id=$2 and s.stage='monitor')
                    order by s.started_at, s.id""",
-                subtask_id,
-                subtask["run_id"],
+                task_id,
+                task["run_id"],
             )
         return [dict(r) for r in rows]
 
-    async def stage_outputs(self, subtask_id: str) -> dict[str, list[dict]]:
+    async def stage_outputs(self, task_id: str) -> dict[str, list[dict]]:
         """按 stage 聚合本 Case 所有成功的 step 输出（同一 stage 可能执行多次，如 reviewer 三闸门）。"""
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 "select stage, mode, step_id, attempt, output from stage_runs "
-                "where subtask_id=$1 and status='done' order by id",
-                subtask_id,
+                "where task_id=$1 and status='done' order by id",
+                task_id,
             )
         out: dict[str, list[dict]] = {}
         for r in rows:
@@ -404,12 +406,12 @@ class DB:
             )
         return out
 
-    async def get_stage_output(self, subtask_id: str, stage: str) -> dict | None:
+    async def get_stage_output(self, task_id: str, stage: str) -> dict | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "select output from stage_runs where subtask_id=$1 and stage=$2 and status='done' "
+                "select output from stage_runs where task_id=$1 and stage=$2 and status='done' "
                 "order by attempt desc limit 1",
-                subtask_id,
+                task_id,
                 stage,
             )
         return row["output"] if row else None
@@ -419,7 +421,7 @@ class DB:
         self,
         *,
         plan_id: str,
-        subtask_id: str | None,
+        task_id: str | None,
         source: str,
         workflow_key: str | None,
         degraded: bool,
@@ -432,12 +434,12 @@ class DB:
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into plans(plan_id, subtask_id, source, workflow_key, degraded, file_path,
+                """insert into plans(plan_id, task_id, source, workflow_key, degraded, file_path,
                                      yaml_sha256, validator, steps, rationale, model)
                    values($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
                    on conflict (plan_id) do nothing""",
                 plan_id,
-                subtask_id,
+                task_id,
                 source,
                 workflow_key,
                 degraded,
@@ -449,12 +451,12 @@ class DB:
                 model,
             )
 
-    async def get_plan(self, subtask_id: str) -> dict | None:
+    async def get_plan(self, task_id: str) -> dict | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "select p.* from plans p join subtasks c on c.subtask_id=$1 where p.subtask_id=c.subtask_id "
+                "select p.* from plans p join tasks c on c.task_id=$1 where p.task_id=c.task_id "
                 "order by p.created_at desc limit 1",
-                subtask_id,
+                task_id,
             )
         return dict(row) if row else None
 
@@ -726,7 +728,146 @@ class DB:
             rows = await conn.fetch("select * from workflows order by key")
         return [dict(r) for r in rows]
 
+    # ---------- Workflow 版本（见 migrations/006_workflow_versions.sql） ----------
+    # 写权同「配置世代」段：只有编排层的发布路径写这张表，Agent 与其它服务只读。
+
+    async def workflow_revision_put(
+        self,
+        *,
+        key: str,
+        canvas: dict,
+        steps: list[dict],
+        branch_map: dict | None = None,
+        contract_pins: dict | None = None,
+        title: str | None = None,
+        validator: str | None = None,
+        violations: list[Any] | None = None,
+        note: str | None = None,
+        actor: str | None = None,
+    ) -> dict:
+        """存一版 workflow（``status='draft'``，version = 该 key 现有最大版本 + 1）。
+
+        与今天草稿用的 config_put 的关键区别：**不覆盖同 key 的旧版**——每存一次多一版，
+        历史、对比、回滚都有（config_put 把 key 塞进 version 列，再保存即覆盖，历史丢失）。
+        指纹永远由 {key, steps} 现算，不采信调用方传来的 sha。
+        """
+        payload = json.dumps({"key": key, "steps": steps}, ensure_ascii=False, sort_keys=True)
+        sha = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        async with self.pool.acquire() as conn, conn.transaction():
+            # 空表没有行可锁，用 advisory lock 把同 key 的取版本串行化，免得撞 unique(key, version)
+            await conn.execute("select pg_advisory_xact_lock(hashtext($1))", key)
+            row = await conn.fetchrow(
+                """insert into workflow_revisions
+                     (key, version, status, title, canvas, steps, branch_map, contract_pins,
+                      sha256, validator, step_count, violations, note, actor)
+                   values($1,
+                          (select coalesce(max(version), 0) + 1 from workflow_revisions where key = $1),
+                          'draft', $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::jsonb,
+                          $7, $8, $9, $10::jsonb, $11, $12)
+                   returning id, version, sha256, status""",
+                key,
+                title,
+                json.dumps(canvas or {}, ensure_ascii=False),
+                json.dumps(steps or [], ensure_ascii=False),
+                json.dumps(branch_map or {}, ensure_ascii=False),
+                json.dumps(contract_pins or {}, ensure_ascii=False),
+                sha,
+                validator,
+                len(steps or []),
+                json.dumps(violations or [], ensure_ascii=False),
+                note,
+                actor,
+            )
+        return dict(row) if row else {}
+
+    async def workflow_publish(
+        self,
+        *,
+        key: str,
+        version: int,
+        title: str | None = None,
+        actor: str | None = None,
+    ) -> dict:
+        """把某一版设为生效版本（draft → published，旧生效版转 retired），并刷新 workflows 投影行。
+
+        两步同事务（照 config_publish 的口径）：中途崩掉不会留下两个 active。
+        切换只决定「此后新建的 case 用哪一版」——进行中的 case 按自己绑定的版本跑完。
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """update workflow_revisions set active=false, status='retired'
+                   where key=$1 and active and version <> $2""",
+                key,
+                version,
+            )
+            row = await conn.fetchrow(
+                """update workflow_revisions
+                      set active=true, status='published', published_at=now(), actor=coalesce($3, actor)
+                    where key=$1 and version=$2
+                    returning id, key, version, sha256, status, active, steps, canvas, branch_map,
+                              contract_pins, step_count, title, published_at""",
+                key,
+                version,
+                actor,
+            )
+            if not row:
+                raise LookupError(f"workflow 版本不存在：{key} v{version}")
+            await conn.execute(
+                """insert into workflows(key, title, enabled, priority, match, steps, source, version,
+                                        active_version, canvas, step_count)
+                   values($1, coalesce($2, $1), true, 0, '{}'::jsonb, $3::jsonb, 'published', $4, $4, $5::jsonb, $6)
+                   on conflict (key) do update set
+                     title=coalesce($2, workflows.title),
+                     steps=$3::jsonb, source='published', version=$4, active_version=$4,
+                     canvas=$5::jsonb, step_count=$6, updated_at=now()""",
+                key,
+                title or row["title"],
+                json.dumps(row["steps"] or [], ensure_ascii=False),
+                version,
+                json.dumps(row["canvas"] or {}, ensure_ascii=False),
+                row["step_count"],
+            )
+        return dict(row)
+
+    async def workflow_active(self, key: str) -> dict | None:
+        """当前生效版本（整份：steps + branch_map + contract_pins）。唯一 workflow 的唯一计划来源。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """select id, key, version, sha256, status, title, steps, canvas, branch_map,
+                          contract_pins, step_count, validator, published_at
+                   from workflow_revisions
+                   where key=$1 and active
+                   order by published_at desc nulls last limit 1""",
+                key,
+            )
+        return dict(row) if row else None
+
+    async def workflow_revision(self, key: str, version: int) -> dict | None:
+        """按版本号取整份快照（排障与回滚用：这条 case 跑的到底是哪一版）。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select * from workflow_revisions where key=$1 and version=$2", key, version
+            )
+        return dict(row) if row else None
+
+    async def workflow_history(self, key: str | None = None, limit: int = 20) -> list[dict]:
+        """版本清单（不带正文，只给大小与时间）；不传 key 则跨 workflow。"""
+        sql = """select key, version, status, active, title, sha256, validator, step_count,
+                        note, actor, created_at, published_at,
+                        octet_length(canvas::text) as canvas_bytes
+                 from workflow_revisions"""
+        args: list[Any] = []
+        if key:
+            args.append(key)
+            sql += f" where key=${len(args)}"
+        args.append(limit)
+        sql += f" order by key, version desc limit ${len(args)}"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(sql, *args)
+        return [dict(r) for r in rows]
+
     # ---------- scans ----------
+
     async def scan_open(self, scan_id: str, run_id: str, scenario: str) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
@@ -737,16 +878,25 @@ class DB:
                 scenario,
             )
 
-    async def scan_close(self, scan_id: str, status: str, counts: dict, error: dict | None) -> None:
+    async def scan_close(
+        self,
+        scan_id: str,
+        status: str,
+        counts: dict,
+        error: dict | None,
+        dispatch_task_ids: list[str] | None = None,
+    ) -> None:
+        """收口一次巡检。dispatch_task_ids 是这一批下发的触发 id（task_<ts32>_<rand16>）：
+        它们不占 tasks 行，唯一落库位置就是 scans.dispatch_task_ids，反查靠它。"""
+        sql = "update scans set finished_at=now(), status=$2, counts=$3::jsonb, error=$4::jsonb"
+        args: list = [scan_id, status, json.dumps(counts, ensure_ascii=False),
+                       json.dumps(error, ensure_ascii=False) if error else None]
+        if dispatch_task_ids is not None:
+            args.append(json.dumps(list(dispatch_task_ids), ensure_ascii=False))
+            sql += f", dispatch_task_ids=${len(args)}::jsonb"
+        sql += " where scan_id=$1"
         async with self.pool.acquire() as conn:
-            await conn.execute(
-                "update scans set finished_at=now(), status=$2, counts=$3::jsonb, error=$4::jsonb "
-                "where scan_id=$1",
-                scan_id,
-                status,
-                json.dumps(counts, ensure_ascii=False),
-                json.dumps(error, ensure_ascii=False) if error else None,
-            )
+            await conn.execute(sql, *args)
 
     async def list_scans(self, limit: int = 30) -> list[dict]:
         async with self.pool.acquire() as conn:
@@ -958,16 +1108,16 @@ class DB:
         return [r["plan_id"] for r in rows]
 
     # ---------- 工单 / 复核 / 日报 ----------
-    async def save_ticket(self, *, subtask_id: str, backend: str, output: dict) -> None:
+    async def save_ticket(self, *, task_id: str, backend: str, output: dict) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into tickets(subtask_id, backend, external_key, url, ticket_status, duplicate_of,
+                """insert into tickets(task_id, backend, external_key, url, ticket_status, duplicate_of,
                                        ticket_priority, assignee_team, payload)
                    values($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
-                   on conflict (subtask_id, backend) do update set external_key=$3, url=$4,
+                   on conflict (task_id, backend) do update set external_key=$3, url=$4,
                      ticket_status=$5, duplicate_of=$6, ticket_priority=$7, assignee_team=$8,
                      payload=$9::jsonb, created_at=now()""",
-                subtask_id,
+                task_id,
                 backend,
                 output.get("external_key"),
                 output.get("url"),
@@ -979,14 +1129,14 @@ class DB:
             )
 
     async def save_review(
-        self, *, subtask_id: str, output: dict, loop_seq: int, gate: str | None = None
+        self, *, task_id: str, output: dict, loop_seq: int, gate: str | None = None
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into reviews(subtask_id, gate, verdict, reason_code, requested_info,
+                """insert into reviews(task_id, gate, verdict, reason_code, requested_info,
                                        checks, quality, loop_seq)
                    values($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8)""",
-                subtask_id,
+                task_id,
                 gate or output.get("gate"),
                 output.get("verdict"),
                 output.get("reason_code"),
@@ -997,16 +1147,16 @@ class DB:
             )
 
     # ---------- 4a 修复 / 5a·4b 复现 / 5b·6c 回归 / 知识库回写 ----------
-    async def save_remediation(self, *, subtask_id: str, output: dict) -> None:
+    async def save_remediation(self, *, task_id: str, output: dict) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into remediations(subtask_id, change_type, target, fixed, work_item_key,
+                """insert into remediations(task_id, change_type, target, fixed, work_item_key,
                                             risk, diff_summary, payload)
                    values($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
-                   on conflict (subtask_id) do update set change_type=$2, target=$3, fixed=$4,
+                   on conflict (task_id) do update set change_type=$2, target=$3, fixed=$4,
                      work_item_key=$5, risk=$6, diff_summary=$7, payload=$8::jsonb,
                      created_at=now()""",
-                subtask_id,
+                task_id,
                 output.get("change_type"),
                 output.get("target"),
                 bool(output.get("fixed")),
@@ -1016,14 +1166,14 @@ class DB:
                 json.dumps(output, ensure_ascii=False),
             )
 
-    async def save_verification(self, *, subtask_id: str, output: dict) -> None:
+    async def save_verification(self, *, task_id: str, output: dict) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into verifications(subtask_id, mode, reproducible, fix_verified, attempts, payload)
+                """insert into verifications(task_id, mode, reproducible, fix_verified, attempts, payload)
                    values($1,$2,$3,$4,$5,$6::jsonb)
-                   on conflict (subtask_id, mode) do update set reproducible=$3, fix_verified=$4,
+                   on conflict (task_id, mode) do update set reproducible=$3, fix_verified=$4,
                      attempts=$5, payload=$6::jsonb, created_at=now()""",
-                subtask_id,
+                task_id,
                 output.get("mode") or "evidence",
                 output.get("reproducible"),
                 output.get("fix_verified"),
@@ -1031,16 +1181,16 @@ class DB:
                 json.dumps(output, ensure_ascii=False),
             )
 
-    async def save_regression(self, *, subtask_id: str, output: dict) -> None:
+    async def save_regression(self, *, task_id: str, output: dict) -> None:
         patch = output.get("guilty_patch") or {}
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into regressions(subtask_id, mode, is_regression, guilty_commit, guilty_pr,
+                """insert into regressions(task_id, mode, is_regression, guilty_commit, guilty_pr,
                                            confidence, payload)
                    values($1,$2,$3,$4,$5,$6,$7::jsonb)
-                   on conflict (subtask_id, mode) do update set is_regression=$3, guilty_commit=$4,
+                   on conflict (task_id, mode) do update set is_regression=$3, guilty_commit=$4,
                      guilty_pr=$5, confidence=$6, payload=$7::jsonb, created_at=now()""",
-                subtask_id,
+                task_id,
                 output.get("mode") or "check",
                 output.get("is_regression"),
                 patch.get("commit"),
@@ -1052,13 +1202,13 @@ class DB:
     async def kb_write(self, entry: dict) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into kb_entries(kind, component, signature, summary, subtask_id)
+                """insert into kb_entries(kind, component, signature, summary, task_id)
                    values($1,$2,$3,$4,$5)""",
                 entry.get("kind") or "failure",
                 entry.get("component") or "unknown",
                 entry.get("signature"),
                 str(entry.get("summary") or "")[:500],
-                entry.get("subtask_id"),
+                entry.get("task_id"),
             )
 
     async def kb_search(
@@ -1078,18 +1228,18 @@ class DB:
         return [dict(r) for r in rows]
 
     async def save_daily_report(
-        self, *, day: str, report_md: str, metrics: dict, subtasks: list[dict]
+        self, *, day: str, report_md: str, metrics: dict, tasks: list[dict]
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """insert into daily_reports(day, report_md, metrics, subtasks, published_at)
+                """insert into daily_reports(day, report_md, metrics, tasks, published_at)
                    values($1::date,$2,$3::jsonb,$4::jsonb,now())
                    on conflict (day) do update set report_md=$2, metrics=$3::jsonb,
-                     subtasks=$4::jsonb, published_at=now()""",
+                     tasks=$4::jsonb, published_at=now()""",
                 _as_date(day),
                 report_md,
                 json.dumps(metrics, ensure_ascii=False),
-                json.dumps(subtasks, ensure_ascii=False),
+                json.dumps(tasks, ensure_ascii=False),
             )
 
     async def get_daily_report(self, day: str) -> dict | None:
@@ -1106,8 +1256,8 @@ class DB:
 
         start, end = day_range(day)
         async with self.pool.acquire() as conn:
-            subtasks = await conn.fetch(
-                "select signal, status, plan_source, signature from subtasks "
+            tasks = await conn.fetch(
+                "select signal, status, plan_source, signature from tasks "
                 "where created_at >= $1 and created_at < $2",
                 start,
                 end,
@@ -1121,9 +1271,9 @@ class DB:
             )
             tats = await conn.fetch(
                 """select extract(epoch from (max(finished_at)-min(started_at)))*1000 as ms
-                   from stage_runs where subtask_id in
-                     (select subtask_id from subtasks where created_at >= $1 and created_at < $2)
-                   group by subtask_id having count(*)>1""",
+                   from stage_runs where task_id in
+                     (select task_id from tasks where created_at >= $1 and created_at < $2)
+                   group by task_id having count(*)>1""",
                 start,
                 end,
             )
@@ -1133,11 +1283,11 @@ class DB:
         from collections import Counter
 
         return {
-            "subtasks_total": len(subtasks),
-            "errors": sum(1 for c in subtasks if c["signal"] == "error"),
-            "observed_only": sum(1 for c in subtasks if c["signal"] == "none"),
-            "status_distribution": dict(Counter(c["status"] for c in subtasks)),
-            "plan_source_distribution": dict(Counter(c["plan_source"] for c in subtasks)),
+            "tasks_total": len(tasks),
+            "errors": sum(1 for c in tasks if c["signal"] == "error"),
+            "observed_only": sum(1 for c in tasks if c["signal"] == "none"),
+            "status_distribution": dict(Counter(c["status"] for c in tasks)),
+            "plan_source_distribution": dict(Counter(c["plan_source"] for c in tasks)),
             "rca_distribution": dict(Counter(r["rca"] for r in rcas if r["rca"])),
             "suppressed": sum(
                 (json.loads(s["counts"]) if isinstance(s["counts"], str) else s["counts"]).get(

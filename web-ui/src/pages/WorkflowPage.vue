@@ -14,7 +14,6 @@ import {
   NODE_META,
   NODE_W,
   TEMPLATE,
-  branchLabel,
   createNode,
   fallbackBranch,
   nodeHeight,
@@ -26,6 +25,8 @@ import {
   type FlowNode,
 } from "../data/workflow";
 import { cycleNodes, layeredLayout, reachable, type FlowIssue } from "../utils/dag";
+import { branchText, opLabel } from "../utils/branchText";
+import { t } from "../i18n";
 
 /**
  * Workflow 编排（DAG 画布）：从左侧把 12 个 agent 拖进画布，节点之间有向连线构成 DAG；
@@ -114,7 +115,11 @@ const issues = computed<FlowIssue[]>(() => {
 
   const cyclic = cycleNodes(ids, edges.value);
   if (cyclic.length) {
-    out.push({ level: "error", nodeId: cyclic[0], text: `存在环：${cyclic.map(labelOf).join(" → ")}` });
+    out.push({
+      level: "error",
+      nodeId: cyclic[0],
+      text: t("workflow.issueCycle", { nodes: cyclic.map(labelOf).join(" → ") }),
+    });
   }
 
   for (const n of nodes.value) {
@@ -122,19 +127,21 @@ const issues = computed<FlowIssue[]>(() => {
     for (const b of n.branches) {
       if (b.fallback) continue;
       const key = `${b.field}|${b.op}|${b.value}`;
-      if (seen.has(key)) out.push({ level: "error", nodeId: n.id, text: `重复分支条件：${branchLabel(b)}` });
+      if (seen.has(key))
+        out.push({ level: "error", nodeId: n.id, text: t("workflow.issueDuplicateBranch", { branch: branchText(b) }) });
       seen.add(key);
     }
   }
 
   const roots = nodes.value.filter((n) => !edges.value.some((e) => e.to === n.id));
   if (roots.length > 1) {
-    out.push({ level: "warn", text: `${roots.length} 个无入边起点：${roots.map((n) => contractOf(n.modeKey).label).join("、")}` });
+    const names = roots.map((n) => contractOf(n.modeKey).label).join(t("workflow.listSep"));
+    out.push({ level: "warn", text: t("workflow.issueMultiRoot", { n: roots.length, nodes: names }) });
   }
   if (roots.length) {
     const seen = reachable(roots.map((n) => n.id), edges.value);
     for (const n of nodes.value) {
-      if (!seen.has(n.id)) out.push({ level: "warn", nodeId: n.id, text: "从起点不可达" });
+      if (!seen.has(n.id)) out.push({ level: "warn", nodeId: n.id, text: t("workflow.issueUnreachable") });
     }
   }
 
@@ -150,7 +157,8 @@ const issues = computed<FlowIssue[]>(() => {
       (k) => !provided.has(k) && ALL_OUTPUT.value.has(k),
     );
     if (missing.length) {
-      out.push({ level: "warn", nodeId: n.id, text: `上游未提供：${missing.slice(0, 4).join("、")}${missing.length > 4 ? " …" : ""}` });
+      const fields = missing.slice(0, 4).join(t("workflow.listSep")) + (missing.length > 4 ? " …" : "");
+      out.push({ level: "warn", nodeId: n.id, text: t("workflow.issueUpstreamMissing", { fields }) });
     }
   }
   return out;
@@ -294,7 +302,7 @@ const edgeGeoms = computed<EdgeGeom[]>(() => {
     out.push({
       edge,
       d,
-      label: branchLabel(branch),
+      label: branchText(branch),
       lx: (start.x + 3 * (start.x + dx) + 3 * (end.x - dx) + end.x) / 8,
       ly: (start.y + end.y) / 2,
     });
@@ -480,16 +488,16 @@ function onConnectUp(e: PointerEvent) {
 
 function connect(fromId: string, branchId: string, toId: string) {
   if (fromId === toId) {
-    message.error("不能连到自身");
+    message.error(t("workflow.connectSelf"));
     return;
   }
   if (edges.value.some((e) => e.from === fromId && e.to === toId)) {
-    message.info("这两个节点之间已有连线");
+    message.info(t("workflow.connectExists"));
     return;
   }
   const trial: FlowEdge = { id: "__trial", from: fromId, branch: branchId, to: toId };
   if (cycleNodes(nodes.value.map((n) => n.id), [...edges.value, trial]).length) {
-    message.error("会形成环，已阻止这次连接");
+    message.error(t("workflow.connectCycle"));
     return;
   }
   const kept = edges.value.filter((e) => !(e.from === fromId && e.branch === branchId));
@@ -567,10 +575,10 @@ function lockOf(node: FlowNode, field: string): { tone: "upstream" | "missing" |
   const incoming = edges.value.filter((e) => e.to === node.id);
   for (const e of incoming) {
     const src = nodeMap.value.get(e.from);
-    if (src && field in contractOf(src.modeKey).output) return { tone: "upstream", text: "上游" };
+    if (src && field in contractOf(src.modeKey).output) return { tone: "upstream", text: t("workflow.toneUpstream") };
   }
-  if (!ALL_OUTPUT.value.has(field)) return { tone: "env", text: "编排注入" };
-  return { tone: "missing", text: incoming.length ? "缺失" : "无入边" };
+  if (!ALL_OUTPUT.value.has(field)) return { tone: "env", text: t("workflow.toneInjected") };
+  return { tone: "missing", text: incoming.length ? t("workflow.toneMissing") : t("workflow.toneNoIncoming") };
 }
 
 /* ---------------------------------------------------------------- 工具栏 */
@@ -578,7 +586,7 @@ function lockOf(node: FlowNode, field: string): { tone: "upstream" | "missing" |
 function autoLayout() {
   const pos = layeredLayout(nodes.value, edges.value, heights.value);
   if (!Object.keys(pos).length) {
-    message.error("存在环，先解除循环再自动布局");
+    message.error(t("workflow.layoutCycleError"));
     return;
   }
   for (const n of nodes.value) {
@@ -588,21 +596,21 @@ function autoLayout() {
       n.y = p.y;
     }
   }
-  message.success("已按拓扑分层重排");
+  message.success(t("workflow.layoutDone"));
   void nextTick(fitView);
 }
 
 function clearAll() {
   dialog.warning({
-    title: "清空画布",
-    content: "会删除全部节点与连线（本机草稿也会被覆盖），确定吗？",
-    positiveText: "清空",
-    negativeText: "取消",
+    title: t("workflow.clearTitle"),
+    content: t("workflow.clearContent"),
+    positiveText: t("workflow.clear"),
+    negativeText: t("common.cancel"),
     onPositiveClick: () => {
       nodes.value = [];
       edges.value = [];
       selected.value = null;
-      message.success("画布已清空");
+      message.success(t("workflow.clearedMsg"));
     },
   });
 }
@@ -653,11 +661,16 @@ function saveLocal() {
   }
 }
 
+/** 草稿标题：后端台账里的固定值，与 agents_catalog 的默认编排标题一致，不随界面语言变。 */
+const DRAFT_TITLE = "默认编排：12 agent · 两分支三闸门"; // i18n-allow 写进 config_revisions 的数据，不是界面文案
+
 /** 保存草稿：优先写服务端 config_revisions，没连库就退回本机。 */
 async function save() {
   if (saving.value) return;
   const payload = {
-    title: "默认编排：12 agent · 两分支三闸门",
+    // i18n-allow 写进服务端 config_revisions 的数据，不是界面文案；
+    // 与后端 agents_catalog 里的默认标题逐字保持一致，切语言不该改台账里的记录。
+    title: DRAFT_TITLE,
     nodes: nodes.value.map((n) => ({
       id: n.id,
       mode: n.modeKey,
@@ -679,16 +692,16 @@ async function save() {
     savedAt.value = res.draft?.saved_at ?? new Date().toISOString();
     savedTo.value = "server";
     dirty.value = false;
-    message.success(`草稿已保存到服务端 · ${res.sha256.slice(0, 8)}`);
+    message.success(t("workflow.savedServerMsg", { sha: res.sha256.slice(0, 8) }));
   } catch (e) {
     if (e instanceof ApiError && e.status === 422) {
-      message.error(`服务端校验未通过：${e.message}`);
+      message.error(t("workflow.serverValidationFailed", { msg: e.message }));
     } else if (e instanceof ApiError && (e.status === 503 || e.status === 0)) {
       saveLocal();
       dirty.value = false;
-      message.warning("后端没连库，草稿先存本机");
+      message.warning(t("workflow.savedLocalMsg"));
     } else {
-      message.error(`保存失败：${e instanceof ApiError ? e.message : String(e)}`);
+      message.error(t("workflow.saveFailed", { msg: e instanceof ApiError ? e.message : String(e) }));
     }
   } finally {
     saving.value = false;
@@ -791,7 +804,9 @@ async function loadCatalog(): Promise<WorkflowDraft | null> {
     }
     return res.default_flow ?? null;
   } catch (e) {
-    message.warning(`未连上编排层，用离线模板：${e instanceof ApiError ? e.message : String(e)}`);
+    message.warning(
+      t("workflow.offlineTemplateMsg", { msg: e instanceof ApiError ? e.message : String(e) }),
+    );
     return null;
   }
 }
@@ -850,8 +865,9 @@ async function load() {
 /* ---------------------------------------------------------------- 生命周期 */
 
 function onKeydown(e: KeyboardEvent) {
-  const t = e.target as HTMLElement | null;
-  if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+  // 局部变量别叫 t：会遮蔽 i18n 的 t()
+  const el = e.target as HTMLElement | null;
+  if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
   if (e.code === "Space") {
     spaceDown.value = true;
     // 焦点在按钮/链接/弹窗里时空格是「激活」语义，不能拦；只有画布上才拿来当抓取修饰键
@@ -904,40 +920,46 @@ onBeforeUnmount(() => {
   <div class="wf-page">
     <header class="wf-head">
       <div class="head-title">
-        <h1>Workflow 编排</h1>
+        <h1>{{ t("nav.workflows") }}</h1>
         <p class="sub">
-          拖入 12 个 agent 组成 DAG，分支条件取各模式的输出参数
+          {{ t("workflow.sub") }}
         </p>
       </div>
       <div class="head-actions">
         <span class="tag" :data-level="errors ? 'error' : warns ? 'warn' : 'ok'">
-          {{ errors ? `${errors} 处错误` : warns ? `${warns} 处提示` : "校验通过" }}
+          {{ errors ? t("workflow.errorsCount", { n: errors }) : warns ? t("workflow.warnsCount", { n: warns }) : t("workflow.checkPassed") }}
         </span>
-        <span class="tag mono tnum">{{ nodes.length }} 节点 · {{ edges.length }} 连线</span>
+        <span class="tag mono tnum">{{ t("workflow.countNodesEdges", { nodes: nodes.length, edges: edges.length }) }}</span>
         <button type="button" class="btn-secondary" @click="autoLayout">
           <Icon name="refresh" :size="15" />
-          自动布局
+          {{ t("workflow.autoLayout") }}
         </button>
         <button type="button" class="btn-secondary" @click="exportJson">
           <Icon name="download" :size="15" />
-          导出
+          {{ t("workflow.export") }}
         </button>
-        <button type="button" class="btn-secondary" @click="clearAll">清空</button>
+        <button type="button" class="btn-secondary" @click="clearAll">{{ t("workflow.clear") }}</button>
         <button type="button" class="btn-secondary" :disabled="saving" @click="save">
           <Icon name="check" :size="15" />
-          保存草稿
+          {{ t("workflow.saveDraft") }}
         </button>
         <span class="saved" :data-dirty="dirty">
-          {{ saving ? "保存中…" : dirty ? "有未保存改动" : savedAt ? (savedTo === "server" ? "已存服务端" : "草稿已存本机") : "未保存" }}
+          {{ saving ? t("common.saving") : dirty ? t("workflow.dirty") : savedAt ? (savedTo === "server" ? t("workflow.savedServer") : t("workflow.savedLocal")) : t("common.notSaved") }}
         </span>
       </div>
     </header>
 
     <div class="wf-body">
-      <aside class="palette" aria-label="Agent 列表">
+      <aside class="palette" :aria-label="t('workflow.paletteAria')">
         <div class="palette-head">
           <span class="palette-title">Agent · {{ CATALOG.length }}</span>
-          <input v-model="search" class="input" type="search" placeholder="搜索模式或名称" aria-label="搜索 Agent" />
+          <input
+            v-model="search"
+            class="input"
+            type="search"
+            :placeholder="t('workflow.searchPlaceholder')"
+            :aria-label="t('workflow.searchAria')"
+          />
         </div>
         <div class="palette-list">
           <button
@@ -946,7 +968,7 @@ onBeforeUnmount(() => {
             type="button"
             class="agent"
             draggable="true"
-            :title="`拖到画布或点击加入：${a.key}`"
+            :title="t('workflow.dragToAdd', { key: a.key })"
             @dragstart="onPaletteDrag(a.key, $event)"
             @click="addFromPalette(a.key)"
           >
@@ -957,12 +979,12 @@ onBeforeUnmount(() => {
             </span>
             <span class="agent-plus" aria-hidden="true"><Icon name="plus" :size="14" /></span>
           </button>
-          <p v-if="!filteredAgents.length" class="palette-empty">没有匹配的模式</p>
+          <p v-if="!filteredAgents.length" class="palette-empty">{{ t("workflow.paletteEmpty") }}</p>
         </div>
-        <p class="palette-hint">拖入画布或点击加入；节点右侧圆点是分支输出口，拖到目标节点即成边。</p>
+        <p class="palette-hint">{{ t("workflow.paletteHint") }}</p>
       </aside>
 
-      <section class="stage" aria-label="编排画布">
+      <section class="stage" :aria-label="t('workflow.stageAria')">
         <div
           ref="wrapEl"
           class="canvas-wrap"
@@ -1021,25 +1043,22 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="zoom-bar" role="group" aria-label="画布缩放">
-          <button type="button" aria-label="缩小" @click="zoomStep(-1)">
+        <div class="zoom-bar" role="group" :aria-label="t('workflow.zoomAria')">
+          <button type="button" :aria-label="t('workflow.zoomOut')" @click="zoomStep(-1)">
             <Icon name="minus" :size="12" />
           </button>
           <span class="zoom-pct">{{ Math.round(zoom * 100) }}%</span>
-          <button type="button" aria-label="放大" @click="zoomStep(1)">
+          <button type="button" :aria-label="t('workflow.zoomIn')" @click="zoomStep(1)">
             <Icon name="plus" :size="12" />
           </button>
-          <button type="button" class="zoom-fit" @click="fitView()">适应</button>
+          <button type="button" class="zoom-fit" @click="fitView()">{{ t("workflow.zoomFit") }}</button>
         </div>
-        <p v-if="!nodes.length" class="stage-empty">从左侧拖入 Agent 开始编排</p>
+        <p v-if="!nodes.length" class="stage-empty">{{ t("workflow.stageEmpty") }}</p>
 
-        <aside v-if="!selected" class="issues-dock" aria-label="编排提示与校验">
-          <p class="dock-hint">
-            拖空白或节点正文平移（中键 / 空格+拖拽亦可） · 滚轮以光标为锚缩放，Shift+滚轮滚动 · 拖节点标题移动 ·
-            右圆点拉线到目标节点 · 点节点编辑分支 · ⌘/Ctrl + S 保存
-          </p>
+        <aside v-if="!selected" class="issues-dock" :aria-label="t('workflow.dockAria')">
+          <p class="dock-hint">{{ t("workflow.dockHint") }}</p>
           <section class="ins-block issues">
-            <h3>编排校验 <span>{{ errors }} 错误 · {{ warns }} 提示</span></h3>
+            <h3>{{ t("workflow.validationTitle") }} <span>{{ t("workflow.issueCounts", { errors, warns }) }}</span></h3>
             <button
               v-for="(it, i) in issues"
               :key="i"
@@ -1049,17 +1068,17 @@ onBeforeUnmount(() => {
               @click="focusIssue(it)"
             >
               <Icon :name="it.level === 'error' ? 'warning' : 'info'" :size="14" />
-              <span class="issue-text">{{ it.nodeId ? `${labelOf(it.nodeId)}：` : "" }}{{ it.text }}</span>
+              <span class="issue-text">{{ it.nodeId ? `${labelOf(it.nodeId)}${t("common.colon")}` : "" }}{{ it.text }}</span>
             </button>
             <p v-if="!issues.length" class="ok-note">
               <Icon name="check" :size="14" />
-              无环、无重复分支、上游参数齐备
+              {{ t("workflow.allChecksPass") }}
             </p>
           </section>
         </aside>
       </section>
 
-      <aside v-if="selected" class="inspector" aria-label="属性与校验">
+      <aside v-if="selected" class="inspector" :aria-label="t('workflow.inspectorAria')">
         <!-- 选中节点 -->
         <template v-if="selectedNode">
           <div class="ins-head">
@@ -1068,7 +1087,7 @@ onBeforeUnmount(() => {
           </div>
           <p class="ins-desc">{{ contractOf(selectedNode.modeKey).summary }}</p>
 
-          <div class="param-tabs" role="tablist" aria-label="参数">
+          <div class="param-tabs" role="tablist" :aria-label="t('workflow.paramsAria')">
             <button
               type="button"
               role="tab"
@@ -1076,7 +1095,7 @@ onBeforeUnmount(() => {
               :data-on="paramTab === 'in'"
               @click="paramTab = 'in'"
             >
-              输入参数 <span class="tnum">{{ contractOf(selectedNode.modeKey).requiredInput.length }}</span>
+              {{ t("workflow.tabInput") }} <span class="tnum">{{ contractOf(selectedNode.modeKey).requiredInput.length }}</span>
             </button>
             <button
               type="button"
@@ -1085,7 +1104,7 @@ onBeforeUnmount(() => {
               :data-on="paramTab === 'out'"
               @click="paramTab = 'out'"
             >
-              输出参数 <span class="tnum">{{ Object.keys(contractOf(selectedNode.modeKey).output).length }}</span>
+              {{ t("workflow.tabOutput") }} <span class="tnum">{{ Object.keys(contractOf(selectedNode.modeKey).output).length }}</span>
             </button>
           </div>
 
@@ -1102,70 +1121,70 @@ onBeforeUnmount(() => {
             <ul class="params">
               <li v-for="f in Object.keys(contractOf(selectedNode.modeKey).output)" :key="f">
                 <span class="mono">{{ f }}</span>
-                <button type="button" class="mini" @click="addBranch(selectedNode, f)">+ 分支</button>
+                <button type="button" class="mini" @click="addBranch(selectedNode, f)">{{ t("workflow.addBranchBtn") }}</button>
               </li>
             </ul>
-            <p class="params-note">点「+ 分支」用该输出参数建条件端口，再拖端口连线。</p>
+            <p class="params-note">{{ t("workflow.paramsNote") }}</p>
           </section>
 
           <section class="ins-block">
-            <h3>分支（按输出参数） <span>{{ selectedNode.branches.length }}</span></h3>
+            <h3>{{ t("workflow.branchesTitle") }} <span>{{ selectedNode.branches.length }}</span></h3>
             <div v-for="b in selectedNode.branches" :key="b.id" class="branch-edit">
               <template v-if="b.fallback">
-                <span class="fallback">默认（不比较参数）</span>
+                <span class="fallback">{{ t("workflow.fallbackLabel") }}</span>
               </template>
               <template v-else>
-                <select v-model="b.field" class="mini-field mono" aria-label="分支参数">
+                <select v-model="b.field" class="mini-field mono" :aria-label="t('workflow.branchFieldAria')">
                   <option v-for="f in Object.keys(contractOf(selectedNode.modeKey).output)" :key="f" :value="f">{{ f }}</option>
                 </select>
-                <select v-model="b.op" class="mini-field" aria-label="比较方式">
-                  <option v-for="op in BRANCH_OPS" :key="op.value" :value="op.value">{{ op.label }}</option>
+                <select v-model="b.op" class="mini-field" :aria-label="t('workflow.branchOpAria')">
+                  <option v-for="op in BRANCH_OPS" :key="op.value" :value="op.value">{{ opLabel(op.value) }}</option>
                 </select>
                 <input
                   v-if="b.op !== 'exists'"
                   v-model="b.value"
                   class="mini-field mono"
-                  placeholder="值"
-                  aria-label="比较值"
+                  :placeholder="t('workflow.valuePlaceholder')"
+                  :aria-label="t('workflow.valueAria')"
                 />
               </template>
-              <button type="button" class="mini-btn" aria-label="删除分支" @click="removeBranch(selectedNode, b.id)">
+              <button type="button" class="mini-btn" :aria-label="t('workflow.removeBranchAria')" @click="removeBranch(selectedNode, b.id)">
                 <Icon name="close" :size="12" />
               </button>
             </div>
             <div class="branch-actions">
-              <button type="button" class="btn-secondary small" @click="addBranch(selectedNode)">+ 参数分支</button>
-              <button type="button" class="btn-secondary small" @click="addFallback(selectedNode)">+ 默认分支</button>
+              <button type="button" class="btn-secondary small" @click="addBranch(selectedNode)">{{ t("workflow.addParamBranch") }}</button>
+              <button type="button" class="btn-secondary small" @click="addFallback(selectedNode)">{{ t("workflow.addFallbackBranch") }}</button>
             </div>
           </section>
 
-          <button type="button" class="btn-secondary danger" @click="removeNode(selectedNode.id)">删除节点</button>
+          <button type="button" class="btn-secondary danger" @click="removeNode(selectedNode.id)">{{ t("workflow.removeNode") }}</button>
         </template>
 
         <!-- 选中连线 -->
         <template v-else-if="selectedEdge">
           <div class="ins-head">
-            <h2>连线</h2>
+            <h2>{{ t("workflow.edgeTitle") }}</h2>
             <span class="tag mono">{{ selectedEdge.id }}</span>
           </div>
           <div class="ins-block">
-            <h3>走向</h3>
+            <h3>{{ t("workflow.edgeDirection") }}</h3>
             <p class="edge-path">
               {{ labelOf(selectedEdge.from) }} <span class="arrow">→</span> {{ labelOf(selectedEdge.to) }}
             </p>
             <p class="ins-desc">
-              条件：
+              {{ t("workflow.edgeCondition") }}
               <span class="mono">
-                {{ selectedEdgeBranch ? branchLabel(selectedEdgeBranch) : "源节点上已没有这条分支" }}
+                {{ selectedEdgeBranch ? branchText(selectedEdgeBranch) : t("workflow.branchGone") }}
               </span>
             </p>
-            <p class="ins-desc">条件在源节点的「分支」里改，改完这条线自动跟着走。</p>
+            <p class="ins-desc">{{ t("workflow.edgeConditionNote") }}</p>
           </div>
-          <button type="button" class="btn-secondary danger" @click="removeEdge(selectedEdge.id)">删除连线</button>
+          <button type="button" class="btn-secondary danger" @click="removeEdge(selectedEdge.id)">{{ t("workflow.removeEdge") }}</button>
         </template>
 
         <section class="ins-block issues">
-          <h3>编排校验 <span>{{ errors }} 错误 · {{ warns }} 提示</span></h3>
+          <h3>{{ t("workflow.validationTitle") }} <span>{{ t("workflow.issueCounts", { errors, warns }) }}</span></h3>
           <button
             v-for="(it, i) in issues"
             :key="i"
@@ -1175,11 +1194,11 @@ onBeforeUnmount(() => {
             @click="focusIssue(it)"
           >
             <Icon :name="it.level === 'error' ? 'warning' : 'info'" :size="14" />
-            <span class="issue-text">{{ it.nodeId ? `${labelOf(it.nodeId)}：` : "" }}{{ it.text }}</span>
+            <span class="issue-text">{{ it.nodeId ? `${labelOf(it.nodeId)}${t("common.colon")}` : "" }}{{ it.text }}</span>
           </button>
           <p v-if="!issues.length" class="ok-note">
             <Icon name="check" :size="14" />
-            无环、无重复分支、上游参数齐备
+            {{ t("workflow.allChecksPass") }}
           </p>
         </section>
       </aside>

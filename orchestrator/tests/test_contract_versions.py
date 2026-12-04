@@ -238,7 +238,7 @@ def test_check_output_catches_agent_drift(schemas: Path):
     cv.write_ledger(ledger, schemas)
     pin = cv.pin_for("reviewer", "gate1")
     good = {
-        "subtask_id": "c1", "gate": "gate1", "verdict": "approve", "checks": [],
+        "task_id": "c1", "gate": "gate1", "verdict": "approve", "checks": [],
         "decision": "internal", "notes": "n", "quality_scores": {},
         "reason_code": "ok", "requested_info": [],
     }

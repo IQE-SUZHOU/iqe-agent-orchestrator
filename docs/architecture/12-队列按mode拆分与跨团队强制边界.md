@@ -27,7 +27,7 @@
 | D8 | **审计镜像 2 条保留**：`q.audit.results` ← `ci.result.#`、`q.audit.events` ← `ci.event.#`（不消费，7/30 天） | 留证据链。它们不参与合同，12 个团队都不该看它 —— 对外口径是 **25 条**，broker 上实际 **27 条** |
 | D9 | **旧队列直接删除重建**，不灰度 | 本机/开发环境，灰度会让"哪条是真的"更难查。`purge → delete → 按新拓扑重建` |
 | D10 | **前端本次不动**，只交付差异清单 | 用户明确「前端先不动，只修改服务端」。Event Bus 页的 stage 行会变旧，见 §6 |
-| D11 | **`reporting.daily` 从 agent mode 里废掉**，日报改由编排层进程内汇总 | 拆到 mode 才发现它是个假 mode：没有任何团队会实现它，日报的输入（当日 case + 指标）本来就在编排层手里，绕一圈 broker 只是把一次函数调用变成一次可失败的跨网络投递。留着它，12 个交付单元里就有一条"没人认领的队列"——正是这次要消灭的东西。`nodes.json` 13 → 12 节点 |
+| D11 | **`reporting.daily` 从 agent mode 里废掉**，日报改由编排层进程内汇总 | 拆到 mode 才发现它是个假 mode：没有任何团队会实现它，日报的输入（当日 task + 指标）本来就在编排层手里，绕一圈 broker 只是把一次函数调用变成一次可失败的跨网络投递。留着它，12 个交付单元里就有一条"没人认领的队列"——正是这次要消灭的东西。`nodes.json` 13 → 12 节点 |
 
 ## 3. 目标拓扑（对外 25 条，broker 实际 27 条）
 
@@ -46,7 +46,7 @@
 | `q.agent.regression.check` | `ci.cmd.regression.check` | `ci_agent_regression_check` | regression/check | 8109 |
 | `q.agent.regression.bisect` | `ci.cmd.regression.bisect` | `ci_agent_regression_bisect` | regression/bisect | 8110 |
 | `q.agent.ticketing.create` | `ci.cmd.ticketing.create` | `ci_agent_ticketing_create` | ticketing/create | 8111 |
-| `q.agent.reporting.case` | `ci.cmd.reporting.case` | `ci_agent_reporting_case` | reporting/case | 8112 |
+| `q.agent.reporting.subtask` | `ci.cmd.reporting.subtask` | `ci_agent_reporting_subtask` | reporting/subtask | 8112 |
 
 队列参数沿用现值：`x-message-ttl=3600000`、`x-dead-letter-exchange=ci.dlx`、`x-dead-letter-routing-key=ci.dlq.<stage>.<mode>`。
 prefetch 按 stage 继承（monitor 1 / triage 4 / reviewer 4 / remediation 2 / reproduction 4 / regression 2 / ticketing 2 / reporting 2）；
@@ -73,7 +73,7 @@ prefetch 按 stage 继承（monitor 1 / triage 4 / reviewer 4 / remediation 2 / 
 
 `q.agent.monitor` … `q.agent.reporting`（8 条 stage 级）、`q.orch.results`、`q.orch.events`。共 10 条。
 
-顺带删掉 mode `reporting.daily`（D11）：它没有独立的队列（当时和 `case` 共用 `q.agent.reporting`），
+顺带删掉 mode `reporting.daily`（D11）：它没有独立的队列（当时和 `case` 这个历史 mode 共用 `q.agent.reporting`），
 所以不影响队列数，影响的是节点数（13 → 12）与契约里的 mode 枚举。
 
 ## 4. 强制三层，以及每层拦什么
@@ -129,7 +129,7 @@ $VENV -m iqe_orchestrator.tools.setup_broker \
      --mgmt http://127.0.0.1:15673 --admin-user guest --admin-pass <mgmt口令> \
      --vhost ci --app-pass <业务口令>
 # 4) nodes_config 换代：PG 里那一行还是拆分前的 13 节点（含已作废的 reporting.daily），
-#    编排层读到它就 degraded_config，日报与 reporting.case 的计划都对不上
+#    编排层读到它就 degraded_config，日报与 reporting.subtase 的计划都对不上
 $VENV -m iqe_orchestrator.tools.migrate_nodes_config --apply      # 需要 PG_DSN
 # 5) 起编排层（declare_topology 按 bus-queues.json 建 27 条队列 + 精确绑定）再起 12 个 agent
 bash scripts/run_local.sh

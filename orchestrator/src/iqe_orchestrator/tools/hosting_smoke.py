@@ -24,7 +24,7 @@ from iqe_orchestrator.web import mount_bigscreen3d, mount_web_ui
 app = FastAPI()
 
 
-@app.get("/api/subtasks")
+@app.get("/api/tasks")
 async def fake_cases() -> dict:
     return {"items": [], "note": "fake api route"}
 
@@ -99,7 +99,7 @@ async def main() -> None:
             "/ui/tasks",
             "/ui/reports",
             "/ui/ops",
-            "/ui/subtasks/abc123",
+            "/ui/tasks/abc123",
             "/ui/settings",
             "/ui/bus",
             "/ui/debug",
@@ -113,12 +113,12 @@ async def main() -> None:
                 f"({r.status_code})",
             )
 
-        r = await c.get("/ui/api/subtasks")
+        r = await c.get("/ui/api/tasks")
         check("服务端前缀不被 SPA 接管（/ui/api/*）", r.status_code == 404 and "not found" in r.text,
               f"({r.status_code})")
 
-        r = await c.get("/api/subtasks")
-        check("API 优先于 SPA（/api/subtasks 命中 API 路由）", r.status_code == 200 and r.json().get("note") == "fake api route",
+        r = await c.get("/api/tasks")
+        check("API 优先于 SPA（/api/tasks 命中 API 路由）", r.status_code == 200 and r.json().get("note") == "fake api route",
               f"({r.status_code})")
 
         r = await c.get("/healthz")

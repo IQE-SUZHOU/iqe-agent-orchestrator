@@ -1,5 +1,5 @@
 {
-  "subtask_id": "demo-subtask-external",
+  "task_id": "demo-task-external",
   "mode": "check",
   "is_regression": true,
   "baseline": "staging-pass-2026-11-24",

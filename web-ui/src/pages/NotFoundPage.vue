@@ -2,6 +2,7 @@
 import { useRoute } from "vue-router";
 import PageLayout from "../components/ui/PageLayout.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
+import { t } from "../i18n";
 
 /** 404（A 型）：不画插画，只说明去哪。 */
 const route = useRoute();
@@ -11,16 +12,16 @@ const route = useRoute();
   <PageLayout type="A">
     <template #head>
       <div class="head-row">
-        <h1 class="title">页面不存在</h1>
+        <h1 class="title">{{ t("notfound.title") }}</h1>
       </div>
     </template>
 
     <EmptyState
-      title="这个地址没有对应的页面"
-      :hint="`未匹配到路由 ${String(route.fullPath)}。左侧栏是全部功能入口。`"
+      :title="t('notfound.emptyTitle')"
+      :hint="t('notfound.hint', { path: String(route.fullPath) })"
     >
       <template #action>
-        <RouterLink to="/" class="btn-secondary">回到助手首页</RouterLink>
+        <RouterLink to="/" class="btn-secondary">{{ t("notfound.backHome") }}</RouterLink>
       </template>
     </EmptyState>
   </PageLayout>

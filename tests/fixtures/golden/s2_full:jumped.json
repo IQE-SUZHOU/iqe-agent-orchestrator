@@ -1,6 +1,6 @@
 {
   "capture_note": "按 trace 真实执行序列重建；jump 按 plan 顺序作废目标及其之后产出",
-  "subtask_id": "01M8DT6E266K146AY8NWZDR3DN",
+  "task_id": "01M8DT6E266K146AY8NWZDR3DN",
   "evidence_count": 15,
   "final_status": "closed_rejected",
   "job": "os-staging-test",
@@ -14,7 +14,7 @@
       "index": 0,
       "input": {
         "build": 1361,
-        "subtask_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "task_id": "01M8DT6E266K146AY8NWZDR3DN",
         "context": {
           "branch": "master",
           "component": "driver",
@@ -42,7 +42,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "context",
         "evidence_refs",
         "job",
@@ -54,7 +54,7 @@
       ],
       "mode": "classify",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "duplicate_of",
@@ -71,7 +71,7 @@
         "triage_notes"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "component": "string",
         "confidence": "number",
         "duplicate_of": "null",
@@ -109,7 +109,7 @@
       "index": 1,
       "input": {
         "build": 1361,
-        "subtask_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "task_id": "01M8DT6E266K146AY8NWZDR3DN",
         "component": "driver",
         "confidence": 0.3,
         "evidence_count": 15,
@@ -131,7 +131,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -147,7 +147,7 @@
       ],
       "mode": "gate1",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -158,7 +158,7 @@
         "verdict"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "checks": "array",
         "decision": "string",
         "gate": "string",
@@ -186,7 +186,7 @@
       "index": 2,
       "input": {
         "build": 1361,
-        "subtask_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "task_id": "01M8DT6E266K146AY8NWZDR3DN",
         "context": {
           "branch": "master",
           "component": "driver",
@@ -214,7 +214,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "context",
         "evidence_refs",
         "job",
@@ -226,7 +226,7 @@
       ],
       "mode": "classify",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "duplicate_of",
@@ -243,7 +243,7 @@
         "triage_notes"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "component": "string",
         "confidence": "number",
         "duplicate_of": "null",
@@ -281,7 +281,7 @@
       "index": 3,
       "input": {
         "build": 1361,
-        "subtask_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "task_id": "01M8DT6E266K146AY8NWZDR3DN",
         "component": "driver",
         "confidence": 0.3,
         "evidence_count": 15,
@@ -303,7 +303,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -319,7 +319,7 @@
       ],
       "mode": "gate1",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -330,7 +330,7 @@
         "verdict"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "checks": "array",
         "decision": "string",
         "gate": "string",
@@ -358,7 +358,7 @@
       "index": 4,
       "input": {
         "build": 1361,
-        "subtask_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "task_id": "01M8DT6E266K146AY8NWZDR3DN",
         "context": {
           "branch": "master",
           "component": "driver",
@@ -386,7 +386,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "context",
         "evidence_refs",
         "job",
@@ -398,7 +398,7 @@
       ],
       "mode": "classify",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "duplicate_of",
@@ -415,7 +415,7 @@
         "triage_notes"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "component": "string",
         "confidence": "number",
         "duplicate_of": "null",
@@ -453,7 +453,7 @@
       "index": 5,
       "input": {
         "build": 1361,
-        "subtask_id": "01M8DT6E266K146AY8NWZDR3DN",
+        "task_id": "01M8DT6E266K146AY8NWZDR3DN",
         "component": "driver",
         "confidence": 0.3,
         "evidence_count": 15,
@@ -475,7 +475,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -491,7 +491,7 @@
       ],
       "mode": "gate1",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -502,7 +502,7 @@
         "verdict"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "checks": "array",
         "decision": "string",
         "gate": "string",

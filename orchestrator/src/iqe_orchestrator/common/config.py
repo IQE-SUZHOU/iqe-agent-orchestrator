@@ -124,7 +124,7 @@ class Config:
     max_review_loops: int = field(default_factory=lambda: _i("MAX_REVIEW_LOOPS", 2))
     max_plan_steps: int = field(default_factory=lambda: _i("MAX_PLAN_STEPS", 24))
     orch_prefetch: int = field(default_factory=lambda: _i("ORCH_PREFETCH", 64))
-    max_inflight_subtasks: int = field(default_factory=lambda: _i("MAX_INFLIGHT_SUBTASKS", 4))
+    max_inflight_tasks: int = field(default_factory=lambda: _i("MAX_INFLIGHT_TASKS", 4))
     recursion_limit: int = field(default_factory=lambda: _i("RECURSION_LIMIT", 40))
     ttl_ms: int = field(default_factory=lambda: _i("TTL_MS", 900_000))
 

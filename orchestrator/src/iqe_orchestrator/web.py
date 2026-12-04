@@ -8,7 +8,7 @@
 2. ``<cwd>/web-ui/dist``（editable 安装、仓库根布局）
 3. 包内资源 ``<package>/web_dist``（镜像把 dist 拷到这里）
 
-SPA 深链接（/ui/subtasks/xxx 等）由回落到 index.html 实现；服务端前缀
+SPA 深链接（/ui/tasks/xxx 等）由回落到 index.html 实现；服务端前缀
 （/api/*、/healthz、/readyz、/metrics、docs）绝不回落——否则 curl 探活
 会被 HTML 壳骗过。挂载必须是最后一条路由：先注册的 API/探活先匹配。
 
@@ -81,7 +81,7 @@ class SpaStaticFiles(StaticFiles):
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
                 raise
-            # 前端路由（/ui/subtasks/xxx、/ui/plans）：回落到 SPA 壳
+            # 前端路由（/ui/tasks/xxx、/ui/plans）：回落到 SPA 壳
             index = Path(str(self.directory)) / self._index_name
             if index.is_file():
                 return FileResponse(

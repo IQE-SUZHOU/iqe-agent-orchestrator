@@ -25,9 +25,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from iqe_orchestrator.common import bus_config
+from iqe_orchestrator.common.ids import dispatch_id_of
 from iqe_orchestrator.common.logs import counters
 
 log = logging.getLogger("orchestrator.bigscreen")
+
+
+def _dispatch_of(task_id: Any) -> str | None:
+    """这条 task 是哪一次下发（monitor 触发）派生出来的：直接砍掉 taskid 第三段。
+
+    取消 subtask 之后没有「这条 job 属于哪条 pipeline 任务」这一层需要回查 PG ——
+    归属写在 id 里（``task_<ts32>_<rand16>_<0|rand16>``，见 common/ids.py），
+    所以帧里的 ``dispatch_task_id`` 是纯计算，legacy 形状给 ``None``（不是空串）。
+    """
+    return dispatch_id_of(str(task_id)) if task_id else None
 
 # 保留字：这两个不是 mode_key，表示「编排层塔」和「死信井」两个画面落点。
 # 不能给 null —— live.ts:349 见到 from/to 缺一个就把整条 flow 丢掉。
@@ -61,11 +72,7 @@ FLOW_BATCH = 50
 MAX_CLIENT_QUEUE = 200
 PEEK_KEEP = 50
 PENDING_TTL_S = 120.0  # 结果一直没回来（超时/丢失）就丢掉这条登记，别无限攒
-SUBTASK_KEEP = 500
-# task 归属回填：一帧的代价是「屏幕上写未归属」，所以宁可多查一轮。
-# 投递与落库之间有毫秒级竞态，等 3 轮（≈6s）还没这行才认它是 legacy，之后不再重复查。
-TASK_WAIT_MAX = 80    # 待查 id 的数量上限（大屏只关心最近这一段）
-TASK_WAIT_TRIES = 3   # 每个 id 最多回查几轮
+TASK_KEEP = 500
 RATE_WINDOW_S = 60.0
 BROKER_TTL_S = 1.5
 # broker 身份（节点名/版本）几乎不变，但管理口每 1.5s 已经在读队列了，就别再跟着每 tick 打一次 overview
@@ -128,12 +135,8 @@ class BigscreenHub:
         self.dropped_frames = 0
         self._flow: list[dict] = []
         self._nodes: dict[str, dict] = {}
-        self._subtask_mode: dict[str, str] = {}
-        self._subtask_meta: dict[str, dict] = {}
-        # subtask_id -> task_id（只从 PG 回填）。空串是「查过了、确实没归属」（legacy 行），
-        # 与「没查过」（键不在表里）区分开，否则每个 legacy id 每轮都要重查一次。
-        self._subtask_task: dict[str, str] = {}
-        self._task_wait: dict[str, int] = {}  # subtask_id -> 还能回查几轮
+        self._task_mode: dict[str, str] = {}
+        self._task_meta: dict[str, dict] = {}
         self._pending: dict[str, dict] = {}
         self._peek: dict[str, deque] = {}
         self._cmd_ts: dict[str, deque] = {}
@@ -158,7 +161,7 @@ class BigscreenHub:
         stage: str,
         mode: str,
         key: str,
-        subtask_id: str | None = None,
+        task_id: str | None = None,
         routing_key: str = "",
         queue: str = "",
         signal: str | None = None,
@@ -167,22 +170,22 @@ class BigscreenHub:
         """命令已投递（publisher confirm 回来之后才调，所以这一帧代表「真的发出去了」）。"""
         try:
             mode_key = f"{stage}.{mode}"
-            self._remember_subtask(subtask_id, mode_key, signal, scenario_hint)
-            from_mode = self._subtask_mode.get(subtask_id or "") or ORCH
+            self._remember_task(task_id, mode_key, signal, scenario_hint)
+            from_mode = self._task_mode.get(task_id or "") or ORCH
             edge = self._edge(from_mode, mode_key)
             self._pending[key] = {
                 "mode_key": mode_key,
                 "stage": stage,
-                "subtask_id": subtask_id,
+                "task_id": task_id,
                 "at": time.monotonic(),
             }
             self._prune_pending()
-            if subtask_id:
-                self._subtask_mode[subtask_id] = mode_key
+            if task_id:
+                self._task_mode[task_id] = mode_key
             self._node(mode_key)["status"] = "processing"
             self._node(mode_key)["started_at"] = _now_ms()
-            self._node(mode_key)["subtask_id"] = subtask_id
-            self._node(mode_key)["task_id"] = self._task_of(subtask_id)
+            self._node(mode_key)["task_id"] = task_id
+            self._node(mode_key)["dispatch_task_id"] = _dispatch_of(task_id)
             # 上一个闸门走过的边，就是它刚做出的判定 —— 挂在那个闸门的门牌下面
             if from_mode != ORCH:
                 text = _decision_text(edge.get("branch"))
@@ -196,8 +199,8 @@ class BigscreenHub:
                     "from_mode": from_mode,
                     "to_mode": mode_key,
                     "kind": "command",
-                    "subtask_id": subtask_id,
-                    "task_id": self._task_of(subtask_id),
+                    "task_id": task_id,
+                    "dispatch_task_id": _dispatch_of(task_id),
                     "count": 1,
                     "latency_ms": None,
                     "queue": queue or None,
@@ -212,8 +215,8 @@ class BigscreenHub:
                 queue,
                 {
                     "ts": _now_ms(),
-                    "subtask_id": subtask_id,
-                    "task_id": self._task_of(subtask_id),
+                    "task_id": task_id,
+                    "dispatch_task_id": _dispatch_of(task_id),
                     "mode": mode_key,
                     "routing_key": routing_key or None,
                     "kind": "command",
@@ -228,7 +231,7 @@ class BigscreenHub:
         stage: str,
         status: str,
         key: str = "",
-        subtask_id: str | None = None,
+        task_id: str | None = None,
         latency_ms: int | None = None,
         mode: str = "",
         queue: str = "",
@@ -244,14 +247,14 @@ class BigscreenHub:
         try:
             info = self._pending.pop(key, None) or {}
             mode_key = f"{stage}.{mode}" if mode else (info.get("mode_key") or f"{stage}.?")
-            subtask_id = subtask_id or info.get("subtask_id")
+            task_id = task_id or info.get("task_id")
             outcome = RESULT_TO_OUTCOME.get(status, "ok")
             node = self._node(mode_key)
             node["status"] = OUTCOME_TO_NODE.get(outcome, "idle")
             node["started_at"] = None
             if outcome in ("ok", "blocked"):
-                node["subtask_id"] = None
-            meta = self._subtask_meta.get(subtask_id or "") or {}
+                node["task_id"] = None
+            meta = self._task_meta.get(task_id or "") or {}
             self._flow_append(
                 {
                     "ts": _now_ms(),
@@ -259,8 +262,8 @@ class BigscreenHub:
                     "from_mode": mode_key,
                     "to_mode": ORCH,
                     "kind": "result",
-                    "subtask_id": subtask_id,
-                    "task_id": self._task_of(subtask_id),
+                    "task_id": task_id,
+                    "dispatch_task_id": _dispatch_of(task_id),
                     "count": 1,
                     "latency_ms": latency_ms,
                     "queue": queue or f"q.reply.{mode_key}",
@@ -279,7 +282,7 @@ class BigscreenHub:
         *,
         stage: str,
         reason: str,
-        subtask_id: str | None = None,
+        task_id: str | None = None,
         original_routing_key: str | None = None,
     ) -> None:
         """死信归档：dlq 帧（死信井涨一格）+ 一条 flow（驿使改道）。"""
@@ -295,12 +298,12 @@ class BigscreenHub:
                 "ts": _now_ms(),
                 "queue": "q.dlq",
                 "stage": stage,
-                "subtask_id": subtask_id,
-                "task_id": self._task_of(subtask_id),
+                "task_id": task_id,
+                "dispatch_task_id": _dispatch_of(task_id),
                 "reason": reason[:160],
             }
             self._broadcast("dlq", {"type": "dlq", "items": [frame]})
-            meta = self._subtask_meta.get(subtask_id or "") or {}
+            meta = self._task_meta.get(task_id or "") or {}
             self._flow_append(
                 {
                     "ts": frame["ts"],
@@ -308,8 +311,8 @@ class BigscreenHub:
                     "from_mode": mode_key or stage,
                     "to_mode": DLQ_NODE,
                     "kind": "event",
-                    "subtask_id": subtask_id,
-                    "task_id": self._task_of(subtask_id),
+                    "task_id": task_id,
+                    "dispatch_task_id": _dispatch_of(task_id),
                     "count": 1,
                     "latency_ms": None,
                     "queue": "q.dlq",
@@ -327,20 +330,21 @@ class BigscreenHub:
         """冷启动：把库里还挂在 ``dispatched`` 的 step 认成「正在处理」，别等下一个事件才亮灯。"""
         try:
             for row in rows:
-                subtask_id = row.get("subtask_id")
+                task_id = row.get("task_id")
                 stage, mode = row.get("stage"), row.get("mode")
                 if not stage or not mode:
                     continue
                 mode_key = f"{stage}.{mode}"
                 started = row.get("started_at")
                 self._node(mode_key)["status"] = "processing"
-                self._node(mode_key)["subtask_id"] = subtask_id
-                self.remember_task(subtask_id, row.get("task_id"))
-                self._node(mode_key)["task_id"] = self._task_of(subtask_id)
+                self._node(mode_key)["task_id"] = task_id
+                self._node(mode_key)["dispatch_task_id"] = _dispatch_of(
+                    row.get("dispatch_task_id") or task_id
+                )
                 if started is not None and hasattr(started, "timestamp"):
                     self._node(mode_key)["started_at"] = int(started.timestamp() * 1000)
-                if subtask_id:
-                    self._subtask_mode[subtask_id] = mode_key
+                if task_id:
+                    self._task_mode[task_id] = mode_key
         except Exception:
             log.debug("bigscreen_prime_failed", exc_info=True)
 
@@ -352,62 +356,25 @@ class BigscreenHub:
                 "status": "idle",
                 "progress": None,
                 "started_at": None,
-                "subtask_id": None,
                 "task_id": None,
+                "dispatch_task_id": None,
                 "last_decision": None,
             },
         )
 
-    def _task_of(self, subtask_id: str | None) -> str | None:
-        """这个 subtask 属于哪个 task；查不到给 ``None``（不是空串、不是猜）。
-
-        task_id 只在编排层落库时生成，**信封里没有**，所以这一列的真相只有一个来源：
-        PG ``subtasks.task_id``。中枢每轮 :meth:`_refresh_pg` 拿「当前在跑的那几个 id」回查一次
-        （按 id 列表查，不扫全表），回填进 ``_subtask_task``。
-        legacy 数据 ``task_id`` 为 NULL，帧里就跟着给 null —— 前端要显示「未归属」，
-        而不是把 subtask 号当成 task 号。
-        """
-        if not subtask_id:
-            return None
-        sid = str(subtask_id)
-        hit = self._subtask_task.get(sid)
-        if hit is None:
-            # 没查过：记一笔，下一轮 _refresh_pg 顺带回查。这一帧不等它——
-            # 宁可这一帧显示「未归属」，也不许拿 subtask 号顶一个 task 号。
-            if sid not in self._task_wait and len(self._task_wait) < TASK_WAIT_MAX:
-                self._task_wait[sid] = TASK_WAIT_TRIES
-            return None
-        return hit or None
-
-    def remember_task(self, subtask_id: Any, task_id: Any) -> None:
-        """登记一条 subtask→task 映射（PG 回填用；调用方给空值就当没这条）。"""
-        if not subtask_id or not task_id:
-            return
-        self._mark_task(subtask_id, task_id)
-
-    def _mark_task(self, subtask_id: Any, task_id: Any) -> None:
-        """回填查询结果，``task_id`` 为 NULL 也要记账（记成空串＝查过了、无归属）。"""
-        if not subtask_id:
-            return
-        sid = str(subtask_id)
-        self._subtask_task[sid] = str(task_id) if task_id else ""
-        self._task_wait.pop(sid, None)
-        while len(self._subtask_task) > SUBTASK_KEEP:
-            self._subtask_task.pop(next(iter(self._subtask_task)))
-
-    def _remember_subtask(
-        self, subtask_id: str | None, mode_key: str, signal: str | None, hint: str | None
+    def _remember_task(
+        self, task_id: str | None, mode_key: str, signal: str | None, hint: str | None
     ) -> None:
-        if not subtask_id:
+        if not task_id:
             return
         if signal or hint:
-            meta = self._subtask_meta.setdefault(subtask_id, {})
+            meta = self._task_meta.setdefault(task_id, {})
             if signal:
                 meta["signal"] = signal
             if hint:
                 meta["scenario_hint"] = hint
-            while len(self._subtask_meta) > SUBTASK_KEEP:
-                self._subtask_meta.pop(next(iter(self._subtask_meta)))
+            while len(self._task_meta) > TASK_KEEP:
+                self._task_meta.pop(next(iter(self._task_meta)))
 
     def _prune_pending(self) -> None:
         now = time.monotonic()
@@ -575,10 +542,10 @@ class BigscreenHub:
                             acc["blocked_n"] = n
                     totals = await conn.fetchrow(
                         # cases 这个键名是 3D 大屏的 wire 契约（改名要连着前端一起动），
-                        # 数据源早已是 subtasks 表：所以这里 cases/subtasks 同值双出，
-                        # 新读者用 subtasks/tasks，老前端继续读 cases，不必二选一。
-                        "select (select count(*) from subtasks) cases,"
-                        " (select count(*) from subtasks) subtasks,"
+                        # 数据源早已是 tasks 表：所以这里 cases/tasks 同值双出，
+                        # 新读者用 tasks/tasks，老前端继续读 cases，不必二选一。
+                        "select (select count(*) from tasks) cases,"
+                        " (select count(*) from tasks) tasks,"
                         " (select count(*) from tasks) tasks,"
                         " (select count(*) from stage_runs) stage_runs,"
                         " (select count(*) from plans) plans,"
@@ -587,35 +554,8 @@ class BigscreenHub:
                     )
                     e2e = await conn.fetchrow(
                         "select round(avg(extract(epoch from (updated_at - created_at)) * 1000)) avg_ms,"
-                        " count(*) n from subtasks where status in ('closed','closed_rejected')"
+                        " count(*) n from tasks where status in ('closed','closed_rejected')"
                     )
-                    # 帧里的 task_id 从这里来：只查「画面上正在跑的那几个 + 上一轮没查到的」，不扫全表。
-                    active = sorted(
-                        {
-                            str(node["subtask_id"])
-                            for node in self._nodes.values()
-                            if node.get("subtask_id")
-                        }
-                        | set(self._task_wait)
-                    )
-                    if active:
-                        rows = await conn.fetch(
-                            "select subtask_id, task_id from subtasks"
-                            " where subtask_id = any($1::text[])",
-                            active,
-                        )
-                        found = set()
-                        for r in rows:
-                            self._mark_task(r["subtask_id"], r["task_id"])
-                            found.add(str(r["subtask_id"]))
-                        # subtasks 里还没这行（刚落库前的竞态）：再等几轮，等不到就认了
-                        for sid in [x for x in self._task_wait if x not in found]:
-                            self._task_wait[sid] -= 1
-                            if self._task_wait[sid] <= 0:
-                                self._mark_task(sid, None)
-                        for node in self._nodes.values():
-                            if node.get("subtask_id"):
-                                node["task_id"] = self._task_of(node["subtask_id"])
                 out = {
                     "stages": stages,
                     "totals": dict(totals or {}),
@@ -677,8 +617,8 @@ class BigscreenHub:
                     "status": node.get("status") or "idle",
                     "progress": node.get("progress"),
                     "started_at": node.get("started_at"),
-                    "subtask_id": node.get("subtask_id"),
                     "task_id": node.get("task_id"),
+                    "dispatch_task_id": node.get("dispatch_task_id"),
                     "last_decision": node.get("last_decision"),
                 }
             )
@@ -696,8 +636,8 @@ class BigscreenHub:
                     "status": node.get("status") or "idle",
                     "progress": node.get("progress"),
                     "started_at": node.get("started_at"),
-                    "subtask_id": node.get("subtask_id"),
                     "task_id": node.get("task_id"),
+                    "dispatch_task_id": node.get("dispatch_task_id"),
                     "last_decision": node.get("last_decision"),
                 }
             )
@@ -706,7 +646,7 @@ class BigscreenHub:
     async def snapshot_payload(self) -> dict:
         """``snapshot`` 帧 = ``GET /api/bigscreen/snapshot``（同一份聚合，别写两遍）。
 
-        ``totals`` 用库里的计数（``subtasks``/``tasks`` 是新键，``cases`` 是同值别名）；
+        ``totals`` 用库里的计数（``tasks``/``tasks`` 是新键，``cases`` 是同值别名）；
         ``broker`` 是管理口身份与队列定性，见 :meth:`_refresh_broker`。
         ``e2e_avg_ms`` / ``e2e_n`` 是顶栏的端到端时延，
         口径与 ``GET /api/totals`` 完全一致（只算 closed / closed_rejected，见 :meth:`_refresh_pg`）。

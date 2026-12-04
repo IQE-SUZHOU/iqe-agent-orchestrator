@@ -39,7 +39,7 @@ def make_ctx(payload: dict, scenario: str = "default"):
 
     return Ctx(
         stage="monitor",
-        env={"payload": {"mode": "scan", "input": payload}, "run_id": "run-1", "subtask_id": None},
+        env={"payload": {"mode": "scan", "input": payload}, "run_id": "run-1", "task_id": None},
         scenario=scenario,
         db=FakeEvidenceDB(),
         fixtures=Fixtures(),

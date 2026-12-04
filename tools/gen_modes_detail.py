@@ -10,11 +10,11 @@ modes_detail 把每个 mode 的输入/输出契约拆开写清，顶层并集保
 - 字段类型：``tests/fixtures/golden/*.json`` 里真实跑出来的值（``input`` 与 ``output_types``）。
 - 子 schema：stage 级已有的同名字段**原样复用**，保住 maxLength / maxItems / $ref 等既有约束。
 - input.required = stage 级内层 required ∪（该 mode 观测恒出现 ∩ 上游依赖字段）。
-  上游依赖字段只认「来自前序 stage 出参或 subtask 上下文」的那些（见 UPSTREAM_DEPS）；
+  上游依赖字段只认「来自前序 stage 出参或 task 上下文」的那些（见 UPSTREAM_DEPS）；
   纯可选上下文（requested_focus / day 等）不进 required，避免误伤。
 - output.required = stage 级 required ∪（该 mode 观测恒出现 ∩ stage 级已声明字段）。
   只收已声明字段，不给契约凭空加长。
-- 没有 golden 覆盖的 mode（monitor.scan / reporting.daily 由调度触发，不在 subtask 计划内）
+- 没有 golden 覆盖的 mode（monitor.scan / reporting.daily 由调度触发，不在 task 计划内）
   标记 ``x-observed: false``，其 required 沿用 stage 级，不做无据收紧。
 
 用法::
@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTRACTS = ROOT / "orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json"
 GOLDEN = ROOT / "tests/fixtures/golden"
 
-#: 上游依赖字段：值来自前序 stage 出参或 subtask 上下文，某 mode 用到就说明该 mode 依赖它。
+#: 上游依赖字段：值来自前序 stage 出参或 task 上下文，某 mode 用到就说明该 mode 依赖它。
 #: 只有这批字段允许因为「观测恒出现」而进 required，其余字段保持 stage 级 required。
 UPSTREAM_DEPS = {
     "signal",
@@ -132,7 +132,7 @@ def build_mode_detail(stage: str, mode: str, slot: dict[str, Any] | None, stage_
     if slot is None:
         return {
             "x-observed": False,
-            "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 subtask 计划内），沿用 stage 级契约",
+            "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 task 计划内），沿用 stage 级契约",
             "input": json.loads(json.dumps(inner, ensure_ascii=False)),
             "output": json.loads(json.dumps(stage_out, ensure_ascii=False)),
         }

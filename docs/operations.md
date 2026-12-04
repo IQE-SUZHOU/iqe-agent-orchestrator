@@ -20,7 +20,7 @@ Agent 之间**只通过 RabbitMQ 通信**，编排层用**封存计划**驱动�
                                                                            ─► 7b Ticketing(create)
                                                                            ─► 8b Reviewer(gate3) ─┤
                                                                                                    ▼
-                                                                              9 Reporting(case | daily)
+                                                                              9 Reporting(subtask | daily)
 ```
 
 ---
@@ -40,7 +40,7 @@ $VENV -m iqe_orchestrator.migrate
 LOG_DIR=/tmp/ci-run bash scripts/run_local.sh
 
 # 3) UI / API
-open http://127.0.0.1:8080/            # Case 列表 + 封存计划 + 实时进度
+open http://127.0.0.1:8080/            # 任务台账 + 封存计划 + 实时进度
 curl -s http://127.0.0.1:8080/api/scenarios | $VENV -m json.tool
 
 # 4) 端到端验收（覆盖 19 个 ci_feed 场景）
@@ -52,7 +52,7 @@ ORCH_BASE_URL=http://127.0.0.1:8080 $VENV -m pytest -m integration -q
 `run_local.sh` 按表起进程，`AGENT_MODE` 认领）：
 `monitor.scan(8101) / triage.classify(8102) / reviewer.gate1(8103) / reviewer.gate2(8104) / reviewer.gate3(8105) /
 remediation.fix(8106) / reproduction.evidence(8107) / reproduction.verify(8108) / regression.check(8109) /
-regression.bisect(8110) / ticketing.create(8111) / reporting.case(8112)`
+regression.bisect(8110) / ticketing.create(8111) / reporting.subtask(8112)`
 （只暴露 `/healthz`，没有业务 HTTP）。
 
 `run_local.sh` 启动前会**预检这 13 个端口**：上一轮没退干净时直接报出被占用的端口和进程，
@@ -82,7 +82,7 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
 | `agents/src/iqe_agents/common/` | 上面这份底座的**字节级副本**（`make sync-common` 同步，`tests/contract/test_common_parity.py` 门禁），Agent 侧禁止手改 |
 | `agents/src/iqe_agents/runtime.py` | Agent 消费循环：mode/形状校验 + 队列 (stage,mode) 对账 → 四层幂等 claim → 跑剧本 → 发布 result → ack |
 | `agents/src/iqe_agents/<stage>/` | 按 stage 归组的 `main.py`（入口）与 `playbook.py`（按 `payload.mode` 分派的剧本）；**进程一 mode 一个**，`AGENT_MODE` 决定走哪段剧本；`triage/skills/` 是三份 SKILL 提示卡 |
-| `orchestrator/src/iqe_orchestrator/` | `app.py`（HTTP API + SPA 聚合接口）、`web.py`（Vue SPA 静态托管 `/ui/*`）、`graph.py`（状态机 + CaseEngine：按 step_id 存输出、按 `on.<verb>` 路由）、`dispatch.py`（下发/等待/DLQ 归档）、`plan.py`（注册表 + LLMPlanner + V0–V9）、`scan.py`、`scheduler.py`、`reporting.py`、`migrate.py`、`migrations/001_init.sql` |
+| `orchestrator/src/iqe_orchestrator/` | `app.py`（HTTP API + SPA 聚合接口）、`web.py`（Vue SPA 静态托管 `/ui/*`）、`graph.py`（状态机 + TaskEngine：按 step_id 存输出、按 `on.<verb>` 路由）、`dispatch.py`（下发/等待/DLQ 归档）、`plan.py`（注册表 + LLMPlanner + V0–V9）、`scan.py`、`scheduler.py`、`reporting.py`、`migrate.py`、`migrations/001_init.sql` |
 | `orchestrator/src/iqe_orchestrator/common/data/workflows/` | 内置计划注册表：`s1_observe_only` / `s2_full` / `s3_test_no_repro` |
 | `orchestrator/src/iqe_orchestrator/common/data/fixtures/` | mock 数据源：`ci_feed/*.json`（19 个 Monitor 场景）、`known_issues.json`、`triage/`、`reviewer/`、`remediation/`、`repro/`、`regression/`、`ticketing/`、`reporting/`、`plans/`（LLM 计划夹具） |
 | `orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json` | **权威契约**：8 个 stage 的 mode 归属与 input/output JSON Schema（两侧副本必须一致） |
@@ -101,7 +101,7 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
               ▼        ▼         ▼        ▼        ▼       ▼     ▼
         q.agent.monitor.scan  q.agent.triage.classify  q.agent.reviewer.gate1|gate2|gate3
         q.agent.remediation.fix  q.agent.reproduction.evidence|verify  q.agent.regression.check|bisect
-        q.agent.ticketing.create  q.agent.reporting.case          —— 12 条命令队列
+        q.agent.ticketing.create  q.agent.reporting.subtask          —— 12 条命令队列
               │ 各 mode 进程干完活发 ci.result.<stage>.<mode>（回程只有编排层能消费）
               ▼
         ci.result → q.reply.<stage>.<mode>（12 条回程队列，编排层一 mode 一 consumer）
@@ -129,7 +129,7 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
 | `regression.check` | `q.agent.regression.check` ← `ci.cmd.regression.check` | `q.reply.regression.check` ← `ci.result.regression.check` | 2 | 8109 / `ci_agent_regression_check` |
 | `regression.bisect` | `q.agent.regression.bisect` ← `ci.cmd.regression.bisect` | `q.reply.regression.bisect` ← `ci.result.regression.bisect` | 2 | 8110 / `ci_agent_regression_bisect` |
 | `ticketing.create` | `q.agent.ticketing.create` ← `ci.cmd.ticketing.create` | `q.reply.ticketing.create` ← `ci.result.ticketing.create` | 2 | 8111 / `ci_agent_ticketing_create` |
-| `reporting.case` | `q.agent.reporting.case` ← `ci.cmd.reporting.case` | `q.reply.reporting.case` ← `ci.result.reporting.case` | 2 | 8112 / `ci_agent_reporting_case` |
+| `reporting.subtask` | `q.agent.reporting.subtask` ← `ci.cmd.reporting.subtask` | `q.reply.reporting.subtask` ← `ci.result.reporting.subtask` | 2 | 8112 / `ci_agent_reporting_subtask` |
 
 队列参数沿用拆分前现值：`x-message-ttl=3600000`、`x-dead-letter-exchange=ci.dlx`、
 `x-dead-letter-routing-key=ci.dlq.<stage>.<mode>`。prefetch 原按 stage 取值、拆到 mode 后逐条继承——
@@ -148,7 +148,8 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
 * **Agent 不能互相下命令**：`ci_agent_<stage>_<mode>` 账号 `write` 只有 `ci.result`，`read`/`configure`
   只有自己那条 `q.agent.<stage>.<mode>`——别的团队的队列连 `basic.get` 都发不出去。
 * **Monitor 不是 plan step**：由 Scheduler 或 `POST /api/scan` 触发，幂等键 `<run_id>:scan:1`，
-  对应 `stage_runs` 行 `case_id IS NULL`、`scan_id` 非空。
+  对应 `stage_runs` 行：`scan_id` 非空，`task_id` 填的是**下发触发 id** `task_<ts32>_<rand16>`（它不占 `tasks` 表行）。
+  007 之前的历史行是 `case_id IS NULL`（旧列名，已废弃）。
 * **只有编排层声明拓扑**（`declare=True`）；Agent 侧 `passive=True`，队列不存在就报错。
 
 ### 权限矩阵（`tools/setup_broker.py`，实测校准过）
@@ -178,7 +179,7 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
         └─ 未命中 → LLMPlanner（mock：fixtures/plans/<hint>.yaml，source=llm）
       → 同一个 JSON Schema(V0) + V1–V9 语义校验器
       → 校验两次都不通过 → 降级到内置安全网（s1_observe_only / s2_full / s3_test_no_repro），plans.degraded=true
-      → 封存（plans 表存 YAML 原文 + sha256；/api/cases/{id}/plan.yaml 可核对哈希）
+      → 封存（plans 表存 YAML 原文 + sha256；/api/tasks/{task_id}/plan.yaml 可核对哈希）
       → 单一确定性执行器（LangGraph：resolve_plan → step → advance → finalize）
 ```
 
@@ -209,8 +210,8 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
 * 回炉会**清空下游输出**（按 step_id 删除），`review_loop_seq` 记录实际回炉次数；
   预算用完仍 `needs_info` → `reject(loop_exhausted)`。
 * 结果状态映射：`ok→done`、`blocked→blocked`、`retryable/timeout→failed`；
-  编排层超时先落 `failed`，Agent 迟到的结果把该行改判 `late`（不改变 Case 结论）。
-* Case 终态只有三种：`closed` / `closed_rejected` / `blocked`。
+  编排层超时先落 `failed`，Agent 迟到的结果把该行改判 `late`（不改变 task 结论）。
+* task 终态只有三种：`closed` / `closed_rejected` / `blocked`。
 
 ### 幂等四层
 
@@ -218,27 +219,28 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
 |---|---|---|
 | 1 消息级 | `msg_dedup(idempotency_key)` 抢占：同一命令重复投递只执行一次 | Agent `runtime.py` |
 | 2 阶段级 | `stage_runs(idempotency_key)` UNIQUE + `already_done` 复用已有结论 | 编排层 `dispatch` / `graph` |
-| 3 副作用级 | `tickets(case_id, backend)` UNIQUE；复现动作先查 backref | Agent 剧本 / DDL |
+| 3 副作用级 | `tickets(task_id, backend)` UNIQUE（约束名仍是历史名 `uniq_tickets_subtask_backend`，007 没改它）；复现动作先查 backref | Agent 剧本 / DDL |
 | 4 发布级 | 先 `publish` 拿到 confirm 再 `ack`；发布失败不 ack，让 broker redeliver | Agent `runtime.py` |
 
-幂等键公式：`{case_id 或 run_id}:{step_id}:{attempt}`；`attempt` 在同一 Case 生命周期内**单调递增**，
-回放（`POST /api/cases/{id}/replay`）复用同一份封存计划，但先用 DB 里该 Case 的历史最大 attempt 播种，
+幂等键公式：`{task_id 或 run_id}:{step_id}:{attempt}`；`attempt` 在同一 task 生命周期内**单调递增**，
+回放（`POST /api/tasks/{task_id}/replay`）复用同一份封存计划，但先用 DB 里该 task 的历史最大 attempt 播种，
 保证新 attempt 更大、键全新（否则会被幂等层 1 当重复消息丢掉）。
 
 ---
 
 ## 5. Web UI 与 API
 
-UI：`/`（Case 列表 + 扫描）、`/ui/cases/{id}`（计划、每个 step 的状态/尝试/耗时、trace 时间线、证据、三道闸门的复核卡）、
+UI：`/`（任务台账 + 扫描）、`/ui/tasks/{task_id}`（计划、每个 step 的状态/尝试/耗时、trace 时间线、证据、三道闸门的复核卡）、
 `/ui/plans`（计划注册表与已封存计划）、`/ui/health`（依赖与队列水位）。
 
 | 端点 | 用途 |
 |---|---|
 | `GET /healthz` `GET /readyz` `GET /metrics` | 存活 / 就绪（k8s readinessProbe 用 `/readyz`）/ Prometheus 文本计数 |
 | `POST /api/scan` `GET /api/scans` `GET /api/scenarios` | 触发扫描（`{"scenario":"new_failure","wait":true}`）/ 扫描历史 / 可用夹具场景 |
-| `GET /api/cases` `GET /api/cases/{id}` `GET /api/cases/{id}/trace` | Case 列表 / 详情（含 progress、attempts、终态）/ 时间线 |
-| `GET /api/cases/{id}/plan` `GET /api/cases/{id}/plan.yaml` | 封存计划 JSON / YAML 原文（含 `yaml_sha256`） |
-| `POST /api/cases/{id}/replay` | 复用同一计划重跑（新 attempt） |
+| `GET /api/tasks` `GET /api/tasks/{task_id}` `GET /api/tasks/{task_id}/trace` | task 台账 / 单条详情（含 progress、attempts、终态）/ 时间线 |
+| `GET /api/tasks/{task_id}/plan` `GET /api/tasks/{task_id}/plan.yaml` | 封存计划 JSON / YAML 原文（含 `yaml_sha256`） |
+| `POST /api/tasks/{task_id}/replay` | 复用同一计划重跑（新 attempt） |
+| `GET /api/dispatches` `GET /api/trigger/{rand16}` `GET /api/scans/{scan_id}` | 下发批次台账 / 只记得最后 16 位时的反查 / 单轮巡检下钻 |
 | `GET /api/plans` `GET /api/workflows` `GET /api/dlq` `GET /api/stats` | 计划库 / 注册表 / 死信详情 / 统计 |
 | `POST /api/report/daily` `GET /api/daily-report?day=` | 触发生成日报 / 读取日报 |
 | `POST /api/ops/inject` | 注入命令做故障演示：`duplicate_command`（验证幂等）/ `bad_command`（验证 DLQ） |
@@ -248,12 +250,12 @@ UI：`/`（Case 列表 + 扫描）、`/ui/cases/{id}`（计划、每个 step 的
 ## 6. 场景矩阵（本轮实测）
 
 `fixtures/ci_feed/<scenario>.json` → `POST /api/scan {"scenario": "<scenario>"}`。
-计数含义：`observed` = 扫到的 build 观测，`errors_promoted` = 升格建 Case 的报错数，
+计数含义：`observed` = 扫到的 build 观测，`errors_promoted` = 升格建 task 的报错数，
 `suppressed` = 被降噪/合并的观测数。
 
-| 场景 | observed / promoted / suppressed | Case | 实测链路（stage:mode） | 终态 |
+| 场景 | observed / promoted / suppressed | 建出的 task | 实测链路（stage:mode） | 终态 |
 |---|---|---|---|---|
-| `all_success` | 3 / 0 / 0 | 3（signal=none） | `triage:classify > reporting:case`（`s1_observe_only`） | closed ×3 |
+| `all_success` | 3 / 0 / 0 | 3（signal=none） | `triage:classify > reporting:subtask`（`s1_observe_only`） | closed ×3 |
 | `new_failure` | 3 / 1 / 0 | 3 | error：`t1 > g1 > e1 > c1 > b1 > k1 > g3 > p1`（`s2_full` 外部） | closed |
 | `known_issue_noise` | 3 / 0 / 3 | 0 | 全抑制，只留 Monitor 证据与计数 | — |
 | `mixed` | 4 / 1 / 1 | 3 | error（toolchain 编译失败 → environment + internal）：`t1 > g1 > r1 > v1 > g2 > p1` | closed |
@@ -289,7 +291,7 @@ UI：`/`（Case 列表 + 扫描）、`/ui/cases/{id}`（计划、每个 step 的
 > per-mode 账号 `AMQP_<STAGE>_<MODE>`），由 `tools/gen_agents_yaml.py` 从 bus-queues.json 生成，
 > **别手改**，改了配置重新生成。
 > 配套：`00-infra.yaml` 的 `SCHEDULER_ENABLED` 已置 `"false"`（没 agent 接活，定时扫描只会产出
-> 必然失败的 case）。Namespace `ci-triage` 现在 = `deploy/orchestrator` + `svc/ci-triage-ui`。
+> 必然失败的 task）。Namespace `ci-triage` 现在 = `deploy/orchestrator` + `svc/ci-triage-ui`。
 
 ```bash
 bash deploy/deploy.sh            # selfcheck → 打镜像 → 推 Harbor → 配置 MQ/DB → apply → 盯 rollout
@@ -386,7 +388,7 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
   RabbitMQ 管理台只能 `kubectl -n infra-database port-forward svc/rabbitmq 15690:15672`
   （`172.31.0.3:30094` 是 MinIO，不是 RabbitMQ）。
 * Agent 的 `prefetch` 就是它的并发度（见 §3 表）：`prefetch=1` 时一个慢剧本（复现 sleep 75s）
-  会把队列里别的 Case 卡住。triage / reproduction / reviewer 各 mode 都是 4（reviewer 拆分后
+  会把队列里别的 task 卡住。triage / reproduction / reviewer 各 mode 都是 4（reviewer 拆分后
   三道闸门各拿一份 4，不再共享）。
 * 清理进程时 `pkill -f "run_local.sh"` 会匹配到自己的 `bash -c` 命令行把自己杀掉；
   用 `pkill -f "[r]un_local.sh"`，并且停止与启动分成两次调用。
@@ -396,7 +398,7 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
   表现是那个进程启动**第一步**——`declare_queue(passive=True)`——就 403，而不是撑到第一次投递。
   排查时按 mode 逐个核对账号，别按 stage 猜。）
 * **k8s 里的旧 Deployment 会与本机栈抢同一个 vhost**：`q.agent.*` 出现 `consumers=2`，
-  旧代码收到新 payload 直接 nack，表现为「triage 消息秒进 DLQ、Case 卡在 created」。
+  旧代码收到新 payload 直接 nack，表现为「triage 消息秒进 DLQ、task 卡在 created」。
   本机演练前先 `kubectl -n ci-triage scale deploy --all --replicas=0`，演练完再按新镜像恢复。
 * **`workflows` 表只 upsert 会留旧 key**：计划改名（`s1_lite`→`s1_observe_only` 等）后
   `/api/workflows` 仍返回旧行。启动时 `db.prune_workflows(keep)` 清掉 `source='file'` 的残留。
@@ -418,7 +420,7 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
   拆分后这类错误当场就能抓到：`ci.cmd.<stage>.run` 没有任何绑定，`mandatory=True` 直接退回，
   死信台账写 `unroutable_command`——不会再悄悄跑成"看不出走了哪条分支"。
 * **ConfigMap 与代码默认值漂移会把长计划整个打死**：`deploy/k8s/00-infra.yaml` 的
-  `MAX_PLAN_STEPS` 曾钉在 8（6-Agent 时代），而新 `s2_full` 有 11 步 → 集群里每个 Case 报
+  `MAX_PLAN_STEPS` 曾钉在 8（6-Agent 时代），而新 `s2_full` 有 11 步 → 集群里每条 task 报
   `plan_validation_failed: V1 steps 数量 11 不在 [1,8]` 并直接 blocked，
   本机却因为不吃 ConfigMap（代码默认 24）43 项集成测试全绿——**症状就是"本机全绿、线上全红"**。
   现在 `deploy.sh` 第 1 步会比较「ConfigMap 上限 vs 最长内置 workflow 步数」，小了就拒绝部署；
@@ -442,7 +444,7 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
 |---|---|
 | 离线自检 `ci-selfcheck` | **143 项断言全通过**（8 stage 剧本 / 12 个 mode / 19 份 ci_feed / 计划语义） |
 | 状态机 `graph_smoke` | 13 个场景（观察 / 内部分支 / 外部分支 / 三闸门回炉 / reject / blocked / timeout / s3 / LLM） |
-| 端到端 | 18 个 ci_feed 场景逐个 `POST /api/scan`，Case 全部按 §6 的期望收敛 |
+| 端到端 | 18 个 ci_feed 场景逐个 `POST /api/scan`，task 全部按 §6 的期望收敛 |
 | 集成测试 | `pytest -m integration` **43 passed**（19 场景参数化 + 分支形态 + 三闸门 + 计划层 + 幂等/DLQ/重放 + API/UI） |
 | 单文件 Agent demo | 未配 `AMQP_URL` 时 8 个 demo 一律打印配置指引并 rc=2；配上集群沙箱 vhost 后 `make demos-check` 8/8、`make demos` 8/8 全绿；`pytest tests/unit/test_demos_layout.py` 2 passed |
 | 全自包含镜像 | `iqe-agent-orchestrator-allinone` 单容器 9 进程就绪（PG 17 / RabbitMQ 4.0.5）；`new_failure` 走完 triage→gate1→fix→verify→gate2→evidence→check→bisect→create→gate3→reporting |
@@ -451,17 +453,18 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
 
 ```
 scans 19 · cases 30 · stage_runs 178 · evidence 327 · plans 30 · reviews 42
+<!-- 历史口径：这是 007 之前的实测计数，当时的台账表名是 cases；007 之后这张表叫 tasks -->
 remediations 5 · verifications 16 · regressions 22 · tickets 11 · kb_entries 48
 msg_dedup 178 · workflows 3 · dlq 0
 ```
 
-* Case 终态：`closed 25` / `closed_rejected 3`（insufficient / reject / unknown_low_confidence）/
+* task 终态（历史台账名 `cases`）：`closed 25` / `closed_rejected 3`（insufficient / reject / unknown_low_confidence）/
   `blocked 2`（blocked_no_machine / timeout）。
 * 计划来源：`workflow 28` / `llm 2`（其中 1 份被校验器拒绝后降级 `degraded=true`）。
 * stage 结果（`stage:mode status=count`）：`monitor:scan 19`、`triage:classify 35`、
   `reviewer:gate1 26`、`reviewer:gate2 5`、`reviewer:gate3 11`、`remediation:fix 5`、
   `reproduction:evidence 11 done + 1 blocked + 2 late`、`reproduction:verify 5`、
-  `regression:check 11`、`regression:bisect 11`、`ticketing:create 11`、`reporting:case 25`。
+  `regression:check 11`、`regression:bisect 11`、`ticketing:create 11`、`reporting.subtask 25`（这批行是 007 之前写的，库里当时存的 mode 值是历史值 `reporting.case`）。
 * 闸门：`gate1 approve 18 / needs_info 5 / reject 3`；`gate2 approve 5`；`gate3 approve 11`。
 * 工单：`created 10` + `linked_duplicate 1`（`duplicate_of=OST-2211`）。
 * 星型拓扑：每个 `q.agent.*` 恰好 **1 个消费者**（本机栈），`q.dlq` 只有编排层 1 个消费者。
@@ -479,6 +482,7 @@ msg_dedup 178 · workflows 3 · dlq 0
 
 ```
 scans 42 · cases 66 · stage_runs 349 · evidence 677 · plans 67 · reviews 64
+<!-- 历史口径：007 之前的实测计数，当时的台账表名是 cases；007 之后叫 tasks -->
 tickets 39 · dlq 1 · msg_dedup 351 · daily_reports 1 · workflows 4 · checkpoints 943
 ```
 
@@ -606,7 +610,7 @@ curl -X POST -u admin:<admin> -H 'Content-Type: application/json' -d '{
 | 现状 | Namespace `ci-triage` = `deploy/orchestrator`（1/1）+ `svc/ci-triage-ui`（NodePort 30099） |
 | 定时扫描 | `cm/ci-triage-config` 置 `SCHEDULER_ENABLED=false` 并 `rollout restart`；启动日志自证 `"scheduler_enabled": false`；`deploy/k8s/00-infra.yaml` 同步改，防下次部署把它刷回 `"true"` |
 | 停机后验收 | `/healthz` `/readyz` `/ui/` `/ui/workflows` `/api/agents/contracts` `/metrics` 全 200；`/ui/` 仍 `cache-control: no-cache`；无 ERROR 级日志 |
-| 残留数据 | **无垃圾数据**：停机前最后一轮定时扫描（`2026-11-30T07:54:16Z`）的 3 个 case 在 agent 还活着时已跑完并 `closed`（07:54:17–20）；停机与重启之后**没有任何新 case**。自证方式：重启于 `08:14:16Z`，若开关失效，`SCAN_STARTUP_DELAY_S=30` 会在 `08:14:46Z` 立刻建一批 case，而实际库里最新一条仍是 `07:54:16Z` |
+| 残留数据 | **无垃圾数据**：停机前最后一轮定时扫描（`2026-11-30T07:54:16Z`）的 3 个 task 在 agent 还活着时已跑完并 `closed`（07:54:17–20）；停机与重启之后**没有任何新 task**。自证方式：重启于 `08:14:16Z`，若开关失效，`SCAN_STARTUP_DELAY_S=30` 会在 `08:14:46Z` 立刻建一批 task，而实际库里最新一条仍是 `07:54:16Z` |
 | MQ 影响 | `q.agent.<stage>.<mode>` 不再有消费者；命令消息受 `TTL_MS=900000` 约束（15 分钟进 DLQ），不会无限堆积。（2026-11-30 当时还是 stage 级队列，此后已按 mode 拆分，见 architecture/12）Secret 键现为 `AMQP_ORCH` + 12 个 `AMQP_<STAGE>_<MODE>`，**继续生成**，业务对接要复用同一批 per-mode 队列与 `ci_agent_<stage>_<mode>` 账号（见 §3、§11） |
 | 文档 | `deploy/k8s/21-agents.yaml` 头部标注「已下线 / 参考实现 / 勿 apply」；`AGENTS.md` §1 表格、§5.6、§6 坑表同步 |
 

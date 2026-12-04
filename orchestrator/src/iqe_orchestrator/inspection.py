@@ -428,9 +428,9 @@ class InspectionRunner:
                 lookback=plan.get("lookback") or "24h",
                 jobs_filter=[_pipeline_label(p) for p in pipelines],
                 # 计划的 pipeline 原样透传（字符串或 {env_id,name,url} 对象均可）：
-                # 逐 pipeline 一个 task，并视为 Jenkins 巡检意图；URL/env_id 的归一化在 scan 侧
+                # 逐 pipeline 一次下发，并视为 Jenkins 巡检意图；URL/env_id 的归一化在 scan 侧
                 pipelines=list(pipelines),
-                wait_cases=wait,
+                wait_tasks=wait,
                 inspection={
                     "plan_id": plan_id,
                     "plan_name": plan["name"],

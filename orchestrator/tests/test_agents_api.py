@@ -110,7 +110,7 @@ def test_validate_endpoint_and_put_guard():
     ok = client.post(
         "/api/agents/contracts/validate",
         json={"mode_key": "regression.check", "direction": "output",
-              "content": {"subtask_id": "c1", "mode": "check", "is_regression": True,
+              "content": {"task_id": "c1", "mode": "check", "is_regression": True,
                           "baseline": None, "change_window": None, "bisected": False,
                           "guilty_patch": None, "candidates": [], "evidence": [], "notes": []}},
     )
@@ -125,7 +125,7 @@ def test_validate_endpoint_and_put_guard():
     # 校验通过后才会走到「没库」这一步 → 503 而不是 422
     put = client.put(
         "/api/agents/contracts/regression.check/output",
-        json={"content": {"subtask_id": "c1", "mode": "check", "is_regression": True,
+        json={"content": {"task_id": "c1", "mode": "check", "is_regression": True,
                           "baseline": None, "change_window": None, "bisected": False,
                           "guilty_patch": None, "candidates": [], "evidence": [], "notes": []}},
     )
@@ -203,9 +203,9 @@ def test_merge_override_keeps_other_modes():
         {"monitor.scan": {"input": {"scan_id": "s1"}}},
         "triage.classify",
         "output",
-        {"subtask_id": "c1"},
+        {"task_id": "c1"},
         "2026-11-30T00:00:00Z",
     )
     assert merged["monitor.scan"]["input"] == {"scan_id": "s1"}
-    assert merged["triage.classify"]["output"] == {"subtask_id": "c1"}
+    assert merged["triage.classify"]["output"] == {"task_id": "c1"}
     assert merged["triage.classify"]["updated_at"] == "2026-11-30T00:00:00Z"

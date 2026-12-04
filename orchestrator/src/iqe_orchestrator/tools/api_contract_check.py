@@ -41,9 +41,9 @@ from iqe_orchestrator.plan import PlanStore
 
 FAILS: list[str] = []
 
-#: /api/subtasks/{id}/detail 必须包含的键（与 web-ui/src/api/types.ts CaseDetail 一致）
+#: /api/tasks/{id}/detail 必须包含的键（与 web-ui/src/api/types.ts CaseDetail 一致）
 DETAIL_KEYS = {
-    "subtask",
+    "task",
     "plan",
     "plan_yaml",
     "trace",
@@ -55,9 +55,9 @@ DETAIL_KEYS = {
     "regressions",
     "kb_entries",
 }
-# 大屏 wire 键（backend-api.md §2.4），与表名解耦：cases 是 subtasks 的同值别名（历史契约），
-# subtasks/tasks 是 case→task/subtask 重构后的正名，两个都要在，少一个就说明接口和文档又分叉了。
-TOTALS_KEYS = {"cases", "subtasks", "tasks", "stage_runs", "plans", "evidence", "dlq"}
+# 大屏 wire 键（backend-api.md §2.4），与表名解耦：cases 是 tasks 的同值别名（历史契约），
+# tasks 是取消 subtask 概念之后的正名；两个都要在，少一个就说明接口和文档又分叉了。
+TOTALS_KEYS = {"cases", "tasks", "stage_runs", "plans", "evidence", "dlq"}
 
 #: 大屏（2D/3D 共用）读的队列字段。``queue``/``unacked`` 是别名，两个速率是增量。
 #: 契约 bigscreen3d/docs/backend-api.md §3；改这些名字等于把大屏和 Event Bus 页一起弄坏。
@@ -162,8 +162,8 @@ BS_AGENT_KEYS = {
     "status",
     "progress",
     "started_at",
-    "subtask_id",
     "task_id",
+    "dispatch_task_id",
     "reply_queue",
     "reply_depth",
     "reply_consumers",
@@ -176,8 +176,8 @@ BS_FLOW_KEYS = {
     "from_mode",
     "to_mode",
     "kind",
-    "subtask_id",
     "task_id",
+    "dispatch_task_id",
     "count",
     "latency_ms",
     "queue",
@@ -193,13 +193,13 @@ BS_NODE_STATUS_KEYS = {
     "status",
     "progress",
     "started_at",
-    "subtask_id",
     "task_id",
+    "dispatch_task_id",
     "last_decision",
 }
 BS_NODE_STATES = {"idle", "processing", "blocked", "error"}
 #: ``dlq.items[]``（§4.5）：死信井里涨的那一格
-BS_DLQ_KEYS = {"ts", "queue", "stage", "subtask_id", "task_id", "reason"}
+BS_DLQ_KEYS = {"ts", "queue", "stage", "task_id", "dispatch_task_id", "reason"}
 #: ``GET /api/bus/queues/{queue}/peek``（§6.1：只能读编排进程内存，不许用 mgmt /get 掏队列）
 BS_PEEK_KEYS = {"queue", "source", "collected_at", "broker_reachable", "total", "items"}
 
@@ -229,7 +229,7 @@ BUS_AGENT_KEYS = {
 }
 #: POST /api/dev/agents/{stage}/send 的 200 必填键（MockSendResult）
 MOCK_SEND_KEYS = {
-    "subtask_id",
+    "task_id",
     "idempotency_key",
     "stage",
     "mode",
@@ -273,9 +273,9 @@ class _SynthDB:
     def __init__(self, real: DB):
         self.pool = real.pool
 
-    async def get_subtask(self, subtask_id: str) -> dict:
+    async def get_task(self, task_id: str) -> dict:
         return {
-            "subtask_id": subtask_id,
+            "task_id": task_id,
             "scan_id": "scan-1",
             "run_id": "run-1",
             "signal": "error",
@@ -299,9 +299,9 @@ class _SynthDB:
             },
         }
 
-    async def get_plan(self, subtask_id: str) -> dict | None:
+    async def get_plan(self, task_id: str) -> dict | None:
         return {
-            "subtask_id": subtask_id,
+            "task_id": task_id,
             "plan_id": "plan-1",
             "workflow_key": "s2_full",
             "source": "workflow",
@@ -312,11 +312,11 @@ class _SynthDB:
             "created_at": _dt(),
         }
 
-    async def trace(self, subtask_id: str) -> list[dict]:
+    async def trace(self, task_id: str) -> list[dict]:
         return [
             {
                 "id": 1,
-                "subtask_id": subtask_id,
+                "task_id": task_id,
                 "step_id": "t1",
                 "stage": "triage",
                 "mode": "full",
@@ -328,11 +328,11 @@ class _SynthDB:
             }
         ]
 
-    async def evidence(self, subtask_id: str) -> list[dict]:
+    async def evidence(self, task_id: str) -> list[dict]:
         return [
             {
                 "id": 1,
-                "subtask_id": subtask_id,
+                "task_id": task_id,
                 "stage": "monitor",
                 "kind": "log_excerpt",
                 "uri": "db://evidence/1",
@@ -658,7 +658,7 @@ async def _bus_checks() -> None:
             str(_body(miss))[:200],
         )
         if A.RT.bus is None or A.RT.gw is None:
-            skip("send 200 回执含 subtask_id/evidence_rows/dlq_rows", "本工具不连总线；见 tests/test_debug_send.py 与页面冒烟")
+            skip("send 200 回执含 task_id/evidence_rows/dlq_rows", "本工具不连总线；见 tests/test_debug_send.py 与页面冒烟")
         else:
             sent = await A.api_mock_send(
                 "monitor", MockSendRequest(mode="scan", input={"scan_id": "ui-check-1"})
@@ -752,15 +752,14 @@ async def _bigscreen_checks() -> None:
 
     # ---- flow / node_status / dlq 三种推流帧的形状：直接喂事件给 hub 看它吐什么。
     # 不连 broker、也不走 WS，所以这一段在任何环境都能跑；取缓冲不排空，别抢 WS 的帧。
-    subtask, task = "UI-BS-1", "task-ui-bs-1"
-    # task_id 不从信封来（信封里没有），是中枢从 PG 回填的；这里直接喂缓存，
-    # 验的是「回填之后帧里确实带着它」，不是「hub 会自己变出一个 task」。
-    hub.remember_task(subtask, task)
+    # 三段式 taskid：下发 id 两截，job 级 task 三截（单 job 固定 _0）。
+    dispatch = "task_20260101120000123456000000_abcd1234ef567890"
+    task = f"{dispatch}_0"
     hub.on_command(
         stage="monitor",
         mode="scan",
         key="ui-bs-1",
-        subtask_id=subtask,
+        task_id=task,
         routing_key="ci.cmd.monitor.scan",
         queue="q.agent.monitor.scan",
         signal="none",
@@ -780,7 +779,7 @@ async def _bigscreen_checks() -> None:
         and first.get("kind") == "command",
         f"{first.get('from_mode')} -> {first.get('to_mode')}",
     )
-    hub.on_result(stage="monitor", status="ok", key="ui-bs-1", subtask_id=subtask, latency_ms=42)
+    hub.on_result(stage="monitor", status="ok", key="ui-bs-1", task_id=task, latency_ms=42)
     res = list(hub._flow)[-1] if len(list(hub._flow)) > len(frames) else {}
     check(
         "结果帧带 outcome=ok + latency_ms（2D 只在有 from/to 时才画，3D 按 outcome 上色）",
@@ -792,7 +791,7 @@ async def _bigscreen_checks() -> None:
     hub.on_dlq(
         stage="monitor",
         reason="ui-check 故意投坏消息",
-        subtask_id=subtask,
+        task_id=task,
         original_routing_key="ci.cmd.monitor.scan",
     )
     dead = list(hub._flow)[-1]
@@ -810,14 +809,16 @@ async def _bigscreen_checks() -> None:
         str(sorted(next(iter(rows.values())))) if rows else "空",
     )
     check(
-        "flow 帧同时带 subtask_id 与 task_id（case→task/subtask 重构后前端按这两级分组）",
-        first.get("subtask_id") == subtask and first.get("task_id") == task,
-        f"{first.get('task_id')} / {first.get('subtask_id')}",
+        "flow 帧同时带 task_id（这一行自己的 id）与 dispatch_task_id（哪次下发派生的）",
+        first.get("task_id") == task and first.get("dispatch_task_id") == dispatch,
+        f"{first.get('task_id')} / {first.get('dispatch_task_id')}",
     )
     check(
-        "task 映射查不到时给 null，不拿 subtask 号顶替（顶替=屏幕上假的归属）",
-        hub._task_of("NO-SUCH-SUBTASK") is None,
-        str(hub._task_of("NO-SUCH-SUBTASK")),
+        "归属是从 id 里算出来的，不在库里回查：legacy 形状给 null，不拿 task 号顶替",
+        bigscreen_hub._dispatch_of("NO-SUCH-TASK") is None
+        and bigscreen_hub._dispatch_of(None) is None
+        and bigscreen_hub._dispatch_of(task) == dispatch,
+        f"{bigscreen_hub._dispatch_of('NO-SUCH-TASK')} / {bigscreen_hub._dispatch_of(task)}",
     )
     check(
         "死信把对应 mode 的状态灯打成 error（否则屏幕上还在跑，其实是掉井了）",
@@ -836,7 +837,7 @@ async def _bigscreen_checks() -> None:
         "peek 最新在前（刚投的那条排第一），total 等于 items 条数",
         peeked.get("total") == len(peeked.get("items") or [])
         and bool(peeked.get("items"))
-        and peeked["items"][0].get("subtask_id") == subtask,
+        and peeked["items"][0].get("task_id") == task,
         str((peeked.get("items") or [{}])[0]),
     )
     if hub.broker_reachable():
@@ -867,7 +868,7 @@ async def main() -> int:
         check(
             "GET /api/stats 键齐全",
             {
-                "subtasks",
+                "tasks",
                 "stages",
                 "tickets",
                 "reviews",
@@ -1062,20 +1063,74 @@ async def main() -> int:
             str(pipes.get("server")),
         )
 
-        cases_list = await A.api_subtasks(limit=5)
+        cases_list = await A.api_tasks(limit=5)
         check(
-            "GET /api/subtasks items/count（任务页）",
+            "GET /api/tasks items/count（唯一 task 台账：一行就是一条任务）",
             isinstance(cases_list.get("items"), list) and isinstance(cases_list.get("count"), int)
             and all(isinstance(c.get("progress"), dict) for c in cases_list["items"]),
             str(sorted(cases_list)),
         )
 
+        # ── 取消 subtask 之后的两级入口：台账（job 级 task）+ 下发（一次 monitor 触发）──
+        dispatches = await A.api_dispatches(limit=5)
+        check(
+            "GET /api/dispatches items/count（下发台账：一次 monitor 触发行不行）",
+            isinstance(dispatches.get("items"), list) and isinstance(dispatches.get("count"), int)
+            and all(
+                {"trigger_rand", "dispatch_task_id", "task_count", "closed_count"} <= set(d)
+                for d in dispatches["items"]
+            ),
+            str(sorted(dispatches))[:200],
+        )
+        rand = next((d.get("trigger_rand") for d in dispatches["items"] if d.get("trigger_rand")), None)
+        if rand:
+            back = await A.api_trigger_rand(rand)
+            check(
+                f"GET /api/trigger/{{rand16}} 反查回当时的下发 id（样本 {rand}）",
+                back.get("trigger_rand") == rand
+                and bool(back.get("dispatch_task_id"))
+                and back.get("task_count") == len(back.get("items") or []),
+                str(sorted(back))[:200],
+            )
+        else:
+            skip("GET /api/trigger/{rand16}", "库里还没有三段式 taskid，反查没有样本可查")
+        try:
+            await A.api_trigger_rand("not-hex")
+            check("GET /api/trigger/{rand16} 非 16 位十六进制 → 422", False, "没抛 422")
+        except HTTPException as exc:
+            check(
+                "GET /api/trigger/{rand16} 非 16 位十六进制 → 422（前端好提示）",
+                exc.status_code == 422,
+                f"{exc.status_code} {exc.detail}",
+            )
+
+        scan_items = scans.get("items") or []
+        if scan_items and scan_items[0].get("scan_id"):
+            sid = scan_items[0]["scan_id"]
+            sd = await A.api_scan_detail(sid)
+            check(
+                "GET /api/scans/{scan_id} 键齐全（scan + dispatch_task_ids + tasks）",
+                {"scan", "dispatch_task_ids", "trigger_rands", "tasks", "count"} <= set(sd)
+                and isinstance(sd.get("tasks"), list),
+                str(sorted(sd))[:200],
+            )
+            check(
+                "巡检批次详情里的每条 task 都挂得到一个 dispatch_task_id",
+                all(
+                    (not c.get("task_id", "").startswith("task_")) or bool(c.get("dispatch_task_id"))
+                    for c in sd["tasks"]
+                ),
+                str([c.get("dispatch_task_id") for c in sd["tasks"]])[:160],
+            )
+        else:
+            skip("GET /api/scans/{scan_id}", "库里还没有 scan 行，批次详情没有样本可查")
+
         try:
             report = await A.api_daily_get(None)
             check(
                 "GET /api/daily-report 键齐全（日报页）",
-                {"day", "report_md", "metrics", "subtasks", "published_at"} <= set(report)
-                and isinstance(report.get("subtasks"), list),
+                {"day", "report_md", "metrics", "tasks", "published_at"} <= set(report)
+                and isinstance(report.get("tasks"), list),
                 str(sorted(report)),
             )
         except HTTPException as exc:
@@ -1088,37 +1143,37 @@ async def main() -> int:
         # 样本必须挑**走过编排图**的子任务。「点我试试」造的 mock 子任务（``status=mock_done``）
         # 天生没有计划进度键，而它按时间排序总是排在最前面——早期版本取 ``limit=1`` 当样本，
         # 于是这条断言变成随机失败（点一次「点我试试」就红）。
-        recent = [] if empty else await db.list_subtasks(limit=20)
-        subtasks = [c for c in recent if c.get("status") != "mock_done"][:1]
-        mock_subtask = next((c for c in recent if c.get("status") == "mock_done"), None)
-        target = db if subtasks else _SynthDB(db)
+        recent = [] if empty else await db.list_tasks(limit=20)
+        tasks = [c for c in recent if c.get("status") != "mock_done"][:1]
+        mock_task = next((c for c in recent if c.get("status") == "mock_done"), None)
+        target = db if tasks else _SynthDB(db)
         A.RT.db = target  # type: ignore[assignment]
         try:
-            subtask_id = subtasks[0]["subtask_id"] if subtasks else "SYNTHETIC-CASE"
-            detail = await A.api_subtask_detail(subtask_id)
+            task_id = tasks[0]["task_id"] if tasks else "SYNTHETIC-CASE"
+            detail = await A.api_task_detail(task_id)
             check(
-                f"GET /api/subtasks/{{id}}/detail 键齐全（{'真实' if subtasks else '合成'} subtask）",
+                f"GET /api/tasks/{{id}}/detail 键齐全（{'真实' if tasks else '合成'} task）",
                 set(detail) >= DETAIL_KEYS,
                 str(sorted(detail)),
             )
             check(
-                "detail.subtask.progress 含前端需要的计划进度键",
+                "detail.task.progress 含前端需要的计划进度键",
                 {"plan_steps", "step_status", "attempts"}
-                <= set(detail["subtask"].get("progress") or {"plan_steps", "step_status", "attempts"}),
+                <= set(detail["task"].get("progress") or {"plan_steps", "step_status", "attempts"}),
             )
         except Exception as exc:
-            check("GET /api/subtasks/{id}/detail 可调", False, f"{type(exc).__name__}: {exc}")
+            check("GET /api/tasks/{id}/detail 可调", False, f"{type(exc).__name__}: {exc}")
         finally:
             A.RT.db = db
 
         # mock 案件走的是另一条写库路径（不进图），详情接口也得扛得住——任务页点得进去。
-        if mock_subtask:
+        if mock_task:
             try:
-                mdetail = await A.api_subtask_detail(mock_subtask["subtask_id"])
+                mdetail = await A.api_task_detail(mock_task["task_id"])
                 check(
                     "「点我试试」的 mock 子任务也能打开详情",
-                    set(mdetail) >= DETAIL_KEYS and mdetail["subtask"].get("status") == "mock_done",
-                    f"{str(sorted(mdetail))[:120]} / progress={str(mdetail['case'].get('progress'))[:80]}",
+                    set(mdetail) >= DETAIL_KEYS and mdetail["task"].get("status") == "mock_done",
+                    f"{str(sorted(mdetail))[:120]} / progress={str(mdetail['task'].get('progress'))[:80]}",
                 )
             except Exception as exc:
                 check("mock 案件详情可调", False, f"{type(exc).__name__}: {exc}")

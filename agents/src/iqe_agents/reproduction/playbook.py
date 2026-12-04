@@ -52,13 +52,13 @@ def _pick_json(ctx: Ctx) -> dict[str, Any]:
     return ctx.fixtures.pick_json("repro", "default", fallback="default")[1]
 
 
-async def _block_if_unavailable(ctx: Ctx, spec: dict, subtask_id: str, mode: str) -> None:
+async def _block_if_unavailable(ctx: Ctx, spec: dict, task_id: str, mode: str) -> None:
     blocked = spec.get("raise_blocked")
     if isinstance(blocked, dict):
         await ctx.evidence(
             "repro_log",
             f"锁机失败：{blocked.get('detail', '')}",
-            {"subtask_id": subtask_id, "mode": mode, "note": f"机位不可用（{blocked.get('code')}）"},
+            {"task_id": task_id, "mode": mode, "note": f"机位不可用（{blocked.get('code')}）"},
         )
         raise Blocked(
             str(blocked.get("code", "source_unavailable")),
@@ -68,7 +68,7 @@ async def _block_if_unavailable(ctx: Ctx, spec: dict, subtask_id: str, mode: str
         # 故意慢：让编排层按 step timeout 得到 retryable，重试耗尽后进 DLQ
         log.info(
             "repro_sleep",
-            extra={"ctx": {"subtask_id": subtask_id, "mode": mode, "sleep_s": spec["sleep_s"]}},
+            extra={"ctx": {"task_id": task_id, "mode": mode, "sleep_s": spec["sleep_s"]}},
         )
         await asyncio.sleep(float(spec["sleep_s"]))
 
@@ -77,14 +77,14 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
     mode = str(payload.get("mode") or "evidence")
     src = payload.get("input", {}) or {}
-    subtask_id = src.get("subtask_id") or ctx.env.get("subtask_id")
+    task_id = src.get("task_id") or ctx.env.get("task_id")
     job = str(src.get("job") or "unknown-job")
     build = src.get("build") if isinstance(src.get("build"), int) else 0
     rca = str(src.get("rca") or "unknown")
     remediation = dict(src.get("remediation") or {})
     signature = src.get("signature") or signature_of(" ".join(src.get("key_frames") or []))
-    if not subtask_id:
-        raise Blocked("schema_invalid", "reproduction 输入缺少 subtask_id")
+    if not task_id:
+        raise Blocked("schema_invalid", "reproduction 输入缺少 task_id")
     if mode not in ("evidence", "verify"):
         raise Blocked("schema_invalid", f"reproduction 不支持的 mode={mode}")
 
@@ -93,7 +93,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         await ctx.evidence(
             "repro_log",
             "未执行受控重跑：rca=infrastructure（不占用重跑机位）。",
-            {"subtask_id": subtask_id, "mode": mode, "note": "复现阶段被跳过（disabled）"},
+            {"task_id": task_id, "mode": mode, "note": "复现阶段被跳过（disabled）"},
         )
         raise Blocked("disabled", "infrastructure 类不做受控重跑")
     if not bool(getattr(cfg, "repro_enabled", True)):
@@ -101,7 +101,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
 
     doc = dict(_pick_json(ctx) or {})
     spec = {**DEFAULT_SPEC, **(doc.get(mode) or {})}
-    await _block_if_unavailable(ctx, spec, subtask_id, mode)
+    await _block_if_unavailable(ctx, spec, task_id, mode)
     await ctx.sleep()
     ctx.fail_if_injected()
 
@@ -118,7 +118,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             f"attempt {i}: {outcome}\nos={row.get('os')}\nconfig={row.get('config')}\n"
             f"signature={signature}",
             {
-                "subtask_id": subtask_id,
+                "task_id": task_id,
                 "mode": mode,
                 "attempt": i,
                 "outcome": outcome,
@@ -150,7 +150,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "repro_plan",
         "\n".join(
             [
-                f"subtask={subtask_id}",
+                f"task={task_id}",
                 f"mode={mode}",
                 f"rca={rca}",
                 f"signature={signature}",
@@ -162,7 +162,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             ]
         ),
         {
-            "subtask_id": subtask_id,
+            "task_id": task_id,
             "mode": mode,
             "note": (
                 f"{mode} 结论：reproducible={reproducible}"
@@ -174,7 +174,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "reproduction_done",
         extra={
             "ctx": {
-                "subtask_id": subtask_id,
+                "task_id": task_id,
                 "mode": mode,
                 "reproducible": reproducible,
                 "fix_verified": fix_verified,
@@ -183,7 +183,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     )
 
     return {
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "mode": mode,
         "reproducible": reproducible,
         "attempts": attempts,

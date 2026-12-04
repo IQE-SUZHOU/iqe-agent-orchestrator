@@ -1,5 +1,5 @@
 {
-  "subtask_id": "demo-subtask-internal",
+  "task_id": "demo-task-internal",
   "gate": "gate2",
   "verdict": "approve",
   "decision": "none",

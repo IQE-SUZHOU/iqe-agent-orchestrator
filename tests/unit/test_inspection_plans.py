@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -23,6 +24,7 @@ import jsonschema
 import pytest
 
 from iqe_orchestrator.common.contracts import validate_stage_contract
+from iqe_orchestrator.common.ids import dispatch_id_of, segments, trigger_rand
 from iqe_orchestrator.dispatch import StepResult
 from iqe_orchestrator.inspection import (
     InspectionRunner,
@@ -34,6 +36,12 @@ from iqe_orchestrator.scan import ScanRunner
 
 SH = ZoneInfo("Asia/Shanghai")
 TZ = {"tz": "Asia/Shanghai"}
+
+
+def _job_suffix(task_id: str, dispatch_task_id: str) -> str:
+    """取 taskid 的第三段（下发 id 之后那截）：单 job 是 "0"，多 job 是新的 16 位随机。"""
+    prefix = f"{dispatch_task_id}_"
+    return task_id[len(prefix) :] if task_id.startswith(prefix) else ""
 
 
 def at(text: str) -> datetime:
@@ -366,21 +374,41 @@ class FakeGateway:
 
 
 class FakeEngine:
+    """替身引擎：只记「编排层让我起跑的是哪条 task、它是哪一次下发派生的」。
+
+    签名必须跟 :meth:`iqe_orchestrator.graph.TaskEngine.start_task` 一致 —— 取消 subtask
+    之后这里只有一把 task_id，外加 dispatch_task_id（哪次 monitor 触发）。
+    """
+
     def __init__(self):
-        self.subtasks: list[dict] = []
+        self.tasks: list[dict] = []
         self.drained = 0
 
-    async def start_subtask(self, *, obs, run_id, scan_id, subtask_id, task_id) -> str:
-        self.subtasks.append(
+    async def start_task(
+        self,
+        *,
+        obs,
+        run_id,
+        scan_id,
+        task_id=None,
+        dispatch_task_id=None,
+        pipeline=None,
+        pipeline_url=None,
+        plan_key=None,
+        start_step=None,
+    ) -> str:
+        self.tasks.append(
             {
                 "obs": obs,
                 "run_id": run_id,
                 "scan_id": scan_id,
-                "subtask_id": subtask_id,
                 "task_id": task_id,
+                "dispatch_task_id": dispatch_task_id,
+                "pipeline": pipeline,
+                "pipeline_url": pipeline_url,
             }
         )
-        return subtask_id
+        return task_id or ""
 
     async def drain(self) -> None:
         self.drained += 1
@@ -398,23 +426,12 @@ class FakeDB:
     async def scan_open(self, scan_id, run_id, scenario):
         self.scans.append({"scan_id": scan_id, "scenario": scenario, "status": "running"})
 
-    async def scan_close(self, scan_id, status, counts, error):
+    async def scan_close(self, scan_id, status, counts, error, dispatch_task_ids=None):
         for s in self.scans:
             if s["scan_id"] == scan_id:
                 s.update(status=status, counts=counts, error=error)
 
-    # —— 巡检拆分：tasks 表（每 pipeline 一条） ——
-    async def create_task(self, *, task_id, scan_id, pipeline, pipeline_url, source):
-        self.tasks.append(
-            {
-                "task_id": task_id,
-                "scan_id": scan_id,
-                "pipeline": pipeline,
-                "pipeline_url": pipeline_url,
-                "source": source,
-                "status": "running",
-            }
-        )
+    # —— tasks 表：巡检链路不再在这里建行（下发不占行，行由引擎按 job 建）——
 
     async def set_task_status(self, task_id, status, counts=None, error=None):
         for t in self.tasks:
@@ -533,10 +550,10 @@ def test_firing_pushes_a_contract_valid_json_command_to_monitor():
 
 async def _firing_pushes_a_contract_valid_json_command_to_monitor():
     """巡检到点做的事：把 JSON 任务发到 Monitor 订阅的队列。这里验形状。"""
-    runner, db, gw, _engine = make_runner(sample_plan())
+    runner, db, gw, engine = make_runner(sample_plan())
     res = await runner.run_plan(sample_plan(), fire_reason="schedule")
 
-    assert len(gw.dispatched) == 2, "每条 pipeline 一条命令（task 拆分）"
+    assert len(gw.dispatched) == 2, "每条 pipeline 一次下发（一次 monitor 触发）"
     assert [d["payload"]["pipeline"] for d in gw.dispatched] == [
         "ci-infra",
         "os-build",
@@ -546,8 +563,14 @@ async def _firing_pushes_a_contract_valid_json_command_to_monitor():
     ), "taskid 逐 pipeline 唯一"
     cmd = gw.dispatched[0]
     assert cmd["stage"] == "monitor" and cmd["mode"] == "scan"
-    assert cmd["subtask_id"] is None and cmd["scan_id"] == res["scan_id"]
-    assert cmd["payload"]["task_id"] in {t["task_id"] for t in db.tasks}
+    # v2：monitor 命令必须带任务标识，这里带的是**下发 id**（task_<ts32>_<rand16>，不占 tasks 行）
+    did = cmd["task_id"]
+    assert did and did == cmd["payload"]["task_id"], "信封与 payload 带同一个下发 id"
+    assert dispatch_id_of(did) == did, "下发 id 本身就是前两截"
+    assert segments(did)[0] == "task" and len(segments(did)) == 3, "下发 id 只有两截（无第三段）"
+    assert cmd["scan_id"] == res["scan_id"]
+    dispatch_ids = [d["payload"]["task_id"] for d in gw.dispatched]
+    assert len(set(dispatch_ids)) == 2, "逐 pipeline 一次下发，触发随机段不许撞车"
     assert cmd["payload"]["pipeline_url"] is None
     assert cmd["payload"]["source"] == "jenkins", "计划指定的 pipeline 视为 Jenkins 巡检意图"
     assert cmd["payload"]["jobs_filter"] == [
@@ -573,11 +596,16 @@ async def _firing_pushes_a_contract_valid_json_command_to_monitor():
     assert db.execs[0]["status"] == "done"
     assert db.execs[0]["scan_id"] == res["scan_id"] == db.scans[0]["scan_id"]
     assert db.execs[0]["counts"]["promoted"] == 2, "两个 pipeline 各提升一条失败观测"
-    assert db.execs[0]["counts"]["subtasks_created"] == 4, "error+none 观测各建一个 subtask"
+    assert db.execs[0]["counts"]["tasks_created"] == 4, "error+none 观测各建一个 task"
     assert db.execs[0]["pipelines"] == ["ci-infra", "os-build"], "计划后来被改也不影响这轮的历史"
     assert db.scans[0]["counts"]["plan_id"] == "plan-1"
-    assert [t["pipeline"] for t in db.tasks] == ["ci-infra", "os-build"]
-    assert all(t["status"] == "done" for t in db.tasks)
+    # 起跑的是 job 级 task（每 pipeline 两条观测 → 4 条），每条都挂得到一个下发 id
+    assert [x["pipeline"] for x in engine.tasks] == ["ci-infra", "ci-infra", "os-build", "os-build"]
+    assert {x["dispatch_task_id"] for x in engine.tasks} == set(dispatch_ids)
+    for x in engine.tasks:
+        tail = _job_suffix(x["task_id"], x["dispatch_task_id"])
+        assert re.fullmatch(r"[0-9a-f]{16}", tail), "这次下发有 2 个 job：第三段必须是新的 16 位随机"
+    assert len({x["task_id"] for x in engine.tasks}) == 4, "taskid 逐 job 唯一"
 
 
 @pytest.mark.unit
@@ -756,7 +784,12 @@ async def _lookback_and_pipelines_survive_a_round_as_json():
         json.loads(json.dumps(sent, ensure_ascii=False))["inspection"]["plan_name"] == "文件夹任务"
     )
     assert db.execs[0]["pipelines"] == sent["jobs_filter"]
-    assert [t["pipeline"] for t in db.tasks] == ["team/folder/job-a", "ci-infra"]
+    assert [x["pipeline"] for x in _e.tasks] == [
+        "team/folder/job-a",
+        "team/folder/job-a",
+        "ci-infra",
+        "ci-infra",
+    ], "task 只按 job 建行，pipeline 挂在行上"
 
 
 @pytest.mark.unit
@@ -784,3 +817,59 @@ async def _next_run_at_stays_in_the_future_for_recurring_plans():
         ), f"下次时刻不是 +1 小时：{gap}"
         assert row["next_run_at"] > row["last_run_at"], "下次必须在过去之后，否则会原地打转"
     assert counts == [1, 2, 3]
+
+
+@pytest.mark.unit
+def test_single_job_dispatch_pins_third_segment_to_zero():
+    """第三段规则（钉死）：一次下发只回来一个 job → task id 第三段固定 ``0``。
+
+    与上面那条多 job 的断言配成一对：``_0`` 与 ``_<16 位随机>`` 不能互相冒名。
+    """
+    asyncio.run(_single_job_dispatch_pins_third_segment_to_zero())
+
+
+async def _single_job_dispatch_pins_third_segment_to_zero():
+    one_job = {
+        "scan_id": "s1",
+        "observations": [
+            {
+                "source": "jenkins",
+                "job": "ci-infra",
+                "build": 7,
+                "result": "FAILURE",
+                "signal": "error",
+            }
+        ],
+        "counts": {"observed": 1, "promoted": 1, "suppressed": 0},
+    }
+    runner, _db, gw, engine = make_runner(sample_plan(pipelines=["ci-infra"]), gateway=FakeGateway(output=one_job))
+    res = await runner.run_plan(sample_plan(pipelines=["ci-infra"]), fire_reason="schedule")
+
+    did = gw.dispatched[0]["payload"]["task_id"]
+    assert len(engine.tasks) == 1 and res["counts"]["tasks_created"] == 1
+    tid = engine.tasks[0]["task_id"]
+    assert tid == f"{did}_0", "单 job 的第三段必须是 0，不是随机数"
+    assert _job_suffix(tid, did) == "0"
+    assert segments(tid)[0] == "task" and len(segments(tid)) == 4
+    assert dispatch_id_of(tid) == did, "从 task 反推回当时的下发 id"
+    assert engine.tasks[0]["dispatch_task_id"] == did
+
+
+@pytest.mark.unit
+def test_task_created_event_carries_trigger_rand():
+    """反查入口的数据来源：``ci.event.task.created`` 里必须带 dispatch 与它的 16 位触发随机段。"""
+    asyncio.run(_task_created_event_carries_trigger_rand())
+
+
+async def _task_created_event_carries_trigger_rand():
+    runner, _db, gw, _engine = make_runner(sample_plan(pipelines=["ci-infra"]))
+    res = await runner.run_plan(sample_plan(pipelines=["ci-infra"]), fire_reason="schedule")
+
+    ev = [e for e in gw.events if e.get("rk") == "ci.event.task.created"]
+    assert ev, "起跑出 task 就必须发一条 task.created 事件"
+    did = gw.dispatched[0]["payload"]["task_id"]
+    data = ev[0]["data"]  # publish_event(rk=…, correlation_id=…, data={…})
+    assert ev[0]["rk"] == "ci.event.task.created" and ev[0]["correlation_id"] == res["scan_id"]
+    assert data["dispatch_task_id"] == did
+    assert data["trigger_rand"] == trigger_rand(did) == did.rsplit("_", 1)[1]
+    assert data["tasks"] == len(_engine.tasks)

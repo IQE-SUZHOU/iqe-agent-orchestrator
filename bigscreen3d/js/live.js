@@ -22,6 +22,11 @@ import {
 
 const ORCH = "orchestrator"; // 保留字：result 帧的落点不是 agent
 const DLQ_NODE = "q.dlq";    // 保留字：死信井（与后端常量同名）
+// taskid 三段式（真源 orchestrator/src/iqe_orchestrator/common/ids.py）：
+//   下发触发 id = task_<32位时间戳>_<16位随机>（不在 tasks 表占行）
+//   单 job 的 task = 触发 id + "_0"；多 job 的 task = 触发 id + "_<另一个 16 位随机>"
+const DISPATCH_ID_RE = /^task_[0-9]{32}_[0-9a-f]{16}$/;
+const isDispatchId = (v) => typeof v === "string" && DISPATCH_ID_RE.test(v);
 
 const API = {
   snapshot: "/api/bigscreen/snapshot",
@@ -101,7 +106,7 @@ export class Live {
       queue: null, replyQueue: null, replyDepth: null, replyConsumers: null,
       dispatchTotal: null, doneN: null, lateN: null, blockedN: null, dlqTotal: null,
       avgMs: null, ratePerMin: null, startedAt: null, lastDecision: null,
-      backendLabel: null, caseId: null, taskId: null,
+      backendLabel: null, taskId: null, dispatchId: null,
     }]));
     this.couriers = [];
     this.stats = { done: 0, dlq: 0, rejected: 0, spawned: 0, latencies: [], deliveries: [] };
@@ -333,20 +338,20 @@ export class Live {
       const st = this.nodes[id];
       st.status = it.status ?? "idle";
       st.startedAt = it.started_at ?? null;
-      // 容错读旧键：后端已经全量改叫 subtask_id，但线上可能同时跑着没重启的旧进程/旧副本，
-      // 只认新键会让那一屏的事件流全空——空屏比旧键更难查。
-      st.caseId = it.subtask_id ?? it.case_id ?? null;
-      st.taskId = it.task_id ?? st.taskId;
+      // 容错读旧键：v2 帧里 task_id 就是这一行任务本身，dispatch_task_id 是它的下发批次；
+      // 线上可能同时跑着没重启的旧进程（旧帧只有 task_id=父任务），所以旧键也照收。
+      st.taskId = it.task_id ?? it.case_id ?? st.taskId;
+      st.dispatchId = it.dispatch_task_id ?? (isDispatchId(it.task_id) ? it.task_id : st.dispatchId);
       st.lastDecision = it.last_decision ?? st.lastDecision;
       st.progressReal = it.progress ?? null; // 后端恒 null（裁决 D6）：不编造
       st.progress = this._estimateProgress(st);
-      const sid = it.subtask_id ?? it.case_id ?? null;
+      const sid = it.task_id ?? it.case_id ?? null;
       if (st.status === "processing" && sid && !this._seenProcess.has(`${it.mode_key}|${sid}`)) {
         this._seenProcess.add(`${it.mode_key}|${sid}`);
         if (this._seenProcess.size > 2000) this._seenProcess.clear();
-        const tk = it.task_id ?? st.taskId;
+        const tk = st.dispatchId;
         this.pushEvent("process", id,
-          `${BY_ID[id].label} 开始处理 ${sid}${tk ? `（任务 ${tk}）` : "（未归属任务）"}`, sid);
+          `${BY_ID[id].label} 开始处理 ${sid}${tk ? `（批次 ${tk.slice(-16)}）` : "（legacy 无批次段）"}`, sid);
       }
     }
   }
@@ -364,7 +369,7 @@ export class Live {
   _flow(items) {
     if (!Array.isArray(items)) return;
     for (const it of items) {
-      const sid = it.subtask_id ?? it.case_id ?? null;
+      const sid = it.task_id ?? it.case_id ?? null;
       const key = `${it.ts}|${sid}|${it.kind}|${it.from_mode}|${it.to_mode}`;
       if (this._seenFlow.has(key)) continue;
       this._seenFlow.add(key);
@@ -375,7 +380,7 @@ export class Live {
       const outcome = it.outcome ?? null;
       const scenario = scenarioOf(it.scenario_hint, it.from_mode, outcome);
       const latency = typeof it.latency_ms === "number" ? it.latency_ms : null;
-      const caseId = sid ?? "（无 subtask_id）";
+      const caseId = sid ?? "（无 task_id）";
 
       if (kind === "command") {
         const toId = MODE_TO_ID[it.to_mode];
@@ -423,7 +428,7 @@ export class Live {
     if (!Array.isArray(items)) return;
     for (const it of items) {
       const fromId = MODE_TO_ID[it.mode_key ?? ""] ?? NODES.find((n) => n.agent === it.stage)?.id ?? "a1";
-      const sid = it.subtask_id ?? it.case_id ?? "?";
+      const sid = it.task_id ?? it.case_id ?? "?";
       this.pushEvent("dlq", fromId, `死信 ${sid} · ${it.stage ?? "?"} · ${it.reason ?? "原因未给出"}`, sid);
       this.stats.dlq = num(it.total, this.stats.dlq + 1);
     }
@@ -440,9 +445,9 @@ export class Live {
 
   get flight() { return this.couriers.length; }
 
-  /** 顶栏「子任务总数」：数据源是 subtasks 表；cases 是同值别名（旧 wire 键），留着兜底 */
+  /** 顶栏「子任务总数」：数据源是 tasks 表；cases 是同值别名（旧 wire 键），留着兜底 */
   get activeCases() {
-    return this.totals ? num(this.totals.subtasks ?? this.totals.cases) : 0;
+    return this.totals ? num(this.totals.tasks ?? this.totals.cases) : 0;
   }
 
   /** 顶栏「任务数」：一次扫描按 pipeline 拆出的 task 条数（tasks 表）。旧后端没这个键 → null，
@@ -483,7 +488,7 @@ export class Live {
         this.topoDiff.length ? `拓扑差异 ${this.topoDiff.length} 处：${this.topoDiff.join("；")}` : "",
         `agent ${this.agentCount.got}/${this.agentCount.want}`,
         this.totals
-          ? `任务 ${this.totals.tasks ?? "—"} · 子任务 ${this.totals.subtasks ?? this.totals.cases} · dlq ${this.totals.dlq}`
+          ? `任务 ${this.totals.tasks ?? "—"} · 子任务 ${this.totals.tasks ?? this.totals.cases} · dlq ${this.totals.dlq}`
           : "无 totals",
         `topology ${this.topologyVersion || "未知"}`,
         this._brokerLine(),

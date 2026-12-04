@@ -18,44 +18,74 @@ export interface Progress {
   [k: string]: unknown;
 }
 
-/** pipeline 级巡检任务：taskid = task_<ts32>_<rand16>，每个 pipeline 一条（GET /api/tasks）。 */
+/** 唯一一级 task：一行 = 一个 jenkins job 级任务。taskid 三段式
+ *  `task_<32位时间戳>_<16位下发随机>_<0|16位job随机>`（真源 orchestrator/src/iqe_orchestrator/common/ids.py）。
+ *  第 2 段是「下发给 monitor 的触发」段——触发 id 本身不在 tasks 表占行，归档在 scans.dispatch_task_ids；
+ *  monitor 只回 1 个 job 时第 3 段固定 `0`，回多个 job 时每个 task 各带一个新随机段。
+ *  GET /api/tasks 就是这个台账。
+ *  表里没有「这一批几条、闭环几条」那类聚合列：批次数字来自 GET /api/dispatches。 */
 export interface TaskRow {
   task_id: string;
-  scan_id?: string | null;
-  pipeline: string;
-  pipeline_url?: string | null;
-  /** jenkins | mock */
-  source: string;
-  status: string;
-  counts?: Record<string, number> | null;
-  error?: Record<string, unknown> | null;
-  created_at: string;
-  updated_at?: string | null;
-  /** 后端聚合附带：该 task 下 subtask 总数与完成数 */
-  subtask_count?: number;
-  subtask_closed?: number;
-}
-
-/** job 级分诊任务（原 Case）：subtaskid = <taskid>_<rand16>，与所属 task 天然关联。 */
-export interface SubtaskRow {
-  subtask_id: string;
-  task_id?: string | null;
+  /** 它来自哪次下发（legacy 形状的行是 null） */
+  dispatch_task_id?: string | null;
   run_id?: string | null;
   scan_id?: string | null;
+  /** jenkins | mock */
   source?: string | null;
   job?: string | null;
   build?: number | null;
+  /** 这次下发的 pipeline（007 把原 pipeline 级 task 的这两列搬到了 job 行） */
+  pipeline: string | null;
+  pipeline_url?: string | null;
   signal?: string | null;
   signature?: string | null;
   status: string;
   blocked_reason?: string | null;
+  plan_id?: string | null;
   plan_source?: string | null;
   workflow_key?: string | null;
   scenario_hint?: string | null;
+  priority?: number | null;
   payload?: Record<string, unknown>;
+  task_report?: Record<string, unknown> | null;
+  /** 生效的工作流版本（006 落库列） */
+  workflow_version?: number | null;
+  workflow_sha256?: string | null;
+  nodes_version?: string | null;
+  /** 续跑游标 */
+  cursor?: number | null;
   created_at: string;
   updated_at?: string | null;
   progress?: Progress;
+  /** GET /api/tasks 附带：这条任务的 stage 运行次数与最后活动时间 */
+  stage_count?: number;
+  last_at?: string | null;
+}
+
+/** GET /api/dispatches 的行：一次下发（一个 pipeline 一次 monitor 触发）的批次聚合。
+ *  `trigger_rand` 是 taskid 的第 2 段（16 位下发随机，也就是**下发 id 的最后一段**；
+ *  job 级 task 在它后面还多一段），可直接拿去 GET /api/trigger/{rand16} 反查整批。 */
+export interface DispatchRow {
+  trigger_rand: string;
+  dispatch_task_id: string | null;
+  dispatch_count?: number;
+  task_count: number;
+  closed_count: number;
+  first_at?: string | null;
+  last_at?: string | null;
+}
+
+/** scans.counts / inspection_execs.counts 的已知键（取消二级之后）。
+ *  计划触发的那一轮还带 `plan_id`（字符串），所以取用时自己收窄。 */
+export interface ScanCounts {
+  dispatches?: number;
+  observed?: number;
+  promoted?: number;
+  suppressed?: number;
+  tasks_created?: number;
+  errors_promoted?: number;
+  observed_only?: number;
+  [k: string]: number | string | null | undefined;
 }
 
 export interface Scan {
@@ -63,10 +93,12 @@ export interface Scan {
   run_id?: string | null;
   scenario: string;
   status: string;
-  counts?: Record<string, number>;
+  counts?: ScanCounts;
   error?: Record<string, unknown> | null;
   started_at?: string;
   finished_at?: string | null;
+  /** 这一轮的下发（触发）id 清单：007 补的列，老数据可能是空数组 */
+  dispatch_task_ids?: string[];
 }
 
 /** 巡检计划（inspection_plans 表）。策略决定「什么时候把 JSON 任务推到 Monitor 订阅的队列」：
@@ -119,7 +151,7 @@ export interface InspectionExec {
   fire_reason: string; // schedule | manual
   pipelines: string[];
   status: string;
-  counts?: Record<string, number> | null;
+  counts?: ScanCounts | null;
   error?: Record<string, unknown> | null;
   started_at: string;
   finished_at?: string | null;
@@ -203,7 +235,7 @@ export interface Workflow {
 
 export interface PlanRow {
   plan_id: string;
-  subtask_id?: string | null;
+  task_id?: string | null;
   workflow_key?: string | null;
   source: string;
   degraded: boolean;
@@ -219,7 +251,7 @@ export interface PlanRow {
 
 export interface StageRun {
   id?: number;
-  subtask_id?: string | null;
+  task_id?: string | null;
   scan_id?: string | null;
   run_id?: string | null;
   step_id?: string | null;
@@ -237,7 +269,7 @@ export interface StageRun {
 
 export interface EvidenceItem {
   id: number;
-  subtask_id: string;
+  task_id: string;
   scan_id?: string | null;
   stage: string;
   kind: string;
@@ -312,9 +344,9 @@ export interface KbEntry {
   [k: string]: unknown;
 }
 
-/** GET /api/subtasks/{id}/detail 聚合响应（详情页一次请求取全部区块） */
-export interface SubtaskDetail {
-  subtask: SubtaskRow;
+/** GET /api/tasks/{id}/detail 聚合响应（详情页一次请求取全部区块） */
+export interface TaskDetail {
+  task: TaskRow;
   plan: PlanRow | null;
   plan_yaml: string | null;
   trace: StageRun[];
@@ -328,7 +360,7 @@ export interface SubtaskDetail {
 }
 
 export interface Stats {
-  subtasks: { status: string; signal: string; plan_source: string | null; n: number }[];
+  tasks: { status: string; signal: string; plan_source: string | null; n: number }[];
   stages: { stage: string; status: string; n: number; avg_ms: number | null }[];
   tickets: { ticket_status: string; n: number }[];
   reviews: { gate: string; verdict: string; n: number }[];
@@ -339,13 +371,75 @@ export interface Stats {
   counters?: string;
 }
 
-/** 兼容旧首页 KPI 形状 */
+/** GET /api/bigscreen/snapshot 的一个 agent 运行态（后端 bigscreen_hub.agent_rows()）。
+ *  字段口径，别自己发挥：
+ *  - `consumers` / `queue_depth` / `reply_depth` 是 RabbitMQ 现值，broker 不可达时为 null；
+ *  - `done_n` / `late_n` / `blocked_n` / `avg_ms` 来自 stage_runs 按 **stage** 聚合，
+ *    同一个 stage 的多个 mode（reviewer.gate1/2/3）共用同一份数字；avg_ms 只统计 done 行；
+ *  - `rate_per_min` 是编排层内存里近 60 秒的派发计数（重启清零）；
+ *  - `status` 是编排层状态灯：idle / processing / blocked / error；
+ *  - `progress` 目前没有真值来源，后端给 null（不要用 0 冒充）。 */
+export interface SnapshotAgent {
+  mode_key: string;
+  /** stage 名（agent 字段就是 stage） */
+  agent: string;
+  mode: string;
+  label?: string | null;
+  order?: string | null;
+  lane?: string | null;
+  queue: string;
+  queue_depth?: number | null;
+  unacked?: number | null;
+  consumers?: number | null;
+  reply_queue: string;
+  reply_depth?: number | null;
+  reply_consumers?: number | null;
+  dispatch_total?: number | null;
+  rate_per_min?: number | null;
+  avg_ms?: number | null;
+  done_n: number;
+  late_n: number;
+  blocked_n: number;
+  dlq_total?: number | null;
+  status: string;
+  progress?: string | number | null;
+  started_at?: number | null;
+  /** 这个 agent 最近接住的那条 task，以及它来自哪次下发（legacy 形状给 null） */
+  task_id?: string | null;
+  dispatch_task_id?: string | null;
+  last_decision?: string | null;
+}
+
+/** GET /api/bigscreen/snapshot：3D 大屏的一帧，也是工作台上半页便签墙的数据源。 */
+export interface BigscreenSnapshot {
+  type?: string;
+  /** 服务端采集时刻（ms） */
+  ts?: number;
+  topology_version?: string | null;
+  agents: SnapshotAgent[];
+  /** 与 /api/totals 同一批计数（大屏那份只挑了 7 个键） */
+  totals?: Partial<Totals> | null;
+  /** 已收口任务从创建到最后一次更新的平均时长 */
+  e2e_avg_ms?: number | null;
+  e2e_n?: number | null;
+  broker_reachable?: boolean;
+  broker?: Record<string, unknown> | null;
+}
+
+/** 首页 KPI 计数（GET /api/totals）。
+ *  取消二级之后只有一张任务表：`cases` 与 `tasks` 同值（大屏 wire 契约遗留的别名），
+ *  旧「二级条数」那一键已不存在，用到可选键的地方都要能接受 undefined。 */
 export interface Totals {
-  subtasks: number;
+  tasks: number;
   stage_runs: number;
   plans: number;
   evidence: number;
   dlq: number;
+  /** 大屏 wire 契约遗留的别名：与 tasks 同值，新代码读 tasks */
+  cases?: number;
+  /** 已收口任务从创建到最后一次更新的平均时长 */
+  e2e_avg_ms?: number | null;
+  e2e_n?: number | null;
 }
 
 export interface ScenarioInfo {
@@ -358,12 +452,41 @@ export interface ScenarioInfo {
 export interface ScanResult {
   scan_id: string;
   status: string;
-  counts?: Record<string, number>;
-  /** 拆分出的 task 清单（每个 pipeline 一条命令 → 一个 taskid） */
+  counts?: ScanCounts;
+  /** 本次下发给 monitor 的触发 id：每个 pipeline 一个，不在 tasks 表占行 */
+  dispatch_task_ids?: string[];
+  /** 由这些下发派生出的 task 清单（单 job 后缀 _0，多 job 后缀 _<16位随机>） */
   tasks?: string[];
-  /** 提升生成的 subtask 清单（subtaskid = <taskid>_<rand16>） */
-  subtasks?: string[];
   error?: Record<string, unknown>;
+}
+
+/** GET /api/scans/{scan_id}：一次巡检批次 + 它的下发批次 + 这批 task */
+export interface ScanDetail {
+  scan: Scan & { dispatch_task_ids?: string[] };
+  dispatch_task_ids: string[];
+  trigger_rands: (string | null)[];
+  tasks: TaskRow[];
+  count: number;
+}
+
+/** GET /api/trigger/{rand16} 的一行：反查只需要这几列，没有 progress / pipeline。
+ *  要整批完整台账行，拿返回的 dispatch_task_id 再走 GET /api/tasks?dispatch_task_id=… */
+export interface TriggerTaskRow {
+  task_id: string;
+  dispatch_task_id?: string | null;
+  job?: string | null;
+  build?: number | null;
+  signal?: string | null;
+  status: string;
+  scan_id?: string | null;
+}
+
+/** GET /api/trigger/{rand16}：只记得下发 id 最后 16 位时，反查当时的下发与它派生的 task */
+export interface TriggerLookup {
+  trigger_rand: string;
+  dispatch_task_id: string | null;
+  task_count: number;
+  items: TriggerTaskRow[];
 }
 
 export interface DailyResult {
@@ -381,12 +504,12 @@ export interface HealthStatus {
   workflows?: number;
 }
 
-/** GET /api/daily-report 的行（daily_reports 表；subtasks 列存的是 subtask_id 字符串数组） */
+/** GET /api/daily-report 的行（daily_reports 表；tasks 列存的是 task_id 字符串数组） */
 export interface DailyReport {
   day: string;
   report_md: string;
   metrics: Record<string, unknown>;
-  subtasks: string[];
+  tasks: string[];
   published_at: string | null;
 }
 
@@ -407,7 +530,7 @@ export interface DlqItem {
   id: number;
   stage: string | null;
   idempotency_key: string | null;
-  subtask_id: string | null;
+  task_id: string | null;
   reason: string | null;
   body: string | null;
   created_at: string | null;
@@ -418,7 +541,7 @@ export interface InjectRequest {
   kind: "bad_command" | "duplicate_command";
   stage?: string;
   mode?: string;
-  subtask_id?: string | null;
+  task_id?: string | null;
   step_id?: string;
   attempt?: number;
   publish_times?: number;
@@ -426,7 +549,7 @@ export interface InjectRequest {
 
 export interface InjectResult {
   idempotency_key: string;
-  subtask_id: string;
+  task_id: string;
   published: number;
   evidence_rows: number;
   dlq_rows: number;
@@ -566,7 +689,7 @@ export interface MockSendRequest {
   /** 页面编辑的模拟输入 */
   input: Record<string, unknown>;
   /** 省略则由后端生成（建议以 mock- 开头，方便在台账里认出来） */
-  subtask_id?: string;
+  task_id?: string;
   scenario?: string;
   /** true = 跳过服务端契约校验直接投，用来演练 DLQ 路径 */
   skip_validation?: boolean;
@@ -574,12 +697,12 @@ export interface MockSendRequest {
 
 /** 发送回执（接口实现后按此形状返回） */
 export interface MockSendResult {
-  subtask_id: string;
+  task_id: string;
   idempotency_key: string;
   mode: string;
   stage: string;
   published: number;
-  /** 该子任务产出的证据行数：> 0 说明 agent 真的处理了 */
+  /** 这条 task 产出的证据行数：> 0 说明 agent 真的处理了 */
   evidence_rows: number;
   /** > 0 说明消息被 agent 拒收进了 DLQ */
   dlq_rows: number;

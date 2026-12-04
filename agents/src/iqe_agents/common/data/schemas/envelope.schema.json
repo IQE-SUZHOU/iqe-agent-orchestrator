@@ -27,7 +27,7 @@
       ]
     },
     "schema": {
-      "const": "v1"
+      "const": "v2"
     },
     "produced_at": {
       "type": "string",
@@ -59,18 +59,13 @@
         "null"
       ]
     },
-    "subtask_id": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "task_id": {
       "type": [
         "string",
         "null"
       ],
-      "minLength": 1
+      "minLength": 1,
+      "description": "唯一任务标识：monitor 下发用触发 id task_<ts32>_<rand16>；task 类用三段式 task_<ts32>_<rand16>_<0|rand16>（见 common/ids.py）。command/result 必填，缺失进死信。"
     },
     "stage": {
       "enum": [
@@ -140,7 +135,8 @@
           "attempt",
           "idempotency_key",
           "ttl_ms",
-          "stage"
+          "stage",
+          "task_id"
         ],
         "properties": {
           "stage": {
@@ -162,7 +158,8 @@
       "then": {
         "required": [
           "attempt",
-          "idempotency_key"
+          "idempotency_key",
+          "task_id"
         ],
         "properties": {
           "payload": {
@@ -290,5 +287,6 @@
         }
       }
     }
-  ]
+  ],
+  "description": "v2：取消 subtask_id，任务标识只有 task_id 一把尺。"
 }

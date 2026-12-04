@@ -8,26 +8,27 @@ import TabsBar from "../components/ui/TabsBar.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import StatusTag from "../components/ui/StatusTag.vue";
 import { ApiError, api } from "../api/client";
-import type { SubtaskDetail, TaskRow } from "../api/types";
+import type { TaskDetail } from "../api/types";
 import { fmtTime, outputSummary, stepChainSummary, textOf } from "../utils/format";
+import { triggerRandOf } from "../utils/taskId";
+import { t } from "../i18n";
 
-/** A 型长文页（规范 §4.1 §5.10）：子任务详情 = 一次 /detail 请求 + 4 个 Tab 分摊 680 窄列。
- *  头部展示 subtaskid 与所属 task（taskid + pipeline）；legacy 数据没有 task 关联时照实说。 */
+/** A 型长文页（规范 §4.1 §5.10）：任务详情 = 一次 /detail 请求 + 4 个 Tab 分摊 680 窄列。
+ *  头部展示 taskid 与所属 task（taskid + pipeline）；legacy 数据没有 task 关联时照实说。 */
 const route = useRoute();
 const message = useMessage();
 const dialog = useDialog();
 
-const TABS = [
-  { key: "overview", label: "概览" },
-  { key: "steps", label: "步骤" },
-  { key: "findings", label: "证据与结论" },
-  { key: "output", label: "产物" },
-];
+const TABS = computed(() => [
+  { key: "overview", label: t("task.tabOverview") },
+  { key: "steps", label: t("task.tabSteps") },
+  { key: "findings", label: t("task.tabFindings") },
+  { key: "output", label: t("task.tabOutput") },
+]);
 const tab = ref("overview");
 
-const subtaskId = computed(() => String(route.params.id ?? ""));
-const detail = ref<SubtaskDetail | null>(null);
-const taskInfo = ref<TaskRow | null>(null);
+const taskId = computed(() => String(route.params.id ?? ""));
+const detail = ref<TaskDetail | null>(null);
 const loading = ref(false);
 const notFound = ref(false);
 const replaying = ref(false);
@@ -36,17 +37,7 @@ async function load() {
   loading.value = true;
   notFound.value = false;
   try {
-    detail.value = await api.subtaskDetail(subtaskId.value);
-    taskInfo.value = null;
-    const tid = detail.value?.subtask.task_id;
-    if (tid) {
-      // 所属 task 的 pipeline 名：单独拉一次，失败不挡详情页
-      try {
-        taskInfo.value = (await api.taskDetail(tid)).task;
-      } catch {
-        /* task 台账读不到就只显示 taskid */
-      }
-    }
+    detail.value = await api.taskDetail(taskId.value);
   } catch (e) {
     detail.value = null;
     if (e instanceof ApiError && e.status === 404) notFound.value = true;
@@ -63,26 +54,26 @@ function downloadYaml() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `${subtaskId.value}.plan.yaml`;
+  a.download = `${taskId.value}.plan.yaml`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
 function askReplay() {
-  const id = subtaskId.value;
+  const id = taskId.value;
   dialog.warning({
-    title: "重放这个子任务？",
-    content: `会重新投递 ${id} 的首个阶段命令（attempt 递增，历史保留）。`,
-    positiveText: "重放",
-    negativeText: "取消",
+    title: t("task.replayTitle"),
+    content: t("task.replayContent", { id }),
+    positiveText: t("task.replayConfirm"),
+    negativeText: t("common.cancel"),
     onPositiveClick: async () => {
       replaying.value = true;
       try {
         const res = await api.replay(id);
-        message.success(res.ok ? "已重放，稍后刷新看新记录" : "重放被拒绝");
+        message.success(res.ok ? t("task.replayDone") : t("task.replayRejected"));
         await load();
       } catch (e) {
-        message.error(`重放失败：${(e as Error).message}`);
+        message.error(t("task.replayFailed", { msg: (e as Error).message }));
       } finally {
         replaying.value = false;
       }
@@ -91,22 +82,23 @@ function askReplay() {
 }
 
 const overviewRows = computed<{ k: string; status?: string; text?: string }[]>(() => {
-  const c = detail.value?.subtask;
+  const c = detail.value?.task;
   if (!c) return [];
-  const task = c.task_id
-    ? `${c.task_id}${taskInfo.value?.pipeline ? ` · ${taskInfo.value.pipeline}` : ""}`
-    : "（legacy：无 task 关联）";
   return [
-    { k: "状态", status: c.status },
-    { k: "信号", status: c.signal ?? "-" },
-    { k: "所属 Task / pipeline", text: task },
-    { k: "计划来源", text: c.plan_source ?? "-" },
-    { k: "命中 Workflow", text: c.workflow_key ?? "（未命中注册表）" },
-    { k: "场景提示", text: c.scenario_hint ?? "-" },
-    { k: "来源 / job / build", text: `${c.source ?? "-"} · ${c.job ?? "-"} · ${c.build ?? "-"}` },
-    { k: "签名", text: c.signature ?? "-" },
-    { k: "blocked 原因", text: c.blocked_reason ?? "-" },
-    { k: "创建 / 更新", text: `${fmtTime(c.created_at)} → ${fmtTime(c.updated_at)}` },
+    { k: t("common.status"), status: c.status },
+    { k: t("common.signal"), status: c.signal ?? "-" },
+    { k: t("task.kPipeline"), text: c.pipeline ?? "-" },
+    {
+      k: t("task.kDispatchSeg"),
+      text: triggerRandOf(c.task_id) ?? t("task.legacyNoDispatch"),
+    },
+    { k: t("common.planSource"), text: c.plan_source ?? "-" },
+    { k: t("task.kWorkflow"), text: c.workflow_key ?? t("task.workflowNone") },
+    { k: t("task.kScenario"), text: c.scenario_hint ?? "-" },
+    { k: t("task.kSourceJobBuild"), text: `${c.source ?? "-"} · ${c.job ?? "-"} · ${c.build ?? "-"}` },
+    { k: t("task.kSignature"), text: c.signature ?? "-" },
+    { k: t("task.kBlocked"), text: c.blocked_reason ?? "-" },
+    { k: t("task.kCreatedUpdated"), text: `${fmtTime(c.created_at)} → ${fmtTime(c.updated_at)}` },
   ];
 });
 
@@ -117,9 +109,9 @@ const planRows = computed(() => {
   if (!p) return [];
   return [
     { k: "plan_id", text: p.plan_id },
-    { k: "来源", text: `${p.source}${p.degraded ? "（degraded）" : ""}` },
-    { k: "模型 / 校验器", text: `${p.model ?? "-"} · ${p.validator ?? "-"}` },
-    { k: "理由", text: p.rationale ?? "-" },
+    { k: t("task.kSource"), text: `${p.source}${p.degraded ? " (degraded)" : ""}` },
+    { k: t("task.kModelValidator"), text: `${p.model ?? "-"} · ${p.validator ?? "-"}` },
+    { k: t("task.kRationale"), text: p.rationale ?? "-" },
     { k: "YAML sha256", text: p.yaml_sha256 ?? "-" },
   ];
 });
@@ -136,8 +128,8 @@ const evidenceRows = computed(() =>
 const reviewRows = computed(() =>
   (detail.value?.reviews ?? []).map((r) => ({
     key: `${r.id ?? r.gate}`,
-    label: `门禁 ${r.gate ?? "-"}${r.loop_seq ? ` · 第 ${r.loop_seq} 轮` : ""}`,
-    value: `${r.verdict}${r.reason_code ? `（${r.reason_code}）` : ""}`,
+    label: `${t("common.gate")} ${r.gate ?? "-"}${r.loop_seq ? ` · ${t("task.round", { n: r.loop_seq })}` : ""}`,
+    value: `${r.verdict}${r.reason_code ? ` (${r.reason_code})` : ""}`,
   })),
 );
 
@@ -148,33 +140,33 @@ const findingRows = computed(() => {
   for (const v of d.verifications) {
     rows.push({
       key: `v${v.id ?? rows.length}`,
-      label: `复现验证 · ${v.mode}`,
-      value: `可复现=${v.reproducible ?? "-"} · 修复已验证=${v.fix_verified ?? "-"}`,
+      label: t("task.verifyLabel", { mode: v.mode }),
+      value: `${t("task.reproducible", { v: v.reproducible ?? "-" })} · ${t("task.fixVerified", { v: v.fix_verified ?? "-" })}`,
     });
   }
   for (const r of d.remediations) {
     rows.push({
       key: `r${r.id ?? rows.length}`,
-      label: `修复 · ${r.change_type ?? "-"}`,
-      value: `${r.target ?? "-"} · 风险=${r.risk ?? "-"} · ${r.fixed ? "已修复" : "未确认"}${r.work_item_key ? ` · ${r.work_item_key}` : ""}`,
+      label: t("task.remediationLabel", { type: r.change_type ?? "-" }),
+      value: `${r.target ?? "-"} · ${t("task.riskValue", { v: r.risk ?? "-" })} · ${r.fixed ? t("task.fixed") : t("task.unconfirmed")}${r.work_item_key ? ` · ${r.work_item_key}` : ""}`,
     });
   }
   for (const g of d.regressions) {
     rows.push({
       key: `g${g.id ?? rows.length}`,
-      label: `回归判定 · ${g.mode}`,
-      value: `${g.is_regression ? "是回归" : "非回归"} · ${g.guilty_commit ?? "未定位"}`,
+      label: t("task.regressionLabel", { mode: g.mode }),
+      value: `${g.is_regression ? t("task.isRegression") : t("task.notRegression")} · ${g.guilty_commit ?? t("task.commitUnknown")}`,
     });
   }
   return rows;
 });
 
 const ticketRows = computed(() =>
-  (detail.value?.tickets ?? []).map((t) => ({
-    key: `${t.id ?? t.external_key}`,
-    label: t.external_key ?? "（未建单）",
-    value: `${t.ticket_status ?? "-"} · ${t.ticket_priority ?? "-"} · ${t.assignee_team ?? "-"} · ${t.backend ?? "-"}`,
-    url: t.url ?? null,
+  (detail.value?.tickets ?? []).map((tk) => ({
+    key: `${tk.id ?? tk.external_key}`,
+    label: tk.external_key ?? t("task.ticketNone"),
+    value: `${tk.ticket_status ?? "-"} · ${tk.ticket_priority ?? "-"} · ${tk.assignee_team ?? "-"} · ${tk.backend ?? "-"}`,
+    url: tk.url ?? null,
   })),
 );
 
@@ -194,9 +186,9 @@ onMounted(load);
     <template #head>
       <div class="head-row">
         <div class="head-titles">
-          <h1 class="title mono">{{ subtaskId }}</h1>
-          <p v-if="taskInfo || detail?.subtask.task_id" class="task-line mono">
-            taskid {{ detail?.subtask.task_id }}<template v-if="taskInfo?.pipeline"> · {{ taskInfo.pipeline }}</template>
+          <h1 class="title mono">{{ taskId }}</h1>
+            <p v-if="detail?.task.task_id" class="task-line mono">
+              taskid {{ detail.task.task_id }}<template v-if="detail.task.pipeline"> · {{ detail.task.pipeline }}</template>
           </p>
         </div>
         <div class="controls">
@@ -204,7 +196,7 @@ onMounted(load);
             v-if="detail?.plan_yaml"
             type="button"
             class="btn-icon"
-            aria-label="下载计划 YAML"
+            :aria-label="t('task.downloadYamlAria')"
             @click="downloadYaml"
           >
             <Icon name="download" :size="18" />
@@ -212,13 +204,13 @@ onMounted(load);
           <button
             type="button"
             class="btn-icon"
-            aria-label="重放这个子任务"
+            :aria-label="t('task.replayAria')"
             :disabled="replaying"
             @click="askReplay"
           >
             <Icon name="replay" :size="18" />
           </button>
-          <RouterLink to="/tasks" class="btn-secondary">任务列表</RouterLink>
+          <RouterLink to="/tasks" class="btn-secondary">{{ t("task.backToList") }}</RouterLink>
         </div>
       </div>
       <TabsBar v-model:active="tab" :items="TABS" />
@@ -231,16 +223,20 @@ onMounted(load);
       <div class="skeleton line-60" />
     </div>
 
-    <EmptyState v-else-if="notFound" :title="`找不到子任务 ${subtaskId}`" hint="它可能还没被编排接住，或者 id 拼错了。">
+    <EmptyState
+      v-else-if="notFound"
+      :title="t('task.notFound', { id: taskId })"
+      :hint="t('task.notFoundHint')"
+    >
       <template #action>
-        <RouterLink to="/tasks" class="btn-secondary">去任务列表看看</RouterLink>
+        <RouterLink to="/tasks" class="btn-secondary">{{ t("task.goTasks") }}</RouterLink>
       </template>
     </EmptyState>
 
     <template v-else-if="detail">
       <!-- 概览 -->
       <template v-if="tab === 'overview'">
-        <h2 class="block">这个子任务现在到哪一步</h2>
+        <h2 class="block">{{ t("task.progressTitle") }}</h2>
         <p class="chain mono">{{ chain }}</p>
         <div class="kv">
           <div v-for="row in overviewRows" :key="row.k" class="kv-row">
@@ -252,7 +248,7 @@ onMounted(load);
           </div>
         </div>
 
-        <h2 class="block">用的哪份计划</h2>
+        <h2 class="block">{{ t("task.planTitle") }}</h2>
         <template v-if="planRows.length">
           <div class="kv">
             <div v-for="row in planRows" :key="row.k" class="kv-row">
@@ -263,19 +259,23 @@ onMounted(load);
           <details v-if="detail.plan_yaml" class="fold">
             <summary>
               <Icon name="file" :size="18" />
-              计划 YAML（封存副本）
+              {{ t("task.planYaml") }}
             </summary>
             <div class="fold-body">
               <pre class="code mono">{{ detail.plan_yaml }}</pre>
             </div>
           </details>
         </template>
-        <EmptyState v-else title="这个子任务没有封存计划" hint="没有计划说明它还没进入编排，或计划来源被拒绝。" />
+        <EmptyState
+            v-else
+            :title="t('task.noPlanTitle')"
+            :hint="t('task.noPlanHint')"
+          />
       </template>
 
       <!-- 步骤 -->
       <template v-else-if="tab === 'steps'">
-        <h2 class="block">执行轨迹（{{ detail.trace.length }} 次 stage 运行）</h2>
+        <h2 class="block">{{ t("task.traceTitle", { n: detail.trace.length }) }}</h2>
         <div class="table-wrap">
           <table v-if="detail.trace.length" class="spec-table">
             <thead>
@@ -283,61 +283,61 @@ onMounted(load);
                 <th>Stage</th>
                 <th>Mode</th>
                 <th>Attempt</th>
-                <th>状态</th>
-                <th>耗时</th>
-                <th>关键输出</th>
+                <th>{{ t("common.status") }}</th>
+                <th>{{ t("common.duration") }}</th>
+                <th>{{ t("task.colKeyOutput") }}</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(t, i) in detail.trace" :key="t.id ?? i">
-                <td>{{ t.stage }}</td>
-                <td>{{ t.mode ?? "-" }}</td>
-                <td class="tnum">{{ t.attempt }}</td>
+              <tr v-for="(tr, i) in detail.trace" :key="tr.id ?? i">
+                <td>{{ tr.stage }}</td>
+                <td>{{ tr.mode ?? "-" }}</td>
+                <td class="tnum">{{ tr.attempt }}</td>
                 <td>
-                  <StatusTag :value="t.status" />
+                  <StatusTag :value="tr.status" />
                 </td>
-                <td class="tnum">{{ t.latency_ms === null || t.latency_ms === undefined ? "-" : `${t.latency_ms} ms` }}</td>
-                <td class="mono">{{ outputSummary(t) || "-" }}</td>
+                <td class="tnum">{{ tr.latency_ms === null || tr.latency_ms === undefined ? "-" : `${tr.latency_ms} ms` }}</td>
+                <td class="mono">{{ outputSummary(tr) || "-" }}</td>
               </tr>
             </tbody>
           </table>
         </div>
-        <EmptyState v-if="!detail.trace.length" title="还没有 stage 运行记录" />
+        <EmptyState v-if="!detail.trace.length" :title="t('task.noTrace')" />
       </template>
 
       <!-- 证据与结论 -->
       <template v-else-if="tab === 'findings'">
-        <h2 class="block">证据（{{ evidenceRows.length }} 条）</h2>
+        <h2 class="block">{{ t("task.evidenceTitle", { n: evidenceRows.length }) }}</h2>
         <div class="kv">
           <div v-for="row in evidenceRows" :key="row.key" class="kv-row">
             <span class="k">{{ row.label }}<span class="sub tnum">{{ row.at }}</span></span>
             <span class="v">{{ row.value }}</span>
           </div>
         </div>
-        <EmptyState v-if="!evidenceRows.length" title="没有落库证据" />
+        <EmptyState v-if="!evidenceRows.length" :title="t('task.noEvidence')" />
 
-        <h2 class="block">门禁结论（{{ reviewRows.length }} 次）</h2>
+        <h2 class="block">{{ t("task.reviewsTitle", { n: reviewRows.length }) }}</h2>
         <div class="kv">
           <div v-for="row in reviewRows" :key="row.key" class="kv-row">
             <span class="k">{{ row.label }}</span>
             <span class="v">{{ row.value }}</span>
           </div>
         </div>
-        <EmptyState v-if="!reviewRows.length" title="没有走到门禁" />
+        <EmptyState v-if="!reviewRows.length" :title="t('task.noReviews')" />
 
-        <h2 class="block">修复 / 复现 / 回归</h2>
+        <h2 class="block">{{ t("task.findingsTitle") }}</h2>
         <div class="kv">
           <div v-for="row in findingRows" :key="row.key" class="kv-row">
             <span class="k">{{ row.label }}</span>
             <span class="v">{{ row.value }}</span>
           </div>
         </div>
-        <EmptyState v-if="!findingRows.length" title="还没有修复或回归记录" />
+        <EmptyState v-if="!findingRows.length" :title="t('task.noFindings')" />
       </template>
 
       <!-- 产物 -->
       <template v-else>
-        <h2 class="block">工单（{{ ticketRows.length }} 张）</h2>
+        <h2 class="block">{{ t("task.ticketsTitle", { n: ticketRows.length }) }}</h2>
         <div class="kv">
           <div v-for="row in ticketRows" :key="row.key" class="kv-row">
             <span class="k">{{ row.label }}</span>
@@ -347,16 +347,16 @@ onMounted(load);
             </span>
           </div>
         </div>
-        <EmptyState v-if="!ticketRows.length" title="没有生成工单" />
+        <EmptyState v-if="!ticketRows.length" :title="t('task.noTickets')" />
 
-        <h2 class="block">写回知识库（{{ kbRows.length }} 条）</h2>
+        <h2 class="block">{{ t("task.kbTitle", { n: kbRows.length }) }}</h2>
         <div class="kv">
           <div v-for="row in kbRows" :key="row.key" class="kv-row">
             <span class="k">{{ row.label }}</span>
             <span class="v">{{ row.value }}</span>
           </div>
         </div>
-        <EmptyState v-if="!kbRows.length" title="这个子任务没有写回知识库" />
+        <EmptyState v-if="!kbRows.length" :title="t('task.noKb')" />
       </template>
     </template>
   </PageLayout>

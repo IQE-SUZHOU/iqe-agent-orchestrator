@@ -6,7 +6,13 @@ PKGS   = orchestrator agents
 #: 接口审计要比对的运行实例（本机或 NodePort）
 ORCH_BASE ?= http://127.0.0.1:8080
 
-.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration selfcheck demos smoke ui-check bigscreen-probe bs3d-live ui-hosting web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
+#: Python 源码路径钉在「执行 make 的这个 worktree」：两个子项目都是 editable 安装，
+#: 指向上一次 `make install` 的那个 worktree——多 worktree 并行时「跑测试」和「被测代码」
+#: 会分家（实测踩过：改了这个分支的迁移链，跑绿的是另一个分支的）。显式导出后，
+#: 每个 worktree 的 make 只可能跑到自己的源码（make src-check 可自证）。
+export PYTHONPATH := $(CURDIR)/orchestrator/src:$(CURDIR)/agents/src$(if $(PYTHONPATH),:$(PYTHONPATH),)
+
+.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration src-check selfcheck demos smoke ui-check bigscreen-probe bs3d-live ui-hosting i18n-check web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -64,6 +70,13 @@ test-contract:
 test-integration:
 	$(PY) -m pytest -m integration
 
+#: 自证「这一套门跑的是哪份源码」：多 worktree 共用一个 venv 时，这句话必须能打印出来。
+src-check:
+	@$(PY) -c "import iqe_orchestrator as o, iqe_agents as a, iqe_orchestrator.common.paths as p; \
+print('orchestrator 源码:', o.__file__); \
+print('agents 源码:', a.__file__); \
+print('迁移链目录:', p.migrations_dir())"
+
 selfcheck:
 	$(PY) -m iqe_agents.tools.selfcheck
 
@@ -101,6 +114,11 @@ bigscreen-probe:
 # 需要先 `make web-ui` 或设置 IQE_WEB_DIST 指向已构建的 dist。
 ui-hosting:
 	$(PY) -m iqe_orchestrator.tools.hosting_smoke
+
+# 界面文案 i18n 自检（纯前端、离线）：zh/en 成对、键不跨文件重复、
+# 页面与组件里不留硬编码中文、t("…") 引用的键都必须存在。
+i18n-check:
+	cd web-ui && node scripts/i18n_audit.mjs
 
 # 大屏实时层（live.js）的离线契约自测：不连后端、不碰 broker，只验帧解析与「无真值不编造」。
 bs3d-live:

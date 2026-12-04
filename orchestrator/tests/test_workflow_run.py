@@ -1,13 +1,15 @@
 """手动触发 workflow（POST /api/workflows/{key}/run）：task_id 透传 + 起始节点解析。
 
 这里守住三条行为约定：
-1. 触发必须带任务标识——调用方给的 task_id 原样进台账与信封，subtask_id 由它派生；
+1. 触发必须带任务标识——只有一把 task_id：调用方给的原样进引擎与信封，没给就由服务端
+   造一次下发 id（``task_<ts32>_<rand16>``）并派生出第三段固定 ``0`` 的那一条 task；
 2. from_step 只认计划里真实存在的节点，解析不到就 422（不静默回退到第一步）；
 3. 钉住的计划与游标一起交给引擎，_resolve_plan 不得再按 signal 重新匹配。
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -15,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from iqe_orchestrator import app as app_mod
 from iqe_orchestrator.app import app
+from iqe_orchestrator.common.ids import segments, trigger_rand
 from iqe_orchestrator.plan import PlanResolver, resolve_start_cursor
 
 pytestmark = pytest.mark.unit
@@ -45,10 +48,10 @@ class FakeDB:
     async def set_task_status(self, task_id: str, status: str, **extra: Any) -> None:
         self.task_status.append((task_id, status))
 
-    async def get_subtask(self, subtask_id: str) -> dict:
-        return {"subtask_id": subtask_id, "status": "running"}
+    async def get_task(self, task_id: str) -> dict:
+        return {"task_id": task_id, "status": "running"}
 
-    async def trace(self, subtask_id: str) -> list[dict]:
+    async def trace(self, task_id: str) -> list[dict]:
         return []
 
 
@@ -56,9 +59,9 @@ class FakeEngine:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    async def start_subtask(self, **kw: Any) -> str:
+    async def start_task(self, **kw: Any) -> str:
         self.calls.append(kw)
-        return kw["subtask_id"]
+        return kw["task_id"]
 
     async def drain(self) -> None:
         return None
@@ -86,20 +89,22 @@ def rt(monkeypatch, tmp_path):
 
 
 def test_from_first_node_carries_caller_task_id(rt):
-    db, engine = rt
+    _db, engine = rt
     res = client.post(
         "/api/workflows/s2_full/run",
         json={"task_id": "task_manual_0001", "job": "demo-job"},
     )
     assert res.status_code == 200, res.text
     body = res.json()
+    # 只有一把 id：调用方给的 taskid 原样进引擎与响应，不再派生第二把
     assert body["task_id"] == "task_manual_0001"
-    assert body["subtask_id"].startswith("task_manual_0001_")
+    # 手填的 legacy 形状算不出下发归属 → null。凭空造一个下发 id，
+    # 等于给这条任务安上一次根本没发生过的 monitor 触发（台账会骗人）。
+    assert body["dispatch_task_id"] is None and body["trigger_rand"] is None
     assert body["start_cursor"] == 0 and body["start_step_id"] == "t1"
-    assert db.tasks and db.tasks[0]["task_id"] == "task_manual_0001"
-    assert db.tasks[0]["scan_id"] is None
     call = engine.calls[0]
-    assert call["task_id"] == "task_manual_0001"
+    assert call["task_id"] == "task_manual_0001" and call["dispatch_task_id"] is None
+    assert call["scan_id"] is None, "手动触发不属于任何巡检批次"
     assert call["plan_key"] == "s2_full"
     assert call["start_step"] is None
 
@@ -117,11 +122,26 @@ def test_from_middle_node_sets_plan_cursor(rt):
 
 
 def test_auto_task_id_when_caller_omits_it(rt):
+    """没给 taskid：服务端造一次下发 id，并派生出第三段固定 0 的那一条 task。"""
     _db, engine = rt
     body = client.post("/api/workflows/s2_full/run", json={}).json()
-    assert body["task_id"].startswith("task_")
-    assert body["subtask_id"].startswith(body["task_id"] + "_")
-    assert engine.calls[0]["task_id"] == body["task_id"]
+    dispatch, task = body["dispatch_task_id"], body["task_id"]
+    assert re.fullmatch(r"task_\d{32}_[0-9a-f]{16}", dispatch), dispatch
+    assert task == f"{dispatch}_0", "手动触发只产出一条 task：第三段必须是 0"
+    assert body["trigger_rand"] == trigger_rand(dispatch) == segments(dispatch)[2]
+    call = engine.calls[0]
+    assert call["task_id"] == task and call["dispatch_task_id"] == dispatch
+
+
+def test_three_segment_task_id_from_caller_keeps_its_dispatch(rt):
+    """调用方给的已经是三段式 taskid：下发归属直接从它本身算出来，不重新造。"""
+    _db, engine = rt
+    dispatch = "task_20260101120000123456000000_abcd1234ef567890"
+    body = client.post("/api/workflows/s2_full/run", json={"task_id": f"{dispatch}_0"}).json()
+    assert body["task_id"] == f"{dispatch}_0"
+    assert body["dispatch_task_id"] == dispatch
+    assert body["trigger_rand"] == "abcd1234ef567890"
+    assert engine.calls[0]["dispatch_task_id"] == dispatch
 
 
 def test_unknown_from_step_is_rejected(rt):

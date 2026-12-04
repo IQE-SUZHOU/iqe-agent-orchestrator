@@ -82,7 +82,7 @@ AGENT_SPECS: tuple[dict[str, Any], ...] = (
         "icon": "check",
         "lane": "shared",
         "source": "03-gate1",
-        "summary": "闸门 1：决定这条 subtask 走内部修复还是外部建单，防止误路由。",
+        "summary": "闸门 1：决定这条 task 走内部修复还是外部建单，防止误路由。",
         "duties": [
             "校验分诊分析与根因分类是否成立",
             "确认解决路径正确（internal / external）",
@@ -244,7 +244,7 @@ AGENT_SPECS: tuple[dict[str, Any], ...] = (
         "icon": "report",
         "lane": "output",
         "source": "09-reporting",
-        "summary": "收口：把一条 subtask 的结论、指标与未决风险写进日报与知识库。",
+        "summary": "收口：把一条 task 的结论、指标与未决风险写进日报与知识库。",
         "duties": [
             "汇总已验证的结果",
             "更新 CI / staging 报告并跟踪指标（失败、修复、工单、回归、解决时长）",

@@ -77,5 +77,5 @@ def normalize_write(raw: dict) -> dict:
         "component": str(raw.get("component") or "unknown")[:128],
         "signature": (str(raw["signature"])[:200] if raw.get("signature") else None),
         "summary": str(raw.get("summary") or "")[:500],
-        "subtask_id": raw.get("subtask_id"),
+        "task_id": raw.get("task_id"),
     }
