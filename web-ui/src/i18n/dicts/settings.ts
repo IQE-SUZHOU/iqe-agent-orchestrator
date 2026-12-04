@@ -151,13 +151,13 @@ const dict = {
   "settings.link.metrics": { zh: "监控指标", en: "Metrics" },
 
   // ---- 关于：构建指纹（值来自 GET /api/config 的 build 段）----
-  "settings.about.version": { zh: "版本 Version", en: "Version" },
-  "settings.about.buildNumber": { zh: "构建号 Build Number", en: "Build number" },
+  "settings.about.version": { zh: "版本", en: "Version" },
+  "settings.about.buildNumber": { zh: "构建号", en: "Build Number" },
   "settings.about.buildNumberNone": {
     zh: "没有构建号（本机源码运行，没打过镜像）",
     en: "no build number (running from source, no image built)",
   },
-  "settings.about.buildTag": { zh: "镜像 tag", en: "Image tag" },
+  "settings.about.buildTag": { zh: "镜像", en: "docker image tag" },
   "settings.about.gitSha": { zh: "代码版本", en: "Git revision" },
   "settings.about.builtAt": { zh: "构建时间", en: "Built at" },
   "settings.about.buildOrigin": { zh: "指纹来源", en: "Fingerprint origin" },
