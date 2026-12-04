@@ -1,0 +1,4 @@
+#!/bin/sh
+# 自带 dsh CLI 入口：不依赖全局 `npm i -g @deepseek-ai/dsh`，只需要 Node ≥ 22。
+d=$(cd "$(dirname "$0")/.." && pwd)
+exec node "$d/node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"

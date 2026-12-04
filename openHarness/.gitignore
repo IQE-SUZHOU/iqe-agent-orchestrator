@@ -1,0 +1,13 @@
+# 运行态（会话日志 / 缓存 / 提醒状态），不是代码
+.dsh/
+# runtime/ 里只有 bin/dsh 那 4 行入口算代码（Dockerfile 的构建上下文要 COPY 它，新机器 clone 后
+# 不装全局 dsh 也能跑）；node_modules 与抓包产物都由 scripts/build-runtime.sh 生成，不入库。
+runtime/*
+!runtime/bin/
+runtime/bin/*
+!runtime/bin/dsh
+*.log
+__pycache__/
+# install.sh 建出来的 node_modules 是指向依赖树的符号链接：它指的就是本机那个路径，
+# 提交上去只会在别人的机器上变成一条断链。要装依赖请跑 install.sh 或 build-runtime.sh。
+profiles/*/node_modules
