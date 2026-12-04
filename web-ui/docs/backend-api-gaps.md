@@ -26,6 +26,12 @@
 
 盘点范围：`web-ui`（`/ui/*` SPA）与大屏（本分支的 `web-ui/bigscreen/` 已移除，现役大屏在分支 `feature/jsd_bigscreen_3d` 的 `bigscreen3d/`）对 orchestrator 的全部
 HTTP / WebSocket 依赖。
+本表是它写下那天的快照（当时在比对「本分支」与 `feature/jsd_bigscreen_3d_bg`）。**其中一部分已经过期**：
+本分支后来实现了 `POST /api/chat` 与 `GET /api/chat/health`（编排层侧 `orchestrator/src/iqe_orchestrator/chat_api.py`，
+登记在 `docs/api/README.md` §13），所以凡是把 `/api/chat` 记成「未实现」或「需 `VITE_CHAT_BACKEND=http`」的行都作废，
+下面这些计数也没有随之重算。要当前口径请看 `docs/api/README.md` 的端点索引表；本表留着是因为它对**其它**未实现项
+（会话服务端化、契约导出/发布、工作流发布）仍然有效。
+
 判定依据：前端调用面 `src/api/client.ts`、`src/api/chat.ts`、大屏侧 `bigscreen3d/js/data.js`（历史参照 `bigscreen/src/live.ts`，提交 `1a40757`）；后端路由表
 `web-worktree/orchestrator/src/iqe_orchestrator/app.py`。
 
