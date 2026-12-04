@@ -110,7 +110,7 @@
 
 ---
 
-## 2. 端点索引（57 个）
+## 2. 端点索引（59 个）
 
 > **taskid 换代（目标 `v2.0.0`）**：任务台账只有一级，`/api/cases*` 与 `/api/subtasks*` 这两族路径都已下线（已废弃）
 > （前者是 004 之前的历史名，后者是 004~007 之间的历史名），现名一律是 `/api/tasks/{task_id}/…`。
@@ -185,6 +185,10 @@
 | 55 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
 | 56 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
 | 57 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
+| 56 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | — | 🆕 `v1.2.0` |
+| 57 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | — | 🆕 `v1.2.0` |
+| 58 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | — | 🆕 `v1.2.0` |
+| 59 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | — | 🆕 `v1.2.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -1520,6 +1524,87 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 ⚠️ 503 用结构化 body 而不是仓库常见的 `{"detail": "…"}`：探针的语义是「能力有没有」，不是「请求错了」，
 页面要能直接把 `error` 渲染成一行说明。
+## 13. LLM 配置推送（v1.2.0 · 未发布）
+
+一句话：**编排层是 12 个 agent 的 LLM 配置的唯一发布方**；HTTP 永远返回最新发布的一代，
+消息总线（`ci.cfg` → `q.cfg.<mode_key>`，见 [02-消息总线与消息契约](../architecture/02-消息总线与消息契约.md)）
+只是把「变新了」快一步送到。真源是 PG 的 `config_revisions(kind='llm')`，内存指针只是它的缓存。
+
+- **最新胜出按内容指纹**（去掉 `meta` 后的 sha256）：同内容重发 = 幂等 noop，不开新世代、不推总线；
+  agent 侧同指纹跳过，两条通道谁先到都一样，最终收敛到 published 那一版。
+- **api_key 原值只出现在 `GET /api/llm/config` 与总线消息里**（内网信任域，agent 不拿到原值没法调端点）；
+  `history`、`/api/config` 摘要、日志一律打码成 `***`。
+- 一代都没发布过时 `published=false` 且 HTTP 200 —— 这是事实不是错误，agent 靠这个形状决定沿用自己的环境变量。
+
+### `GET /api/llm/config`
+
+`since v1.2.0（未发布）` · 前端未调用（agent 与运维 curl 用）
+
+查询参数 `agent=<mode_key>`（如 `monitor.scan`）时附带 `effective`：`agents[mode_key]` 覆盖 →
+`defaults` → 出厂默认，三层合并后的生效形状。**agent 拉配置就带这个参数**。
+
+```jsonc
+{"published":true,                       // 一代都没发布过时为 false，此时 doc/version 都是 null（仍回 200）
+ "version":"2026-12-04.1",               // YYYY-MM-DD.N，与 config_revisions 对齐
+ "sha":"3a1f…（64 位 hex）",              // 内容指纹（不含 meta）
+ "published_at":"2026-12-04T09:12:33.1+00:00", "actor":"ops", "note":"切推理端点",
+ "doc":{"defaults":{"provider":"openai-compatible","base_url":"http://llm.internal:8000/v1",
+                    "model":"qwen-max","api_key":"sk-…原值","temperature":0.2,"max_tokens":1024,"timeout_s":30},
+        "agents":{"triage.classify":{"model":"qwen-turbo"}},
+        "meta":{"version":"2026-12-04.1","sha":"3a1f…"}},
+ "degraded":false,                        // true = PG 不可用/库里那版校验不过（装载退化，见 operations）
+ "effective":{"enabled":true,"provider":"openai-compatible","base_url":"http://llm.internal:8000/v1",
+              "model":"qwen-turbo","api_key":"sk-…原值","temperature":0.2,"max_tokens":1024,"timeout_s":30,
+              "source":"push","version":"2026-12-04.1","sha":"3a1f…"}}   // 仅当带了 ?agent=
+```
+
+没带 `?agent=` 时**没有** `effective` 键。`?agent=` 写了拓扑表里没有的 mode → 400，
+detail 会教写法（`没有这个 agent：…（写法是 stage.mode，如 monitor.scan）`）。
+未发布过时 `effective` 也在（如果带了参数），形状固定为 `{"enabled":false,"source":"none"}`。
+
+### `POST /api/llm/config`
+
+`since v1.2.0（未发布）` · 前端未调用
+
+请求体 `{"doc": {...整份文档...}, "note": "改了什么", "actor": "ops"}`（客户端塞的 `doc.meta` 会被剥掉）。
+文档形状由 `common/data/schemas/llm-config.schema.json` 钉住；语义校验补一条 schema 表达不了的：
+**`defaults` 与每个 `agents` 覆盖项合并后 `enabled=true` ⇒ `base_url` 与 `model` 必填**。
+
+发布顺序：校验 → 落库 → 物化（`<PLANS_DIR>/llm/<version>.json` + `current.json`）→ 换指针 → 逐 mode 推总线。
+
+```jsonc
+{"version":"2026-12-04.2", "sha":"9b2c…", "noop":false,
+ "materialized":"/path/.plans/llm/current.json",
+ "mq":{"monitor.scan":"ok", "triage.classify":"ok", "reviewer.gate1":"unroutable", …}}  // 逐 mode 送达结果
+```
+
+- `noop=true`：内容与库里 published 那版相同（sha 相等）→ 没写库、没推总线，`materialized=null`、`mq={}`。
+- `mq` 每个 mode 一个值：`ok` / `unroutable`（队列没绑上：重跑 `tools/setup_broker.py` + 重新部署）/
+  `error:<一段原因>`；总线没连上时整体是 `{"skipped":"bus 未就绪"}`。
+  **通知失败不等于发布失败**：返回 200，HTTP 已经能读到新世代，agent 还有周期拉取兜底。
+- 422：文档不合法（detail 点名哪个字段）；503：数据库还没起来。
+
+### `GET /api/llm/config/history`
+
+`since v1.2.0（未发布）` · 前端未调用
+
+`limit`（1~100，默认 20）截断，新→旧。`items[]` 每行 `{version, sha(前12位), status, note, actor,
+created_at, published_at, doc}`，**doc 是打码版**：所有 `api_key` 都是 `"***"`。503：库没起来。
+
+### `POST /api/llm/config/rollback`
+
+`since v1.2.0（未发布）` · 前端未调用
+
+请求体 `{"version": "2026-12-04.1", "actor": "ops"}`。回滚 = 把历史那版的**内容**作为**新世代**
+重新发布（走全部门：落库、物化、推总线，`note` 自动写「回滚到 <version>」），不是就地翻指针。
+响应同 `POST /api/llm/config`。404：库里没有这个版本；422：其他拒绝原因；503：库没起来。
+
+### 总线侧（不是 HTTP，但排障必懂）
+
+agent 消费 `q.cfg.<mode_key>`（一 mode 一条，`x-max-length=1` + `drop-head`：broker 里永远只有最新一条），
+信封 `msg_type="control"`、`payload={"kind":"llm_config","version","sha","doc"}`。
+agent 另外两条腿：启动时 + 每 `LLM_PULL_INTERVAL_S`（默认 300s）拉一次 `GET /api/llm/config?agent=…`
+（需要 `ORCH_API_URL`，allinone/run_local 已默认注入）。详见 [operations](../operations.md)。
 
 ---
 

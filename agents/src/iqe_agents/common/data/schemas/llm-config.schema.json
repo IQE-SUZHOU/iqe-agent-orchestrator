@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ci-triage/schemas/llm-config.schema.json",
+  "title": "LLM 配置世代（推送给 agent；生效单元是 stage.mode）",
+  "description": "一代 LLM 配置的整份文档：defaults 对全体 agent 生效，agents 里的 profile 按 mode_key 覆盖 defaults 的同名字段。落库在 config_revisions(kind='llm')，取用走 HTTP（GET /api/llm/config，永远给最新发布代）与总线 ci.cfg（每个 mode 一条独立队列 q.cfg.<mode_key>，只保留最新一条）。信封与投递见 common/llm_config.py；生效收敛口径也在那里。",
+  "type": "object",
+  "required": ["defaults"],
+  "additionalProperties": false,
+  "properties": {
+    "meta": {
+      "type": "object",
+      "description": "世代身份（version/sha），由发布路径盖章；客户端提交的值会被剥离重写，规则与 nodes 配置一致。",
+      "properties": {
+        "version": { "type": "string" },
+        "sha": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "defaults": { "$ref": "#/$defs/profile" },
+    "agents": {
+      "type": "object",
+      "description": "按 mode_key（stage.mode）的覆盖项；只覆盖列出的字段，其余沿用 defaults。mode_key 必须是总线拓扑里存在的 mode，这条由发布方校验。",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$" },
+      "additionalProperties": { "$ref": "#/$defs/profile" }
+    }
+  },
+  "$defs": {
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "false = 这个 agent 明确不用 LLM（回落自己的环境变量旧配置）；合并后 enabled=true 时 base_url 与 model 必填，这条语义校验在 common/llm_config.py。"
+        },
+        "provider": {
+          "enum": ["openai-compatible", "ollama", "mock"],
+          "default": "openai-compatible"
+        },
+        "base_url": {
+          "type": "string",
+          "pattern": "^https?://",
+          "maxLength": 400,
+          "description": "OpenAI 兼容端点根，例 http://172.31.0.3:30081/v1。留空且 enabled=true 属于非法世代，发布会被拒。"
+        },
+        "model": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "api_key": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "端点口令。日志与 /api/config、history 里一律打码成 ***；只有 GET /api/llm/config 与总线消息给出原值（内网信任域，与 dev 投递端点同级）。"
+        },
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+        "max_tokens": { "type": "integer", "minimum": 1, "maximum": 65536 },
+        "timeout_s": { "type": "number", "minimum": 1, "maximum": 600 }
+      }
+    }
+  }
+}

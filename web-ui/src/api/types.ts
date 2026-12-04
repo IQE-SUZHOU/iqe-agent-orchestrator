@@ -922,7 +922,7 @@ export interface BusUpdateResult {
 export interface BusQueueItem {
   name: string;
   queue: string;
-  /** 后端归类：agent_cmd / agent_reply / audit / dlq / legacy_stage / stale_mode / legacy_orch */
+  /** 后端归类：agent_cmd / agent_reply / agent_cfg / audit / dlq / legacy_stage / stale_mode / legacy_orch */
   category?: string;
   /** 该不该存在（按 .plans/bus-queues.json 台账判定）；false = 环境遗留 */
   expected?: boolean;

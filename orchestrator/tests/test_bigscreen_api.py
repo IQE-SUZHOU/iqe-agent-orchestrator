@@ -196,7 +196,7 @@ def test_queues_say_which_broker_and_classify_each_queue(fake_mgmt):
 
     counts = body["counts"]
     assert counts["total"] == 6
-    assert counts["expected_total"] == 27  # 拓扑表里该有的条数，与 broker 现状无关
+    assert counts["expected_total"] == 39  # 拓扑表里该有的条数，与 broker 现状无关
     assert counts["expected"] == 3  # 这次 fake 里只有 3 条在表上
     assert counts["by_category"] == {
         "agent_cmd": 2,

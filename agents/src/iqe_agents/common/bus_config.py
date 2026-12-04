@@ -219,6 +219,44 @@ def mode_account(mode_key: str) -> str:
     return str(mode(mode_key).get("account") or f"ci_agent_{mode_key.replace('.', '_')}")
 
 
+# --------------------------------------------------------------------------- 配置队列
+#
+# 每个 mode 除「命令 + 回程」外还有**第三条**独立队列 ``q.cfg.<mode_key>``，收编排层
+# 推下来的配置世代（目前只有 LLM 配置，见 common/llm_config.py 与 docs/architecture/02）。
+# 独立队列是「每个 agent 独立消费」的结构保证：这条队列只有它自己的账号读得到、
+# 只有它自己 ack，积压与消费进度互不牵连。``x-max-length=1`` + drop-head：
+# 连发几代都只保留最新那条 —— 「新值顶旧值」由 broker 保证，不靠消费端记顺序。
+
+
+def mode_cfg(mode_key: str) -> tuple[str, str]:
+    """``(配置队列名, 绑定键)``。绑定键精确到 mode：拓扑表里没有通配，这条也不能有。"""
+    cfg = mode(mode_key)
+    return (
+        str(cfg.get("cfg_queue") or f"q.cfg.{mode_key}"),
+        str(cfg.get("cfg_binding_key") or f"ci.cfg.llm.{mode_key}"),
+    )
+
+
+def mode_cfg_arguments(mode_key: str) -> dict[str, Any]:
+    """配置队列的声明参数：只留最新一条 + 长 TTL（晚到的 agent 重启后还能补收）。
+
+    TTL 默认 7 天而不是命令队列的 1 小时：命令过期了重发没意义；配置过期了
+    这条推送就永远收不到（只剩 HTTP 拉取一条腿）。内存上限由 max-length=1 钉死，
+    留长不炸。死信键带 ``cfg.`` 段：q.dlq 里一眼分得清「坏的是配置推送」。
+    """
+    cfg = mode(mode_key)
+    args: dict[str, Any] = {
+        "x-message-ttl": int(cfg.get("cfg_message_ttl_ms") or 604_800_000),
+        "x-max-length": 1,
+        "x-overflow": "drop-head",
+    }
+    dlx = str(cfg.get("dlq_exchange") or "ci.dlx")
+    if dlx:
+        args["x-dead-letter-exchange"] = dlx
+        args["x-dead-letter-routing-key"] = f"ci.dlq.cfg.{mode_key}"
+    return args
+
+
 def _by_queue(field: str) -> dict[str, str]:
     return {str(cfg.get(field)): k for k, cfg in modes().items() if cfg.get(field)}
 
@@ -233,8 +271,13 @@ def mode_of_reply_queue(queue: str) -> str | None:
     return _by_queue("reply_queue").get(queue)
 
 
+def mode_of_cfg_queue(queue: str) -> str | None:
+    """配置队列名反查 mode。"""
+    return _by_queue("cfg_queue").get(queue)
+
+
 #: 队列名前缀：拆分后业务队列只有这几个来源，其余一律是遗留或别人的东西。
-_OWN_PREFIXES = ("q.agent.", "q.reply.", "q.orch.", "q.audit.", "q.dlq")
+_OWN_PREFIXES = ("q.agent.", "q.reply.", "q.orch.", "q.audit.", "q.cfg.", "q.dlq")
 
 
 def classify_queue(name: str) -> dict[str, Any]:
@@ -250,6 +293,7 @@ def classify_queue(name: str) -> dict[str, Any]:
     类别口径（与 ``tools/migrate_bus_to_modes.py`` 的清理清单一致）：
 
     - ``agent_cmd`` / ``agent_reply``：拓扑表里的 mode 级收/发队列，**expected**
+    - ``agent_cfg``：拓扑表里的 mode 级**配置推送**队列（q.cfg.*），**expected**
     - ``audit`` / ``dlq``：``shared_queues`` 声明的审计镜像与死信队列，**expected**
     - ``legacy_stage``：``q.agent.<stage>``（三段都没有），拆分前的老队列，还有绑定就还能收消息
     - ``stale_mode``：``q.agent.<stage>.<mode>`` 形状但 mode 已改名/下线（如 reporting.case）
@@ -262,6 +306,8 @@ def classify_queue(name: str) -> dict[str, Any]:
         return {"category": "agent_cmd", "expected": True, "note": None}
     if name in reply:
         return {"category": "agent_reply", "expected": True, "note": None}
+    if name in _by_queue("cfg_queue"):
+        return {"category": "agent_cfg", "expected": True, "note": None}
     for row in shared_queues():
         if str(row.get("name")) == name:
             cat = "dlq" if name == "q.dlq" else "audit"
@@ -272,7 +318,7 @@ def classify_queue(name: str) -> dict[str, Any]:
             "expected": False,
             "note": "编排层自用的旧队列：回程已按 mode 拆到 q.reply.<stage>.<mode>，本进程不再消费它",
         }
-    for prefix, kind in (("q.agent.", "cmd"), ("q.reply.", "reply")):
+    for prefix, kind in (("q.agent.", "cmd"), ("q.reply.", "reply"), ("q.cfg.", "cfg")):
         if not name.startswith(prefix):
             continue
         rest = name[len(prefix) :]
@@ -297,10 +343,11 @@ def classify_queue(name: str) -> dict[str, Any]:
 
 
 def all_queue_names() -> list[str]:
-    """对外 25 条 + 审计镜像：broker 上应该存在的全部队列名，契约检查按它断言。"""
+    """对外 37 条 + 审计镜像：broker 上应该存在的全部队列名，契约检查按它断言。"""
     names: list[str] = []
-    for cfg in modes().values():
+    for mode_key, cfg in modes().items():
         names += [str(cfg["cmd_queue"]), str(cfg["reply_queue"])]
+        names.append(mode_cfg(mode_key)[0])
     names += [str(row.get("name")) for row in shared_queues() if row.get("name")]
     return names
 
@@ -342,12 +389,15 @@ def queue_arguments(queue: str) -> dict:
     key = mode_of_cmd_queue(queue) or mode_of_reply_queue(queue)
     if key:
         return queue_arguments_for(mode(key))
-    if queue.startswith(("q.agent.", "q.reply.")):
+    cfg_key = mode_of_cfg_queue(queue)
+    if cfg_key:
+        return mode_cfg_arguments(cfg_key)
+    if queue.startswith(("q.agent.", "q.reply.", "q.cfg.")):
         # 拆分后队列名只能来自 modes 表。走到这里说明有人在代码里拼了一条不存在的队列，
         # 静默给它一套默认 TTL，等于让 broker 上一边有条"看起来对"的队列、一边没人绑。
         raise BusConfigError(
             f"配置里没有这条队列：{queue}（收队列 q.agent.<stage>.<mode>，"
-            f"发队列 q.reply.<stage>.<mode>）"
+            f"发队列 q.reply.<stage>.<mode>，配置队列 q.cfg.<stage>.<mode>）"
         )
     for row in doc.get("shared_queues") or []:
         if row.get("name") == queue:
@@ -441,7 +491,10 @@ __all__ = [
     "load_doc",
     "mode",
     "mode_account",
+    "mode_cfg",
+    "mode_cfg_arguments",
     "mode_keys",
+    "mode_of_cfg_queue",
     "mode_of_cmd_queue",
     "mode_of_reply_queue",
     "mode_queue",

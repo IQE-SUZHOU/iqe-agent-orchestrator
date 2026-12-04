@@ -95,9 +95,12 @@ const draftCount = computed(() => Object.keys(drafts.value).length);
 const EXPECTED_BY_CATEGORY: Record<string, number> = {
   agent_cmd: 12,
   agent_reply: 12,
+  // 配置推送收队列：一 mode 一条（ci.cfg 交换机，LLM 配置下发用）
+  agent_cfg: 12,
   dlq: 1,
   audit: 2,
 };
+const EXPECTED_TOTAL = Object.values(EXPECTED_BY_CATEGORY).reduce((a, b) => a + b, 0);
 const brokerIdText = computed(() => {
   const b = queues.value?.broker;
   if (!b) return "";
@@ -119,7 +122,7 @@ const queueCountText = computed(() => {
   if (!c) return queues.value ? t("bus.queuesTotal", { n: queues.value.items.length }) : "";
   return t("bus.queueCountLine", {
     expected: c.expected,
-    expectTotal: c.expected_total ?? EXPECTED_BY_CATEGORY.agent_cmd * 2,
+    expectTotal: c.expected_total ?? EXPECTED_TOTAL,
     total: c.total,
   });
 });

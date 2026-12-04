@@ -180,6 +180,37 @@
 |---|---|---|
 | 1 | 一轮助手回答**以十秒计**（它会自己去调好几个接口取数） | 发送按钮要能变成「停止」；`AbortController` 断流后已收到的正文要保留 |
 | 2 | 助手侧的会话上下文可能在你下一次提问时已经是新的（助手重启/会话过期） | 首帧 `meta.new_session=true` 且本页已有历史 → 明确提示「服务端上下文已重置」，不要假装连续 |
+## 未发布（LLM 配置推送：HTTP 永远最新 + 总线逐 agent 独立消费）— 目标 `v1.2.0`
+
+> 代码分支：`feature/jsd_llm_api`。真源 = `config_revisions(kind='llm')`（002 建的表，**无新迁移**）；
+> 总线新增 `ci.cfg` 交换机与 `q.cfg.<mode_key>` 12 条（队列合同 27→39，对外 25→37）。
+> 端点正文见 [README.md §13](README.md#13-llm-配置推送v120--未发布)；消息契约见
+> [02-消息总线与消息契约](../architecture/02-消息总线与消息契约.md)。
+> **前端动作：无。** 四个新端点前端都没在用；`GET /api/config` 多出的 `llm` 段按需显示。
+>
+> **broker 侧要重备**：升级后跑一次 `python -m iqe_orchestrator.tools.setup_broker`（allinone 的
+> entrypoint 会自动检测旧卷并重建）；没重建前发布照样成功，`mq` 里逐 mode 显示 `unroutable`，
+> agent 靠周期 HTTP 拉取收敛（延迟最多 `LLM_PULL_INTERVAL_S`，默认 300s）。
+
+### 🆕 ADDED
+
+| # | 端点 | 用途 | 前端接入点 |
+|---|---|---|---|
+| A30 | `GET /api/llm/config` | 最新发布的一代 LLM 配置；`?agent=<mode_key>` 附三层合并的 `effective`。一代没发过时 `published=false` **回 200**（agent 靠它决定沿用自己的环境变量）；`agent` 写错 → 400 | —（agent / 运维 curl） |
+| A31 | `POST /api/llm/config` | 发布一代：校验 → 落库 → 物化 → 换指针 → 逐 mode 推总线；响应带 `noop` 与 `mq`（逐 mode `ok`/`unroutable`/`error:…`）。同内容重发 = noop；422 = 文档不合法；503 = 库没起来 | — |
+| A32 | `GET /api/llm/config/history` | 发布历史（新→旧，`limit` 1~100）；**doc 里 api_key 一律 `"***"`** | — |
+| A33 | `POST /api/llm/config/rollback` | 把历史某版的**内容**作为**新世代**重发（不是翻指针）；库里没有 → 404 | — |
+
+### ♻️ COMPAT
+
+| # | 端点 | 变更 | 前端动作 |
+|---|---|---|---|
+| C9 | `GET /api/config` | 新增 `llm` 段：`{published, version, sha(前12位), published_at, actor, agents_overridden, degraded}`。**没有 api_key**，打码逻辑在 `llm_publish.status()` | 运行状态页可显示「LLM 配置： vX / 未发布 / 退化」 |
+
+> 指标新增：`ci_llm_config_published_total`、`ci_llm_config_publish_rejected_total`、
+> `ci_llm_config_notify_failed_total`、`ci_llm_config_degraded_total{why}`（编排层侧）与
+> `ci_llm_config_applied_total{mode,via}`、`ci_llm_config_pull_failed_total{mode,status}`、
+> `ci_llm_config_dlq_total{mode,reason}`（agent 侧）。`GET /metrics` 自动带出。
 
 ---
 

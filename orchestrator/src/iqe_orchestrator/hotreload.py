@@ -51,8 +51,11 @@ def materialize(snap: nr.Snapshot) -> Path:
     return d / "current.json"
 
 
-def _bump(existing_versions: list[str], current_version: str, today: str) -> str:
-    """新版本号 = 当天已用过的最大序号 + 1（与 gen 脚本的 ``next_version`` 同构）。"""
+def bump_version(existing_versions: list[str], current_version: str, today: str) -> str:
+    """新版本号 = 当天已用过的最大序号 + 1（与 gen 脚本的 ``next_version`` 同构）。
+
+    公开函数：LLM 配置（llm_publish）用的是**同一条版本号规则**，复制一份必过期。
+    """
     # 版本号形如 ``2026-11-27.3``：日期里是短横线，所以按点切恰好两段。
     nums = [
         int(v.split(".")[1])
@@ -118,7 +121,7 @@ async def publish(
 
     today = date.today().isoformat()
     existing = [r["version"] for r in await db.config_history(KIND, limit=50)]
-    version = _bump(existing, current.version, today)
+    version = bump_version(existing, current.version, today)
     stamped = _stamp(body, version, sha)
 
     try:
