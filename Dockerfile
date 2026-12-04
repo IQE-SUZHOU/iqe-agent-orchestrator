@@ -19,6 +19,17 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
+# ---------- 构建指纹参数（由 deploy/build_image.sh 从 tools/build_stamp.py 取）----------
+# Version 来自仓库根 VERSION（手动维护）；Build Number 就是这次构建的镜像 tag 去掉
+# v<version>- 之后那一段，于是「构建号 ↔ 镜像」是恒等关系：Harbor 里按 tag 搜就到那次构建。
+# 默认空串而不是 "unknown"：留空时 buildinfo.py 会退回包声明 __version__，
+# 界面显示的是真实包版本 + 「没有构建号」，而不是一个假的 unknown。
+ARG IQE_VERSION=""
+ARG IQE_BUILD_NUMBER=""
+ARG IQE_GIT_SHA=""
+ARG IQE_BUILT_AT=""
+ARG IQE_IMAGE=""
+
 WORKDIR /build
 
 # 先只拷打包所需文件：改代码不会让依赖安装层失效
@@ -39,6 +50,29 @@ RUN python -m pip install --no-cache-dir ./orchestrator ./agents
 RUN useradd -r -u 10001 appuser \
     && mkdir -p /var/lib/ci-triage \
     && chown -R appuser:appuser /var/lib/ci-triage
+
+# ---------- 构建指纹落盘（放在 pip install 之后）----------
+# 这几个参数每次构建都变；放在依赖层之前会让 docker 每次都重装依赖。
+# /etc/iqe/build_info.json 是 buildinfo.py 的第 2 优先级（第 1 是环境变量，第 3 是包目录）。
+RUN mkdir -p /etc/iqe \
+    && printf '{"version":"%s","build_number":"%s","git_sha":"%s","built_at":"%s","image":"%s"}\n' \
+         "$IQE_VERSION" "$IQE_BUILD_NUMBER" "$IQE_GIT_SHA" "$IQE_BUILT_AT" "$IQE_IMAGE" \
+         > /etc/iqe/build_info.json \
+    && cat /etc/iqe/build_info.json
+ENV IQE_VERSION=$IQE_VERSION \
+    IQE_BUILD_NUMBER=$IQE_BUILD_NUMBER \
+    IQE_GIT_SHA=$IQE_GIT_SHA \
+    IQE_BUILT_AT=$IQE_BUILT_AT \
+    IQE_IMAGE=$IQE_IMAGE
+# 让「构建号 → 镜像」在 docker inspect / Harbor 里也能直接看到（不用跑起来问接口）：
+# io.iqe.build-number 与镜像 tag 去掉 v<version>- 之后那一段是同一个字符串。
+LABEL io.iqe.version="$IQE_VERSION" \
+      io.iqe.build-number="$IQE_BUILD_NUMBER" \
+      io.iqe.git-sha="$IQE_GIT_SHA" \
+      org.opencontainers.image.title="iqe-agent-orchestrator" \
+      org.opencontainers.image.revision="$IQE_GIT_SHA" \
+      org.opencontainers.image.created="$IQE_BUILT_AT"
+
 # runAsNonRoot: true 时 kubelet 必须能验证「运行用户不是 root」：
 # USER 写用户名（appuser）会被拒绝——"image has non-numeric user (appuser)"。写 UID。
 USER 10001

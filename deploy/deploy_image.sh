@@ -14,6 +14,7 @@
 #   MODE=dry-run IMAGE_TAG=<tag> bash deploy/deploy_image.sh      # 渲染清单 + kubectl diff，只读
 #   MODE=deploy  IMAGE_TAG=<tag> bash deploy/deploy_image.sh      # 真部署
 #   IMAGE_TAG=<上一个 tag> SETUP=0 MODE=deploy …                  # 回滚 = 把旧 tag 再部署一次
+#   MODE=deploy  BUILD_NUMBER=<构建号> bash deploy/deploy_image.sh # 用构建号指定（对不上就拒绝）
 #
 # 谁在调这个脚本：
 #   * 人工（或 make deploy → deploy/deploy.sh，它先跑 build_image.sh 再跑本脚本）
@@ -21,6 +22,7 @@
 #
 # 变量：
 #   IMAGE / IMAGE_TAG  要部署的镜像（IMAGE 可写完整引用含 registry；都不给则取 deploy/.last_build）
+#   BUILD_NUMBER       只报构建号时用：与 .last_build 里那次构建的 tag 对得上才部署
 #   SETUP              1（默认）= 一并做 broker vhost/账号、建库建表、生成 Secret；
 #                      0 = 只 apply 清单 + 滚动（只换镜像 / 回滚时更保守，不碰数据和口令）
 set -euo pipefail
@@ -113,11 +115,27 @@ if [ "$MODE" = status ]; then
 fi
 
 # ── 要部署哪个镜像 ──
+# 用户报的构建号要先存下来：deploy/.last_build 里也有一行 BUILD_NUMBER=…，
+# 直接 source 会把你刚报的那个覆盖掉（实测踩过一次：报错了构建号显示成上一次构建的）。
+WANTED_BUILD_NUMBER="${BUILD_NUMBER:-}"
 if [ -z "${IMAGE:-}" ]; then
   if [ -z "${IMAGE_TAG:-}" ] && [ -f "$(dirname "$0")/.last_build" ]; then
     # shellcheck disable=SC1091
     . "$(dirname "$0")/.last_build"   # 同一次构建刚跑完时，直接沿用它的 tag
     echo "== 沿用上一次构建的 tag：${TAG:-（空）}"
+  fi
+  # 也可以只报构建号（就是设置页「关于」里那个 Build Number）：构建号 = tag 去掉
+  # v<version>- 之后那一段，所以能对上刚才那次构建。对不上就明说，绝不用 latest 顶替。
+  if [ -z "${IMAGE_TAG:-}" ] && [ -n "$WANTED_BUILD_NUMBER" ]; then
+    if [ -n "${TAG:-}" ] && [ "${TAG#*"${WANTED_BUILD_NUMBER}"}" != "$TAG" ]; then
+      IMAGE_TAG="$TAG"
+      echo "== 按构建号 ${WANTED_BUILD_NUMBER} 定位到本次构建的 tag：$IMAGE_TAG"
+    else
+      echo "✗ 构建号 ${WANTED_BUILD_NUMBER} 与 deploy/.last_build 里那次构建（${TAG:-无}）对不上"
+      echo "  要么改传 IMAGE_TAG=<完整 tag>，要么先跑 deploy/build_image.sh；"
+      echo "  查历史构建号：python3 tools/find_image_by_build.py --build-number ${WANTED_BUILD_NUMBER}"
+      exit 2
+    fi
   fi
   [ -n "${IMAGE_TAG:-}" ] || {
     echo "✗ 没给 IMAGE_TAG：先跑 deploy/build_image.sh（结尾会打印 ##TAG=），或 MODE=status 看现成镜像"

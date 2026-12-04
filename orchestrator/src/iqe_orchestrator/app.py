@@ -41,6 +41,7 @@ from iqe_orchestrator.common.mock import Fixtures
 from . import agents_catalog
 from . import bigscreen
 from . import bigscreen_hub
+from . import buildinfo
 from . import bus_api
 from . import jenkins_env_api
 from .dispatch import BusGateway, UnroutableCommand
@@ -284,7 +285,13 @@ async def lifespan(app: FastAPI):
     await RT.db.close()
 
 
-app = FastAPI(title="CI Triage Orchestrator", lifespan=lifespan)
+app = FastAPI(
+    title="CI Triage Orchestrator",
+    # version 来自仓库根的 VERSION（镜像里则由 build_info.json / 环境变量指认）：
+    # /openapi.json 的 info.version 与设置页「关于」读的是同一个数，不是另写死的字符串。
+    version=buildinfo.version(),
+    lifespan=lifespan,
+)
 
 # Event Bus 配置页（GET /api/bus/topology · PUT /api/bus/agents/{stage} …）单独一个模块，
 # 它要读 RabbitMQ 管理 API，与主编排链路互不相干。见 bus_api.py 头部说明。
@@ -1405,7 +1412,7 @@ async def api_counters():
 
 @app.get("/api/config")
 async def api_config():
-    """UI 面板只读配置快照。"""
+    """UI 面板只读配置快照（含「我是哪一版、哪一次构建」的自述，设置页「关于」用）。"""
     from . import hotreload
 
     return {
@@ -1416,6 +1423,9 @@ async def api_config():
         "repro_enabled": cfg.repro_enabled,
         "ticket_autocreate": cfg.ticket_autocreate,
         "nodes": hotreload.status(),
+        # 构建指纹：version 手动维护（仓库根 VERSION），build_number 就是那次构建的镜像 tag
+        # 去掉 v<version>- 之后那一段，所以拿它去 Harbor 按 tag 搜就能定位镜像。
+        "build": buildinfo.snapshot(),
     }
 
 

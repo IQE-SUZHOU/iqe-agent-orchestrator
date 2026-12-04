@@ -12,7 +12,7 @@ ORCH_BASE ?= http://127.0.0.1:8080
 #: 每个 worktree 的 make 只可能跑到自己的源码（make src-check 可自证）。
 export PYTHONPATH := $(CURDIR)/orchestrator/src:$(CURDIR)/agents/src$(if $(PYTHONPATH),:$(PYTHONPATH),)
 
-.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration src-check selfcheck demos smoke ui-check bigscreen-probe bs3d-live ui-hosting i18n-check web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update
+.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration src-check selfcheck demos smoke ui-check bigscreen-probe bs3d-live ui-hosting i18n-check web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update version version-show version-set build-number image-for-build
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -33,6 +33,10 @@ help:
 	@echo "make run-local        本机起 13 个进程（1 编排层 + 12 个 mode，连集群 MQ/DB）"
 	@echo "make sync-common      把共享层从 orchestrator 同步到 agents（两份必须字节一致）"
 	@echo "make gen-check        生成物自检：modes_detail 与 nodes.json 是否与代码一致"
+	@echo "make version          版本门禁：VERSION 与两个 pyproject、两个 __init__ 是否一致"
+	@echo "make version-set V=   手动升版本（例 make version-set V=0.9.0），同步四处版本声明"
+	@echo "make build-number     打印这次构建的构建号（= 镜像 tag 去掉 v<版本>- 之后那一段）"
+	@echo "make image-for-build  按构建号找镜像：make image-for-build N=<构建号>"
 	@echo "make deploy           构建镜像 → 推 Harbor → 部署 → rollout"
 	@echo "make api-audit        接口文档 vs 代码 vs 前端 三方比对（离线，有改动未标注就退出 1）"
 	@echo "make api-audit-live   同上，另比对线上 OpenAPI（ORCH_BASE=... 指定实例）"
@@ -157,6 +161,31 @@ gen-check:
 	$(PY) tools/gen_nodes_v1.py --check
 	$(PY) tools/stamp_contracts.py --check
 	$(PY) tools/gen_agents_yaml.py --check
+	$(PY) tools/build_stamp.py check
+
+## 版本与构建号：
+##   Version  = 仓库根 VERSION 文件，只有人手动改（构建脚本只读不猜）；
+##   Build Number = 每次构建自动产生，就是那次构建的镜像 tag 去掉 v<版本>- 之后那一段，
+##   于是「构建号 ↔ 镜像」是恒等关系（tag = v<版本>-<构建号>，Harbor 按 tag 搜即可）。
+##   make version                    门禁：VERSION 与两处 pyproject、两处 __init__ 是否一致
+##   make version-set V=0.9.0        手动升版本（四处声明一起改，拒绝回退）
+##   make build-number               打印这次构建的构建号
+##   make image-for-build N=<构建号>  按构建号在 Harbor 找镜像（tag + digest）
+version:
+	$(PY) tools/build_stamp.py check
+	@$(PY) tools/build_stamp.py version
+
+version-show:
+	$(PY) tools/build_stamp.py build-info
+
+version-set:
+	$(PY) tools/build_stamp.py set-version $(V)
+
+build-number:
+	$(PY) tools/build_stamp.py build-number
+
+image-for-build:
+	$(PY) tools/find_image_by_build.py --build-number $(N)
 
 ## 契约版本：版本号系统生成（UTC 时间戳），改契约必须带变更说明发布一次。
 ##   make contract-version NOTE="triage 增加 os_stage"   发布新版本

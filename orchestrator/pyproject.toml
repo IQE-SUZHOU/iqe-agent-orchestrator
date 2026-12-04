@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "iqe-orchestrator"
-version = "0.2.0"
+version = "0.8.0"
 description = "IQE CI 分诊编排层：LangGraph 状态机 + 计划层（workflow/LLM）+ Dispatch-Await 网关 + Web UI"
 readme = "README.md"
 requires-python = ">=3.12"

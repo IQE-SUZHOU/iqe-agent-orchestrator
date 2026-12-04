@@ -523,6 +523,29 @@ export interface AppConfig {
   jenkins_configured: boolean;
   repro_enabled: boolean;
   ticket_autocreate: boolean;
+  /** 这个实例是哪一版、哪一次构建（设置 → 关于）。老版本后端没这段，所以可选。 */
+  build?: BuildFingerprint | null;
+}
+
+/** GET /api/config 的 build 段：构建指纹。取不到的字段是 null，界面照实写。
+ *
+ * version 由人手动维护（仓库根 VERSION 文件，`make version-set V=x.y.z`）；
+ * build_number 不另立台账——它就是那次构建的镜像 tag 去掉 `v<version>-` 之后那一段，
+ * 于是 tag = `v<version>-<build_number>`，拿构建号去 Harbor 按 tag 搜就能定位那次构建
+ * （仓库里有 tools/find_image_by_build.py 专门干这件事）。
+ * origin 说的是这份指纹从哪来：镜像内指纹 / 环境变量指认 / 本机源码（源码态没有构建号）。 */
+export interface BuildFingerprint {
+  version: string;
+  build_number: string | null;
+  /** 由 version + build_number 拼出来的完整 tag；没有构建号时是 null。 */
+  tag: string | null;
+  git_sha: string | null;
+  built_at: string | null;
+  /** 构建时记录的完整镜像引用（registry/repo:tag）；老镜像或源码态是 null。 */
+  image: string | null;
+  origin: "image" | "env" | "source" | string;
+  /** 指纹文件读坏了（不是没读到）：界面该报异常，而不是显示空。 */
+  fingerprint_broken?: boolean;
 }
 
 /** GET /api/dlq 的行 */

@@ -198,3 +198,76 @@ def test_allinone_image_ships_agents_and_bigscreen(dockerfile_text: str) -> None
         re.search(r"^COPY bigscreen3d\s+./orchestrator/src/iqe_orchestrator/bigscreen_dist", dockerfile_text, re.MULTILINE)
         is not None
     ), "3D 大屏静态页没烘进镜像，线上 /bigscreen3d/ 会 404"
+
+
+# ---------------------------------------------------------------- 构建指纹接线
+
+
+_BUILD_ARGS = ("IQE_VERSION", "IQE_BUILD_NUMBER", "IQE_GIT_SHA", "IQE_BUILT_AT", "IQE_IMAGE")
+
+
+def _text(rel: str) -> str:
+    p = REPO / rel
+    assert p.exists(), f"{rel} 不在了"
+    return p.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("script", ["deploy/build_image.sh", "deploy/build_allinone.sh"])
+def test_build_scripts_stamp_version_and_build_number(script: str) -> None:
+    """构建脚本必须把 Version 与 Build Number 打进 tag、build-arg 与机器可读行。
+
+    断的不是风格，是这条链路：tag = v<版本>-<构建号> → 镜像 ENV/LABEL/build_info.json
+    → GET /api/config 的 build 段 → 设置页「关于」。任何一环断了，界面上的构建号
+    就跟 Harbor 里那个镜像对不上，出事时按构建号找不到镜像。
+    """
+    text = _text(script)
+    assert "tools/build_stamp.py version" in text, f"{script} 没有从 VERSION 读版本"
+    assert "tools/build_stamp.py check" in text, f"{script} 构建前不校验版本声明一致性"
+    assert "tools/build_stamp.py build-number" in text, f"{script} 没有生成构建号"
+    assert 'TAG="v${VERSION}-${BUILD_NUMBER}"' in text, f"{script} 的 tag 不再是 v<版本>-<构建号>"
+    for arg in _BUILD_ARGS:
+        assert f"--build-arg {arg}=" in text, f"{script} 没把 {arg} 传进镜像"
+    assert "##VERSION=" in text and "##BUILD_NUMBER=" in text, f"{script} 没打印 ##VERSION=/##BUILD_NUMBER="
+    assert 'echo "VERSION=$VERSION"' in text and 'echo "BUILD_NUMBER=$BUILD_NUMBER"' in text, (
+        f"{script} 的 .last_build 没记 VERSION/BUILD_NUMBER，下游只能靠猜 tag"
+    )
+
+
+@pytest.mark.parametrize("dockerfile", ["Dockerfile", "deploy/allinone/Dockerfile"])
+def test_dockerfiles_ship_the_build_fingerprint(dockerfile: str) -> None:
+    text = _text(dockerfile)
+    for arg in _BUILD_ARGS:
+        assert re.search(rf"^ARG {arg}=", text, re.MULTILINE), f"{dockerfile} 缺 ARG {arg}"
+    assert "/etc/iqe/build_info.json" in text, f"{dockerfile} 没写 /etc/iqe/build_info.json（buildinfo 的第 2 优先级）"
+    assert 'io.iqe.build-number="$IQE_BUILD_NUMBER"' in text, f"{dockerfile} 没打 io.iqe.build-number 标签"
+    assert 'org.opencontainers.image.revision="$IQE_GIT_SHA"' in text, f"{dockerfile} 没打 OCI revision 标签"
+    # 指纹层必须在 pip install 之后：这几个参数每次构建都变，放前面会让每次构建重装依赖
+    assert text.index("/etc/iqe/build_info.json") > text.index("pip install"), (
+        f"{dockerfile} 的构建指纹层写在 pip install 之前，每次构建都会重装依赖"
+    )
+
+
+def test_deploy_image_accepts_build_number() -> None:
+    """部署端能只报构建号；对不上必须拒绝，不能悄悄换成 latest。"""
+    text = _text("deploy/deploy_image.sh")
+    assert 'BUILD_NUMBER:-' in text, "deploy_image.sh 不支持按构建号指定镜像"
+    assert "对不上" in text, "构建号与 .last_build 对不上时没有明确报错"
+    assert "latest" not in text.split("IMAGE_TAG")[0][:400], "取镜像的入口里出现了 latest（会盖掉生产镜像）"
+    # 用户报的构建号必须在 source .last_build 之前存下来：那文件里也有一行 BUILD_NUMBER=…，
+    # 顺序反了就被覆盖，报错信息里显示的构建号是"上一次构建"的（实测踩过）。
+    assert "WANTED_BUILD_NUMBER=\"${BUILD_NUMBER:-}\"" in text, "没在 source .last_build 之前留住用户报的构建号"
+    assert text.index("WANTED_BUILD_NUMBER=\"${BUILD_NUMBER:-}\"") < text.index('. "$(dirname "$0")/.last_build"'), (
+        "留住构建号的那行必须在 source 之前"
+    )
+
+
+@pytest.mark.parametrize("script", ["deploy/build_image.sh", "deploy/build_allinone.sh"])
+def test_last_build_state_file_is_sourced_safely(script: str) -> None:
+    """``.last_build`` 是被别的脚本 ``source`` 的，值里有空格就必须带引号。
+
+    实测踩过的形状：PUSH=0 时 DIGEST 写的是「未推送（本地 image id sha256:…）」，
+    没引号 → ``source`` 时 bash 把 ``image`` 当成命令执行 → 下游脚本 127 退出，
+    报错长得跟"要部署哪个镜像"毫无关系。
+    """
+    text = _text(script)
+    assert 'echo "DIGEST=\\"$DIGEST\\""' in text, f"{script} 写 .last_build 时没给 DIGEST 加引号"
