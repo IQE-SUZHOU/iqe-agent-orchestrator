@@ -14,6 +14,10 @@ dependencies = [
     "aio-pika==10.2.3",
     "asyncpg==0.32.0",
     "fastapi==0.165.0",
+    # 聊天转发（chat_api.py）要边收上游事件流边吐给浏览器。标准库没有异步 HTTP 客户端，
+    # 已有的 requests 是同步的：在 async 路由里逐块读它会占住事件循环，
+    # 一整轮助手对话（几十秒）里编排层的其它请求都会被拖住。
+    "httpx==0.28.1",
     "starlette==1.10.0",
     "uvicorn[standard]==0.54.0",
     "jsonschema==4.26.0",

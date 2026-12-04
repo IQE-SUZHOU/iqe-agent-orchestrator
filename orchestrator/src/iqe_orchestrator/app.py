@@ -43,6 +43,7 @@ from . import bigscreen
 from . import bigscreen_hub
 from . import buildinfo
 from . import bus_api
+from . import chat_api
 from . import jenkins_env_api
 from .dispatch import BusGateway, UnroutableCommand
 from .graph import TaskEngine
@@ -301,6 +302,10 @@ app.include_router(jenkins_env_api.router)
 # 大屏实时通道 ``WS /ws/bigscreen`` + 一次性快照 ``GET /api/bigscreen/snapshot``（2D/3D 共用）。
 # 同样必须排在 ``mount_web_ui`` 之前：静态托管带 SPA 回落，会把没注册的路径当前端路由回 HTML。
 app.include_router(bigscreen.router)
+# 自然语言入口 ``POST /api/chat``（事件流）与 ``GET /api/chat/health``：转发到助手服务，
+# 凭据只在服务端注入。没配助手时这两个路由也在，只是明确回答「未启用」，
+# 让聊天页能退回本地演练而不是挂着转圈。见 chat_api.py 头部说明。
+app.include_router(chat_api.router)
 
 
 # --------------------------------------------------------------------------- 健康
