@@ -150,7 +150,33 @@ const dict = {
   "settings.link.swagger": { zh: "Swagger UI", en: "Swagger UI" },
   "settings.link.metrics": { zh: "监控指标", en: "Metrics" },
 
-  // ---- 关于 ----
+  // ---- 关于：构建指纹（值来自 GET /api/config 的 build 段）----
+  "settings.about.version": { zh: "版本 Version", en: "Version" },
+  "settings.about.buildNumber": { zh: "构建号 Build Number", en: "Build number" },
+  "settings.about.buildNumberNone": {
+    zh: "没有构建号（本机源码运行，没打过镜像）",
+    en: "no build number (running from source, no image built)",
+  },
+  "settings.about.buildTag": { zh: "镜像 tag", en: "Image tag" },
+  "settings.about.gitSha": { zh: "代码版本", en: "Git revision" },
+  "settings.about.builtAt": { zh: "构建时间", en: "Built at" },
+  "settings.about.buildOrigin": { zh: "指纹来源", en: "Fingerprint origin" },
+  "settings.about.buildOriginImage": { zh: "镜像内指纹", en: "image fingerprint" },
+  "settings.about.buildOriginEnv": { zh: "环境变量指认", en: "set by environment" },
+  "settings.about.buildOriginSource": { zh: "本机源码", en: "local source tree" },
+  "settings.about.buildOriginUnknown": { zh: "未知", en: "unknown" },
+  "settings.about.image": { zh: "镜像", en: "Image" },
+  "settings.about.buildBroken": { zh: "构建指纹", en: "Build fingerprint" },
+  "settings.about.buildBrokenValue": {
+    zh: "指纹文件读坏了（不是没读到）——查 /etc/iqe/build_info.json",
+    en: "fingerprint file is unreadable (not missing) — check /etc/iqe/build_info.json",
+  },
+  "settings.about.buildHowToUse": { zh: "构建号怎么用", en: "How to use the build number" },
+  // 值必须是「一个双引号字符串」：i18n 自检（scripts/i18n_audit.mjs 的 entryRe）
+  // 不认 zh: "…" + "…" 这种拼接，会把这条算成"写坏了的条目"。
+  "settings.about.buildHowToUseDesc": { zh: "构建号就是那次构建的镜像 tag 去掉 v<版本>- 之后那一段：tag = v<版本>-<构建号>。在 Harbor 按 tag 搜它，或跑 tools/find_image_by_build.py --build-number <构建号>，就能拿到镜像与 digest；版本由仓库根 VERSION 文件手动维护。", en: "The build number is exactly the image tag with the v<version>- prefix removed: tag = v<version>-<build number>. Search that tag in Harbor, or run tools/find_image_by_build.py --build-number <build number>, to get the image and its digest; the version is maintained by hand in the repo-root VERSION file." },
+
+  // ---- 关于：静态事实 ----
   "settings.about.frontendStack": { zh: "前端栈", en: "Front-end stack" },
   "settings.about.frontendStackValue": {
     zh: "Vue 3 + Naive UI + Vite（TS strict）",

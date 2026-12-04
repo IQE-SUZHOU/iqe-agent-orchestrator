@@ -126,7 +126,7 @@
 | 2 | GET | `/readyz` | 依赖就绪（探针用） | ✅ :49 | `v1.0.0` |
 | 3 | GET | `/metrics` | Prometheus 文本 | — | `v1.0.0` |
 | 4 | GET | `/api/counters` | 同上，给页面用 | ✅ :50 | `v1.0.0` |
-| 5 | GET | `/api/config` | 4 个开关快照 | ✅ :152 | `v1.0.0` |
+| 5 | GET | `/api/config` | 开关快照 + 节点世代 + 构建指纹（版本 / 构建号） | ✅ :152 | `v1.0.0` |
 | 6 | POST | `/api/scan` | 触发一轮巡检（下发 monitor，派生 task） | ✅ :62 | `v1.0.0` |
 | 7 | GET | `/api/scans` | 扫描历史 | ✅ :56 | `v1.0.0` |
 | 8 | GET | `/api/scenarios` | 可用 mock 场景清单 | ✅ :52 | `v1.0.0` |
@@ -232,10 +232,24 @@
 {"plan_mode":"auto","scan_interval_s":3600,"repro_enabled":true,"ticket_autocreate":true,
  "nodes":{"nodes_version":"2026-11-27.4","nodes_sha":"47f46cdd7a15",
           "nodes_origin":"pg:2026-11-27.4","degraded_config":false,
-          "nodes_history":[{"version":"2026-11-27.4","sha":"47f46cdd7a15","origin":"pg:2026-11-27.4"}]}}
+          "nodes_history":[{"version":"2026-11-27.4","sha":"47f46cdd7a15","origin":"pg:2026-11-27.4"}]},
+ "build":{"version":"0.8.0","build_number":"20261204-1625-8191864-a675f11580e1",
+          "tag":"v0.8.0-20261204-1625-8191864-a675f11580e1","git_sha":"8191864",
+          "built_at":"2026-12-04T08:25:00Z",
+          "image":"172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:v0.8.0-20261204-1625-8191864-a675f11580e1",
+          "origin":"env","fingerprint_broken":false}}
 ```
 
-只暴露 4 个开关 + 节点配置世代（[app.py:503-512](../../orchestrator/src/iqe_orchestrator/app.py#L503)），不是全量配置。密码类字段永不出现。
+只暴露 6 个开关 + 节点配置世代 + 构建指纹（[app.py](../../orchestrator/src/iqe_orchestrator/app.py) 的 `api_config`），不是全量配置。密码类字段永不出现。
+
+**`build` 段（C8）= 这个实例是哪一版、哪一次构建**，设置页「关于」显示的就是它：
+
+- `version` 来自仓库根 `VERSION` 文件，只有人改（`make version-set V=0.9.0`），四处版本声明由 `tools/build_stamp.py` 同步，`make gen-check` 会拦不一致。
+- `build_number` 每次构建自动产生：`<时间>-<git 短 sha>[-dirty]-<12 位内容哈希>`。**不另立台账**——它就是那次构建的镜像 tag 去掉 `v<version>-` 之后那一段。
+- 于是 `tag = v<version>-<build_number>`：拿构建号在 Harbor 按 tag 搜（或 `make image-for-build N=<构建号>`）就能定位那次构建的镜像与 digest。
+- `origin` 说明指纹从哪来（优先级：环境变量 > 指纹文件 > 包声明）：`env`（环境变量指认）· `image`（只有 `/etc/iqe/build_info.json`）· `source`（本机源码跑，**没有构建号**，`build_number`/`tag` 为 `null`）。
+  本仓库的两个 Dockerfile 同时写了 ENV 与指纹文件，所以正式镜像里实测报 `env`；只烘文件不设 ENV（自建镜像）才报 `image`。本机 `make run-local` 报 `source`。
+- `fingerprint_broken: true` 表示指纹文件读坏了（不是没读到）——这时界面上的空值意味着"坏了"，不是"没构建过"。
 
 **`nodes` 段是未发布内容（doc 09 P4，随 v1.1.0 定版）**：`nodes_sha` 只给前 12 位；
 `nodes_history` 是**本进程**换过的世代（新 → 旧，最多 10 条），不是库里的完整历史。

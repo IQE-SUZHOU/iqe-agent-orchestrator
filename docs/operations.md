@@ -338,6 +338,53 @@ docker run -d --name ci-allinone -p 18080:8080 -p 15672:15672 \
 * **与集群现有 Deployment 互斥**：两套 broker 同时消费 `q.agent.<stage>.<mode>` 会抢消息，
   要演练先 `kubectl -n ci-triage scale deploy --all --replicas=0`，再 apply `deploy/k8s/30-allinone.yaml`（本轮未 apply）。
 
+### 7.2 版本与构建号（Version / Build Number）
+
+线上出问题时第一个要回答的问题是「这个实例是哪一版、哪一次构建的」。答案是
+`GET /api/config` 的 `build` 段，也是 Web UI **设置 → 关于** 里那几行。
+
+| 概念 | 谁维护 | 长什么样 | 出处 |
+|---|---|---|---|
+| **Version** | 人手动 | `0.8.0`（semver） | 仓库根 `VERSION` 文件（唯一真源） |
+| **Build Number** | 每次构建自动 | `20261204-1625-8191864-a675f11580e1` = `<时间>-<git 短 sha>[-dirty]-<12 位内容哈希>` | `tools/build_stamp.py build-number` |
+| **镜像 tag** | 构建脚本拼 | `v0.8.0-20261204-1625-8191864-a675f11580e1` = `v<Version>-<Build Number>` | `deploy/build_image.sh` |
+
+**构建号与镜像是恒等关系，不是"记一笔台账"**：构建号就是 tag 去掉 `v<Version>-` 之后那一段。
+所以拿界面上那个构建号就能定位镜像：
+
+```bash
+make image-for-build N=20261204-1625-8191864-a675f11580e1   # Harbor 按 tag 搜 + digest
+# 等价：python3 tools/find_image_by_build.py --build-number <构建号> [--allinone]
+docker inspect --format '{{index .Config.Labels "io.iqe.build-number"}}' <image>   # 本地镜像侧核对
+```
+
+内容哈希不是装饰：**同 tag 重推 Harbor 时，节点上的旧镜像缓存不会失效**（registry 同 tag 覆盖不通知 kubelet）。
+内容哈希变了，tag 就变，就不会出现"改了代码但节点还跑旧镜像"。
+
+**怎么改版本**（只有这一条路，构建脚本只读不猜）：
+
+```bash
+make version                # 门禁：VERSION 与两处 pyproject、两处 __init__ 是否一致
+make version-set V=0.9.0    # 一次改齐四处声明；非 semver 与版本回退都会被拒绝（--force 才允许回退）
+make gen-check              # 已包含上面这道版本门禁，Jenkins 例检也会跑到
+```
+
+**运行时怎么拿到指纹**（优先级从高到低，取不到就是 `null`，绝不编值）：
+
+1. 环境变量 `IQE_VERSION` / `IQE_BUILD_NUMBER` / `IQE_GIT_SHA` / `IQE_BUILT_AT` / `IQE_IMAGE`；
+2. 镜像里的 `/etc/iqe/build_info.json`（Dockerfile 写在 `pip install` **之后**——这几个参数每次构建都变，放前面会让每次构建重装依赖）；
+3. 包目录 `build_info.json`（自建镜像）；
+4. 源码仓库的 `VERSION` + `git rev-parse`（本机 `make run-local` 走这条）。
+
+`origin` 就报告它实际命中了哪一档：`env` / `image` / `source`。两个 Dockerfile 同时烘了 ENV 与指纹文件，
+所以正式镜像里实测报 `env`（优先级就是上面那个顺序）；只烘文件不设 ENV 的自建镜像才报 `image`。
+**本机源码运行 `build_number` 是 `null`**——
+那次运行根本没打过镜像，界面写「没有构建号」，不拿 git sha 冒充构建号。
+`fingerprint_broken: true` 是"指纹文件读坏了"，与"没读到"是两回事，界面会单独一行报出来。
+
+Jenkins 侧：构建任务把 `##VERSION=` / `##BUILD_NUMBER=` 存成构建产物，标题写成 `#47 0.8.0`，
+description 是完整 tag；部署段照旧吃 `IMAGE_TAG`。
+
 ---
 
 ## 8. 已知偏差与简化（演示范围）

@@ -925,6 +925,34 @@ async def main() -> int:
             str(sorted(cfgsnap)),
         )
 
+        # 构建指纹：设置页「关于」显示 Version 与 Build Number 就靠这段。
+        # 键必须恒定（缺字段 = 界面上那几行空掉），值允许 null（源码态就是没有构建号）。
+        build = cfgsnap.get("build") or {}
+        check(
+            "GET /api/config 带构建指纹 build 段（设置页「关于」）",
+            {
+                "version",
+                "build_number",
+                "tag",
+                "git_sha",
+                "built_at",
+                "image",
+                "origin",
+            }
+            <= set(build),
+            str(sorted(build)),
+        )
+        check(
+            "build.version 与 FastAPI 对外声明的接口版本同源",
+            build.get("version") == A.app.version,
+            f"build.version={build.get('version')} openapi.info.version={A.app.version}",
+        )
+        check(
+            "有构建号时 tag 必须是 v<版本>-<构建号>（构建号能反查镜像）",
+            (not build.get("build_number")) or build.get("tag") == f"v{build.get('version')}-{build['build_number']}",
+            str({k: build.get(k) for k in ("version", "build_number", "tag", "origin")}),
+        )
+
         plans = await A.api_plans(5)
         check(
             "GET /api/plans items 为列表（计划页）",

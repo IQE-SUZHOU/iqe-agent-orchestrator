@@ -53,6 +53,7 @@
 | C5 | `GET /api/tasks/{task_id}` | 响应新增 `dispatch_task_id` 与 `trigger_rand`（legacy 行是 `null`）；`task` 对象里多出 `task_report` / `pipeline` / `pipeline_url` / `dispatch_task_id` 四个列 | 只读展示；类型上加"可空" |
 | C6 | `GET /api/totals` | `cases` 键保留为 `tasks` 的**同值别名**（大屏 wire 契约），并新增 `tasks` / `e2e_avg_ms` / `e2e_n` | 新代码读 `tasks`；`cases` 留给没改的页面 |
 | C7 | `GET /api/dlq` | 行字段历史名 `subtask_id` → `task_id`（007 改名循环覆盖 `dlq` 表） | DLQ 面板取键改名 |
+| C8 | `GET /api/config` | 响应新增 `build` 段（构建指纹：`version` / `build_number` / `tag` / `git_sha` / `built_at` / `image` / `origin` / `fingerprint_broken`）。既有 6 个开关与 `nodes` 段不变 | 设置页「关于」直接显示版本与构建号；**取不到的字段是 `null`**（本机源码运行没有构建号），界面照实写，别当 0 或空串处理 |
 
 > v1.1.0 block 里的 C3 写的是 `GET /api/cases/{id}/detail`：那是当时的路径名，同一份 `progress.nodes_version` 语义不变，
 > 现名是 `GET /api/tasks/{task_id}/detail`。**不要**照 C3 的旧路径写代码。
@@ -67,7 +68,7 @@
 - `openapi.snapshot.json` **本轮未刷新**（刷新要 `make api-audit-update` 连一个跑着新代码的后端，属代码侧动作）。
   当前快照仍是旧端点集：里面还有已废弃的 `/api/subtasks*`、没有 `/api/tasks/{task_id}/detail` 等改名后的路径，也没有 A27-A29。
   **判据**：读现状用 README §2 与代码，别拿快照当现状；快照与 README 不一致时，先怀疑快照过期。
-- 已知工具盲区：后端没写 `response_model`，响应字段变动 `make api-audit` 扫不到，本文件必须人工标注（C5/C6 就是人工标注）。
+- 已知工具盲区：后端没写 `response_model`，响应字段变动 `make api-audit` 扫不到，本文件必须人工标注（C5/C6/C8 就是人工标注）。
 
 ---
 

@@ -218,12 +218,15 @@ BODY
         grep -a '^##' build.log | tail -8 || true
         grep -a '^##IMAGE='  build.log | tail -1 | cut -d= -f2- > .built_image || true
         grep -a '^##TAG='    build.log | tail -1 | cut -d= -f2- > .built_tag || true
+        grep -a '^##VERSION=' build.log | tail -1 | cut -d= -f2- > .built_version || true
+        grep -a '^##BUILD_NUMBER=' build.log | tail -1 | cut -d= -f2- > .built_build_number || true
         grep -a '^##PUSHED=' build.log | tail -1 | cut -d= -f2- > .pushed || true
-        if [ ! -s .built_tag ] || [ ! -s .built_image ]; then
-          echo "✗ rc=0 但日志里没有 ##IMAGE=/##TAG=（build_allinone.sh 的输出契约破了）"
+        if [ ! -s .built_tag ] || [ ! -s .built_image ] || [ ! -s .built_version ] || [ ! -s .built_build_number ]; then
+          echo "✗ rc=0 但日志里没有 ##IMAGE=/##TAG=/##VERSION=/##BUILD_NUMBER=（build_allinone.sh 的输出契约破了）"
           exit 1
         fi
         echo "镜像：$(cat .built_image)"
+        echo "版本：$(cat .built_version)   构建号：$(cat .built_build_number)"
         # 已构建 marker：只有真推了 Harbor 才记录，cron 例检据此判断「远端分支有没有新提交」。
         # marker 必须放在 clone 目录之外——取码每次 git clean -qfdx，仓库内的文件会被清掉。
         # PUSHED 的值在 .pushed 文件里——写成 ${PUSHED} 读到的是（不存在的）环境变量，
@@ -238,9 +241,11 @@ BODY
           echo "! 未推 Harbor（PUSHED=${PUSHED_V}）→ 不写 marker，cron 例检仍会视为未构建"
         fi
         '''
-        archiveArtifacts artifacts: 'build.log, .src, .built_tag, .pushed', allowEmptyArchive: true, fingerprint: true
+        archiveArtifacts artifacts: 'build.log, .src, .built_tag, .built_version, .built_build_number, .pushed', allowEmptyArchive: true, fingerprint: true
         script {
           env.PUSHED = fileExists('.pushed') ? readFile('.pushed').trim() : ''
+          env.BUILT_VERSION = readFile('.built_version').trim()
+          currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.BUILT_VERSION}"
           currentBuild.description = "${env.BUILD_SHA} → " + readFile('.built_tag').trim() + (env.PUSHED == '1' ? '' : '（未推送）')
         }
       }

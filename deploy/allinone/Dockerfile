@@ -26,6 +26,15 @@ ENV PYTHONUNBUFFERED=1 \
     DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8
 
+# ---------- 构建指纹参数（由 deploy/build_allinone.sh 从 tools/build_stamp.py 取）----------
+# 演示镜像也要能被问出「你是哪一版、哪一次构建」：演示现场报障时，这是第一句要问的话。
+# 默认空串：留空时 buildinfo.py 退回包声明 __version__，界面写「没有构建号」而不是假 unknown。
+ARG IQE_VERSION=""
+ARG IQE_BUILD_NUMBER=""
+ARG IQE_GIT_SHA=""
+ARG IQE_BUILT_AT=""
+ARG IQE_IMAGE=""
+
 # postgresql：内置库（默认 15）；rabbitmq-server：内置 broker；curl 用于就绪探针
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -59,6 +68,24 @@ RUN useradd -r -u 10001 appuser \
 
 COPY deploy/allinone/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# ---------- 构建指纹落盘（放在 pip install / apt 之后，不打断依赖层缓存）----------
+RUN mkdir -p /etc/iqe \
+    && printf '{"version":"%s","build_number":"%s","git_sha":"%s","built_at":"%s","image":"%s"}\n' \
+         "$IQE_VERSION" "$IQE_BUILD_NUMBER" "$IQE_GIT_SHA" "$IQE_BUILT_AT" "$IQE_IMAGE" \
+         > /etc/iqe/build_info.json \
+    && cat /etc/iqe/build_info.json
+LABEL io.iqe.version="$IQE_VERSION" \
+      io.iqe.build-number="$IQE_BUILD_NUMBER" \
+      io.iqe.git-sha="$IQE_GIT_SHA" \
+      org.opencontainers.image.title="iqe-agent-orchestrator-allinone" \
+      org.opencontainers.image.revision="$IQE_GIT_SHA" \
+      org.opencontainers.image.created="$IQE_BUILT_AT"
+ENV IQE_VERSION=$IQE_VERSION \
+    IQE_BUILD_NUMBER=$IQE_BUILD_NUMBER \
+    IQE_GIT_SHA=$IQE_GIT_SHA \
+    IQE_BUILT_AT=$IQE_BUILT_AT \
+    IQE_IMAGE=$IQE_IMAGE
 
 # 演示口令：可用 -e CI_DEMO_PASS=xxx 覆盖；PG 口令同源（容器内只监听 127.0.0.1）
 ENV CI_DEMO_PASS=ci-demo-pass \

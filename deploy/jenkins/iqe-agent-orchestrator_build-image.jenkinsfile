@@ -186,18 +186,27 @@ BODY
         grep -a '^##' build.log | tail -8 || true
         grep -a '^##IMAGE=' build.log | tail -1 | cut -d= -f2- > .built_image || true
         grep -a '^##TAG='   build.log | tail -1 | cut -d= -f2- > .built_tag || true
+        grep -a '^##VERSION=' build.log | tail -1 | cut -d= -f2- > .built_version || true
+        grep -a '^##BUILD_NUMBER=' build.log | tail -1 | cut -d= -f2- > .built_build_number || true
         grep -a '^##PUSHED=' build.log | tail -1 | cut -d= -f2- > .pushed || true
-        # 但契约不能空：rc=0 却没有 ##IMAGE=/##TAG=，说明 build_image.sh 的输出被改坏了，
+        # 但契约不能空：rc=0 却没有 ##IMAGE=/##TAG=/##VERSION=/##BUILD_NUMBER=，
+        # 说明 build_image.sh 的输出被改坏了，
         # 这种情况要把构建判失败，否则会把空 tag 交给部署段。
-        if [ ! -s .built_tag ] || [ ! -s .built_image ]; then
-          echo "✗ 构建 rc=0，但日志里没有 ##IMAGE=/##TAG=（build_image.sh 的输出契约破了）"
+        if [ ! -s .built_tag ] || [ ! -s .built_image ] || [ ! -s .built_version ] || [ ! -s .built_build_number ]; then
+          echo "✗ 构建 rc=0，但日志里没有 ##IMAGE=/##TAG=/##VERSION=/##BUILD_NUMBER=（build_image.sh 的输出契约破了）"
           exit 1
         fi
         echo "镜像：$(cat .built_image)"
+        echo "版本：$(cat .built_version)   构建号：$(cat .built_build_number)"
+        echo "以后按构建号找回这个镜像：python3 tools/find_image_by_build.py --build-number $(cat .built_build_number)"
         '''
-        archiveArtifacts artifacts: 'build.log, .src, .built_tag, .pushed', allowEmptyArchive: true, fingerprint: true
+        archiveArtifacts artifacts: 'build.log, .src, .built_tag, .built_version, .built_build_number, .pushed', allowEmptyArchive: true, fingerprint: true
         script {
           env.PUSHED = fileExists('.pushed') ? readFile('.pushed').trim() : ''
+          env.BUILT_VERSION = readFile('.built_version').trim()
+          env.BUILT_NUMBER = readFile('.built_build_number').trim()
+          // 标题带版本：构建列表上直接看得出「这次是哪一版」，详情里 description 是完整 tag
+          currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.BUILT_VERSION}"
           currentBuild.description = "${env.BUILD_SHA} → " + readFile('.built_tag').trim() + (env.PUSHED == '1' ? '' : '（未推送）')
         }
       }

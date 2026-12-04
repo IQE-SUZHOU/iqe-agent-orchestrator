@@ -81,8 +81,16 @@ Jenkins 上两条任务的默认值都是「不改变集群」：打包任务 `P
 Jenkinsfile 里**不写**任何构建/部署细节，只做「取码 → 调脚本 → 转述结果」。
 理由只有一个：避免 Jenkins 上一份、本地一份，跑几天就漂移。本地能跑的命令，
 Jenkins 跑的就是同一条。脚本结尾都会打印机器可读的 `##KEY=value`
-（`##IMAGE=` `##TAG=` `##DIGEST=` `##GIT_SHA=` `##CONTENT_HASH=` `##RC=`），
+（`##IMAGE=` `##TAG=` `##VERSION=` `##BUILD_NUMBER=` `##DIGEST=` `##GIT_SHA=` `##CONTENT_HASH=` `##RC=`），
 Jenkinsfile 靠这些行拼构建描述、并把 tag 交给部署段。
+
+**Version 与 Build Number 的口径**（细节在 `docs/operations.md` 「版本与构建号」）：
+
+- Version 来自仓库根 `VERSION` 文件，只有人改：`make version-set V=0.9.0`（同时同步四处版本声明，拒绝回退）。
+- Build Number 每次构建自动产生：`<时间>-<git 短 sha>[-dirty]-<内容哈希>`，不另立台账。
+- 镜像 tag = `v<Version>-<Build Number>`。所以 `##BUILD_NUMBER=` 与 Harbor 里那个 tag 是同一个东西：
+  出事时拿设置页「关于」里的构建号，`make image-for-build N=<构建号>` 就能定位那次构建的镜像与 digest。
+- 构建任务的 `currentBuild.displayName` 因此带上版本（`#47 0.8.0`），description 是完整 tag。
 
 ## 装任务
 

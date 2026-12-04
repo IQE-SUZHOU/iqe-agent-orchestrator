@@ -4,7 +4,12 @@
 # 用法：
 #   bash deploy/build_image.sh                      # 自动生成 tag，构建并推送
 #   PUSH=0 bash deploy/build_image.sh               # 只构建验证，不推 Harbor
-#   TAG=v1.2.3 bash deploy/build_image.sh           # 指定 tag
+#   TAG=v1.2.3 bash deploy/build_image.sh           # 指定 tag（构建号 = tag 去掉版本前缀那段）
+#
+# tag 长这样（v<version>-<build number>）：
+#   v0.8.0-20261204-1612-8191864-cdd54d08a60c
+#   └ 版本来自仓库根 VERSION（手动维护，make version-set V=x.y.z）
+#   └ 后半段就是 Build Number：设置页「关于」显示它，Harbor 按 tag 搜它就到这次构建
 #
 # 谁在调这个脚本：
 #   * 人工（或 make deploy → deploy/deploy.sh，它会接着调 deploy_image.sh）
@@ -12,13 +17,18 @@
 #     所以 tag 规则、自检门禁只有这一份出处，CI 与人工不会各写一套然后漂移。
 #
 # 产出：
-#   * 结尾打印机器可读行 ##IMAGE= / ##TAG= / ##DIGEST= / ##PUSHED=（Jenkins 靠它们取结果）
+#   * 结尾打印机器可读行 ##IMAGE= / ##TAG= / ##VERSION= / ##BUILD_NUMBER= / ##DIGEST= /
+#     ##PUSHED=（Jenkins 靠它们取结果）
 #   * 同一份内容落 deploy/.last_build（已 gitignore），供 deploy_image.sh 与下游任务取用
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PY="${PY:-../.venv/bin/python}"
 PUSH="${PUSH:-1}"
+
+# 版本与构建号的计算只用 stdlib，干净克隆没有 ../.venv 也能跑（Jenkins 上就是这种情形）。
+STAMP_PY="$PY"
+command -v "$STAMP_PY" >/dev/null 2>&1 || STAMP_PY="python3"
 
 # ── 凭据来源（优先级）：显式 SECRETS_ENV → 仓库内 deploy/secrets.env → 仓库外固定路径 ──
 # 已经在环境里的变量优先（CI 显式传值时不会被本机文件盖掉）。
@@ -46,23 +56,27 @@ case "$REPO" in
     exit 1 ;;
 esac
 
-# ── tag 规则（唯一出处）：时间 + git 短 sha + 构建内容哈希 ──
-# 内容哈希是必需的：同 tag 重推时节点上的旧镜像缓存不会失效（Harbor 同 tag 覆盖不通知 kubelet）。
+# ── 版本与构建号（唯一出处：仓库根 VERSION + tools/build_stamp.py）──────────────
+# * Version：人手动改（make version-set V=0.9.0），构建脚本只读不猜。
+# * Build Number：不另立台账，它就是 tag 去掉 v<version>- 之后那一段
+#   （<时间>-<git 短 sha>[-dirty]-<内容哈希>）。于是「构建号 ↔ 镜像」是恒等关系：
+#   在 Harbor 按 tag 搜 v<version>-<build number> 就能定位这次构建，digest 跟着 tag 走。
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo nogit)$(git diff --quiet 2>/dev/null || echo -dirty)"
-# 内容哈希只对工作区里真实存在的 tracked 文件计算。
-# 曾经踩过：有人删了文件还没提交（git status 里的 D），sha256sum 打不开 → xargs 退 123 →
-# pipefail 把发布打死在算 tag 这一步，报错还看不出跟镜像有什么关系。
-# 另外必须防"输入为空"：空集算出来的 sha256（e3b0c442…）是个看起来正常的哈希，
-# 会让不同构建拿到同一个 tag，那就彻底失去追溯意义了。
-HASH_INPUT=$(git ls-files -z 2>/dev/null | sort -z |
-  xargs -0 -r -I{} sh -c 'test -f "$1" && sha256sum "$1" || :' _ {} 2>/dev/null)
-HASH_COUNT=$(printf '%s' "$HASH_INPUT" | grep -c '' || true)
-[ "${HASH_COUNT:-0}" -ge 100 ] || {
-  echo "✗ 构建内容哈希输入异常（只数到 ${HASH_COUNT:-0} 个文件，仓库 tracked 文件应远超此数）"
-  exit 1
-}
-CONTENT_HASH="${CONTENT_HASH:-$(printf '%s\n' "$HASH_INPUT" | sha256sum | cut -c1-12)}"
-TAG="${TAG:-$(date +%Y%m%d-%H%M)-${GIT_SHA}-${CONTENT_HASH}}"
+VERSION="$("$STAMP_PY" tools/build_stamp.py version)"
+# 版本声明不一致就别打镜像：历史上 pyproject 写 0.2.0、__init__ 写 0.1.0，
+# 那种镜像对外报的版本是假的，宁可在算 tag 这一步就停下。
+"$STAMP_PY" tools/build_stamp.py check
+if [ -n "${TAG:-}" ]; then
+  # 显式给了 TAG：构建号取 tag 去掉 v<version>- 前缀之后那一段，两者始终对得上
+  BUILD_NUMBER="${TAG#v"${VERSION}"-}"
+  [ "$BUILD_NUMBER" = "$TAG" ] && BUILD_NUMBER="$TAG"
+else
+  BUILD_NUMBER="$("$STAMP_PY" tools/build_stamp.py build-number)"
+  TAG="v${VERSION}-${BUILD_NUMBER}"
+fi
+# 内容哈希（build_stamp.py 里算，坑也在那边防住：缺失文件跳过 + 文件数不够 100 直接拒绝）。
+# 必需：同 tag 重推时节点上的旧镜像缓存不会失效（Harbor 同 tag 覆盖不通知 kubelet）。
+CONTENT_HASH="${BUILD_NUMBER##*-}"
 IMAGE="$REPO:$TAG"
 
 echo "== 1) 离线自检（不需要 broker / DB）"
@@ -76,7 +90,13 @@ else
 fi
 
 echo "== 2) 构建镜像 $IMAGE"
-docker build -t "$IMAGE" .
+docker build \
+  --build-arg IQE_VERSION="$VERSION" \
+  --build-arg IQE_BUILD_NUMBER="$BUILD_NUMBER" \
+  --build-arg IQE_GIT_SHA="$GIT_SHA" \
+  --build-arg IQE_BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --build-arg IQE_IMAGE="$IMAGE" \
+  -t "$IMAGE" .
 
 echo "== 3) 镜像内自检（校验装进镜像的那份代码与依赖）"
 # --entrypoint 覆盖 CMD（镜像默认起编排进程）；-w /tmp + HOME=/tmp：镜像里跑的是 UID 10001，
@@ -110,7 +130,9 @@ STATE="$(dirname "$0")/.last_build"
 {
   echo "TAG=$TAG"
   echo "IMAGE=$IMAGE"
-  echo "DIGEST=$DIGEST"
+  echo "VERSION=$VERSION"
+  echo "BUILD_NUMBER=$BUILD_NUMBER"
+  echo "DIGEST=\"$DIGEST\""
   echo "GIT_SHA=$GIT_SHA"
   echo "CONTENT_HASH=$CONTENT_HASH"
   echo "PUSHED=$PUSHED"
@@ -119,6 +141,8 @@ STATE="$(dirname "$0")/.last_build"
 
 echo "##IMAGE=$IMAGE"
 echo "##TAG=$TAG"
+echo "##VERSION=$VERSION"
+echo "##BUILD_NUMBER=$BUILD_NUMBER"
 echo "##DIGEST=$DIGEST"
 echo "##GIT_SHA=$GIT_SHA"
 echo "##CONTENT_HASH=$CONTENT_HASH"

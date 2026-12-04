@@ -154,6 +154,40 @@ const runtimeRows = computed(() => [
   },
 ]);
 
+/** 构建指纹来源的文案键（写成字面量表，i18n 自检能扫到）。 */
+const BUILD_ORIGIN_KEYS: Record<string, string> = {
+  image: "settings.about.buildOriginImage",
+  env: "settings.about.buildOriginEnv",
+  source: "settings.about.buildOriginSource",
+};
+
+/** 「关于」顶部的构建指纹：值全是事实数据（版本号 / 构建号 / sha / 时间），中英同一串。 */
+const buildRows = computed(() => {
+  const b = config.value?.build;
+  if (!b) return [] as { k: string; label: string; v: string }[];
+  const rows = [
+    { k: "version", label: t("settings.about.version"), v: b.version },
+    {
+      k: "build_number",
+      label: t("settings.about.buildNumber"),
+      v: b.build_number ?? t("settings.about.buildNumberNone"),
+    },
+    { k: "tag", label: t("settings.about.buildTag"), v: b.tag ?? t("common.na") },
+    { k: "git_sha", label: t("settings.about.gitSha"), v: b.git_sha ?? t("common.na") },
+    { k: "built_at", label: t("settings.about.builtAt"), v: b.built_at ?? t("common.na") },
+    {
+      k: "origin",
+      label: t("settings.about.buildOrigin"),
+      v: t(BUILD_ORIGIN_KEYS[b.origin] ?? "settings.about.buildOriginUnknown"),
+    },
+  ];
+  if (b.image) rows.push({ k: "image", label: t("settings.about.image"), v: b.image });
+  if (b.fingerprint_broken) {
+    rows.push({ k: "broken", label: t("settings.about.buildBroken"), v: t("settings.about.buildBrokenValue") });
+  }
+  return rows;
+});
+
 /** 与原生「Open configuration file」同义：导出只读配置快照。 */
 async function downloadConfig() {
   try {
@@ -363,6 +397,15 @@ onMounted(async () => {
 
           <!-- 关于 -->
           <template v-else>
+            <SettingsRow v-for="row in buildRows" :key="row.k" :label="row.label" mono>
+              <span class="val mono">{{ row.v }}</span>
+            </SettingsRow>
+            <SettingsRow
+              v-if="config?.build"
+              :label="t('settings.about.buildHowToUse')"
+              :desc="t('settings.about.buildHowToUseDesc')"
+              stacked
+            />
             <SettingsRow v-for="row in ABOUT" :key="row.kKey" :label="t(row.kKey)">
               <span class="val">{{ t(row.vKey) }}</span>
             </SettingsRow>
