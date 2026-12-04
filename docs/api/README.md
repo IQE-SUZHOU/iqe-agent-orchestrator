@@ -53,7 +53,7 @@
 |---|---|---|
 | `/api/*`、`/healthz`、`/readyz`、`/metrics`、`/docs`、`/openapi.json`、`/redoc` | 服务端接管；未命中返回 **404 JSON** `{"detail":"Not Found"}` | [web.py:33](../../orchestrator/src/iqe_orchestrator/web.py#L33) `SERVER_PREFIXES` |
 | `/` | **302 → `/ui/`**（`content-length: 0`，`location: /ui/`；`include_in_schema=False`，不出现在 OpenAPI） | [web.py:95](../../orchestrator/src/iqe_orchestrator/web.py#L95) |
-| `/ui/*` | 真实静态文件直出；命中不到文件回落到 `index.html`（SPA history 深链 `/ui/cases/xxx` 可用） | [web.py:46-66](../../orchestrator/src/iqe_orchestrator/web.py#L46) |
+| `/ui/*` | 真实静态文件直出；命中不到文件回落到 `index.html`（SPA history 深链 `/ui/tasks/xxx` 可用；旧书签 `/ui/cases/xxx` 由 `web-ui/src/router.ts:15-18` 回落） | [web.py:46-66](../../orchestrator/src/iqe_orchestrator/web.py#L46) |
 | `/ui/api/xxx` | 返回 **404 纯文本** `not found`（防止把 API 请求当 SPA 壳返回 HTML） | 同上 `:53` |
 
 `web-ui/dist` 不存在时，`/` 变成 **503 纯文本**提示未构建（[web.py:78](../../orchestrator/src/iqe_orchestrator/web.py#L78)）。
@@ -62,16 +62,16 @@
 
 | 情况 | 状态码 | Body | 例 |
 |---|---|---|---|
-| 业务错误 | 404 等 | `{"detail": "<英文码>"}` | `{"detail":"case_not_found"}`、`plan_not_found`、`plan_file_missing` |
+| 业务错误 | 404 等 | `{"detail": "<英文码>"}` | `{"detail":"task_not_found"}`（旧码 `case_not_found` 已废弃）、`plan_not_found`、`plan_file_missing` |
 | 业务错误（**中文**） | 404 | `{"detail": "没有 1999-01-01 的日报"}` | [app.py:238](../../orchestrator/src/iqe_orchestrator/app.py#L238) 是唯一中文 detail |
 | 参数校验失败 | 422 | `{"detail":[{type,loc,msg,input,url}]}`（pydantic v2 数组） | 见下 |
 | 未登记路径 | 404 | `{"detail":"Not Found"}` | FastAPI 默认 |
-| 后端异常 | **500** | **纯文本** `Internal Server Error`（**不是 JSON**） | `GET /api/cases?limit=-1` 实测 |
+| 后端异常 | **500** | **纯文本** `Internal Server Error`（**不是 JSON**） | `GET /api/tasks?limit=-1` 实测 |
 
 `detail` 的类型**不稳定**（string 或 array），现有前端已正确防御（[client.ts:27](../../web-ui/src/api/client.ts#L27) `typeof body?.detail === "string"`）——改这块前先看这行。
 
 ```jsonc
-// GET /api/cases?limit=abc → 422（实抓）
+// GET /api/tasks?limit=abc → 422（实抓）
 {"detail":[{"type":"int_parsing","loc":["query","limit"],
   "msg":"Input should be a valid integer, unable to parse string as an integer","input":"abc"}]}
 ```
@@ -82,8 +82,8 @@
 
 | 格式 | 来源 | 例 |
 |---|---|---|
-| `2026-11-27T08:07:01.047640+00:00` | PostgreSQL `timestamptz` 直出（DB 列） | `case.created_at`、`trace.started_at` |
-| `2026-11-27T08:07:02.446Z` | 应用内 `now_iso()`（JSONB blob 里的字段） | `progress.finished_at`、`case_report.written_at` |
+| `2026-11-27T08:07:01.047640+00:00` | PostgreSQL `timestamptz` 直出（DB 列） | `task.created_at`、`trace.started_at` |
+| `2026-11-27T08:07:02.446Z` | 应用内 `now_iso()`（JSONB blob 里的字段） | `progress.finished_at`、`task_report.written_at` |
 
 `new Date()` 两种都能解析，但**别用字符串比较或 `slice(0,19)`** 判定"同一天"——`+00:00` 与 `Z` 混排会排序错乱。
 
@@ -106,11 +106,15 @@
 
 ### 1.7 POST 幂等
 
-`POST /api/scan`、`POST /api/report/daily`、`POST /api/cases/{id}/replay` **都没有幂等键**：连点两次就是两次扫描、两个日报任务、两代 replay。前端按钮必须自己 disable 到响应回来。
+`POST /api/scan`、`POST /api/report/daily`、`POST /api/tasks/{task_id}/replay` **都没有幂等键**：连点两次就是两次扫描、两个日报任务、两代 replay。前端按钮必须自己 disable 到响应回来。
 
 ---
 
-## 2. 端点索引（46 个）
+## 2. 端点索引（49 个）
+
+> **taskid 换代（目标 `v2.0.0`）**：任务台账只有一级，`/api/cases*` 与 `/api/subtasks*` 这两族路径都已下线（已废弃）
+> （前者是 004 之前的历史名，后者是 004~007 之间的历史名），现名一律是 `/api/tasks/{task_id}/…`。
+> 库里只有一张 `tasks` 表；「一次下发」这一层不占表行，改由 `/api/dispatches` 与 `/api/scans/{scan_id}` 对账（见 §12）。
 
 图例：**UI** = 前端在用（`web-ui/src/api/client.ts`）；— = 前端未调用（测试/手工/排障用）。
 定位正文条目：直接页内搜索路径，条目标题格式固定为 ``GET /路径`` 反引号包裹（一端点一节）。
@@ -123,19 +127,19 @@
 | 3 | GET | `/metrics` | Prometheus 文本 | — | `v1.0.0` |
 | 4 | GET | `/api/counters` | 同上，给页面用 | ✅ :50 | `v1.0.0` |
 | 5 | GET | `/api/config` | 4 个开关快照 | ✅ :152 | `v1.0.0` |
-| 6 | POST | `/api/scan` | 触发一轮扫描并建 case | ✅ :62 | `v1.0.0` |
+| 6 | POST | `/api/scan` | 触发一轮巡检（下发 monitor，派生 task） | ✅ :62 | `v1.0.0` |
 | 7 | GET | `/api/scans` | 扫描历史 | ✅ :56 | `v1.0.0` |
 | 8 | GET | `/api/scenarios` | 可用 mock 场景清单 | ✅ :52 | `v1.0.0` |
 | 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :92 | `v1.0.0` |
 | 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :155 | `v1.0.0` |
-| 11 | GET | `/api/cases` | Case 列表（过滤） | ✅ :99 | `v1.0.0` |
-| 12 | GET | `/api/cases/{id}` | Case 详情（4 段） | — | `v1.0.0` |
-| 13 | GET | `/api/cases/{id}/detail` | 详情页一次取齐（11 段） | ✅ :100 | `v1.0.0` |
-| 14 | GET | `/api/cases/{id}/trace` | 只要执行轨迹 | — | `v1.0.0` |
-| 15 | GET | `/api/cases/{id}/plan` | 只要封存计划 | — | `v1.0.0` |
-| 16 | GET | `/api/cases/{id}/plan.yaml` | 计划原文 YAML | ✅ :105 | `v1.0.0` |
-| 17 | GET | `/api/cases/{id}/evidence` | 只要证据 | — | `v1.0.0` |
-| 18 | POST | `/api/cases/{id}/replay` | 重跑一代（gen+1） | ✅ :102 | `v1.0.0` |
+| 11 | GET | `/api/tasks` | task 台账（过滤） | ✅ :131 | `v1.0.0` 起（`v2.0.0` 改名，旧名 `/api/cases` 已废弃） |
+| 12 | GET | `/api/tasks/{task_id}` | 单条 task（行 + plan/trace/evidence） | ✅ :141 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 13 | GET | `/api/tasks/{task_id}/detail` | 详情页一次取齐（11 段） | ✅ :144 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 14 | GET | `/api/tasks/{task_id}/trace` | 只要执行轨迹 | — | `v1.0.0` 起（`v2.0.0` 改名） |
+| 15 | GET | `/api/tasks/{task_id}/plan` | 只要封存计划 | — | `v1.0.0` 起（`v2.0.0` 改名） |
+| 16 | GET | `/api/tasks/{task_id}/plan.yaml` | 计划原文 YAML | ✅ :156 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 17 | GET | `/api/tasks/{task_id}/evidence` | 只要证据 | — | `v1.0.0` 起（`v2.0.0` 改名） |
+| 18 | POST | `/api/tasks/{task_id}/replay` | 重跑一代（gen+1） | ✅ :153 | `v1.0.0` 起（`v2.0.0` 改名） |
 | 19 | GET | `/api/plans` | 计划列表 | ✅ :107 | `v1.0.0` |
 | 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :114 | `v1.0.0` |
 | 21 | GET | `/api/stats` | 8 组分组统计 | ✅ :54 | `v1.0.0` |
@@ -164,6 +168,9 @@
 | 44 | GET | `/api/bus/queues/{queue}/peek` | 队列里最近几条命令（内存摘要） | — | `v1.2.0` |
 | 45 | GET | `/api/bus/changes` | 总线配置变更审计 | — | `v1.2.0` |
 | 46 | GET | `/api/bigscreen/snapshot` | 大屏一帧全量快照 | — | `v1.2.0` |
+| 47 | GET | `/api/dispatches` | 下发批次台账（一次 monitor 触发派生了哪些 task） | ✅ :146 | `v2.0.0` |
+| 48 | GET | `/api/trigger/{rand16}` | 只记得 taskid 最后 16 位时的反查 | ✅ :149 | `v2.0.0` |
+| 49 | GET | `/api/scans/{scan_id}` | 单轮巡检详情（scan 行 + 它的下发批次 + 这批 task） | ✅ :151 | `v2.0.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -244,35 +251,41 @@
 
 `since v1.0.0` · 前端在用：[client.ts:62-67](../../web-ui/src/api/client.ts#L62) → OverviewPage
 
-**有副作用**：派 `monitor:scan` → 为每个观察建 case 并立即驱动图。`wait=true` 时会 `drain()` 等所有 case 跑完才返回（**可能几十秒**，注意前端超时与 nginx 超时）。
+**有副作用**：向 monitor 下发一次扫描（触发 id `task_<32位时间戳>_<16位随机>`，不占 `tasks` 行）→ 每条 pipeline 的观察派生成一条 task 并立即驱动图。`wait=true` 时会 `drain()` 等所有 task 跑完才返回（**可能几十秒**，注意前端超时与 nginx 超时）。
 
-请求体（全部可选，[app.py:50-54](../../orchestrator/src/iqe_orchestrator/app.py#L50)）：
+请求体（全部可选，[app.py:73-78](../../orchestrator/src/iqe_orchestrator/app.py#L73)）：
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `scenario` | string\|null | `null` | mock 场景名，见 `/api/scenarios`；`null` = `default` |
 | `lookback` | string | `"24h"` | 透传给 Monitor，后端不解析 |
 | `jobs_filter` | string[]\|null | `null` | 透传 |
-| `wait` | bool | `true` | ⚠️ 默认同步等 case 跑完；UI 想立刻返回要显式传 `false` |
+| `pipelines` | list[{name,url?}]\|null | `null` | 手填要巡检的 Jenkins pipeline（名字或完整 URL，**后端不校验合法性**）；与 `GET /api/jenkins/pipelines` 走同一套编排逻辑 |
+| `wait` | bool | `true` | ⚠️ 默认同步等 task 跑完；UI 想立刻返回要显式传 `false` |
 
 成功（`status="done"`）：
 
 ```jsonc
 {"scan_id":"01M8E0P7V7RP2JW130EGH71KCK","run_id":"01M8E0P7V7RP2JW130EGH71KCM",
  "status":"done",
- "counts":{"observed":3,"promoted":1,"suppressed":0,"cases_created":1,
-           "errors_promoted":1,"observed_only":0},
- "cases":["01M8E0P85QM5KH5Y5VQ662V95F"],
- "observations":[/* Monitor 原始观察，14 字段，见 trace[0].output.observations */]}
+ "counts":{"dispatches":1,"observed":3,"promoted":1,"suppressed":0,"tasks_created":1,
+           "errors_promoted":1,"observed_only":0},   // 巡检计划触发时多一个 "plan_id"
+ "dispatch_task_ids":["task_20261125091203181234567890123456_ab12cd34ef56ab78"],
+ "dispatch_detail":[{/* 每次下发一条：dispatch_task_id / pipeline / status / 派生 task 数 */}],
+ "tasks":[{/* 这一轮派生出的 task 行，字段同 GET /api/tasks（不带 stage_count/last_at） */}],
+ "observations":[/* Monitor 原始观察，见 trace[0].output.observations */]}
 ```
 
 Monitor 失败（**HTTP 200，不是 4xx**）：
 
 ```json
 {"scan_id":"…","status":"blocked",
- "counts":{"observed":0,"promoted":0,"suppressed":0,"cases_created":0},
- "cases":[],"error":{"code":"…","message":"…"}}
+ "counts":{"dispatches":0,"observed":0,"promoted":0,"suppressed":0,"tasks_created":0},
+ "dispatch_task_ids":[],"dispatch_detail":[],"tasks":[],"error":{"code":"…","message":"…"}}
 ```
+
+> ⚠️ 换代提醒：旧口径里的 `counts.cases_created` 与响应里的 `cases` 数组都不存在了，现名是 `counts.tasks_created` 与 `tasks`；
+> 下发那一层另有 `dispatch_task_ids` / `dispatch_detail`（`counts.dispatches` = 这一轮下发了几次）。
 
 > ⚠️ **`status:"blocked"` 也是 200**。前端判成功要看 `body.status`，不能只看 HTTP 码（[client.ts](../../web-ui/src/api/client.ts) 目前只按 HTTP 码抛错 → blocked 会被当成功显示空结果）。
 
@@ -340,52 +353,60 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 | 状态 | Body |
 |---|---|
-| 200 | `{day, report_md, metrics}`（`daily_reports` 表；`metrics.cases` 是数组，实测 200 项） |
+| 200 | `{day, report_md, metrics}`（`daily_reports` 表；`metrics.tasks` 是 taskid 数组，实测 200 项；报表正文表头仍写「案例总数」，那是内部 key `cases_total` 的历史名，见 [reporting.py:112](../../orchestrator/src/iqe_orchestrator/reporting.py#L112)） |
 | 404 | `{"detail":"没有 1999-01-01 的日报"}` ← **中文 detail，全仓唯一** |
 
 ---
 
-## 5. Case
+## 5. Task（唯一一级任务台账）
 
-### `GET /api/cases`
+> 任务只有一级：一行 = 一条 task，主键就是 taskid（三段式 `task_<32位时间戳>_<16位随机>_<0 或另一个16位随机>`）。
+> 「一次下发给 monitor 的触发」不是一张表、也没有自己的端点族，它落在 `tasks.dispatch_task_id` 与
+> `scans.dispatch_task_ids` 上，用 §12 的 `/api/dispatches`、`/api/trigger/{rand16}`、`/api/scans/{scan_id}` 对账。
 
-`since v1.0.0` · 前端在用：[client.ts:71-76](../../web-ui/src/api/client.ts#L71) → OverviewPage
+### `GET /api/tasks`
 
-查询参数（都可省略，**无校验**）：`status`、`signal`（`none`\|`error`）、`plan_source`（`workflow`\|`llm`\|`builtin`）、`limit`（默认 100，见 [§1.5](#15-分页与上限后端不校验)）。
+`since v1.0.0`（旧名 `/api/cases`，已废弃） · 前端在用：[client.ts:123-131](../../web-ui/src/api/client.ts#L123) → OverviewPage
 
-返回 `{"items":[…], "count": <items 长度>}`。每项 = **`cases` 表 19 列 + 2 个计算列**：
+查询参数（都可省略，**无校验**）：`status`、`signal`（`none`\|`error`）、`plan_source`（`workflow`\|`llm`\|`builtin`）、
+`scan_id`、`dispatch_task_id`（按下发批次对账，传 `task_<ts32>_<rand16>`）、`limit`（默认 100，见 [§1.5](#15-分页与上限后端不校验)）。
+
+返回 `{"items":[…], "count": <items 长度>}`。每项 = **`tasks` 表 23 列 + 2 个计算列**：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `case_id` | string | ULID |
+| `task_id` | string | taskid 三段式；legacy 行（007 之前建的）保留原 id，没有 `task_` 前缀 |
 | `run_id` / `scan_id` | string / null | |
 | `source` | string | 如 `mock-jenkins` |
 | `job` / `build` | string / int\|null | |
 | `signal` | `none`\|`error` | |
 | `signature` | string\|null | |
-| `status` | string | 状态机当前态，词表见 [§5.1](#51-case-status-词表16-个) |
+| `status` | string | 状态机当前态，词表见 [§5.1](#51-task-status-词表16-个) |
 | `workflow_key` | string\|null | `s1_observe_only`/`s2_full`/`s3_test_no_repro` |
 | `plan_id` | string\|null | |
 | `plan_source` | string\|null | `workflow`\|`llm`\|`builtin` |
 | `priority` | int | `signal=="error"` → 1，否则 3 |
 | `scenario_hint` | string\|null | mock 场景 |
-| `progress` | object | **15 键运行态快照**，见 [§5.2](#52-progress-blob-进行中与完成后键集不同-) |
-| `payload` | object | `{observation:{…14 字段}}` |
+| `progress` | object | **运行态快照**，见 [§5.2](#52-progress-blob-进行中与完成后键集不同-) |
+| `payload` | object | `{observation:{…}}`（monitor 观测原文） |
 | `blocked_reason` | string\|null | 如 `graph_crash: …` |
+| `task_report` | object\|null | 结案报告（`reporting.subtask` 产出；列名在 007 之前是 `subtask_report`） |
+| `pipeline` / `pipeline_url` | string\|null | 007 从旧 pipeline 级 `tasks` 表合并过来的列 |
+| `dispatch_task_id` | string\|null | 这次下发的触发 id `task_<ts32>_<rand16>`；legacy 行为 `null` |
 | `created_at` / `updated_at` | string(`+00:00`) | |
-| **`stage_count`** | int | 计算列：该 case 的 `stage_runs` 数 |
+| **`stage_count`** | int | 计算列：该 task 的 `stage_runs` 数 |
 | **`last_at`** | string(`+00:00`)\|null | 计算列：最近一次 `started_at` |
 
-> ⚠️ `stage_count` / `last_at` **只在列表接口有**，`GET /api/cases/{id}` 的 `case` 对象里**没有**（[db.py:173-194](../../orchestrator/src/iqe_orchestrator/common/db.py#L173) vs [:168](../../orchestrator/src/iqe_orchestrator/common/db.py#L168)）。详情页别复用列表的类型。
-> ♻️ `progress` 在列表里保证非 null（[app.py:253-254](../../orchestrator/src/iqe_orchestrator/app.py#L253) 兜成 `{}`），但详情接口不兜。
+> ⚠️ `stage_count` / `last_at` **只在列表接口有**，`GET /api/tasks/{task_id}` 的 `task` 对象里**没有**（[db.py:231-262](../../orchestrator/src/iqe_orchestrator/common/db.py#L231) vs [:226-230](../../orchestrator/src/iqe_orchestrator/common/db.py#L226)）。详情页别复用列表的类型。
+> ♻️ `progress` 在列表里保证非 null（[app.py:680-681](../../orchestrator/src/iqe_orchestrator/app.py#L680) 兜成 `{}`），但详情接口不兜。
 
-#### 5.1 Case `status` 词表（16 个）
+#### 5.1 task `status` 词表（16 个）
 
-权威在 [plan.py:31-48](../../orchestrator/src/iqe_orchestrator/plan.py#L31)：`created` `triaged` `routed_internal` `routed_external` `remediated` `fix_verified` `fix_approved` `reproduced` `regression_checked` `bisected` `ticketed` `ticket_approved` `reported` `closed` `closed_rejected` `blocked`。终态只有 3 个会真正落地：`closed` / `closed_rejected` / `blocked`（[graph.py:725-756](../../orchestrator/src/iqe_orchestrator/graph.py#L725)）。
+权威在 [plan.py:32-48](../../orchestrator/src/iqe_orchestrator/plan.py#L32) `STATUS_ENUM`：`created` `triaged` `routed_internal` `routed_external` `remediated` `fix_verified` `fix_approved` `reproduced` `regression_checked` `bisected` `ticketed` `ticket_approved` `reported` `closed` `closed_rejected` `blocked`。终态只有 3 个会真正落地（[graph.py:49](../../orchestrator/src/iqe_orchestrator/graph.py#L49) `TERMINAL_STATUSES`，收敛逻辑在 [graph.py:827-854](../../orchestrator/src/iqe_orchestrator/graph.py#L827) `_finalize`）：`closed` / `closed_rejected` / `blocked`。
 
 #### 5.2 `progress` blob：**进行中与完成后键集不同** ⚠️
 
-| 键 | 进行中（`_persist` [graph.py:700-724](../../orchestrator/src/iqe_orchestrator/graph.py#L700)） | 完成后（`_run` [:241-265](../../orchestrator/src/iqe_orchestrator/graph.py#L241)） |
+| 键 | 进行中（`_persist` [graph.py:802](../../orchestrator/src/iqe_orchestrator/graph.py#L802)） | 完成后（`_run` [:264](../../orchestrator/src/iqe_orchestrator/graph.py#L264)） |
 |---|---|---|
 | `cursor` `step_status` `attempts` `completed` `loops` `review_loop_seq` `jump_count` `gen` `plan_id` `plan_source` `workflow_key` `degraded` | ✅ | ✅ |
 | `plan_steps[].timeout_s` | ❌（元素只有 `id`/`stage`/`mode`） | ✅（多一个 `timeout_s`） |
@@ -396,57 +417,63 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 前端要按"并集 + 可空"写类型，不能假设键恒定。`progress.plan_steps` 是**渲染步骤链的关键**（[StepChain.vue](../../web-ui/src/components/StepChain.vue) 在用）。
 
-### `GET /api/cases/{id}`
+### `GET /api/tasks/{task_id}`
 
-`since v1.0.0` · 前端未用（详情页一次取齐走 `/api/cases/{id}/detail`；本端点留给排障脚本）
+`since v1.0.0`（旧名 `/api/cases/{id}`，已废弃） · 前端在用：[client.ts:132-141](../../web-ui/src/api/client.ts#L132)
+（详情页一次取齐走 `/api/tasks/{task_id}/detail`，本端点给排障脚本与轻量轮询用）
 
 ```jsonc
-{"case":{/* cases 19 列，无 stage_count/last_at */},
+{"task":{/* tasks 23 列，无 stage_count/last_at */},
+ "dispatch_task_id":"task_20261125091203181234567890123456_ab12cd34ef56ab78" | null,
+ "trigger_rand":"ab12cd34ef56ab78" | null,   // 由 task_id 现算：legacy 行为 null
  "plan":{…12 列} | null,
  "trace":[…],       // 见 §5.3
  "evidence":[…]}    // 见 §5.4
 ```
 
-404 → `{"detail":"case_not_found"}`。`plan` 可为 `null`（case 还没定计划就崩了）。
+404 → `{"detail":"task_not_found"}`。`plan` 可为 `null`（task 还没定计划就崩了）。
+`dispatch_task_id` / `trigger_rand` 是 v2 新增键：**老前端读不到也不会出错**，但 legacy 行给的是 `null`（不是空串）。
 
 #### 5.3 `trace[]` 元素（= `stage_runs` 全 15 列）
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | int | |
-| `case_id` | string\|null | **monitor 行为 `null`**（它不属于任何 case） |
+| `task_id` | string\|null | v2 里这一列就是 taskid。**巡检下发的 monitor 行填的是「下发触发 id」**（`task_<ts32>_<rand16>`），它不在 `tasks` 表里，所以不会出现在任何一条 task 的 trace 中；legacy 行仍是 `null` |
 | `run_id` / `scan_id` | string / null | |
-| `stage` / `step_id` / `mode` | string | |
+| `stage` / `step_id` / `mode` | string | 巡检下发的 `step_id` 是 `scan{i}`，`attempt` 固定 1 |
 | `attempt` | int | 从 1 起 |
 | `status` | string | `dispatched`\|`done`\|`blocked`\|`failed`\|`expired`\|`timeout`\|`late` |
-| `idempotency_key` | string | **`{case_id或run_id}:{step_id}:{attempt}`**，全局唯一 |
+| `idempotency_key` | string | **`{task_id 或 run_id}:{step_id}:{attempt}`**，全局唯一 |
 | `started_at` / `finished_at` | string / null | |
 | `latency_ms` | int\|null | |
 | `output` | object\|null | 该 stage 的出参（结构随 stage/mode 变化，见 07 契约表） |
 | `error` | object\|null | |
 
-> ⚠️ `trace` **不是纯 `stage_runs` 查询**：它额外并入了 `case_id is null and run_id=… and stage='monitor'` 的行（[db.py:280-285](../../orchestrator/src/iqe_orchestrator/common/db.py#L280)），所以首条常是 monitor 且 `case_id=null`。前端按 `case_id` 过滤会把 monitor 步丢掉。
+> ⚠️ `trace` 的 SQL 是 `s.task_id=$1 or (s.task_id is null and s.run_id=$2 and s.stage='monitor')`（[db.py:375-387](../../orchestrator/src/iqe_orchestrator/common/db.py#L375)）。
+> 后半段是给 **007 之前的 legacy 行**留的口子：新库的 monitor 行带着触发 id（`task_id` 非 null），不再被并进来。
+> 判据：新库某条 task 的 trace 里第一条通常是 `triage.classify` 而不是 `monitor.scan`；要看那轮 monitor 做了什么，走 `GET /api/scans/{scan_id}` 或日志里的 `scan_dispatched`。
 
 #### 5.4 `evidence[]` 元素
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | int | |
-| `case_id` / `scan_id` | string / null | |
+| `task_id` / `scan_id` | string / null | |
 | `stage` / `kind` | string | kind 如 `distilled_log` |
 | `uri` | string\|null | |
 | `meta` | object | 如 `{note, fingerprint, original_bytes, distilled_bytes, distiller_version}` |
-| **`excerpt`** | string\|null | **不是 `body`**——SQL 里 `left(body,400) as excerpt`（[db.py:128](../../orchestrator/src/iqe_orchestrator/common/db.py#L128)），最多 400 字符，全文取不到 |
+| **`excerpt`** | string\|null | **不是 `body`**——SQL 里 `left(body,400) as excerpt`（[db.py:162](../../orchestrator/src/iqe_orchestrator/common/db.py#L162)），最多 400 字符，全文取不到 |
 | `created_at` | string(`+00:00`) | |
 
-### `GET /api/cases/{id}/detail`
+### `GET /api/tasks/{task_id}/detail`
 
-`since v1.0.0` · 前端在用：[client.ts:72](../../web-ui/src/api/client.ts#L72) → CaseDetailPage
+`since v1.0.0`（旧名 `/api/cases/{id}/detail`，已废弃） · 前端在用：[client.ts:142-144](../../web-ui/src/api/client.ts#L142) → TaskDetailPage
 
-详情页专用的聚合视图，11 段一次取齐（[app.py:419-466](../../orchestrator/src/iqe_orchestrator/app.py#L419)）：
+详情页专用的聚合视图，11 段一次取齐（[app.py:1272-1310](../../orchestrator/src/iqe_orchestrator/app.py#L1272)）：
 
 ```jsonc
-{"case":{…}, "plan":{…}|null, "plan_yaml":"plan_id: …\n…",   // 字符串，可为 null
+{"task":{…}, "plan":{…}|null, "plan_yaml":"plan_id: …\n…",   // 字符串，可为 null
  "trace":[…], "evidence":[…],
  "tickets":[…], "reviews":[…], "remediations":[…],
  "verifications":[…], "regressions":[…], "kb_entries":[…]}
@@ -459,40 +486,40 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 | `remediations` / `verifications` / `regressions` | 同名表 | 无 |
 | `kb_entries` | `kb_entries` | `order by id desc` |
 
-⚠️ 6 次 select **没有事务快照**，跑动中的 case 可能出现"trace 比 reviews 新"的轻微撕裂；轮询中的详情页要容忍。404 → `case_not_found`。
+⚠️ 6 次 select **没有事务快照**，跑动中的 task 可能出现"trace 比 reviews 新"的轻微撕裂；轮询中的详情页要容忍。404 → `task_not_found`。
 
-### `GET /api/cases/{id}/trace`
+### `GET /api/tasks/{task_id}/trace`
 
-`since v1.0.0` · 前端**未调用**（`detail` 已覆盖）· 排障第一入口
+`since v1.0.0`（旧名已废弃） · 前端**未调用**（`detail` 已覆盖）· 排障第一入口
 
-返回 `{"items":[…stage_runs…]}`，元素 15 键，与 `GET /api/cases/{id}` 响应里的 `trace` 段同构。
-**注意**：`monitor` 行的 `case_id` 是 `null`，靠 `run_id` 关联（`db.py:274-286`），所以列表里会混入同一次巡检的 monitor 记录——别按 `case_id` 二次过滤。
+返回 `{"items":[…stage_runs…]}`，元素 15 键，与 `GET /api/tasks/{task_id}` 响应里的 `trace` 段同构。
+列集合与 monitor 行的归属规则见 §5.3；**别按 `task_id` 对结果二次过滤**（legacy 行可能带着别人的 `run_id` 混进来）。
 
-404：`case_not_found`
+404：`task_not_found`
 
-### `GET /api/cases/{id}/plan`
+### `GET /api/tasks/{task_id}/plan`
 
-`since v1.0.0` · 前端**未调用**
+`since v1.0.0`（旧名已废弃） · 前端**未调用**
 
 返回 `plans` 表 12 列，**顶层平铺**（不包 `plan` 这层）：
-`plan_id` `case_id` `source` `workflow_key` `degraded` `file_path` `yaml_sha256` `validator`(`plan-validator/v1`) `steps`(数组，元素 `{id,stage,mode,timeout_s,max_attempts}`) `rationale` `model`(`null` 或模型名) `created_at`。
+`plan_id` `task_id`（007 之前的历史列名是 `subtask_id`） `source` `workflow_key` `degraded` `file_path` `yaml_sha256` `validator`(`plan-validator/v1`) `steps`(数组，元素 `{id,stage,mode,timeout_s,max_attempts}`) `rationale` `model`(`null` 或模型名) `created_at`。
 
 404：`plan_not_found`
 
-### `GET /api/cases/{id}/evidence`
+### `GET /api/tasks/{task_id}/evidence`
 
-`since v1.0.0` · 前端**未调用**
+`since v1.0.0`（旧名已废弃） · 前端**未调用**
 
-返回 `{"items":[…]}`，元素 9 键：`id` `case_id` `scan_id` `stage` `kind` `uri` `meta`(对象) `excerpt` `created_at`。
+返回 `{"items":[…]}`，元素 9 键：`id` `task_id` `scan_id` `stage` `kind` `uri` `meta`(对象) `excerpt` `created_at`。
 
-⚠️ 两个坑：正文只有 **`excerpt`**（`left(body,400)`，`db.py:128`），**没有 `body` 字段**；且它是 JSON **不是文件下载**（`Content-Type: application/json`，`uri` 常为 `null`）。
-本端点**不做 404**：传不存在的 `case_id` 返回空数组。
+⚠️ 两个坑：正文只有 **`excerpt`**（`left(body,400)`，`db.py:162`），**没有 `body` 字段**；且它是 JSON **不是文件下载**（`Content-Type: application/json`，`uri` 常为 `null`）。
+本端点**不做 404**：传不存在的 `task_id` 返回空数组。
 
-### `GET /api/cases/{id}/plan.yaml`
+### `GET /api/tasks/{task_id}/plan.yaml`
 
-`since v1.0.0` · 前端在用：[client.ts:77](../../web-ui/src/api/client.ts#L77)（拼 URL 直接下载）
+`since v1.0.0`（旧名已废弃） · 前端在用：[client.ts:156](../../web-ui/src/api/client.ts#L156)（拼 URL 直接下载）
 
-`Content-Type: application/yaml`（**不是 JSON**）。
+`Content-Type: application/yaml`（**不是 JSON**）。封存文件的落盘路径是 `<plans_dir>/<task_id>/<plan_id>.yaml`。
 
 | 404 | 含义 |
 |---|---|
@@ -501,19 +528,24 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 > ⚠️ 前端处理 `plan_file_missing` 要有兜底文案（"封存文件已随 Pod 重建丢失"），否则用户看到的是天书。
 
-### `POST /api/cases/{id}/replay`
+### `POST /api/tasks/{task_id}/replay`
 
-`since v1.0.0` · 前端在用：[client.ts:74-77](../../web-ui/src/api/client.ts#L74)
+`since v1.0.0`（旧名已废弃） · 前端在用：[client.ts:152-155](../../web-ui/src/api/client.ts#L152)
 
-重跑一代：`gen+1`、新 LangGraph 线程 `case_id#gen`、`attempts` 从历史最大值续排、状态打回 `created`。接口内 `sleep(0.2)` + `drain()`，**响应可能数秒**。
+重跑一代（[graph.py:214-262](../../orchestrator/src/iqe_orchestrator/graph.py#L214) `replay_task`）：
+`gen+1`、新 LangGraph 线程 `{task_id}#{gen}`（[graph.py:266](../../orchestrator/src/iqe_orchestrator/graph.py#L266)）、
+`attempts` 从库里 `max_attempt_by_step` 续排、状态打回 `created`。接口内 `sleep(0.2)` + `drain()`，**响应可能数秒**。
+
+> ⚠️ 换代后要注意：重放会把 `progress` **整体覆盖**成 `{"gen":…, "replayed_at":…}`（[graph.py:258-260](../../orchestrator/src/iqe_orchestrator/graph.py#L258)），
+> 旧的 `cursor` / `step_status` / `loops` 键先清空、随着下一步 `_persist` 再长回来。详情页读 `progress` 要按"键可能缺"处理。
 
 | 结果 | HTTP | Body |
 |---|---|---|
-| 成功 | 200 | `{"ok":true,"case_id":"…","gen":2}` |
-| case 不存在 | **404** | `{"detail":"case_not_found"}` |
+| 成功 | 200 | `{"ok":true,"task_id":"…","gen":2}` |
+| task 不存在 | **404** | `{"detail":"task_not_found"}` |
 | 其它失败 | 404 | `{"detail":"replay_failed"}` |
 
-> ⚠️ 成功响应 `ok:true` **不代表跑成功**，只代表已启动。真结果要回查 `GET /api/cases/{id}`（`progress.gen` 与 `status`）。
+> ⚠️ 成功响应 `ok:true` **不代表跑成功**，只代表已启动。真结果要回查 `GET /api/tasks/{task_id}`（`progress.gen` 与 `status`）。
 
 ---
 
@@ -536,8 +568,8 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
  "registry_dir":"/usr/local/lib/python3.12/site-packages/iqe_orchestrator/common/data/workflows",
  "mode_rules":{"monitor":["scan"],"triage":["classify"],"reviewer":["gate1","gate2","gate3"],
                "remediation":["fix"],"reproduction":["evidence","verify"],
-               "regression":["check","bisect"],"ticketing":["create"],"reporting":["case","daily"]},
- "path_matrix":{"s1_observe_only":["triage:classify","reporting:case"], … 共 5 条}}
+               "regression":["check","bisect"],"ticketing":["create"],"reporting":["subtask","daily"]},
+ "path_matrix":{"s1_observe_only":["triage:classify","reporting:subtask"], … 共 5 条}}
 ```
 
 | 字段 | 说明 |
@@ -619,7 +651,7 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
            "lane":"shared","summary":"…","duties":[…],
            "output_fields":[{"name":"decision","type":"string","enum":["internal","external","none"]}, …],
            "branch_hints":[{"field":"decision","op":"==","value":"internal"}, …],
-           "required_input":["case_id","evidence_count"]}],
+           "required_input":["task_id","evidence_count"]}],
  "default_flow":{"key":"default","title":"默认编排：12 agent · 两分支三闸门","version":1,
                  "source":"builtin","nodes":[…],"edges":[…],"notes":[…]}}
 ```
@@ -659,7 +691,7 @@ body `{"title":"…","nodes":[…],"edges":[…]}`
 
 | 段 | 每项字段 |
 |---|---|
-| `cases` | `status` `signal` `plan_source` `n` |
+| `tasks` | `status` `signal` `plan_source` `n` |
 | `stages` | `stage` `status` `n` `avg_ms`(float，可为 null) |
 | `tickets` | `ticket_status` `n` |
 | `reviews` | `gate` `verdict` `n` |
@@ -674,20 +706,26 @@ body `{"title":"…","nodes":[…],"edges":[…]}`
 `since v1.0.0` · 前端在用：[client.ts:53](../../web-ui/src/api/client.ts#L53) → OverviewPage
 
 ```json
-{"cases":684,"stage_runs":3527,"plans":648,"evidence":6430,"dlq":9}
+{"cases":684,"tasks":684,"stage_runs":3527,"plans":648,"evidence":6430,"dlq":9,
+ "e2e_avg_ms":41213,"e2e_n":402}
 ```
 
-5 个全表 `count(*)`，无缓存。
+5 个全表 `count(*)` + 端到端时延两项，无缓存。
+
+> ⚠️ `cases` 与 `tasks` **同值**：数据源已经是只有一级的 `tasks` 表，`cases` 这个键名是为了不打断大屏/老前端而保留的**历史别名**
+> （[app.py:1387-1391](../../orchestrator/src/iqe_orchestrator/app.py#L1387) 的注释写明了这一点）。新代码请读 `tasks`，别拿 `cases` 当"还有一张案件表"的证据。
+> `e2e_avg_ms` 只统计 `closed` / `closed_rejected`（`blocked` 停在门口，算进去会把"系统跑多久"变成"人多久回来"）；
+> 没有关单任务时是 `null` 而不是 0，大屏要把"还没数据"和"快到 0 毫秒"分开显示。
 
 ### `GET /api/dlq`
 
 `since v1.0.0` · 前端在用：[client.ts:120](../../web-ui/src/api/client.ts#L120) → HealthPage
 
-`?limit=`（默认 20）。**只 select 7 列**（[app.py:329-333](../../orchestrator/src/iqe_orchestrator/app.py#L329)）：
+`?limit=`（默认 20）。**只 select 7 列**（[app.py:966-972](../../orchestrator/src/iqe_orchestrator/app.py#L966)）：
 
 | 字段 | 说明 |
 |---|---|
-| `id` `stage` `idempotency_key` `case_id` `reason` `created_at` | |
+| `id` `stage` `idempotency_key` `task_id` `reason` `created_at` | `task_id` 是 v2 收敛后的列名（007 之前这张表的这一列叫历史列名 `subtask_id`）；legacy 行可能为 `null` |
 | `body` | **`left(body,600)`** 截断的信封 JSON 文本，前端要 `try { JSON.parse }` |
 
 表里还有 `original_routing_key`、`redelivered` 两列**不返回**。
@@ -700,20 +738,23 @@ body `{"title":"…","nodes":[…],"edges":[…]}`
 
 | 字段 | 类型 | 默认 |
 |---|---|---|
-| `kind` | string **必填** | — `bad_command` \| `duplicate_command` |
+| `kind` | string **必填** | — `bad_command` \| `bad_payload` \| `duplicate_command`（三种去向不同：无绑定的 mode → broker 退回生产者 `unroutable_command`；mode 真但 `input` 空 → agent 侧拒收进 `q.dlq` `contract_violation`；真 mode + 同键投多次演幂等） |
 | `stage` / `mode` | string | `triage` / `classify` |
-| `case_id` | string\|null | `null` → 自动生成 `inject-<ulid>` |
+| `task_id` | string\|null | `null` → 自动生成 `inject-<ulid 前 12 位>`（v2 起注入也必须带任务标识，否则消息进死信） |
 | `step_id` / `attempt` | string / int | `x1` / `1` |
 | `publish_times` | int | 2（`duplicate_command` 时才生效） |
 
 内部 `sleep(2.5)` 后回查 DB，返回：
 
 ```json
-{"idempotency_key":"inject-01M8…:x1:1","case_id":"inject-01M8…",
+{"status":"published","idempotency_key":"inject-01M8A3K7:x1:1","task_id":"inject-01M8A3K7",
  "published":2,"evidence_rows":1,"dlq_rows":1}
 ```
 
-> ⚠️ 会**真实往总线发消息**，别在生产 case 列表旁随手点。缺 `kind` → 422。
+> `bad_command` 走 broker Basic.Return 时返回的是 `{"status":"unroutable","published":0,"routing_key":…,"mode_key":…,"reason":…}`，
+> 也是 **200**（这条接口本来就是「故意投坏消息」）。前端按 `status` 分支，不要按 HTTP 码判断"注入成功"。
+
+> ⚠️ 会**真实往总线发消息**，别在生产任务台账旁随手点。缺 `kind` → 422。
 
 ---
 
@@ -723,7 +764,7 @@ body `{"title":"…","nodes":[…],"edges":[…]}`
 |---|---|
 | `GET /` | **302** → `/ui/`（无 body）。书签/外部链接都靠它。镜像内 `web-ui/dist` 缺失时，这条被换成 **503** 纯文本「web-ui 未构建」（`web.py:77-82`）——两者互斥、代码里各注册一次 `GET /`，所以 `grep` 会看到两条 |
 | `GET /ui/` | Vue SPA `index.html`（`<div id="app">` + `/ui/assets/index-*.js`） |
-| `GET /ui/cases/{id}`、`/ui/plans`、`/ui/health` | 深链可用，回落到 `index.html` |
+| `GET /ui/tasks/{task_id}`、`/ui/plans`、`/ui/health` | 深链可用，回落到 `index.html`（旧书签 `/ui/cases/{id}` 由 SPA 路由回落，`web-ui/src/router.ts:15-18`） |
 | `GET /bigscreen3d` | **302** → `/bigscreen3d/`（`include_in_schema=False`，纯页面入口，所以不在 §2 索引表里） |
 | `GET /bigscreen3d/`、`/bigscreen3d/js/*.js` | 3D 大屏静态资源（仓库根 `bigscreen3d/`，与 IQE 同源，无需再配一个域）。查找顺序 `IQE_BIGSCREEN_DIR` → `<cwd>/bigscreen3d` → 包内 `iqe_orchestrator/bigscreen_dist`；目录不存在时**整条不挂载**，打不开就是 404，不会拿 SPA 兜底 |
 | `GET /docs` | Swagger UI（FastAPI 默认；`/openapi.json` 现在 43 个 path） |
@@ -767,7 +808,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 两个已知边界，别把工具的沉默当成安全：
 
 * **响应字段变动扫不到**（后端没写 `response_model`，OpenAPI 里响应无 schema）——这类 BREAKING **只能靠人工在 CHANGELOG 标注**，也是本文存在的首要理由。
-* 路径比较会把 `{case_id}` 与前端 `${encodeURIComponent(id)}` 归一为 `{}`；`${q(...)}` 视为 query 丢弃。写法偏离这两类的调用点可能扫不到。
+* 路径比较会把 `{task_id}` 与前端 `${encodeURIComponent(id)}` 归一为 `{}`；`${q(...)}` 视为 query 丢弃。写法偏离这两类的调用点可能扫不到。
 
 ### 8.2 版本递增规则
 
@@ -793,7 +834,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 |---|---|---|---|
 | 1 | `POST /api/scan`、`POST /api/report/daily` 失败也返回 **200**（`status:"blocked"`） | [scan.py:60-64](../../orchestrator/src/iqe_orchestrator/scan.py#L60) | 判 `body.status`，别只判 HTTP 码 |
 | 2 | `progress` blob 的键集**在运行中与完成后不同** | [graph.py:700](../../orchestrator/src/iqe_orchestrator/graph.py#L700) vs [:241](../../orchestrator/src/iqe_orchestrator/graph.py#L241) | 类型按并集写、字段全可空 |
-| 3 | 列表接口的 `stage_count`/`last_at` 在详情接口里没有 | [db.py:189](../../orchestrator/src/iqe_orchestrator/common/db.py#L189) | 两个 `CaseRow` 类型分开 |
+| 3 | 列表接口的 `stage_count`/`last_at` 在详情接口里没有 | [db.py:231-262](../../orchestrator/src/iqe_orchestrator/common/db.py#L231) | 两个 `TaskRow` 类型分开 |
 | 4 | `limit=-1` → **500 纯文本** | 线上实抓 | 前端夹住 `1..200` |
 | 5 | 时间格式 `+00:00` 与 `Z` 混用 | §1.4 | 统一转 `Date` 再比较 |
 | 6 | `evidence` 只有 `excerpt`（≤400 字符），无 `body` | [db.py:128](../../orchestrator/src/iqe_orchestrator/common/db.py#L128) | 文案写"节选" |
@@ -805,7 +846,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 ## 10. 巡检计划与 Jenkins（v1.2.0）
 
 **巡检是什么**：到点由编排层把一条 `monitor.scan` 命令投进 `q.agent.monitor.scan`，Monitor 去 Jenkins **只读**地拉构建结果，
-把失败变成观察项、够格的开成 case。整条链路没有任何触发构建、改 Jenkins 配置的接口。
+把失败变成观察项、够格的开成 task。整条链路没有任何触发构建、改 Jenkins 配置的接口。
 
 | 事实 | 出处 / 取值 |
 |---|---|
@@ -918,17 +959,19 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 ```jsonc
 // 200 —— 本轮台账 + Monitor 的计数（真实 Jenkins，plan 选了 1 条 pipeline，lookback=168h）
 {"exec_id":"01M8RY9MMCGK8A2G85HV31CQCT","scan_id":"01M8RY9MMCGK8A2G85HV31CQCV","status":"done",
- "counts":{"observed":9,"promoted":2,"suppressed":2,"cases_created":7,
+ "counts":{"dispatches":1,"observed":9,"promoted":2,"suppressed":2,"tasks_created":7,
            "errors_promoted":2,"observed_only":5,"plan_id":"01M8RY9MM9PYK5SHCCST8S95BV"},
  "error":null}
 ```
 
 | `counts` 键 | 含义 |
 |---|---|
+| `dispatches` | 这一轮向 monitor 下发了几次（一次巡检通常 1 次） |
 | `observed` | Monitor 在这一轮里看到的构建数 |
 | `promoted` / `suppressed` | 升级为观察项 / 判为噪声压掉的 |
-| `cases_created` | 真的开出来的 case 数（同一失败签名在窗口内只开一代，所以会小于 `promoted`） |
+| `tasks_created` | 真的开出来的 task 数（同一失败签名在窗口内只开一代，所以会小于 `promoted`）。旧文档里的 `cases_created` 已废弃 |
 | `errors_promoted` / `observed_only` | 其中 error 信号数 / 只记录不开案的 |
+| `plan_id` | 计划触发时带上（手动 `POST …/run` 也有） |
 
 - 拿不到 Jenkins 时 `status:"blocked"` + `error.code ∈ jenkins_not_configured / jenkins_auth / jenkins_not_found / jenkins_unreachable / jenkins_bad_response / jenkins_no_pipeline_readable`，
   HTTP **仍是 200**：前端必须判 `body.status`（呼应 §9 第 1 条）。blocked 不会打断调度循环。
@@ -950,7 +993,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
   "fire_reason":"manual",                     // schedule=到点自动 / manual=点了「立即执行」
   "pipelines":["iqe-agent-orchestrator_build-image"],
   "status":"done",                            // done / blocked / running（open 未 close）
-  "counts":{"observed":9,"promoted":2,"suppressed":2,"cases_created":7,
+  "counts":{"dispatches":1,"observed":9,"promoted":2,"suppressed":2,"tasks_created":7,
             "observed_only":5,"errors_promoted":2,"plan_id":"01M8RY9MM…"},
   "error":null,
   "started_at":"2026-12-01T13:56:49.421008+00:00",
@@ -1104,8 +1147,8 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 ```jsonc
 {"queue":"q.agent.monitor.scan","source":"orchestrator-memory","collected_at":1796133412688,
  "broker_reachable":true,"total":1,
- "items":[{"ts":1796133409432,"case_id":null,"mode":"monitor.scan",
-           "routing_key":"ci.cmd.monitor.scan","kind":"command"}]}
+ "items":[{"ts":1796133409432,"task_id":"task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
+           "mode":"monitor.scan","routing_key":"ci.cmd.monitor.scan","kind":"command"}]}
 ```
 
 ### `GET /api/bus/changes`
@@ -1137,12 +1180,12 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
    "reply_queue":"q.reply.monitor.scan","reply_depth":0,"reply_consumers":1,
    "dispatch_total":48,"rate_per_min":1.0,"avg_ms":374.6,
    "done_n":867,"late_n":1,"blocked_n":38,"dlq_total":0,
-   "status":"idle","progress":null,"started_at":null,"case_id":null,"last_decision":null}]}
+   "status":"idle","progress":null,"started_at":null,"task_id":null,"dispatch_task_id":null,"last_decision":null}]}
 ```
 
 | 字段 | 注意 |
 |---|---|
-| `status` | `idle` / `working` / `blocked` / `stale`；`working` 时 `progress`/`case_id`/`started_at` 才有值 |
+| `status` | `idle` / `working` / `blocked` / `stale`；`working` 时 `progress`/`task_id`/`dispatch_task_id`/`started_at` 才有值 |
 | `avg_ms` | 该 mode 的历史均值，**没有样本时为 `null` 语义**（首批请求前后别拿它画曲线） |
 | `blocked_n` | 累计 blocked 结果数，不是当前告警 |
 | `queue_depth` / `reply_depth` | broker 现值（含未 ack 之外的新消息），与 `GET /api/bus/queues` 的 `messages` 同口径 |
@@ -1159,7 +1202,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 契约细节在 `web-ui/docs/debug-send-api.md`，这里是服务端实测口径：
 
-- body：`{"mode","input"?,"case_id"?,"scenario"?,"skip_validation"=false,"timeout_s"?}`；
+- body：`{"mode","input"?,"task_id"?,"scenario"?,"skip_validation"=false,"timeout_s"?}`；
   `mode` 用**短名**（`scan`），写全名 `monitor.scan` 会被契约拒收；`timeout_s` 夹到 `1..120`。
 - **先校验后投递**：`mode` 不属于该 stage、或 `input` 不符合该 mode 的 input 契约 → **422**，一条都不发
   （避免往 DLQ 灌垃圾，那是运维最烦的噪声来源）：
@@ -1177,7 +1220,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 - 成功 **200**（实测 `monitor.scan`，走夹具：`payload` 没给非空 `jobs_filter`）：
 
 ```jsonc
-{"case_id":"mock-01M8RYBG3X2G","idempotency_key":"mock-01M8RYBG3X2G:s1:1",
+{"task_id":"mock-01M8RYBG3X2G","idempotency_key":"mock-01M8RYBG3X2G:s1:1",
  "stage":"monitor","mode":"scan","published":1,"status":"ok","latency_ms":410,
  "evidence_rows":1,"evidence":[{"id":16257,"stage":"monitor","kind":"log_excerpt","excerpt":"Started by upstream project …"}],
  "dlq_rows":0,"dlq_reason":null,"contract_errors":[],
@@ -1186,11 +1229,71 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
              "job":"os-staging-image","build":1201,"result":"SUCCESS","signal":"none","…":"…"}]}}
 ```
 
-- `status` ∈ `ok` / `rejected` / `timeout`；落库的 case 状态相应为 `mock_done` / `mock_rejected` / `mock_timeout`，
-  `case_id` 统一 `mock-` 前缀（`source="mock"`、`signal="error"`），台账里按前缀就能过滤、批量清。
+- `status` ∈ `ok` / `rejected` / `timeout`；落库的 task 状态相应为 `mock_done` / `mock_rejected` / `mock_timeout`（[app.py:1220-1222](../../orchestrator/src/iqe_orchestrator/app.py#L1220)，这三个是**演示专用的状态值**，不在 §5.1 的 16 态词表里），
+  `task_id` 统一 `mock-` 前缀（不给 `task_id` 时自动生成 `mock-<ulid 前 12 位>`，`source="mock"`），台账里按前缀就能过滤、批量清。
 - 与 `POST /api/ops/inject` 的分工：**别混用**。inject 是"故意发坏消息演练幂等与 DLQ"，payload 后端写死；
   本接口是"发一条**你给的**合法数据，看 agent 接不接、接了产出什么"。两者互不影响。
 - 只由页面点击触发，不进 PlanResolver / 调度器 —— 它不是编排的一部分。
+
+---
+
+## 12. 下发批次与 taskid 反查（v2.0.0）
+
+> **为什么需要这一节**：取消两级 taskid 之后，「一次下发给 monitor 的触发」不再是一张表、也没有 `/api/subtasks*`（已废弃）那样的二级端点族（那族已下线）。
+> 它只存在于两个地方：派生出来的每条 task 的 `dispatch_task_id` 列，以及 `scans.dispatch_task_ids`（007 补的 jsonb 列）。
+> 下面三个端点就是把这两处露出来给你对账用的。taskid 三段式的构造规则见 [07 §0.1](../architecture/07-通信契约总表.md)。
+
+### `GET /api/dispatches`
+
+`since v2.0.0` · 前端在用：[client.ts:145-146](../../web-ui/src/api/client.ts#L145)
+
+参数：`limit`（默认 50）。返回 `{"items":[…], "count": <items 长度>}`，一行 = **一次下发**（按 taskid 的第二段随机值聚合）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `trigger_rand` | string | 16 位十六进制小写 = taskid 第三段（**legacy 行会聚成一行空字符串 `""`**：老 id 里没有下划线，`split_part(task_id,'_',3)` 返回空串） |
+| `dispatch_count` | int | 这一组里出现过的不同 `dispatch_task_id` 数（正常是 1；不是 1 就说明有 id 撞了或数据被手工改过） |
+| `dispatch_task_id` | string\|null | `min(dispatch_task_id)`：这次下发的触发 id `task_<32位时间戳>_<rand16>`；legacy 那行是 `null` |
+| `task_count` | int | 这次下发派生出的 task 条数（1 条 pipeline → 1 条 task 后缀 `_0`；多条 → 每条各自带新的 16 位随机段） |
+| `closed_count` | int | 其中已进入 `closed` / `closed_rejected` 的条数（`blocked` 不算关掉） |
+| `first_at` / `last_at` | string(`+00:00`) | `min(created_at)` / `max(updated_at)` |
+
+来源：[db.py:264-279 `list_dispatches`](../../orchestrator/src/iqe_orchestrator/common/db.py#L264) · [app.py:527-534](../../orchestrator/src/iqe_orchestrator/app.py#L527)。
+判据：`task_count` 与 `closed_count` 相等 = 这批全部收敛；`task_count > closed_count` 且时间很久远 → 去 `GET /api/tasks?dispatch_task_id=…` 看卡在哪个 `status`。
+
+### `GET /api/trigger/{rand16}`
+
+`since v2.0.0` · 前端在用：[client.ts:147-149](../../web-ui/src/api/client.ts#L147)
+
+「日志 / DLQ / 大屏上只截到最后 16 位」时的反查入口。走表达式索引 `idx_tasks_trigger on tasks ((split_part(task_id, '_', 3)))`。
+
+| 结果 | HTTP | Body |
+|---|---|---|
+| 命中 | 200 | `{"trigger_rand":"ab12cd34ef56ab78","dispatch_task_id":"task_…_ab12cd34ef56ab78","task_count":3,"items":[…]}` |
+| 路径参数不是 16 位小写十六进制 | **422** | `{"detail":"rand16 需要 16 位十六进制小写"}`（校验在 [app.py:541](../../orchestrator/src/iqe_orchestrator/app.py#L541)，不是 FastAPI 的 `loc/msg` 数组） |
+| 没找到 | 404 | `{"detail":"trigger_rand_not_found"}` |
+
+`items[]` 每条 7 键：`task_id` `dispatch_task_id` `job` `build` `signal` `status` `scan_id`
+（[db.py:281-292 `find_by_trigger_rand`](../../orchestrator/src/iqe_orchestrator/common/db.py#L281)）；响应里的 `dispatch_task_id` 取的是**第一条**行算出来的（`dispatch_id_of(rows[0]["task_id"])`），
+所以 legacy 行排在最前时它是 `null`。
+
+### `GET /api/scans/{scan_id}`
+
+`since v2.0.0` · 前端在用：[client.ts:150-151](../../web-ui/src/api/client.ts#L150)
+
+一轮巡检的完整下钻（[app.py:556-583](../../orchestrator/src/iqe_orchestrator/app.py#L556)）：
+
+```jsonc
+{"scan":{… scans 全列，含 dispatch_task_ids …},
+ "dispatch_task_ids":["task_…_rand16", …],   // scans.dispatch_task_ids 有值就用它，否则从 tasks 表 distinct 出来
+ "trigger_rands":["rand16", …],               // 与上一一对应，现算
+ "tasks":[… 最多 200 条，字段同 GET /api/tasks 但不带 stage_count/last_at …],
+ "count": <tasks 长度>}
+```
+
+404：`{"detail":"scan_not_found"}`。
+`dispatch_task_ids` 的对账口径：**以 `tasks` 表为准**，`scans.dispatch_task_ids` 是 007 之后补写的列；
+007 之前建立的旧库这一列可能是 `[]`，端点会退回从 `tasks.dispatch_task_id` 聚合（代码注释里写明了这个取舍）。
 
 ---
 

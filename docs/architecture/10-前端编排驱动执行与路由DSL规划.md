@@ -15,7 +15,7 @@
 
 | 项 | 结论 |
 |---|---|
-| 核心痛点 | 今天双方都只是**软校验**：`graph.py:829` 与 `agents/runtime.py:_check_output` 违反契约只打 warn。agent 删掉 `decision` → 路由条件永不命中 → case 落 `default` 或 `route_unmatched`，错误现场是「路由没中」，不是「契约漂移」，排查成本极高 |
+| 核心痛点 | 今天双方都只是**软校验**：`graph.py:829` 与 `agents/runtime.py:_check_output` 违反契约只打 warn。agent 删掉 `decision` → 路由条件永不命中 → task 落 `default` 或 `route_unmatched`，错误现场是「路由没中」，不是「契约漂移」，排查成本极高 |
 | 解法 | 契约按 `(stage, mode, direction)` 独立版本化；workflow 编译时把**路由用到的字段定义**快照进 `contract_pin`；运行期按 pin 做**硬校验**，不符即 `output_contract_drift` 阻断当步 |
 | 为什么自包含 | pin 内联字段快照，运行时不查库、不依赖 agent 回传版本号；agent 新增字段不受影响（只校验 pin 声明的字段） |
 | 发布侧 | 契约 diff 自动分级：新增可选字段/放宽 enum = `compatible`（旧 pin 只告警），删字段/改类型/收窄 enum/新增必填 = `breaking`（旧 pin 阻断）；N8 反向依赖门禁在批次 4 |
@@ -444,7 +444,7 @@ publish(contracts):
 | B8 | `POST /api/workflows/{key}/run` | P2 | `workflow_key` 透传；`stale` 一律 409 |
 | B9 | `POST /api/workflows/{key}/upgrade-pins` | P2 | 升级 pin + 重新编译，返回 `changed/manual_fix` |
 
-`GET /api/runs/{run_id}` 不做（`cases/{id}/trace` + `/plan` 已覆盖）。
+`GET /api/runs/{run_id}` 不做（`tasks/{task_id}/trace` + `/plan` 已覆盖）。
 
 ### D 系统域（1 个）
 
@@ -494,11 +494,11 @@ publish(contracts):
 | 批 | 内容 | 人日 | 验收 |
 |---|---|---|---|
 | **1a 契约版本 + pin（已完成）** | `contract_versions.py`、账本、`stamp_contracts.py`、`Step.contract_pin`、V11/V12、`_pin_guard` 两层校验、`runtime.py` 修 mode | 1 | ✅ 12 条单测；`make gen-check` 含契约账本门禁 |
-| **1b 执行路由** | `routes`、V10、`_route_for` 求值 | 1.5 | 手写 `my_flow.yaml`：`fixed==true`、`confidence>=0.8`、`ticket_status in […]` 各跑一 case；删掉 `decision` 后 case 在 gate1 处 `output_contract_drift` |
+| **1b 执行路由** | `routes`、V10、`_route_for` 求值 | 1.5 | 手写 `my_flow.yaml`：`fixed==true`、`confidence>=0.8`、`ticket_status in […]` 各跑一条 task；删掉 `decision` 后 task 在 gate1 处 `output_contract_drift` |
 | **2 编译器 + 草稿** | `dagc.py`（写 pin）+ B5 + B1 + B2/B3/B4 | 1.5 | `s2_full` 往返等价；12 条非法图命中预期码 |
 | **3 契约版本** | `schema_versions` + diff 分级 + A1/A2/A3/A5 + 生成脚本 | 2 | gate1.output 加可选字段 → MINOR；删 `decision` → MAJOR 且列出受影响 workflow |
 | **4 发布** | `WORKFLOWS_WRITE_DIR` + B6/B7 + A6/N8 + stale | 2 | 发布即生效、重启仍在；force 后受影响 workflow 变 stale 且 run 被拒 |
-| **5 触发 + 运维** | B8 + B9 + D1 + A4/A7 | 1 | 指定 workflow 起 case；`upgrade-pins` 自动升字段仍在的、人工列出要改的 |
+| **5 触发 + 运维** | B8 + B9 + D1 + A4/A7 | 1 | 指定 workflow 起 task；`upgrade-pins` 自动升字段仍在的、人工列出要改的 |
 
 ---
 
@@ -529,7 +529,7 @@ publish(contracts):
 
 ## 13. 验收
 
-1. **路由三态**：布尔 / 数值 / 枚举集合各一 case，`route_taken` 的 `field/op/value/actual/pin_version` 正确。
+1. **路由三态**：布尔 / 数值 / 枚举集合各一例，`route_taken` 的 `field/op/value/actual/pin_version` 正确。
 2. **可空字段**：`is_regression: null` 不命中 `eq true/false`，落 `default`（pin `nullable: true`）。
 3. **删字段硬阻断**：把 `reviewer.gate1.output.decision` 从契约删掉（force）→ 旧 pin 的 `s2_full` 在 gate1 后 `output_contract_drift`，`blocked_reason` 含字段名与 pin 版本；**不得**走 `default`。
 4. **往返等价**：`s2_full.yaml` → DAG → 编译 → steps 与原文深度相等（忽略 `id/timeout_s`）。
@@ -570,7 +570,7 @@ publish(contracts):
 | `reproduction.evidence/verify` | `reproducible`($ref enum)、`fix_verified`(bool\|null)、`attempts`、`failing_tests` |
 | `regression.check/bisect` | `is_regression`(bool\|null)、`bisected`(bool)、`guilty_patch` |
 | `ticketing.create` | `ticket_status`(created/drafted/linked_duplicate/failed)、`priority`(P0–P3) |
-| `reporting.case` | 无业务分支字段 |
+| `reporting.subtask` | 无业务分支字段 |
 | `monitor.scan` | 触发器，不进 steps |
 
 ## 附录 C：变更分级算法

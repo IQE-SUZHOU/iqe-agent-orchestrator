@@ -8,11 +8,11 @@
 |---|---|
 | [00 · 代码结构与拆分](architecture/00-代码结构与拆分.md) | 设计概念落在哪个文件？为什么拆成两个子项目？共享层怎么同步？改契约要动哪几处？ |
 | [README · 设计总览](architecture/README.md) | 一句话架构、9 个部署单元、核心决策表、术语 |
-| [01 · 架构总览](architecture/01-架构总览.md) | 12 阶段两分支三闸门、组件拓扑、Case 状态机、设计原则 |
+| [01 · 架构总览](architecture/01-架构总览.md) | 12 阶段两分支三闸门、组件拓扑、task 状态机、设计原则 |
 | [02 · 消息总线与消息契约](architecture/02-消息总线与消息契约.md) | exchange/queue/binding、subject → routing key、信封、幂等键、DLX、权限矩阵 |
 | [03 · 编排层 LangGraph 设计](architecture/03-编排层LangGraph设计.md) | 两级编排来源、计划驱动的图、Validator V0–V9、LLMPlanner、Dispatch-Await、恢复与重放 |
 | [04 · Mock Agent 设计](architecture/04-Mock-Agent设计.md) | 8 个 Agent 代码模块 × 12 个 mode 的订阅/发布契约、剧本与夹具、闸门预检 |
-| [05 · 数据模型与部署演示](architecture/05-数据模型与部署演示.md) | 15 张表 DDL、部署拓扑与 env、演示脚本 D1–D16、观测 |
+| [05 · 数据模型与部署演示](architecture/05-数据模型与部署演示.md) | 21 张业务表 DDL、部署拓扑与 env、演示脚本 D1–D16、观测 |
 | [11 · 前后端部署与交付链路](architecture/11-前后端部署与交付链路.md) | 前端到底部署在哪？三种形态（生产 / all-in-one / 本地源码）怎么打怎么上？Jenkins 四个任务各干什么？出问题怎么验收与回滚？ |
 | [12 · 队列按 mode 拆分与跨团队强制边界](architecture/12-队列按mode拆分与跨团队强制边界.md) | 为什么靠字段约束挡不住跨团队越权？12+12 队列 / 12 个进程（8101–8112）/ 星型账号权限，L1 不可路由、L2 越权 403、L3 回程独占怎么现网自证？ |
 | [13 · 3D 大屏后端接口实现与差异裁决](architecture/13-3D大屏后端接口实现与差异裁决.md) | 大屏要的快照 / WS 实时通道 / 队列速率 / peek / e2e 怎么落地？两份接口文档冲突时怎么裁决（D1–D10）？ |

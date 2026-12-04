@@ -31,7 +31,7 @@
 | 6c 二分定位 | `regression:bisect` | 定位可疑 commit/PR（检索知识库） |
 | 7b 建单 | `ticketing:create` | 组装段落、定优先级/负责人、查重关联 |
 | 8b **闸门 3** | `reviewer:gate3` | 复核工单，可 needs_info 回 7b |
-| 9 报告与回写 | `reporting:case` | 结案报告，`kb_writes` 由编排层落库；日报由编排层汇总，不再经消息总线派单 |
+| 9 报告与回写 | `reporting.subtask` | 结案报告，`kb_writes` 由编排层落库；日报由编排层汇总，不再经消息总线派单 |
 
 测试类失败（签名族 `test:*`）不占重跑机位：external 分支从 5b 开始（`s3_test_no_repro`）。
 
@@ -75,7 +75,7 @@
 | [06-边界与待确认.md](06-边界与待确认.md) | 非目标、风险、从 Mock 到真实的替换点 |
 | [07-通信契约总表.md](07-通信契约总表.md) | **面向改契约的人**：拓扑/账号权限、信封逐字段、12 阶段逐一收发契约、事件、失败矩阵、北向 HTTP 与指标清单 |
 | [08-后端请求与编排逻辑.md](08-后端请求与编排逻辑.md) | **面向读代码的人**：进程装配、HTTP 层规则、触发链、Dispatch–Await 全链路与幂等分层、计划三级来源与 V0–V9、五节点图语义与状态机、持久化与并发、已知缺陷清单 |
-| [09-编排层节点元数据化与热更新方案.md](09-编排层节点元数据化与热更新方案.md) | **规划稿（未执行）**：节点全自定义的 `nodes.json` 规格、契约补到 mode 粒度、三层热更新与在飞 case 版本 pin、编辑/校验/发布接口、P0–P6 实施与验收 |
+| [09-编排层节点元数据化与热更新方案.md](09-编排层节点元数据化与热更新方案.md) | **规划稿（未执行）**：节点全自定义的 `nodes.json` 规格、契约补到 mode 粒度、三层热更新与在飞 task 版本 pin、编辑/校验/发布接口、P0–P6 实施与验收 |
 | [10-前端编排驱动执行与路由DSL规划.md](10-前端编排驱动执行与路由DSL规划.md) | **v4（P1 已落地）**：前端 DAG 即执行依据——契约按 mode 版本化（版本号系统生成的 UTC 时间戳 + sha256 指纹，账本 `contract-versions.json`，改契约必须带变更说明，`make gen-check` 拦），workflow 用 `contract_pin` 钉完整版本，运行期两层硬校验（契约漂移 `drift` 阻断、`compatible` 落后只告警、出参缺字段/类型/枚举越界即 `output_contract_drift`）；余下：`routes` 字段路由 DSL + `shape: free`、DAG→steps 编译器、N8 反向门禁（批次 1b–5，聊天域不做） |
 | [11-前后端部署与交付链路.md](11-前后端部署与交付链路.md) | 前端到底部署在哪、生产镜像怎么打怎么上、all-in-one 是什么口径、三种部署形态怎么选，以及 Jenkins 全自动链路的触发与回滚 |
 | [12-队列按mode拆分与跨团队强制边界.md](12-队列按mode拆分与跨团队强制边界.md) | 把「合同」从消息字段搬到 broker 边界：12+12 队列 + 12 个 agent 进程（8101–8112）+ 星型账号权限，L1 不可路由 / L2 越权 403 / L3 回程独占，三层强制的现网自证 |
@@ -87,8 +87,11 @@
 
 ## 6. 术语
 
-- **Case**：一个被跟踪的 CI 失败/回归/异常（`case_id` = ULID），从发现到关闭的全生命周期实体。
-- **Plan**：一次 Case 的执行路径（YAML）。`source=workflow`（命中 `workflows/*.yaml`）或 `source=llm`。
+- **task（任务）**：台账里唯一一级的实体——一个被跟踪的 CI 失败/回归/异常，从建行到 `closed` / `closed_rejected` / `blocked` 的全生命周期。
+  标识是三段式 taskid `task_<32位时间戳>_<16位随机>_<0 或另一个16位随机>`，规则的唯一真源是 [common/ids.py](../../orchestrator/src/iqe_orchestrator/common/ids.py)（口径见 [07 §0.1](07-通信契约总表.md)）。
+  `case_id` / `Case` 是 **007 之前的历史别名**，只出现在旧库与旧文档里，本套文档不再用它当术语。
+- **下发批次（dispatch）**：一次「向 monitor 下发扫描」的触发，id 是 `task_<32位时间戳>_<16位随机>`。它**不占 `tasks` 表行**，只归档在 `scans.dispatch_task_ids` 与每条派生 task 的 `dispatch_task_id` 列。
+- **Plan**：一条 task 的执行路径（YAML）。`source=workflow`（命中 `workflows/*.yaml`）或 `source=llm`。
 - **Workflow**：可复用的流程定义（`key/title/enabled/priority/match` + `steps`），人工编写、PR 评审。
 - **Step**：计划里的一步 = 一个 Agent + 一个 mode（`id` 在计划内唯一，输出按 `id` 存放）。
 - **Execution unit**：`stage:mode`，共 13 个（monitor 1 / triage 1 / reviewer 3 / remediation 1 /

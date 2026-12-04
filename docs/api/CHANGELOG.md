@@ -7,6 +7,70 @@
 
 ---
 
+## 未发布（任务标识换代：取消两级 taskid · 信封 v2）— 目标 `v2.0.0`
+
+> 代码节点：`364b5b8` 「P0.5 任务标识换代：取消 subtask 二级概念，taskid 三段式一把尺」（提交原文里的 subtask 指被取消的历史二级概念；含库内迁移 `migrations/007_single_task_id.sql`），
+> 前置 `0472fe4` 「任务标识成为信封一等字段」。id 规则的权威真源是 [common/ids.py](../../orchestrator/src/iqe_orchestrator/common/ids.py)，
+> 端点正文见 [README.md §12](README.md#12-下发批次与-taskid-反查v200)，数据字典见 [05 §1](../architecture/05-数据模型与部署演示.md)。
+> **一句话**：库里只有一张 `tasks` 表、只有一把 id（taskid），「一次下发给 monitor 的触发」不再是表里的一行。
+>
+> **版本号怎么算**：本批有 BREAKING（端点族改名 + 旧族下线），按末尾「版本递增」规则取 MAJOR。
+> 下面两个未发布 block（`v1.2.0` / `v1.1.0`）与本批在同一次发布里一起放出去，**发布版本号是 `v2.0.0`**，不再单独定版。
+> 本文件顶部「当前 API_VERSION：`v1.0.0`」不动：那一行记的是**已发布基线**，必须与 README 顶部、`openapi.snapshot.json` 的 `x_api_version` 三处一致
+> （判据：`make api-audit` 的 VERSION 检查，[tools/api_doc_audit.py:440-446](../../tools/api_doc_audit.py#L440)）；发布时才 bump。
+
+### ⚠️ BREAKING
+
+| # | 变更 | 细节 | 前端动作 |
+|---|---|---|---|
+| B5 | ❌ `/api/subtasks*` 一族端点下线（8 个） | 取消二级概念后 `subtasks` 表被 007 重命名成 `tasks`，路由同步改名：`/api/subtasks`、`/api/subtasks/{subtask_id}`、`…/detail`、`…/trace`、`…/plan`、`…/plan.yaml`、`…/evidence`、`…/replay` 全部改为 `/api/tasks…` 同名端点。更早一代的 `/api/cases*` 也已下线（004 之前的历史名） | `web-ui/src/api/client.ts` 已改（`:123-156`）；自研脚本 / 排障 curl 要一并改路径，旧路径现在是 **404**（FastAPI 路由不存在，返回 `{"detail":"Not Found"}`） |
+| B6 | ⚠️ id 只有一把尺：`task_id` 三段式 | `task_<32位时间戳>_<16位随机>_<0 或另一个16位随机>`；下发触发 id `task_<ts32>_<rand16>` **不占 `tasks` 行**，只出现在 `tasks.dispatch_task_id` 与 `scans.dispatch_task_ids` | 详情页不要再假设"触发 id 一列 + 派生 task 一列"两级结构；要按批次对账就显示 `dispatch_task_id`，按最后一 16 位搜索就走 `GET /api/trigger/{rand16}` |
+| B7 | ⚠️ 信封升到 v2：`task_id` 是硬要求 | 命令/结果信封 `schema` 常量 `v2`、`task_id` 必填；缺任务标识的结果消息直接被编排层 nack 进 `q.dlq`（`reason=missing_task_ref`）。**不再有 `subtask_id` 字段**，也**不再有「`task_id` 与 `subtask_id` 至少一个非空」这条旧规则**（那条是 `0472fe4` 世代的过渡口径，已废弃） | 只影响自己造消息的一方：`POST /api/ops/inject`（`task_id` 不给会自动生成 `inject-…`）、`POST /api/dev/agents/{stage}/send`、以及消费 `q.audit.*` 的外部探针。注入样例必须带 `task_id`，否则演示的是"进死信"而不是"跑通" |
+| B8 | ⚠️ 大屏帧里的键换代 | `flow` / `node_status` / `dlq` 帧里的历史键 `subtask_id` 换成 `task_id` + `dispatch_task_id`；legacy 行给 `null`（不是空串） | `bigscreen3d` 取键要改；裁决记录见 [13 文档 D11](../architecture/13-3D大屏后端接口实现与差异裁决.md) |
+| B9 | ⚠️ `POST /api/tasks/{task_id}/replay` 会清空 `progress` | 重放把 `progress` 整体覆盖成 `{"gen":…,"replayed_at":…}`（[graph.py:258-260](../../orchestrator/src/iqe_orchestrator/graph.py#L258)），旧键先没、随下一步 `_persist` 长回来 | 详情页读 `progress` 要按"键可能缺"处理，不要缓存整块 |
+
+### ❌ REMOVED
+
+| # | 端点 | 替代 |
+|---|---|---|
+| R1 | `GET /api/subtasks`（含 8 个子路径；已废弃的旧端点族） | `GET /api/tasks` 与 `GET /api/tasks/{task_id}/…`（字段表见 README §5） |
+| R2 | 响应键 `counts.cases_created`、`POST /api/scan` 响应里的 `cases` 数组（都已废弃） | `counts.tasks_created` 与 `tasks`；下发层另有 `dispatch_task_ids` / `dispatch_detail`（README §4） |
+| R3 | `GET /api/dispatches` 之前没有对等物：旧 pipeline 级 `tasks` 表（004 建、007 drop） | `GET /api/dispatches`（A27） |
+
+### 🆕 ADDED
+
+| # | 端点 | 用途 | 前端接入点 |
+|---|---|---|---|
+| A27 | `GET /api/dispatches` | 下发批次台账：`trigger_rand` / `dispatch_count` / `dispatch_task_id` / `task_count` / `closed_count` / `first_at` / `last_at`（legacy 行会聚成一行 `trigger_rand:""`） | `client.ts:145-146` → 下发批次视图 |
+| A28 | `GET /api/trigger/{rand16}` | 只记得 taskid 最后 16 位时反查那次下发与它的 task；不是 16 位小写 hex → **422** `rand16 需要 16 位十六进制小写`，查不到 → **404** `trigger_rand_not_found` | `client.ts:147-149` → 搜索框 |
+| A29 | `GET /api/scans/{scan_id}` | 单轮巡检下钻：`scan` + `dispatch_task_ids` + `trigger_rands` + `tasks` + `count`；404 `scan_not_found` | `client.ts:150-151` → 巡检页下钻 |
+
+### ♻️ COMPAT
+
+| # | 端点 | 变更 | 前端动作 |
+|---|---|---|---|
+| C4 | `GET /api/tasks` | 新增 `scan_id`、`dispatch_task_id` 两个过滤参数（既有 `status` / `signal` / `plan_source` / `limit` 不变） | 按批次对账直接传 `dispatch_task_id=task_<ts32>_<rand16>` |
+| C5 | `GET /api/tasks/{task_id}` | 响应新增 `dispatch_task_id` 与 `trigger_rand`（legacy 行是 `null`）；`task` 对象里多出 `task_report` / `pipeline` / `pipeline_url` / `dispatch_task_id` 四个列 | 只读展示；类型上加"可空" |
+| C6 | `GET /api/totals` | `cases` 键保留为 `tasks` 的**同值别名**（大屏 wire 契约），并新增 `tasks` / `e2e_avg_ms` / `e2e_n` | 新代码读 `tasks`；`cases` 留给没改的页面 |
+| C7 | `GET /api/dlq` | 行字段历史名 `subtask_id` → `task_id`（007 改名循环覆盖 `dlq` 表） | DLQ 面板取键改名 |
+
+> v1.1.0 block 里的 C3 写的是 `GET /api/cases/{id}/detail`：那是当时的路径名，同一份 `progress.nodes_version` 语义不变，
+> 现名是 `GET /api/tasks/{task_id}/detail`。**不要**照 C3 的旧路径写代码。
+
+### 📝 DOCS（同批）
+
+- 端点索引 46 → 49 行（README §2），新增 §12「下发批次与 taskid 反查」；§5 全部正文按 `tasks` 表 23 列 + 2 计算列重写，
+  并修正了 `client.ts` 的 UI 行号（任务族：131 / 141 / 144 / 156 / 153）。
+- 架构文档 02（消息契约、信封 v2、taskid 三段式）、05（数据字典对齐 001+007）、07（契约总表 §0.1 与北向接口表）、13（大屏 D11 裁决）按新口径重写。
+- **mode 名暂时不变**：结案报告这个 mode 现在仍叫 `reporting.subtask`（队列名 `q.agent.reporting.subtask` 同），
+  mode 身份换代是另一批事，本批**没有**把它改成 `reporting.task`。看到 `reporting.subtask` 不要当成文档没改干净。
+- `openapi.snapshot.json` **本轮未刷新**（刷新要 `make api-audit-update` 连一个跑着新代码的后端，属代码侧动作）。
+  当前快照仍是旧端点集：里面还有已废弃的 `/api/subtasks*`、没有 `/api/tasks/{task_id}/detail` 等改名后的路径，也没有 A27-A29。
+  **判据**：读现状用 README §2 与代码，别拿快照当现状；快照与 README 不一致时，先怀疑快照过期。
+- 已知工具盲区：后端没写 `response_model`，响应字段变动 `make api-audit` 扫不到，本文件必须人工标注（C5/C6 就是人工标注）。
+
+---
+
 ## 未发布（合并 `jsd_web_ui_3d`：巡检 + 消息总线 + 大屏）— 目标 `v1.2.0`
 
 > **全是新增端点**，一个既有字段都没动、一个既有参数都没改。合并进来的前端（`/ui/inspections`、`/ui/bus`、`/ui/debug`、`/bigscreen3d`）
@@ -66,7 +130,7 @@
 |---|---|---|---|
 | C1 | `GET /readyz` | 200 响应新增 `nodes_version`（生效的节点配置世代，形如 `2026-11-27.4`）与 `degraded_config`（`true` = PG 里的版本没读上来，正在跑镜像内基线） | 健康页可展示"配置世代"；`degraded_config=true` 要显式告警，**别当 ready 的正常态** |
 | C2 | `GET /api/config` | 新增 `nodes` 对象：`nodes_version` / `nodes_sha`（前 12 位）/ `nodes_origin` / `degraded_config` / `nodes_history[]`（本进程换过的世代，新 → 旧） | 只读展示即可；编辑入口等 P5，不要自己拼 PUT |
-| C3 | `GET /api/cases/{id}/detail` | `progress` 新增 `nodes_version`：这条 case **开跑时**钉住的配置世代（在飞期间发布新配置不会变） | 详情页可显示；**老 case 没有这个键**，按缺省处理（呼应 §9「progress 键集随运行状态变化」） |
+| C3 | `GET /api/cases/{id}/detail`（历史路径名，现名 `GET /api/tasks/{task_id}/detail`） | `progress` 新增 `nodes_version`：这条 task **开跑时**钉住的配置世代（在飞期间发布新配置不会变） | 详情页可显示；**老任务没有这个键**，按缺省处理（呼应 §9「progress 键集随运行状态变化」） |
 
 ---
 
@@ -89,24 +153,29 @@
 **没连 PG 时**：GET 照常返回默认值 + `storage:"none"`；PUT 在字段校验通过后才 503，页面可降级只读。
 
 **前端要改的一处**（已在本次前端提交内完成）：mode 键从自造别名改为后端真名——
-`triage.route→triage.classify`、`remediation.propose→remediation.fix`、`ticketing.file→ticketing.create`、`reporting.daily→reporting.case`（`reporting.daily` 仍是日报模式的真实键，只是不属于这 12 个 agent）。
+`triage.route→triage.classify`、`remediation.propose→remediation.fix`、`ticketing.file→ticketing.create`、`reporting.daily→reporting.case`（历史 mode 名；`reporting.daily` 仍是日报模式的真实键，只是不属于这 12 个 agent）。
 
 ### 🔧 FIXED（2026-11-30 全接口联调）
+
+> 本节是联调记录，**历史口径**：下面 F1/F4 里提到的 `case_id`、`/api/cases/{id}` 是当时的字段与路径名，现已废弃（现名 `task_id` / `/api/tasks/{task_id}`）。
 
 对着真后端（PG + RabbitMQ + 8 个 Agent）把前端 26 个调用逐个打过一遍，修掉的都是**文档与前端**的问题，接口本身没有改动：
 
 | # | 对象 | 现象 | 处理 |
 |---|---|---|---|
-| F1 | README 索引表 UI 列 | **14 行行号漂移**（如 `/api/config` 标 `client.ts:39`，那里是 `q()` 辅助函数）；`/api/ops/inject`、`/api/daily-report` 在用却标「—」；`/api/cases/{id}` 标了「前端在用」，但前端只调 `/detail`（4 段详情早已被 11 段 detail 取代） | 按当前 `client.ts` 重新生成行号；两处补 ✅；`/api/cases/{id}` 改标「前端未用」，正文同步说明留给排障脚本 |
+| F1 | README 索引表 UI 列 | **14 行行号漂移**（如 `/api/config` 标 `client.ts:39`，那里是 `q()` 辅助函数）；`/api/ops/inject`、`/api/daily-report` 在用却标「—」；`/api/cases/{id}`（历史路径名）标了「前端在用」，但前端只调 `/detail`（4 段详情早已被 11 段 detail 取代） | 按当前 `client.ts` 重新生成行号；两处补 ✅；`/api/cases/{id}` 改标「前端未用」，正文同步说明留给排障脚本 |
 | F2 | `tools/api_doc_audit.py` | 只发现「标了在用但搜不到」，发现不了「行号指到别的接口」和「标了未用却在调」 | 新增 `UI-LINE`（行号必须落在调用本端点的那一行 ±1）与 `UI-MARK`（标 — 却在调）两类检查；`/api/chat` 进 `PLANNED_CALLS`（契约已定、后端未实现，前端默认 mock）、`/metrics` 进 `LINK_ONLY`（只作地址速查外链） |
 | F3 | `web-ui/src/api/client.ts` | `workflowDraft()` 默认 key 是 `default` —— 那是内置只读流程，照着默认值 PUT 必 403 | 默认改 `draft`，与画布、后端可写草稿键一致 |
-| F4 | `web-ui/src/pages/OpsPage.vue` | `bad_command` 若复用已被消费过的幂等键，消息在 Agent 的 claim/`has_result` 层就 ack 了，走不到契约校验，**不进 DLQ**，页面仍报「注入完成」 | 改为 warning：提示换 `case_id` / `step_id` / `attempt` 再试；种类说明补「幂等键必须没被消费过」 |
+| F4 | `web-ui/src/pages/OpsPage.vue` | `bad_command` 若复用已被消费过的幂等键，消息在 Agent 的 claim/`has_result` 层就 ack 了，走不到契约校验，**不进 DLQ**，页面仍报「注入完成」 | 改为 warning：提示换 `task_id`（当时还叫 `case_id`，历史名）/ `step_id` / `attempt` 再试；种类说明补「幂等键必须没被消费过」 |
 
 > 联调口径：`/api/workflows/drafts/draft` 首次 GET 404 属正常（还没存过草稿），前端落回内置流程；`/api/daily-report` 404 = 该日无日报，页面显示「没有日报」而不是报错。
 
 ---
 
 ## v1.0.0 — 2026-11-27（当前基线，代码 `f0004df`，线上 `e429b0f7`）
+
+> **本节是已发布基线的历史记录**：里面的 `case` / `/api/cases*` / `/ui/cases/{case_id}` 都是当时的名词与路径名，
+> 现已废弃（现行名词见本文件顶部的 v2 块与 README §2）。保留原文是为了让老脚本能对上前端当时的行为，不要照抄到新代码。
 
 **这是接口文档首次成文。** 自本条起，24 个端点被冻结为基线，任何改动都必须在此追加条目。
 
@@ -115,7 +184,7 @@
 | # | 变更 | 细节 | 前端动作 |
 |---|---|---|---|
 | B1 | ❌ `GET /` 不再是服务端 HTML 页面 | 原来是 `HTMLResponse` 首页；现在 **302 → `/ui/`**，且 `include_in_schema=False`，**不再出现在 `/openapi.json`** | 不要用 `fetch("/")` 解析 HTML。要拿数据用 `/api/totals` |
-| B2 | ❌ `GET /ui/cases/{case_id}` 不再返回服务端渲染 HTML | URL 保留但由 SPA 回落到 `index.html`（对无 JS 客户端 / 抓取器是破坏的） | 直接跳 `#/` 外的 SPA 路由即可；需要数据用 `/api/cases/{id}/detail` |
+| B2 | ❌ `GET /ui/cases/{case_id}`（历史路径名）不再返回服务端渲染 HTML | URL 保留但由 SPA 回落到 `index.html`（对无 JS 客户端 / 抓取器是破坏的） | 直接跳 `#/` 外的 SPA 路由即可；需要数据用 `/api/cases/{id}/detail` |
 | B3 | ❌ `GET /ui/plans`、`GET /ui/health` 同上 | 服务端渲染页被删，改由 SPA 接管同名路径 | 同上 |
 | B4 | ⚠️ Jinja 模板层整体下线 | `app.py` 不再 import `Jinja2Templates` | 任何依赖 HTML 页面的脚本/测试都要改用 `/api/*` |
 
@@ -123,7 +192,7 @@
 
 | # | 端点 | 用途 | 前端接入点 |
 |---|---|---|---|
-| A1 | `GET /api/cases/{id}/detail` | 详情页 11 段一次取齐（替代服务端拼装） | `client.ts:73` → CaseDetailPage |
+| A1 | `GET /api/cases/{id}/detail`（历史路径名） | 详情页 11 段一次取齐（替代服务端拼装） | `client.ts:73` → CaseDetailPage |
 | A2 | `GET /api/totals` | 首页 5 个 KPI | `client.ts:53` → OverviewPage |
 | A3 | `GET /api/counters` | 指标文本走 `/api` 前缀 | `client.ts:50` → HealthPage |
 | A4 | `GET /api/config` | 4 个开关快照 | `AppShell.vue:39`（**裸 fetch，未走 client.ts**） |
@@ -142,13 +211,15 @@
 
 ## v0 — 2026-11-27 之前（未成文，仅追溯 3 条）
 
+> 追溯条目，**历史口径**：里面的 `Case` 与 `/api/cases/{id}/plan.yaml` 都是当时的名词与路径名，现已废弃。
+
 > 接口文档此前不存在，**更早的变更没有完整记录**。下面是从 git 里能确证的、对前端有影响的节点，仅作背景，不作为契约依据。
 
 | 提交 | 影响 | 追溯标记 |
 |---|---|---|
 | `619386c` refactor: 8 Agent / 13 mode 新模型 | `mode_rules` 从 6 stage 扩到 8 stage × 13 mode；`/api/workflows` 的 `mode_rules` 内容变化 | ⚠️ 消费 `mode_rules` 的代码要按 13 mode 遍历 |
-| `619386c` 同上 | Case `status` 词表扩到 16 个 | ♻️ 前端状态映射表需补齐（未知状态要有兜底显示） |
-| `b41bf24` refactor: 拆分为 orchestrator / agents 两个自包含子项目 | `GET /api/cases/{id}/plan.yaml` 引入（此前无计划原文下载） | 🆕 |
+| `619386c` 同上 | `status` 词表扩到 16 个（当时实体还叫 Case，历史口径） | ♻️ 前端状态映射表需补齐（未知状态要有兜底显示） |
+| `b41bf24` refactor: 拆分为 orchestrator / agents 两个自包含子项目 | `GET /api/cases/{id}/plan.yaml`（历史路径名）引入（此前无计划原文下载） | 🆕 |
 
 ---
 
@@ -170,7 +241,7 @@
 ### ⚠️ BREAKING
 | # | 变更 | 细节 | 前端动作 |
 |---|---|---|---|
-| B1 | `GET /api/xxx` 删除字段 `foo` | 该字段自本版本起不再返回 | `types.ts` 删 `foo`；`CaseDetailPage.vue` 的显示改为 … |
+| B1 | `GET /api/xxx` 删除字段 `foo` | 该字段自本版本起不再返回 | `types.ts` 删 `foo`；`TaskDetailPage.vue` 的显示改为 … |
 
 ### 🆕 ADDED
 …

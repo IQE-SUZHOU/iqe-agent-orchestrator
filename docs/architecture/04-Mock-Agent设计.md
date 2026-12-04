@@ -8,7 +8,7 @@
 | 2 分诊 | `triage:classify` | 6c 补丁定位 | `regression:bisect` |
 | 3 分流闸门 | `reviewer:gate1` | 7b 建单 | `ticketing:create` |
 | 4a 自动修复 | `remediation:fix` | 8b 工单闸门 | `reviewer:gate3` |
-| 4b 受控复现 | `reproduction:evidence` | 9 报告 | `reporting:case` |
+| 4b 受控复现 | `reproduction:evidence` | 9 报告 | `reporting:subtask` |
 | 5a 修复验证 | `reproduction:verify` | 9 日报 | 编排层汇总（不再是 agent mode） |
 | 5b 回归判定 | `regression:check` | | |
 
@@ -22,7 +22,7 @@
    `ctx.kb`，不直接碰总线；因此可以脱离 MQ/DB 单测（`ci-selfcheck` 就是这么跑的）。
 3. **业务是 Mock，骨架是真的**：消息拓扑、契约校验、四层幂等、超时重试、回炉、DLQ、证据落库都是真实代码；
    只有"结论从哪来"换成了确定性夹具。
-4. **写权最小化**：Agent 只写 `evidence` 与 `msg_dedup`；业务表（cases / reviews / tickets / kb_entries …）
+4. **写权最小化**：Agent 只写 `evidence` 与 `msg_dedup`；业务表（tasks / reviews / tickets / kb_entries …）
    由编排层收到 result 后写。Reporting 想把经验写进知识库，只能放进输出的 `kb_writes`。
 5. **结论词优先于夹具**：闸门的机械预检不过时恒为 `needs_info` / `rework`；夹具只能在"机械结论为 approve"时
    把结论改严（或 `force=true` 强制覆盖），**不能把该拒绝的改成通过**。
@@ -75,7 +75,7 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 场景文件缺失                → Blocked(source_unavailable)（只有 scenario=default 才允许回落 default.json）
 ```
 
-`counts` 里固定带 `total/success/error/suppressed/promoted`，编排层用它判断"这轮要不要建 Case"。
+`counts` 里固定带 `total/success/error/suppressed/promoted`，编排层用它判断"这轮要不要建 task"。
 
 ### 3.2 triage（阶段 2）
 
@@ -192,7 +192,7 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 
 规则：
 
-1. `TICKET_AUTOCREATE=false` → `ticket_status=drafted`，`external_key=DRAFT-<case前6位>`。
+1. `TICKET_AUTOCREATE=false` → `ticket_status=drafted`，`external_key=DRAFT-<task_id 前 6 位>`。
 2. 夹具或上游 `duplicate_of` 非空 → `linked_duplicate`，不另建单。
 3. 优先级：回归且有 guilty patch → `P1`；driver + 可复现 → `P1`；test/environment + 可复现 → `P2`；
    不可复现或 flaky → `P3`；其余 → `P2`。
@@ -202,10 +202,10 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 
 | 项 | 内容 |
 |---|---|
-| 命令 / 结果 | `ci.cmd.reporting.case` / `ci.result.reporting` |
-| 输入 | `case`：`case_id` |
-| 输出 | `case`：`report_md` `metrics` `kb_writes[]` |
-| 数据源 | 全部是 Postgres（cases / stage_runs / evidence / scans），剧本不做推理 |
+| 命令 / 结果 | `ci.cmd.reporting.subtask` / `ci.result.reporting` |
+| 输入 | `subtask`：`task_id` |
+| 输出 | `subtask`：`report_md` `metrics` `kb_writes[]` |
+| 数据源 | 全部是 Postgres（tasks / stage_runs / evidence / scans），剧本不做推理 |
 
 > 日报不再是本 Agent 的 mode：由编排层汇总生成（`orchestrator/reporting.py::trigger_daily`），不再经消息总线派单。
 
@@ -224,7 +224,7 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 | 谁 | 写什么 | 表 |
 |---|---|---|
 | Agent | 动作证据、幂等 claim、阻塞原因 | `evidence`、`msg_dedup` |
-| 编排层 | Case、阶段运行、闸门结论、修复、验证、回归、工单、知识库条目 | `cases` `stage_runs` `reviews` `remediations` `verifications` `regressions` `tickets` `kb_entries` |
+| 编排层 | task、阶段运行、闸门结论、修复、验证、回归、工单、知识库条目 | `tasks` `stage_runs` `reviews` `remediations` `verifications` `regressions` `tickets` `kb_entries` |
 
 证据 `kind`：`scan` / `triage` / `review` / `fix` / `repro_plan` / `repro_log` / `regression` / `ticket` / `report` / `blocked`。
 一条动作一条证据，`payload` 里带夹具场景名，便于"这条结论是哪份夹具出的"。

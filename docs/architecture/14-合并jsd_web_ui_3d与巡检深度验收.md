@@ -95,7 +95,7 @@ lookback / 168 / daily / tz。
 ```
 POST /api/inspections                      → 201，strategy_text "每 1 小时一轮"
 POST /api/inspections/{id}/run?wait=true   → 200，3.2s
-   counts: observed 9 / promoted 2 / suppressed 2 / cases_created 7
+   counts: observed 9 / promoted 2 / suppressed 2 / cases_created 7   # 历史口径：当时键名，现名 tasks_created
            errors_promoted 2 / observed_only 5
 GET  /api/jenkins/status                   → configured=true reachable=true jobs=45
 GET  /api/inspections                      → strategies 5 项，inspection_tick_s 15，scheduler_enabled true
@@ -352,15 +352,15 @@ ID=$(curl -s -XPOST $BASE/api/inspections -H 'content-type: application/json' -d
       "pipelines":["report-boot","trigger_job"],"lookback":"2h"}' | jq -r .plan_id)
 curl -s -XPOST "$BASE/api/inspections/$ID/run?wait=true" | jq '{status,counts}'
 curl -s "$BASE/api/inspections/$ID/execs" | jq '.items[0] | {fire_reason,status,counts}'
-curl -s "$BASE/api/cases?limit=12" | jq '[.items[]|{case_id,source,job}] | .[0:3]'
+curl -s "$BASE/api/tasks?limit=12" | jq '[.items[]|{task_id,dispatch_task_id,source,job}] | .[0:3]'
 ```
 
 判定：`status="done"`、`error:null`、`counts.observed > 0`、台账里 `fire_reason` 有 `manual`。
 **`source` 不在 `run` 的响应里**——`run` 只回 `exec_id/scan_id/status/counts/error`；
-「数据是不是真 Jenkins」要看落库案件的 `source`，期望 `jenkins` 而不是 `mock-jenkins`
+「数据是不是真 Jenkins」要看落库 task 的 `source`，期望 `jenkins` 而不是 `mock-jenkins`
 （`agents/src/iqe_agents/monitor/playbook.py`：命令里带 `inspection`+`jobs_filter` 才走真
-Jenkins，只有 `scan_id/lookback` 走夹具）。实测一轮：`observed:19`、`cases_created:11`、
-案件 `source:"jenkins"`、`job:"report-boot"`。
+Jenkins，只有 `scan_id/lookback` 走夹具）。实测一轮：`observed:19`、`cases_created:11`（历史口径：现名 `tasks_created`）、
+task `source:"jenkins"`、`job:"report-boot"`。
 任何一步回 `blocked` 都要看 `payload.error.code` 是不是 `jenkins_*`，不要靠"页面有数据"下结论。
 
 
@@ -406,9 +406,9 @@ Jenkins，只有 `scan_id/lookback` 走夹具）。实测一轮：`observed:19`�
 ### 8.3 全链路自证（巡检之外的主链路）
 
 `POST /api/scan {"scenario":"new_failure","wait":true}` → `status:"done"`、
-`counts {observed:3, promoted:1, cases_created:3, errors_promoted:1, observed_only:2}`、`error:null`；
-随后 `GET /api/cases` 里这些案件全部走到 `closed`（12 个 mode 接力走完，没有停在 `blocked`）。
-案件 `source` 同时能看到 `jenkins`（巡检来的）和 `mock-jenkins`（演示扫描来的），这是预期的两套入口，不是脏数据。
+`counts {observed:3, promoted:1, cases_created:3, errors_promoted:1, observed_only:2}`（历史口径：现名 `tasks_created`）、`error:null`；
+随后 `GET /api/tasks` 里这些 task 全部走到 `closed`（12 个 mode 接力走完，没有停在 `blocked`）。
+task `source` 同时能看到 `jenkins`（巡检来的）和 `mock-jenkins`（演示扫描来的），这是预期的两套入口，不是脏数据。
 
 `/api/dlq` 里现存 55 条，最后一条落在 `14:21`（`expired`），再往上是 11-30 的
 `contract_violation: 'classify' was expected` —— 那是 mode 拆分之前旧信封的存量，
