@@ -2,10 +2,10 @@
 
 约定：
 - msg_type: command（编排层→Agent） | result（Agent→编排层） | event（可观测事件）
-- idempotency_key = `<subtask_id 或 run_id>:<step_id>:<attempt>`，全链路唯一
-- correlation_id = subtask_id（Case 类消息）或 run_id（扫描/日报类消息）
-- 任务标识：命令必须带 subtask_id 或 task_id（monitor 扫描无 subtask，用 task_id）；
-  回执（result）按命令原样回带两个字段，可按任务追全链路
+- idempotency_key = `<task_id 或 run_id>:<step_id>:<attempt>`，全链路唯一
+- correlation_id = task_id（task 类消息）或 run_id（扫描/日报类消息）
+- 任务标识只有一把尺：task_id。monitor 下发带的是触发 id（task_<ts32>_<rand16>，不占 tasks 行）；
+  task 类消息带三段式 task id（见 common/ids.py）。回执按命令原样回带 task_id，缺了进死信。
 """
 
 from __future__ import annotations
@@ -58,14 +58,12 @@ def validate(instance: dict, filename: str = "envelope.schema.json") -> None:
 
 
 def has_task_ref(env: dict) -> bool:
-    """消息是否携带任务唯一标识（``task_id`` 或 ``subtask_id`` 至少一个非空）。
+    """消息是否携带任务标识 ``task_id``（唯一口径，不再二选一）。
 
     这是与 Agent 约定死的追踪下限：命令构造期缺了就拒绝投递；消费侧收到了就判非法，
     nack 进死信（编排层收 result、Agent 收 command 两侧同一口径）。
     """
-    return bool(
-        str(env.get("task_id") or "").strip() or str(env.get("subtask_id") or "").strip()
-    )
+    return bool(str(env.get("task_id") or "").strip())
 
 
 def dump(env: dict) -> bytes:
@@ -87,21 +85,18 @@ def _base(
     correlation_id: str,
     payload: dict,
     run_id: str | None,
-    subtask_id: str | None,
-    task_id: str | None = None,
+    task_id: str | None,
     scenario_hint: str | None,
 ) -> dict:
     return {
         "msg_id": ulid(),
         "msg_type": msg_type,
-        "schema": "v1",
+        "schema": "v2",
         "produced_at": now_iso(),
         "produced_by": produced_by,
         "correlation_id": correlation_id,
         "run_id": run_id,
-        "subtask_id": subtask_id,
-        # 任务唯一标识是一等字段：monitor 扫描没有 subtask_id，此时必须靠 task_id 定位；
-        # subtask 类消息两者都带（subtask 可回溯到 task），回执按命令原样回带。
+        # 任务标识是一等字段：monitor 走触发 id，task 类走三段式 task id；回执按命令原样回带。
         "task_id": task_id,
         "stage": stage,
         "scenario_hint": scenario_hint,
@@ -117,24 +112,21 @@ def make_command(
     run_id: str,
     step_id: str,
     attempt: int,
-    subtask_id: str | None = None,
     task_id: str | None = None,
     mode: str | None = None,
     priority: int = 5,
     ttl_ms: int | None = None,
     scenario_hint: str | None = None,
 ) -> dict:
-    # 追踪下限：任何一条发给 agent 的命令都必须能用 task_id 或 subtask_id 唯一定位。
-    # monitor 扫描（一个 pipeline 一个 task）走 task_id；Case 类走 subtask_id（同时带 task_id）。
-    if not has_task_ref({"task_id": task_id, "subtask_id": subtask_id}):
-        raise ValueError("命令信封必须携带 subtask_id 或 task_id，否则任务流转无法追踪")
+    # 追踪下限：命令必须带 task_id —— monitor 带触发 id，其余带三段式 task id。
+    if not has_task_ref({"task_id": task_id}):
+        raise ValueError("命令信封必须携带 task_id，否则任务流转无法追踪")
     env = _base(
         "command",
         produced_by="orchestrator",
         stage=stage,
-        correlation_id=subtask_id or run_id,
+        correlation_id=task_id or run_id,
         run_id=run_id,
-        subtask_id=subtask_id,
         task_id=task_id,
         scenario_hint=scenario_hint,
         payload=dict(payload),
@@ -143,7 +135,7 @@ def make_command(
         {
             "step_id": step_id,
             "attempt": attempt,
-            "idempotency_key": f"{subtask_id or run_id}:{step_id}:{attempt}",
+            "idempotency_key": f"{task_id or run_id}:{step_id}:{attempt}",
             "ttl_ms": ttl_ms or cfg.ttl_ms,
             "priority": max(0, min(9, priority)),
         }
@@ -168,7 +160,6 @@ def make_result(
         stage=command["stage"],
         correlation_id=command["correlation_id"],
         run_id=command.get("run_id"),
-        subtask_id=command.get("subtask_id"),
         task_id=command.get("task_id"),
         scenario_hint=command.get("scenario_hint"),
         payload={
@@ -202,7 +193,6 @@ def make_event(
     data: dict,
     correlation_id: str,
     produced_by: str = "orchestrator",
-    subtask_id: str | None = None,
     task_id: str | None = None,
     run_id: str | None = None,
 ) -> dict:
@@ -214,7 +204,6 @@ def make_event(
         stage="none",
         correlation_id=correlation_id,
         run_id=run_id,
-        subtask_id=subtask_id,
         task_id=task_id,
         scenario_hint=None,
         payload=payload,

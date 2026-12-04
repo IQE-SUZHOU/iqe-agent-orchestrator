@@ -1,5 +1,5 @@
 {
-  "subtask_id": "demo-subtask-internal",
+  "task_id": "demo-task-internal",
   "build": 1243,
   "source": "mock-jenkins",
   "job": "os-staging-image",
@@ -15,7 +15,7 @@
   ],
   "requested_focus": null,
   "remediation": {
-    "subtask_id": "demo-subtask-internal",
+    "task_id": "demo-task-internal",
     "fixed": true,
     "change_type": "script",
     "target": "ci/scripts/staging_install.sh",

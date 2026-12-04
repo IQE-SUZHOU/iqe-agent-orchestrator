@@ -61,10 +61,10 @@ FLOWS = {
 }
 
 # ⑥⑧ 两步的必填清单，抄的是 stage-contracts.json 的 required
-REQUIRED_INPUT = {"classify": ["subtask_id", "job", "signal", "signature", "source"]}
+REQUIRED_INPUT = {"classify": ["task_id", "job", "signal", "signature", "source"]}
 REQUIRED_OUTPUT = {
     "classify": [
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "duplicate_of",
@@ -85,7 +85,7 @@ SUMMARY = {"classify": ["rca", "path", "component", "confidence"]}
 
 SAMPLE = {
     "classify": {
-        "subtask_id": "demo-subtask-external",
+        "task_id": "demo-task-external",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -112,7 +112,7 @@ SAMPLE = {
             "locked_resource": "sut-gfx1151-01",
             "family": "driver:crash",
             "component": "driver",
-            "scan_id": "scan-demo-demo-subtask-external",
+            "scan_id": "scan-demo-demo-task-external",
             "branch": "master",
             "duration_s": 1012,
             "started_at": "2026-11-25T04:20:00Z",
@@ -156,7 +156,7 @@ DEFAULT_RULE = (
     "规则库未命中，按 unknown 保守走内部，等闸门 1 要更多证据",
 )
 
-# 已知问题库：signature → KB 编号（命中则直接判重，不再新建 subtask）
+# 已知问题库：signature → KB 编号（命中则直接判重，不再新建 task）
 KNOWN_ISSUES = {
     "driver:crash:877804487963": "KB-2026-1103",
     "toolchain:compile-error:26e973278578": "KB-2026-1077",
@@ -168,7 +168,7 @@ async def mock_process(
 ) -> tuple[str, dict, list, dict | None]:
     """classify：规则库优先，未命中才假装调一次 LLM；置信度按证据密度修正。"""
     signature = str(inp.get("signature") or "")
-    subtask_id = inp.get("subtask_id") or env.get("subtask_id") or "demo-subtask"
+    task_id = inp.get("task_id") or env.get("task_id") or "demo-task"
     context = inp.get("context") or {}
 
     rca, component, path, os_stage, why = DEFAULT_RULE
@@ -190,7 +190,7 @@ async def mock_process(
     if scenario == "known_issue":
         duplicate_of = KNOWN_ISSUES.get(signature)
         confidence = max(confidence, 0.90)
-        notes.append(f"命中已知问题库 {duplicate_of}：只挂靠，不新建 subtask")
+        notes.append(f"命中已知问题库 {duplicate_of}：只挂靠，不新建 task")
     elif scenario == "infra_flaky":
         rca, component, path = "infrastructure", "infra", "internal"
         confidence = min(confidence, 0.66)
@@ -213,7 +213,7 @@ async def mock_process(
         ev_refs.append(evidence("key_frame", f"关键帧 {i}: {str(frame)[:60]}"))
 
     out = {
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "rca": rca,
         "component": component,
         "path": path,
@@ -328,10 +328,10 @@ def load(body: bytes) -> dict:
     return env
 
 
-def make_command(*, mode: str, input_obj: dict, subtask_id: str | None, scenario: str) -> dict:
+def make_command(*, mode: str, input_obj: dict, task_id: str | None, scenario: str) -> dict:
     """编排层视角：一条命令 = stage + mode + input + 幂等键。"""
     step_id = f"{STEPS[mode]}_d{uuid.uuid4().hex[:4]}"
-    run_id = f"R-demo-{subtask_id or STAGE}"
+    run_id = f"R-demo-{task_id or STAGE}"
     return {
         "msg_id": uuid.uuid4().hex.upper()[:26],
         "msg_type": "command",
@@ -340,7 +340,7 @@ def make_command(*, mode: str, input_obj: dict, subtask_id: str | None, scenario
         "produced_by": "orchestrator",
         "correlation_id": run_id,
         "run_id": run_id,
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "stage": STAGE,
         "scenario_hint": scenario,
         "payload": {"mode": mode, "input": input_obj},
@@ -380,7 +380,7 @@ def make_result(
         "produced_by": STAGE,
         "correlation_id": command["correlation_id"],
         "run_id": command["run_id"],
-        "subtask_id": command.get("subtask_id"),
+        "task_id": command.get("task_id"),
         "stage": STAGE,
         "scenario_hint": command.get("scenario_hint"),
         "payload": payload,
@@ -631,7 +631,7 @@ class AgentWorker:
             await message.nack(requeue=False)
             await self._after()
             return
-        say("⑥ 入参", f"mode={mode} 契约通过（subtask_id={env.get('subtask_id')}）")
+        say("⑥ 入参", f"mode={mode} 契约通过（task_id={env.get('task_id')}）")
 
         # ⑦ mock 处理
         status, output, refs, error = await self._run_mock(env, mode, inp)
@@ -723,7 +723,7 @@ class AgentWorker:
             correlation_id=result["correlation_id"],
             headers={
                 "idempotency_key": result["idempotency_key"],
-                "subtask_id": result.get("subtask_id") or "",
+                "task_id": result.get("task_id") or "",
                 "attempt": result.get("attempt", 1),
             },
             content_type="application/json",
@@ -760,13 +760,13 @@ async def send_command(
     *,
     amqp_url: str,
     queue_hint: str,
-    subtask_id: str | None,
+    task_id: str | None,
     scenario: str,
     timeout: float,
     poison: str | None,
     probe_queue: bool,
 ) -> tuple[dict, dict | None]:
-    env = make_command(mode=mode, input_obj=input_obj, subtask_id=subtask_id, scenario=scenario)
+    env = make_command(mode=mode, input_obj=input_obj, task_id=task_id, scenario=scenario)
     body = dump(env)
     rk = f"ci.cmd.{STAGE}.{mode}"
     if poison == "envelope":
@@ -948,9 +948,9 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
 
     input_obj = dict(SAMPLE[mode])
-    if args.subtask_id:
-        input_obj["subtask_id"] = args.subtask_id
-    subtask_id = args.subtask_id or input_obj.get("subtask_id")
+    if args.task_id:
+        input_obj["task_id"] = args.task_id
+    task_id = args.task_id or input_obj.get("task_id")
     _print_header(
         mode,
         amqp_url,
@@ -976,7 +976,7 @@ async def _run(args: argparse.Namespace) -> int:
             input_obj,
             amqp_url=amqp_url,
             queue_hint=queue,
-            subtask_id=subtask_id,
+            task_id=task_id,
             scenario=args.scenario or DEFAULT_SCENARIO.get(mode, "default"),
             timeout=args.timeout,
             poison=args.poison,
@@ -1007,7 +1007,7 @@ def main(default_mode: str) -> int:
     )
     ap.add_argument("--as-agent", action="store_true", help="用生产队列 + Agent 账号口径")
     ap.add_argument("--amqp", default=None, help="MQ 地址；不给则读 AMQP_URL（都没有会提示怎么配）")
-    ap.add_argument("--subtask-id", default=None)
+    ap.add_argument("--task-id", default=None)
     ap.add_argument(
         "--scenario", default=None, help="剧本场景，如 gate1_reject / blocked_no_machine"
     )

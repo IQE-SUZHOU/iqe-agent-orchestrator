@@ -33,7 +33,7 @@ const MODES = {
       ["a1", "monitor.scan", 40, 270], ["a2", "triage.classify", 300, 270], ["a3", "reviewer.gate1", 560, 270],
       ["a4a", "remediation.fix", 820, 60], ["a5a", "reproduction.verify", 1080, 60], ["a6a", "reviewer.gate2", 1340, 60],
       ["a4b", "reproduction.evidence", 820, 480], ["a5b", "regression.check", 1080, 480], ["a6c", "regression.bisect", 1340, 480],
-      ["a7b", "ticketing.create", 1600, 480], ["a8b", "reviewer.gate3", 1860, 480], ["a9", "reporting.case", 2160, 270],
+      ["a7b", "ticketing.create", 1600, 480], ["a8b", "reviewer.gate3", 1860, 480], ["a9", "reporting.subtask", 2160, 270],
     ].map(([id, mode, x, y]) => ({ id, mode, x, y })),
     edges: Array.from({ length: 13 }, (_, i) => ({ id: `e${i + 1}` })),
   },
@@ -67,7 +67,7 @@ push({ type: "agent_metrics", agents: [
   { mode_key: "monitor.scan", label: "扫描监视", queue_depth: 4, unacked: 0, consumers: 0, dispatch_total: 137, done_n: 647, blocked_n: 26, late_n: 1, avg_ms: 2400, rate_per_min: 1.2, status: "idle", progress: null },
   { mode_key: "triage.classify", queue_depth: 1, unacked: 2, consumers: 0, dispatch_total: 241, done_n: 1337, avg_ms: 900, rate_per_min: 0.6, status: "idle", progress: null },
   { mode_key: "reviewer.gate2", queue_depth: 0, dispatch_total: 27, done_n: 1368, status: "idle", progress: null },
-  { mode_key: "reporting.case", queue_depth: 0, dispatch_total: 94, done_n: 1083, status: "idle", progress: null },
+  { mode_key: "reporting.subtask", queue_depth: 0, dispatch_total: 94, done_n: 1083, status: "idle", progress: null },
   { mode_key: "mode.backend_has_but_we_do_not_draw", queue_depth: 9, status: "idle", progress: null },
 ] });
 push({ type: "node_status", items: [{ mode_key: "monitor.scan", status: "processing", case_id: "CASE-9001", started_at: Date.now() - 800, progress: null }] });

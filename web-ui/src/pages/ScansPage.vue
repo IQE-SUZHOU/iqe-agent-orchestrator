@@ -242,7 +242,7 @@ const COUNT_LABELS: Record<string, string> = {
   observed: "观察",
   promoted: "立案",
   suppressed: "抑制",
-  subtasks_created: "建子任务",
+  tasks_created: "建子任务",
   errors_promoted: "错误立案",
   observed_only: "仅观察",
 };
@@ -540,7 +540,7 @@ async function runOnce() {
       pipelines: pipelinesArg.length ? pipelinesArg : undefined,
       wait: true,
     });
-    const split = r.tasks?.length ? ` · 拆 ${r.tasks.length} 个 task / ${r.subtasks?.length ?? 0} 个子任务` : "";
+    const split = r.tasks?.length ? ` · 拆 ${r.tasks.length} 个 task / ${r.tasks?.length ?? 0} 个子任务` : "";
     message.success(`一轮扫描 ${r.scan_id} · ${r.status} · ${countsText(r.counts)}${split}`);
     await loadAll();
   } catch (e) {
@@ -883,11 +883,11 @@ onBeforeUnmount(() => {
               <StatusTag :value="t.status" />
               <span class="scan-task-pipeline">{{ t.pipeline }}</span>
               <span class="scan-task-meta">
-                {{ t.source }} · 子任务 {{ t.subtask_closed ?? 0 }}/{{ t.subtask_count ?? 0 }}
+                {{ t.source }} · 子任务 {{ t.task_closed ?? 0 }}/{{ t.task_count ?? 0 }}
               </span>
               <span class="scan-task-id">{{ t.task_id }}</span>
             </p>
-            <p class="field-note">每个 pipeline 一个 task；subtask 明细在「任务」页点开这条 task 看。</p>
+            <p class="field-note">每个 pipeline 一个 task；task 明细在「任务」页点开这条 task 看。</p>
           </template>
           <p v-else class="field-note">这一轮没有拆出 task（可能被 blocked 在数据源检查）。</p>
         </div>

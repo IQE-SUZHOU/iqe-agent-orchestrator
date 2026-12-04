@@ -1,20 +1,15 @@
 {
   "$schema": "./nodes.schema.json",
   "meta": {
-    "version": "2026-12-03.1",
+    "version": "2026-12-04.1",
     "source": "gen:tools/gen_nodes_v1.py",
-    "sha": "b43a9405a7bf398987d8a612a4e2998985407fc3e0b578f87832e26fb9e038a2"
+    "sha": "64886e36d6a75248c97d2afc78ed9475290d48db913a56da09f1577091785d63"
   },
   "kernel": {
     "name": "orch-kernel",
     "version": 1
   },
   "state": {
-    "subtask_id": {
-      "type": "string",
-      "default": null,
-      "persist": true
-    },
     "task_id": {
       "type": "string",
       "default": null,
@@ -254,7 +249,7 @@
     "regression",
     "ticket",
     "kb_write",
-    "subtask_report"
+    "task_report"
   ],
   "nodes": {
     "triage.classify": {
@@ -276,9 +271,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -360,9 +355,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -496,9 +491,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -594,9 +589,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -686,9 +681,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -782,9 +777,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -883,9 +878,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -992,9 +987,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -1111,9 +1106,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -1246,9 +1241,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "build": {
@@ -1385,9 +1380,9 @@
       "input": {
         "allow_extra": false,
         "fields": {
-          "subtask_id": {
+          "task_id": {
             "from": "state",
-            "key": "subtask_id",
+            "key": "task_id",
             "required": true
           },
           "day": {
@@ -1406,10 +1401,10 @@
           "writer": "kb_write"
         },
         {
-          "writer": "subtask_report",
+          "writer": "task_report",
           "args": {
             "truncate": 4000,
-            "also_set_subtask_status": true
+            "also_set_task_status": true
           }
         }
       ],

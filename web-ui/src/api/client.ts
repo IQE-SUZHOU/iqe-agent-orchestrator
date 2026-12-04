@@ -113,28 +113,40 @@ export const api = {
   triggerDaily: (day?: string) =>
     request<T.DailyResult>("/api/report/daily", { method: "POST", body: JSON.stringify({ day }) }),
 
-  /** task 台账：pipeline 级巡检任务，每个 pipeline 一条（GET /api/tasks） */
-  tasks: (f: { scan_id?: string; status?: string; limit?: number } = {}) =>
-    request<{ items: T.TaskRow[]; count: number }>(`/api/tasks${q(f)}`),
-  /** task 详情 + 其 subtask 列表（GET /api/tasks/{id}） */
-  taskDetail: (id: string) =>
-    request<{ task: T.TaskRow; subtasks: T.SubtaskRow[]; count: number }>(
-      `/api/tasks/${encodeURIComponent(id)}`,
-    ),
-
-  subtasks: (f: {
+  /** 唯一 task 台账（GET /api/tasks）：tasks 表只有一级，一行就是一条任务 */
+  tasks: (f: {
     status?: string;
     signal?: string;
     plan_source?: string;
+    scan_id?: string;
+    dispatch_task_id?: string;
     limit?: number;
-  } = {}) => request<{ items: T.SubtaskRow[]; count: number }>(`/api/subtasks${q(f)}`),
-  subtaskDetail: (id: string) =>
-    request<T.SubtaskDetail>(`/api/subtasks/${encodeURIComponent(id)}/detail`),
+  } = {}) => request<{ items: T.TaskRow[]; count: number }>(`/api/tasks${q(f)}`),
+  /** 单条 task（GET /api/tasks/{id}）：行 + progress + plan/trace/evidence（没有二级清单） */
+  task: (id: string) =>
+    request<{
+      task: T.TaskRow;
+      dispatch_task_id: string | null;
+      trigger_rand: string | null;
+      plan: T.PlanRow | null;
+      trace: T.StageRun[];
+      evidence: T.EvidenceItem[];
+    }>(`/api/tasks/${encodeURIComponent(id)}`),
+  /** 详情页一次取全区块（GET /api/tasks/{id}/detail） */
+  taskDetail: (id: string) =>
+    request<T.TaskDetail>(`/api/tasks/${encodeURIComponent(id)}/detail`),
+  /** 下发批次台账（GET /api/dispatches）：一次 monitor 触发派生了哪些 task */
+  dispatches: (limit = 50) => request<{ items: T.DispatchRow[]; count: number }>(`/api/dispatches${q({ limit })}`),
+  /** 只记得 taskid 最后 16 位时的反查（GET /api/trigger/{rand16}） */
+  triggerRand: (rand16: string) =>
+    request<T.TriggerLookup>(`/api/trigger/${encodeURIComponent(rand16)}`),
+  /** 一次巡检批次（GET /api/scans/{scan_id}）：scan 行 + 它的下发批次 + 这批 task */
+  scanDetail: (scanId: string) => request<T.ScanDetail>(`/api/scans/${encodeURIComponent(scanId)}`),
   replay: (id: string) =>
-    request<{ ok: boolean; gen?: number }>(`/api/subtasks/${encodeURIComponent(id)}/replay`, {
+    request<{ ok: boolean; gen?: number }>(`/api/tasks/${encodeURIComponent(id)}/replay`, {
       method: "POST",
     }),
-  planUrl: (id: string) => `/api/subtasks/${encodeURIComponent(id)}/plan.yaml`,
+  planUrl: (id: string) => `/api/tasks/${encodeURIComponent(id)}/plan.yaml`,
 
   plans: (limit = 60) => request<{ items: T.PlanRow[] }>(`/api/plans${q({ limit })}`),
   workflows: () =>

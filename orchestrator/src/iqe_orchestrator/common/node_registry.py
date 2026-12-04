@@ -54,7 +54,7 @@ ARTIFACT_WRITERS = frozenset(
         "regression",
         "ticket",
         "kb_write",
-        "subtask_report",
+        "task_report",
     }
 )
 
@@ -68,7 +68,7 @@ class NodeRegistryError(ValueError):
 
 @dataclass(frozen=True)
 class Snapshot:
-    """一个不可变的 nodes.json 世代（P4 的 subtask 级 pin 就是记住这个对象）。"""
+    """一个不可变的 nodes.json 世代（P4 的 task 级 pin 就是记住这个对象）。"""
 
     version: str
     sha: str
@@ -405,8 +405,8 @@ def load(path: Path | None = None) -> Snapshot:
 _current: Snapshot | None = None
 # RLock：current() 会在持锁状态下调 swap()（首次装载），普通 Lock 会自锁死。
 _lock = threading.RLock()
-#: 最近换上的世代（含当前）。在飞 subtask 钉在旧版本上，没有这份历史它们下一步
-#: 就找不到自己那一份节点表（doc 09 §5.2 的 subtask 级 pin）。
+#: 最近换上的世代（含当前）。在飞 task 钉在旧版本上，没有这份历史它们下一步
+#: 就找不到自己那一份节点表（doc 09 §5.2 的 task 级 pin）。
 _history: deque[Snapshot] = deque(maxlen=10)
 
 
@@ -424,7 +424,7 @@ def current() -> Snapshot:
 def swap(snap: Snapshot) -> Snapshot:
     """原子换世代：单个名字赋值，Python 层面无锁窗口。
 
-    换下来的旧世代进 `_history`，这是「改文件不影响在飞 subtask」能成立的前提。
+    换下来的旧世代进 `_history`，这是「改文件不影响在飞 task」能成立的前提。
     """
     global _current
     _current = snap
@@ -443,7 +443,7 @@ def history() -> list[Snapshot]:
 def by_version(version: str | None) -> Snapshot | None:
     """按版本号找回世代：当前 → 内存历史 → 导出目录里的 ``<version>.json``。
 
-    第三条路覆盖「进程重启后在飞 subtask 带着旧 pin 回来」这种少见情况；
+    第三条路覆盖「进程重启后在飞 task 带着旧 pin 回来」这种少见情况；
     都找不到就返回 None，由调用方决定回落策略（graph 回落到 current 并计数）。
     """
     if not version:

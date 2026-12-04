@@ -28,6 +28,7 @@ export class Sim {
     this.nodes = Object.fromEntries(NODES.map((n) => [n.id, {
       id: n.id, inQueue: [], outCount: 0, processed: 0,
       status: "idle", progress: 0, current: null, recentEvents: [],
+      taskId: null, dispatchId: null,
     }]));
     this.couriers = [];               // {id, path, dist, msg, kind: normal|dlq, target}
     this.cases = new Map();
@@ -180,6 +181,7 @@ export class Sim {
         if (st.progress >= 1) {
           const msg = st.current;
           st.current = null;
+          st.taskId = null; st.dispatchId = null;
           st.progress = 0;
           st.status = "idle";
           st.processed++;
@@ -190,6 +192,8 @@ export class Sim {
       }
       if (st.status === "idle" && st.inQueue.length) {
         st.current = st.inQueue.shift();
+        st.taskId = st.current.caseId;   // 演示模式：id 是本机造的，不是真 taskid
+        st.dispatchId = null;
         st.status = "processing";
         st.progress = 0;
         this.pushEvent("process", n.id, `${n.label} 开始处理 ${st.current.caseId}`, st.current.caseId);

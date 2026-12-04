@@ -11,11 +11,11 @@ export const router = createRouter({
     { path: "/", name: "chat", component: () => import("./pages/ChatPage.vue") },
     { path: "/dashboard", name: "dashboard", component: () => import("./pages/DashboardPage.vue") },
     { path: "/tasks", name: "tasks", component: () => import("./pages/TasksPage.vue") },
-    // job 级分诊任务（原 Case）详情：/ui/subtasks/:id；旧 /ui/cases/:id 书签回落到这里
-    { path: "/subtasks/:id", name: "subtask", component: () => import("./pages/SubtaskDetailPage.vue") },
+    // job 级分诊任务（原 Case）详情：/ui/tasks/:id；旧 /ui/cases/:id 书签回落到这里
+    { path: "/tasks/:id", name: "task", component: () => import("./pages/TaskDetailPage.vue") },
     {
       path: "/cases/:id",
-      redirect: (to) => ({ name: "subtask", params: { id: to.params.id } }),
+      redirect: (to) => ({ name: "task", params: { id: to.params.id } }),
     },
     { path: "/plans", name: "plans", component: () => import("./pages/PlansPage.vue") },
     { path: "/scans", name: "scans", component: () => import("./pages/ScansPage.vue") },

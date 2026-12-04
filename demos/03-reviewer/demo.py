@@ -74,7 +74,7 @@ FLOWS = {
 # ⑥⑧ 两步的必填清单，抄的是 stage-contracts.json 的 required
 REQUIRED_INPUT = {
     "gate1": [
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -87,7 +87,7 @@ REQUIRED_INPUT = {
         "source",
     ],
     "gate2": [
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -102,7 +102,7 @@ REQUIRED_INPUT = {
         "source",
     ],
     "gate3": [
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -120,7 +120,7 @@ REQUIRED_INPUT = {
 }
 REQUIRED_OUTPUT = {
     "gate1": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -131,7 +131,7 @@ REQUIRED_OUTPUT = {
         "verdict",
     ],
     "gate2": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -142,7 +142,7 @@ REQUIRED_OUTPUT = {
         "verdict",
     ],
     "gate3": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -161,7 +161,7 @@ SUMMARY = {
 
 SAMPLE = {
     "gate1": {
-        "subtask_id": "demo-subtask-external",
+        "task_id": "demo-task-external",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -183,7 +183,7 @@ SAMPLE = {
         "requested_focus": None,
     },
     "gate2": {
-        "subtask_id": "demo-subtask-internal",
+        "task_id": "demo-task-internal",
         "build": 1243,
         "source": "mock-jenkins",
         "job": "os-staging-image",
@@ -205,7 +205,7 @@ SAMPLE = {
         "loop_seq": 1,
         "requested_focus": None,
         "remediation": {
-            "subtask_id": "demo-subtask-internal",
+            "task_id": "demo-task-internal",
             "fixed": True,
             "change_type": "script",
             "target": "ci/scripts/staging_install.sh",
@@ -228,7 +228,7 @@ SAMPLE = {
             ],
         },
         "reproduction": {
-            "subtask_id": "demo-subtask-internal",
+            "task_id": "demo-task-internal",
             "mode": "verify",
             "reproducible": "yes",
             "attempts": 3,
@@ -270,7 +270,7 @@ SAMPLE = {
         },
     },
     "gate3": {
-        "subtask_id": "demo-subtask-external",
+        "task_id": "demo-task-external",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -291,7 +291,7 @@ SAMPLE = {
         "loop_seq": 1,
         "requested_focus": None,
         "reproduction": {
-            "subtask_id": "demo-subtask-external",
+            "task_id": "demo-task-external",
             "mode": "evidence",
             "reproducible": "yes",
             "attempts": 2,
@@ -329,7 +329,7 @@ SAMPLE = {
             "repro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
         },
         "regression": {
-            "subtask_id": "demo-subtask-external",
+            "task_id": "demo-task-external",
             "mode": "bisect",
             "is_regression": True,
             "baseline": "staging-pass-2026-11-24",
@@ -353,7 +353,7 @@ SAMPLE = {
             "notes": ["二分 3 轮定位到单提交"],
         },
         "ticketing": {
-            "subtask_id": "demo-subtask-external",
+            "task_id": "demo-task-external",
             "backend": "jira-mock",
             "external_key": "OST-1654",
             "url": "http://jira.mock/browse/OST-1654",
@@ -407,7 +407,7 @@ SAMPLE = {
                 "backend": "jira-mock",
                 "autocreate": True,
                 "project_key": "OST",
-                "subtask_id": "demo-subtask-external",
+                "task_id": "demo-task-external",
                 "signature": "driver:crash:877804487963",
                 "scenario": "new_failure",
                 "dedup_source": "none",
@@ -466,7 +466,7 @@ async def mock_process(
     mode: str, inp: dict, scenario: str, env: dict
 ) -> tuple[str, dict, list, dict | None]:
     """三道闸门共用一套壳：跑 check → 出 verdict/reason_code/requested_info。"""
-    subtask_id = inp.get("subtask_id") or env.get("subtask_id") or "demo-subtask"
+    task_id = inp.get("task_id") or env.get("task_id") or "demo-task"
     evidence_count = int(inp.get("evidence_count") or 0)
     confidence = float(inp.get("confidence") or 0.0)
     rca = str(inp.get("rca") or "unknown")
@@ -515,7 +515,7 @@ async def mock_process(
                 requested=[f"补证据：{c['detail']}" for c in checks if not c["ok"]],
             )
         out = {
-            "subtask_id": subtask_id,
+            "task_id": task_id,
             "gate": "gate1",
             "verdict": verdict,
             "decision": decision,
@@ -568,7 +568,7 @@ async def mock_process(
             verdict, code, req = "reject", "mock_reject", []
             checks.append({"name": "manual_reject", "ok": False, "detail": "剧本 gate2_reject"})
         out = {
-            "subtask_id": subtask_id,
+            "task_id": task_id,
             "gate": "gate2",
             "verdict": verdict,
             "decision": decision,
@@ -635,7 +635,7 @@ async def mock_process(
     elif scenario == "gate3_mock_reject":
         verdict, code, req = "reject", "mock_reject", []
     out = {
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "gate": "gate3",
         "verdict": verdict,
         "decision": "none",
@@ -750,10 +750,10 @@ def load(body: bytes) -> dict:
     return env
 
 
-def make_command(*, mode: str, input_obj: dict, subtask_id: str | None, scenario: str) -> dict:
+def make_command(*, mode: str, input_obj: dict, task_id: str | None, scenario: str) -> dict:
     """编排层视角：一条命令 = stage + mode + input + 幂等键。"""
     step_id = f"{STEPS[mode]}_d{uuid.uuid4().hex[:4]}"
-    run_id = f"R-demo-{subtask_id or STAGE}"
+    run_id = f"R-demo-{task_id or STAGE}"
     return {
         "msg_id": uuid.uuid4().hex.upper()[:26],
         "msg_type": "command",
@@ -762,7 +762,7 @@ def make_command(*, mode: str, input_obj: dict, subtask_id: str | None, scenario
         "produced_by": "orchestrator",
         "correlation_id": run_id,
         "run_id": run_id,
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "stage": STAGE,
         "scenario_hint": scenario,
         "payload": {"mode": mode, "input": input_obj},
@@ -802,7 +802,7 @@ def make_result(
         "produced_by": STAGE,
         "correlation_id": command["correlation_id"],
         "run_id": command["run_id"],
-        "subtask_id": command.get("subtask_id"),
+        "task_id": command.get("task_id"),
         "stage": STAGE,
         "scenario_hint": command.get("scenario_hint"),
         "payload": payload,
@@ -1053,7 +1053,7 @@ class AgentWorker:
             await message.nack(requeue=False)
             await self._after()
             return
-        say("⑥ 入参", f"mode={mode} 契约通过（subtask_id={env.get('subtask_id')}）")
+        say("⑥ 入参", f"mode={mode} 契约通过（task_id={env.get('task_id')}）")
 
         # ⑦ mock 处理
         status, output, refs, error = await self._run_mock(env, mode, inp)
@@ -1145,7 +1145,7 @@ class AgentWorker:
             correlation_id=result["correlation_id"],
             headers={
                 "idempotency_key": result["idempotency_key"],
-                "subtask_id": result.get("subtask_id") or "",
+                "task_id": result.get("task_id") or "",
                 "attempt": result.get("attempt", 1),
             },
             content_type="application/json",
@@ -1182,13 +1182,13 @@ async def send_command(
     *,
     amqp_url: str,
     queue_hint: str,
-    subtask_id: str | None,
+    task_id: str | None,
     scenario: str,
     timeout: float,
     poison: str | None,
     probe_queue: bool,
 ) -> tuple[dict, dict | None]:
-    env = make_command(mode=mode, input_obj=input_obj, subtask_id=subtask_id, scenario=scenario)
+    env = make_command(mode=mode, input_obj=input_obj, task_id=task_id, scenario=scenario)
     body = dump(env)
     rk = f"ci.cmd.{STAGE}.{mode}"
     if poison == "envelope":
@@ -1370,9 +1370,9 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
 
     input_obj = dict(SAMPLE[mode])
-    if args.subtask_id:
-        input_obj["subtask_id"] = args.subtask_id
-    subtask_id = args.subtask_id or input_obj.get("subtask_id")
+    if args.task_id:
+        input_obj["task_id"] = args.task_id
+    task_id = args.task_id or input_obj.get("task_id")
     _print_header(
         mode,
         amqp_url,
@@ -1398,7 +1398,7 @@ async def _run(args: argparse.Namespace) -> int:
             input_obj,
             amqp_url=amqp_url,
             queue_hint=queue,
-            subtask_id=subtask_id,
+            task_id=task_id,
             scenario=args.scenario or DEFAULT_SCENARIO.get(mode, "default"),
             timeout=args.timeout,
             poison=args.poison,
@@ -1429,7 +1429,7 @@ def main(default_mode: str) -> int:
     )
     ap.add_argument("--as-agent", action="store_true", help="用生产队列 + Agent 账号口径")
     ap.add_argument("--amqp", default=None, help="MQ 地址；不给则读 AMQP_URL（都没有会提示怎么配）")
-    ap.add_argument("--subtask-id", default=None)
+    ap.add_argument("--task-id", default=None)
     ap.add_argument(
         "--scenario", default=None, help="剧本场景，如 gate1_reject / blocked_no_machine"
     )

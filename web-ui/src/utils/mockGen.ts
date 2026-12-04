@@ -27,7 +27,7 @@ export interface MockIssue {
 /** 名字 → 像样的模拟值。命中不了就退回类型默认，不硬凑语义。 */
 const NAME_HINTS: { re: RegExp; value: (tag: string) => unknown }[] = [
   { re: /^scan_id$/, value: (t) => `scan-${t}` },
-  { re: /^subtask_id$/, value: (t) => `mock-subtask-${t}` },
+  { re: /^task_id$/, value: (t) => `mock-task-${t}` },
   { re: /^run_id$/, value: (t) => `run-${t}` },
   { re: /^step_id$/, value: () => "s1" },
   { re: /^job(_name)?$/, value: () => "os-build-demo" },
@@ -161,7 +161,7 @@ export interface SendRecord {
   at: number;
   agent: string;
   mode_key: string;
-  subtask_id: string;
+  task_id: string;
   outcome: "sent" | "rejected" | "empty" | "no_endpoint" | "failed";
   note: string;
 }

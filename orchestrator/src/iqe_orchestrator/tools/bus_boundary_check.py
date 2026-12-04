@@ -279,7 +279,7 @@ class Checker:
         env = make_command(
             stage=victim.split(".")[0],
             action=victim.split(".")[1],
-            subtask_id="l3-chk-case",
+            task_id="l3-chk-case",
             run_id="l3-chk-run",
             step_id="l3chk",
             attempt=1,

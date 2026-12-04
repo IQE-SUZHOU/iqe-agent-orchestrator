@@ -137,18 +137,18 @@ onMounted(load);
           </div>
         </div>
 
-        <p v-if="report.subtasks.length" class="sub">这一天的子任务</p>
+        <p v-if="report.tasks.length" class="sub">这一天的子任务</p>
         <div class="list">
           <ListItem
-            v-for="cid in report.subtasks"
+            v-for="cid in report.tasks"
             :key="cid"
-            :to="`/subtasks/${cid}`"
+            :to="`/tasks/${cid}`"
             icon="flask"
             :title="cid"
             description="查看该子任务的分诊过程"
           />
         </div>
-        <EmptyState v-if="!report.subtasks.length" title="这天没有记录到子任务" />
+        <EmptyState v-if="!report.tasks.length" title="这天没有记录到子任务" />
       </template>
     </template>
   </PageLayout>

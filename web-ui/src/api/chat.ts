@@ -7,7 +7,7 @@
 export interface ChatContext {
   sessionId: string;
   /** 可选上下文：把某个子任务带进对话（mock 阶段仅作提示用） */
-  subtaskId?: string | null;
+  taskId?: string | null;
 }
 
 export interface ChatDelta {
@@ -50,9 +50,9 @@ function draftReply(input: string, ctx: ChatContext): string {
     lines.push("");
   }
 
-  if (ctx.subtaskId) {
+  if (ctx.taskId) {
     lines.push(
-      `当前会话绑定了子任务 \`${ctx.subtaskId}\`，可直接查看 [子任务详情](/subtasks/${ctx.subtaskId})。`,
+      `当前会话绑定了子任务 \`${ctx.taskId}\`，可直接查看 [子任务详情](/tasks/${ctx.taskId})。`,
     );
     lines.push("");
   }
@@ -103,7 +103,7 @@ const httpAdapter: ChatAdapter = {
         body: JSON.stringify({
           session_id: ctx.sessionId,
           message: input,
-          subtask_id: ctx.subtaskId ?? null,
+          task_id: ctx.taskId ?? null,
         }),
         signal,
       });

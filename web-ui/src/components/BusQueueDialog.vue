@@ -139,7 +139,7 @@ async function submit() {
 interface PeekItem {
   ts?: number;
   kind?: string;
-  subtask_id?: string;
+  task_id?: string;
   mode?: string;
   routing_key?: string;
   status?: string;
@@ -267,7 +267,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
               <tr v-for="(it, i) in peekItems" :key="i">
                 <td class="tnum">{{ fmtTs(it.ts) }}</td>
                 <td>{{ it.kind === "command" ? "命令" : it.kind === "result" ? "结果" : it.kind ?? "-" }}</td>
-                <td class="mono id">{{ it.subtask_id ?? "-" }}</td>
+                <td class="mono id">{{ it.task_id ?? "-" }}</td>
                 <td class="mono">{{ it.routing_key ?? "-" }}</td>
                 <td>{{ it.status ?? "-" }}</td>
               </tr>

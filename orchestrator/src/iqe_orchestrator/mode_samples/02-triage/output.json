@@ -1,5 +1,5 @@
 {
-  "subtask_id": "demo-subtask-external",
+  "task_id": "demo-task-external",
   "rca": "driver",
   "path": "external",
   "component": "driver",

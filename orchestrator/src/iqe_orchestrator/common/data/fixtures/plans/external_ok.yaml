@@ -4,7 +4,7 @@ source: llm
 workflow_key: null
 degraded: false
 created_at: "2026-11-25T10:05:00Z"
-scope: subtask
+scope: task
 signal: error
 rationale: "产品侧缺陷疑似：取证→回归→建单→复核，修复留待产品组"
 model: "mock-planner"

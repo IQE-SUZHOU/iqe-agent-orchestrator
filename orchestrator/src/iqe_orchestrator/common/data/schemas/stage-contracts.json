@@ -77,13 +77,13 @@
         "subtask"
       ]
     },
-    "subtask_ref": {
+    "task_ref": {
       "type": "object",
       "required": [
-        "subtask_id"
+        "task_id"
       ],
       "properties": {
-        "subtask_id": {
+        "task_id": {
           "type": "string"
         }
       }
@@ -381,13 +381,13 @@
           "input": {
             "type": "object",
             "required": [
-              "subtask_id",
+              "task_id",
               "source",
               "job",
               "signal"
             ],
             "properties": {
-              "subtask_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -437,14 +437,14 @@
       },
       "output": {
         "required": [
-          "subtask_id",
+          "task_id",
           "rca",
           "path",
           "confidence",
           "evidence"
         ],
         "properties": {
-          "subtask_id": {
+          "task_id": {
             "type": "string"
           },
           "rca": {
@@ -540,14 +540,14 @@
           "input": {
             "type": "object",
             "required": [
-              "subtask_id",
+              "task_id",
               "source",
               "job",
               "signal",
               "rca"
             ],
             "properties": {
-              "subtask_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -630,12 +630,12 @@
       },
       "output": {
         "required": [
-          "subtask_id",
+          "task_id",
           "gate",
           "verdict"
         ],
         "properties": {
-          "subtask_id": {
+          "task_id": {
             "type": "string"
           },
           "gate": {
@@ -714,13 +714,13 @@
           "input": {
             "type": "object",
             "required": [
-              "subtask_id",
+              "task_id",
               "source",
               "job",
               "rca"
             ],
             "properties": {
-              "subtask_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -771,14 +771,14 @@
       },
       "output": {
         "required": [
-          "subtask_id",
+          "task_id",
           "fixed",
           "change_type",
           "target",
           "diff_summary"
         ],
         "properties": {
-          "subtask_id": {
+          "task_id": {
             "type": "string"
           },
           "fixed": {
@@ -861,13 +861,13 @@
           "input": {
             "type": "object",
             "required": [
-              "subtask_id",
+              "task_id",
               "source",
               "job",
               "rca"
             ],
             "properties": {
-              "subtask_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -917,12 +917,12 @@
       },
       "output": {
         "required": [
-          "subtask_id",
+          "task_id",
           "mode",
           "reproducible"
         ],
         "properties": {
-          "subtask_id": {
+          "task_id": {
             "type": "string"
           },
           "mode": {
@@ -1003,13 +1003,13 @@
           "input": {
             "type": "object",
             "required": [
-              "subtask_id",
+              "task_id",
               "source",
               "job",
               "rca"
             ],
             "properties": {
-              "subtask_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -1069,12 +1069,12 @@
       },
       "output": {
         "required": [
-          "subtask_id",
+          "task_id",
           "mode",
           "is_regression"
         ],
         "properties": {
-          "subtask_id": {
+          "task_id": {
             "type": "string"
           },
           "mode": {
@@ -1177,14 +1177,14 @@
           "input": {
             "type": "object",
             "required": [
-              "subtask_id",
+              "task_id",
               "source",
               "job",
               "signal",
               "rca"
             ],
             "properties": {
-              "subtask_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -1243,12 +1243,12 @@
       },
       "output": {
         "required": [
-          "subtask_id",
+          "task_id",
           "backend",
           "ticket_status"
         ],
         "properties": {
-          "subtask_id": {
+          "task_id": {
             "type": "string"
           },
           "backend": {
@@ -1330,7 +1330,7 @@
           "input": {
             "type": "object",
             "properties": {
-              "subtask_id": {
+              "task_id": {
                 "type": [
                   "string",
                   "null"
@@ -1348,14 +1348,14 @@
       },
       "output": {
         "required": [
-          "subtask_id",
+          "task_id",
           "day",
           "report_md",
           "metrics",
           "kb_writes"
         ],
         "properties": {
-          "subtask_id": {
+          "task_id": {
             "type": [
               "string",
               "null"
@@ -1409,7 +1409,7 @@
                   "type": "string",
                   "maxLength": 500
                 },
-                "subtask_id": {
+                "task_id": {
                   "type": [
                     "string",
                     "null"
@@ -1426,7 +1426,7 @@
     "monitor": {
       "scan": {
         "x-observed": false,
-        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 subtask 计划内），沿用 stage 级契约",
+        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 task 计划内），沿用 stage 级契约",
         "input": {
           "type": "object",
           "required": [
@@ -1693,8 +1693,8 @@
           "s2_full",
           "s2_full:jumped",
           "s3_test_no_repro",
-          "subtask-MSQS26J0",
-          "subtask-RAV0QYZR"
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -1740,7 +1740,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -1749,7 +1749,7 @@
             "signal",
             "signature",
             "source",
-            "subtask_id"
+            "task_id"
           ]
         },
         "output": {
@@ -1817,7 +1817,7 @@
               "type": "array",
               "maxItems": 10
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             },
             "triage_notes": {
@@ -1839,7 +1839,7 @@
             "routed_reason",
             "signature",
             "skill_refs",
-            "subtask_id",
+            "task_id",
             "triage_notes"
           ]
         }
@@ -1853,8 +1853,8 @@
           "s2_full",
           "s2_full:jumped",
           "s3_test_no_repro",
-          "subtask-MSQS26J0",
-          "subtask-RAV0QYZR"
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -1921,7 +1921,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -1936,7 +1936,7 @@
             "signal",
             "signature",
             "source",
-            "subtask_id"
+            "task_id"
           ]
         },
         "output": {
@@ -1989,7 +1989,7 @@
               "type": "array",
               "maxItems": 10
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             },
             "verdict": {
@@ -2009,7 +2009,7 @@
             "quality_scores",
             "reason_code",
             "requested_info",
-            "subtask_id",
+            "task_id",
             "verdict"
           ]
         }
@@ -2019,8 +2019,8 @@
         "x-observed-runs": 3,
         "x-source": [
           "s3_test_no_repro",
-          "subtask-MSQS26J0",
-          "subtask-RAV0QYZR"
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -2093,7 +2093,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -2110,7 +2110,7 @@
             "signal",
             "signature",
             "source",
-            "subtask_id"
+            "task_id"
           ]
         },
         "output": {
@@ -2163,7 +2163,7 @@
               "type": "array",
               "maxItems": 10
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             },
             "verdict": {
@@ -2183,7 +2183,7 @@
             "quality_scores",
             "reason_code",
             "requested_info",
-            "subtask_id",
+            "task_id",
             "verdict"
           ]
         }
@@ -2265,7 +2265,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             },
             "ticketing": {
@@ -2285,7 +2285,7 @@
             "signal",
             "signature",
             "source",
-            "subtask_id",
+            "task_id",
             "ticketing"
           ]
         },
@@ -2339,7 +2339,7 @@
               "type": "array",
               "maxItems": 10
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             },
             "verdict": {
@@ -2359,7 +2359,7 @@
             "quality_scores",
             "reason_code",
             "requested_info",
-            "subtask_id",
+            "task_id",
             "verdict"
           ]
         }
@@ -2371,8 +2371,8 @@
         "x-observed-runs": 3,
         "x-source": [
           "s3_test_no_repro",
-          "subtask-MSQS26J0",
-          "subtask-RAV0QYZR"
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -2419,7 +2419,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -2431,7 +2431,7 @@
             "rca",
             "signature",
             "source",
-            "subtask_id"
+            "task_id"
           ]
         },
         "output": {
@@ -2474,12 +2474,12 @@
                 "high"
               ]
             },
-            "subtask_id": {
-              "type": "string"
-            },
             "target": {
               "type": "string",
               "maxLength": 256
+            },
+            "task_id": {
+              "type": "string"
             },
             "work_item_key": {
               "type": [
@@ -2504,8 +2504,8 @@
             "fixed",
             "notes",
             "risk",
-            "subtask_id",
             "target",
+            "task_id",
             "work_item_key",
             "work_item_url"
           ]
@@ -2560,7 +2560,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -2571,7 +2571,7 @@
             "rca",
             "signature",
             "source",
-            "subtask_id"
+            "task_id"
           ]
         },
         "output": {
@@ -2630,7 +2630,7 @@
               "type": "array",
               "maxItems": 12
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -2646,7 +2646,7 @@
             "passing_tests",
             "reproducible",
             "steps_summary",
-            "subtask_id"
+            "task_id"
           ]
         }
       },
@@ -2655,8 +2655,8 @@
         "x-observed-runs": 3,
         "x-source": [
           "s3_test_no_repro",
-          "subtask-MSQS26J0",
-          "subtask-RAV0QYZR"
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -2702,7 +2702,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -2714,7 +2714,7 @@
             "remediation",
             "signature",
             "source",
-            "subtask_id"
+            "task_id"
           ]
         },
         "output": {
@@ -2773,7 +2773,7 @@
               "type": "array",
               "maxItems": 12
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -2789,7 +2789,7 @@
             "passing_tests",
             "reproducible",
             "steps_summary",
-            "subtask_id"
+            "task_id"
           ]
         }
       }
@@ -2844,7 +2844,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -2856,7 +2856,7 @@
             "reproduction",
             "signature",
             "source",
-            "subtask_id"
+            "task_id"
           ]
         },
         "output": {
@@ -2941,7 +2941,7 @@
               "type": "array",
               "maxItems": 10
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -2955,7 +2955,7 @@
             "is_regression",
             "mode",
             "notes",
-            "subtask_id"
+            "task_id"
           ]
         }
       },
@@ -3022,7 +3022,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -3036,7 +3036,7 @@
             "reproduction",
             "signature",
             "source",
-            "subtask_id"
+            "task_id"
           ]
         },
         "output": {
@@ -3121,7 +3121,7 @@
               "type": "array",
               "maxItems": 10
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -3135,7 +3135,7 @@
             "is_regression",
             "mode",
             "notes",
-            "subtask_id"
+            "task_id"
           ]
         }
       }
@@ -3206,7 +3206,7 @@
             "source": {
               "type": "string"
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             }
           },
@@ -3222,7 +3222,7 @@
             "signal",
             "signature",
             "source",
-            "subtask_id"
+            "task_id"
           ]
         },
         "output": {
@@ -3271,7 +3271,7 @@
               "type": "array",
               "maxItems": 20
             },
-            "subtask_id": {
+            "task_id": {
               "type": "string"
             },
             "ticket_status": {
@@ -3299,7 +3299,7 @@
             "linked_patches",
             "priority",
             "sections",
-            "subtask_id",
+            "task_id",
             "ticket_status",
             "url"
           ]
@@ -3314,8 +3314,8 @@
           "s1_observe_only",
           "s2_full",
           "s3_test_no_repro",
-          "subtask-MSQS26J0",
-          "subtask-RAV0QYZR"
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
         ],
         "input": {
           "type": "object",
@@ -3326,7 +3326,7 @@
                 "null"
               ]
             },
-            "subtask_id": {
+            "task_id": {
               "type": [
                 "string",
                 "null"
@@ -3379,7 +3379,7 @@
                     "type": "string",
                     "maxLength": 500
                   },
-                  "subtask_id": {
+                  "task_id": {
                     "type": [
                       "string",
                       "null"
@@ -3395,7 +3395,7 @@
               "type": "string",
               "maxLength": 20000
             },
-            "subtask_id": {
+            "task_id": {
               "type": [
                 "string",
                 "null"
@@ -3407,7 +3407,7 @@
             "kb_writes",
             "metrics",
             "report_md",
-            "subtask_id"
+            "task_id"
           ]
         }
       }

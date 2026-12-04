@@ -52,7 +52,7 @@ def _plan_doc(steps: list[dict]) -> dict:
         "source": "workflow",
         "workflow_key": wc.WORKFLOW_KEY,
         "signal": "error",
-        "scope": "subtask",
+        "scope": "task",
         "degraded": False,
         "created_at": "2026-01-01T00:00:00+00:00",
         "steps": steps,

@@ -1,6 +1,6 @@
 {
   "capture_note": "按 trace 真实执行序列重建；jump 按 plan 顺序作废目标及其之后产出",
-  "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+  "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
   "evidence_count": 26,
   "final_status": "closed",
   "job": "os-staging-test",
@@ -14,7 +14,7 @@
       "index": 0,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "context": {
           "branch": "master",
           "component": "driver",
@@ -42,7 +42,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "context",
         "evidence_refs",
         "job",
@@ -54,7 +54,7 @@
       ],
       "mode": "classify",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "duplicate_of",
@@ -71,7 +71,7 @@
         "triage_notes"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "component": "string",
         "confidence": "number",
         "duplicate_of": "null",
@@ -109,7 +109,7 @@
       "index": 1,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "confidence": 0.82,
         "evidence_count": 26,
@@ -131,7 +131,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -147,7 +147,7 @@
       ],
       "mode": "gate1",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -158,7 +158,7 @@
         "verdict"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "checks": "array",
         "decision": "string",
         "gate": "string",
@@ -190,7 +190,7 @@
       "index": 2,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "job": "os-staging-test",
         "key_frames": [
@@ -207,7 +207,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "job",
         "key_frames",
@@ -220,7 +220,7 @@
       "output_keys": [
         "attempts",
         "blocked_reason",
-        "subtask_id",
+        "task_id",
         "failing_tests",
         "fix_verified",
         "log_excerpt",
@@ -234,7 +234,7 @@
       "output_types": {
         "attempts": "number",
         "blocked_reason": "null",
-        "subtask_id": "string",
+        "task_id": "string",
         "failing_tests": "array",
         "fix_verified": "null",
         "log_excerpt": "string",
@@ -264,7 +264,7 @@
       "index": 3,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "job": "os-staging-test",
         "key_frames": [
@@ -278,7 +278,7 @@
         "reproduction": {
           "attempts": 2,
           "blocked_reason": null,
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "failing_tests": [
             "kernel-mode/queue_reinit",
             "kernel-mode/smu_ops"
@@ -326,7 +326,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "job",
         "key_frames",
@@ -341,7 +341,7 @@
         "baseline",
         "bisected",
         "candidates",
-        "subtask_id",
+        "task_id",
         "change_window",
         "evidence",
         "guilty_patch",
@@ -353,7 +353,7 @@
         "baseline": "string",
         "bisected": "boolean",
         "candidates": "array",
-        "subtask_id": "string",
+        "task_id": "string",
         "change_window": "string",
         "evidence": "array",
         "guilty_patch": "null",
@@ -384,7 +384,7 @@
       "input": {
         "baseline": "staging-pass-2026-11-24",
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "change_window": "a1b2c3d..f4e5d6a",
         "component": "driver",
         "job": "os-staging-test",
@@ -399,7 +399,7 @@
         "reproduction": {
           "attempts": 2,
           "blocked_reason": null,
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "failing_tests": [
             "kernel-mode/queue_reinit",
             "kernel-mode/smu_ops"
@@ -448,7 +448,7 @@
       "input_fields": [
         "baseline",
         "build",
-        "subtask_id",
+        "task_id",
         "change_window",
         "component",
         "job",
@@ -464,7 +464,7 @@
         "baseline",
         "bisected",
         "candidates",
-        "subtask_id",
+        "task_id",
         "change_window",
         "evidence",
         "guilty_patch",
@@ -476,7 +476,7 @@
         "baseline": "string",
         "bisected": "boolean",
         "candidates": "array",
-        "subtask_id": "string",
+        "task_id": "string",
         "change_window": "string",
         "evidence": "array",
         "guilty_patch": "object",
@@ -505,7 +505,7 @@
       "index": 5,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "duplicate_of": null,
         "job": "os-staging-test",
@@ -522,7 +522,7 @@
           "baseline": "staging-pass-2026-11-24",
           "bisected": true,
           "candidates": [],
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "change_window": "a1b2c3d..f4e5d6a",
           "evidence": [
             {
@@ -547,7 +547,7 @@
         "reproduction": {
           "attempts": 2,
           "blocked_reason": null,
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "failing_tests": [
             "kernel-mode/queue_reinit",
             "kernel-mode/smu_ops"
@@ -596,7 +596,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "duplicate_of",
         "job",
@@ -615,7 +615,7 @@
         "assignee_team",
         "audit",
         "backend",
-        "subtask_id",
+        "task_id",
         "duplicate_of",
         "external_key",
         "linked_patches",
@@ -628,7 +628,7 @@
         "assignee_team": "string",
         "audit": "object",
         "backend": "string",
-        "subtask_id": "string",
+        "task_id": "string",
         "duplicate_of": "null",
         "external_key": "string",
         "linked_patches": "array",
@@ -659,7 +659,7 @@
       "index": 6,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "confidence": 0.82,
         "evidence_count": 26,
@@ -678,7 +678,7 @@
           "baseline": "staging-pass-2026-11-24",
           "bisected": true,
           "candidates": [],
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "change_window": "a1b2c3d..f4e5d6a",
           "evidence": [
             {
@@ -703,7 +703,7 @@
         "reproduction": {
           "attempts": 2,
           "blocked_reason": null,
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "failing_tests": [
             "kernel-mode/queue_reinit",
             "kernel-mode/smu_ops"
@@ -755,7 +755,7 @@
             "assignee_team": "OS-Driver",
             "autocreate": true,
             "backend": "jira-mock",
-            "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+            "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
             "dedup_source": "none",
             "priority": "P1",
             "project_key": "OST",
@@ -764,7 +764,7 @@
             "signature": "driver:crash:877804487963"
           },
           "backend": "jira-mock",
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "duplicate_of": null,
           "external_key": "OST-1213",
           "linked_patches": [
@@ -809,7 +809,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -828,7 +828,7 @@
       ],
       "mode": "gate3",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -839,7 +839,7 @@
         "verdict"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "checks": "array",
         "decision": "string",
         "gate": "string",
@@ -882,7 +882,7 @@
           }
         ],
         [
-          "subtask_report",
+          "task_report",
           {
             "chars": 3697
           }
@@ -890,23 +890,23 @@
       ],
       "index": 7,
       "input": {
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "day": null
       },
       "input_fields": [
-        "subtask_id",
+        "task_id",
         "day"
       ],
       "mode": "subtask",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "day",
         "kb_writes",
         "metrics",
         "report_md"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "day": "string",
         "kb_writes": "array",
         "metrics": "object",
@@ -926,7 +926,7 @@
       "index": 8,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "context": {
           "branch": "master",
           "component": "driver",
@@ -954,7 +954,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "context",
         "evidence_refs",
         "job",
@@ -966,7 +966,7 @@
       ],
       "mode": "classify",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "duplicate_of",
@@ -983,7 +983,7 @@
         "triage_notes"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "component": "string",
         "confidence": "number",
         "duplicate_of": "null",
@@ -1021,7 +1021,7 @@
       "index": 9,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "confidence": 0.82,
         "evidence_count": 26,
@@ -1043,7 +1043,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -1059,7 +1059,7 @@
       ],
       "mode": "gate1",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -1070,7 +1070,7 @@
         "verdict"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "checks": "array",
         "decision": "string",
         "gate": "string",
@@ -1102,7 +1102,7 @@
       "index": 10,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "job": "os-staging-test",
         "key_frames": [
@@ -1119,7 +1119,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "job",
         "key_frames",
@@ -1132,7 +1132,7 @@
       "output_keys": [
         "attempts",
         "blocked_reason",
-        "subtask_id",
+        "task_id",
         "failing_tests",
         "fix_verified",
         "log_excerpt",
@@ -1146,7 +1146,7 @@
       "output_types": {
         "attempts": "number",
         "blocked_reason": "null",
-        "subtask_id": "string",
+        "task_id": "string",
         "failing_tests": "array",
         "fix_verified": "null",
         "log_excerpt": "string",
@@ -1176,7 +1176,7 @@
       "index": 11,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "job": "os-staging-test",
         "key_frames": [
@@ -1190,7 +1190,7 @@
         "reproduction": {
           "attempts": 2,
           "blocked_reason": null,
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "failing_tests": [
             "kernel-mode/queue_reinit",
             "kernel-mode/smu_ops"
@@ -1238,7 +1238,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "job",
         "key_frames",
@@ -1253,7 +1253,7 @@
         "baseline",
         "bisected",
         "candidates",
-        "subtask_id",
+        "task_id",
         "change_window",
         "evidence",
         "guilty_patch",
@@ -1265,7 +1265,7 @@
         "baseline": "string",
         "bisected": "boolean",
         "candidates": "array",
-        "subtask_id": "string",
+        "task_id": "string",
         "change_window": "string",
         "evidence": "array",
         "guilty_patch": "null",
@@ -1296,7 +1296,7 @@
       "input": {
         "baseline": "staging-pass-2026-11-24",
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "change_window": "a1b2c3d..f4e5d6a",
         "component": "driver",
         "job": "os-staging-test",
@@ -1311,7 +1311,7 @@
         "reproduction": {
           "attempts": 2,
           "blocked_reason": null,
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "failing_tests": [
             "kernel-mode/queue_reinit",
             "kernel-mode/smu_ops"
@@ -1360,7 +1360,7 @@
       "input_fields": [
         "baseline",
         "build",
-        "subtask_id",
+        "task_id",
         "change_window",
         "component",
         "job",
@@ -1376,7 +1376,7 @@
         "baseline",
         "bisected",
         "candidates",
-        "subtask_id",
+        "task_id",
         "change_window",
         "evidence",
         "guilty_patch",
@@ -1388,7 +1388,7 @@
         "baseline": "string",
         "bisected": "boolean",
         "candidates": "array",
-        "subtask_id": "string",
+        "task_id": "string",
         "change_window": "string",
         "evidence": "array",
         "guilty_patch": "object",
@@ -1417,7 +1417,7 @@
       "index": 13,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "duplicate_of": null,
         "job": "os-staging-test",
@@ -1434,7 +1434,7 @@
           "baseline": "staging-pass-2026-11-24",
           "bisected": true,
           "candidates": [],
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "change_window": "a1b2c3d..f4e5d6a",
           "evidence": [
             {
@@ -1459,7 +1459,7 @@
         "reproduction": {
           "attempts": 2,
           "blocked_reason": null,
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "failing_tests": [
             "kernel-mode/queue_reinit",
             "kernel-mode/smu_ops"
@@ -1508,7 +1508,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "duplicate_of",
         "job",
@@ -1527,7 +1527,7 @@
         "assignee_team",
         "audit",
         "backend",
-        "subtask_id",
+        "task_id",
         "duplicate_of",
         "external_key",
         "linked_patches",
@@ -1540,7 +1540,7 @@
         "assignee_team": "string",
         "audit": "object",
         "backend": "string",
-        "subtask_id": "string",
+        "task_id": "string",
         "duplicate_of": "null",
         "external_key": "string",
         "linked_patches": "array",
@@ -1571,7 +1571,7 @@
       "index": 14,
       "input": {
         "build": 1223,
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "component": "driver",
         "confidence": 0.82,
         "evidence_count": 26,
@@ -1590,7 +1590,7 @@
           "baseline": "staging-pass-2026-11-24",
           "bisected": true,
           "candidates": [],
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "change_window": "a1b2c3d..f4e5d6a",
           "evidence": [
             {
@@ -1615,7 +1615,7 @@
         "reproduction": {
           "attempts": 2,
           "blocked_reason": null,
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "failing_tests": [
             "kernel-mode/queue_reinit",
             "kernel-mode/smu_ops"
@@ -1667,7 +1667,7 @@
             "assignee_team": "OS-Driver",
             "autocreate": true,
             "backend": "jira-mock",
-            "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+            "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
             "dedup_source": "none",
             "priority": "P1",
             "project_key": "OST",
@@ -1676,7 +1676,7 @@
             "signature": "driver:crash:877804487963"
           },
           "backend": "jira-mock",
-          "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+          "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
           "duplicate_of": null,
           "external_key": "OST-1213",
           "linked_patches": [
@@ -1721,7 +1721,7 @@
       },
       "input_fields": [
         "build",
-        "subtask_id",
+        "task_id",
         "component",
         "confidence",
         "evidence_count",
@@ -1740,7 +1740,7 @@
       ],
       "mode": "gate3",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "checks",
         "decision",
         "gate",
@@ -1751,7 +1751,7 @@
         "verdict"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "checks": "array",
         "decision": "string",
         "gate": "string",
@@ -1794,7 +1794,7 @@
           }
         ],
         [
-          "subtask_report",
+          "task_report",
           {
             "chars": 4000
           }
@@ -1802,23 +1802,23 @@
       ],
       "index": 15,
       "input": {
-        "subtask_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
+        "task_id": "01M8DGRXKNJYCQ48G38MDDKHE3",
         "day": null
       },
       "input_fields": [
-        "subtask_id",
+        "task_id",
         "day"
       ],
       "mode": "subtask",
       "output_keys": [
-        "subtask_id",
+        "task_id",
         "day",
         "kb_writes",
         "metrics",
         "report_md"
       ],
       "output_types": {
-        "subtask_id": "string",
+        "task_id": "string",
         "day": "string",
         "kb_writes": "array",
         "metrics": "object",

@@ -70,7 +70,7 @@ class Ctx:
 
     async def evidence(self, kind: str, body: str, meta: dict | None = None) -> str:
         uri = await self.db.save_evidence(
-            subtask_id=self.env.get("subtask_id"),
+            task_id=self.env.get("task_id"),
             stage=self.stage,
             kind=kind,
             meta=meta or {},
@@ -188,7 +188,7 @@ class AgentRuntime:
             await message.ack()
             return
 
-        # 追踪契约：命令必须带 task_id 或 subtask_id（与编排层的约定），缺了这条命令
+        # 追踪契约：命令必须带 task_id（与编排层的约定，v2 起只有一把尺），缺了这条命令
         # 跑到哪一步都没法追任务，直接进死信让投递方看见，而不是产出没人认领的结果。
         if not has_task_ref(env):
             counters.inc(
@@ -206,7 +206,7 @@ class AgentRuntime:
             await bus_mod.nack_to_dlq(message)
             return
 
-        subtask_id, key = env.get("subtask_id"), env["idempotency_key"]
+        task_id, key = env.get("task_id"), env["idempotency_key"]
         attempt = env.get("attempt", 1)
         mode = str((env.get("payload") or {}).get("mode") or "")
         scenario = pick_scenario(env)
@@ -216,7 +216,7 @@ class AgentRuntime:
             "cmd_consumed",
             stage=self.stage,
             mode=mode,
-            subtask_id=subtask_id,
+            task_id=task_id,
             attempt=attempt,
             key=key,
             scenario=scenario,
@@ -299,7 +299,7 @@ class AgentRuntime:
             output = await self.handler(ctx)
             if output is None:
                 output = {}
-            self._check_output(output, subtask_id, mode)
+            self._check_output(output, task_id, mode)
             result = make_result(
                 command=env,
                 status="ok",
@@ -357,7 +357,7 @@ class AgentRuntime:
             "result_published",
             stage=self.stage,
             mode=mode,
-            subtask_id=subtask_id,
+            task_id=task_id,
             key=key,
             status=result["payload"]["status"],
             dur_ms=int(dur),
@@ -410,7 +410,7 @@ class AgentRuntime:
             )
             await self.bus.publish_result(command, fallback)
 
-    def _check_output(self, output: dict, subtask_id: str | None, mode: str | None = None) -> None:
+    def _check_output(self, output: dict, task_id: str | None, mode: str | None = None) -> None:
         """出参契约软校验：违反只告警（便于观察 Mock 与契约漂移），不阻断链路。"""
         import jsonschema
 
@@ -425,7 +425,7 @@ class AgentRuntime:
                 "warn",
                 "output_contract_violation",
                 stage=self.stage,
-                subtask_id=subtask_id,
+                task_id=task_id,
                 err=str(exc.message)[:300],
             )
 

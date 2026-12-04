@@ -98,14 +98,14 @@ def _known_families(ctx: Ctx) -> set[str]:
 async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
     src = payload.get("input", {}) or {}
-    subtask_id = src.get("subtask_id") or ctx.env.get("subtask_id")
+    task_id = src.get("task_id") or ctx.env.get("task_id")
     job = str(src.get("job") or "unknown-job")
     build = src.get("build") if isinstance(src.get("build"), int) else 0
     signal = src.get("signal") or "error"
     context = dict(src.get("context") or {})
     requested_focus = src.get("requested_focus") or ""
-    if not subtask_id:
-        raise Blocked("schema_invalid", "triage 输入缺少 subtask_id")
+    if not task_id:
+        raise Blocked("schema_invalid", "triage 输入缺少 task_id")
 
     rules = _rules(ctx)
     spec = _scenario_spec(ctx)
@@ -132,7 +132,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             "original_bytes": dist.original_bytes,
             "distilled_bytes": dist.distilled_bytes,
             "distiller_version": dist.distiller_version,
-            "subtask_id": subtask_id,
+            "task_id": task_id,
             "note": f"LogDistiller {dist.distiller_version}："
             f"{dist.original_bytes}B → {dist.distilled_bytes}B（保留 {dist.lines_kept} 行）",
         },
@@ -178,7 +178,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
                 f"（score={e.get('score')}）"
                 for e in kb_hits
             ),
-            {"subtask_id": subtask_id, "note": f"知识库命中 {len(kb_hits)} 条（{', '.join(kb_refs)}）"},
+            {"task_id": task_id, "note": f"知识库命中 {len(kb_hits)} 条（{', '.join(kb_refs)}）"},
         )
 
     # 5) SKILL 卡片（演示阶段只读取并回显）
@@ -197,7 +197,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         e.get("kind") == "failure" and e.get("signature_family") == family for e in kb_hits
     ):
         fp = signature.split(":")[2] if len(signature.split(":")) > 2 else family
-        duplicate_of = f"subtask:{fp[:8]}"
+        duplicate_of = f"task:{fp[:8]}"
 
     # 7) 结论要点
     key_frames = _key_frames(dist.text, 5 if signal != "none" else 2)
@@ -233,7 +233,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "triage_note",
         "\n".join(notes),
         {
-            "subtask_id": subtask_id,
+            "task_id": task_id,
             "rca": rca,
             "path": path,
             "confidence": confidence,
@@ -242,7 +242,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     )
 
     return {
-        "subtask_id": subtask_id,
+        "task_id": task_id,
         "rca": rca,
         "path": path,
         "component": component,

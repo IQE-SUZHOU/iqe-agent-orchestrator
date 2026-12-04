@@ -130,17 +130,19 @@ export class Hud {
       : "该 mode 独占此队列（q.agent.<stage>.<mode> / q.reply.<stage>.<mode>）";
   }
 
-  /** 在办归属：case→task/subtask 重构后，裸 id 必须说清它是子任务、挂在哪个任务下。
-   *  后端 task_id 为 null（legacy 行或还没回填）就写「未归属」，不拿子任务号顶替。 */
+  /** 在办归属：只有一级 task（taskid 三段式）。第三段是 `_0`（单 job）或 16 位随机（多 job）；
+   *  「批次」取 dispatch_task_id（前两段）。legacy 形状（ULID）没有批次段，如实写 legacy。 */
   paintIds(id) {
     const st = this.sim?.nodes?.[id];
-    const sub = $("drawer-subtask");
-    const task = $("drawer-task");
-    if (!sub || !task) return;
-    const sid = st?.caseId ?? null;
-    sub.textContent = `子任务 ${sid || "无（当前空闲）"}`;
-    task.textContent = st?.taskId ? `任务 ${st.taskId}` : "任务 未归属（legacy 或映射未回填）";
-    task.title = "task_id 由编排层从 subtasks.task_id 回填；null 表示这条子任务没有父任务记录";
+    const row = $("drawer-task-row");
+    const batch = $("drawer-batch");
+    if (!row || !batch) return;
+    const sid = st?.taskId ?? null;
+    row.textContent = `任务 ${sid || "--（当前空闲）"}`;
+    row.title = sid || "";
+    const d = st?.dispatchId ?? null;
+    batch.textContent = d ? `批次 …${d.slice(-16)}` : "批次 legacy";
+    batch.title = d ? `dispatch_task_id ${d}` : "旧形状 id：没有下发批次段";
   }
 
   /** 数据源徽章四态：实时接口 / 本机镜像 / 接口异常 / 演示模拟 */
@@ -152,7 +154,7 @@ export class Hud {
     const note = $("src-note");
     if (note) { note.textContent = state.note || ""; note.title = state.detail || ""; }
     const label = $("kpi-cases-k");
-    // 口径换过：这一格现在是 subtasks 表的行数（一次 task 会拆出多个子任务），
+    // 口径换过：这一格现在是 tasks 表的行数（一次 task 会拆出多个子任务），
     // 叫「案件」是把重构前的名字留在屏幕上，会让人拿它当 task 数看
     if (label) label.textContent = state.realCounts ? "子任务总数" : "活跃子任务";
   }
@@ -193,7 +195,7 @@ export class Hud {
       : "模拟引擎没有任务概念";
     $("kpi-cases").textContent = live ? fmt(sim.activeCases) : sim.activeCases;
     $("kpi-cases").title = live
-      ? "GET /api/bigscreen/snapshot → totals.subtasks（旧键 totals.cases 同值）：累计子任务数，不是「正在办」的数量"
+      ? "GET /api/bigscreen/snapshot → totals.tasks（旧键 totals.cases 同值）：累计子任务数，不是「正在办」的数量"
       : "模拟引擎里未收口的子任务数";
 
     // 仪表条的分母跟着真实量程走：后端累计值很大，固定 /24 会让所有条常年顶满

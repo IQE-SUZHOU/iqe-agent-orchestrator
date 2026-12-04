@@ -1,5 +1,5 @@
 {
-  "subtask_id": "demo-subtask-external",
+  "task_id": "demo-task-external",
   "build": 1223,
   "source": "mock-jenkins",
   "job": "os-staging-test",
@@ -14,7 +14,7 @@
     "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）"
   ],
   "reproduction": {
-    "subtask_id": "demo-subtask-external",
+    "task_id": "demo-task-external",
     "mode": "evidence",
     "reproducible": "yes",
     "attempts": 2,

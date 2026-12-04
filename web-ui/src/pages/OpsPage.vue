@@ -59,7 +59,7 @@ const mode = ref("classify");
 const stepId = ref("s1");
 const attempt = ref(1);
 const publishTimes = ref(2);
-const subtaskId = ref("");
+const taskId = ref("");
 const injecting = ref(false);
 const injectResult = ref<InjectResult | null>(null);
 
@@ -73,7 +73,7 @@ async function inject() {
       kind: kind.value,
       stage: stage.value.trim() || "triage",
       mode: mode.value.trim() || "classify",
-      subtask_id: subtaskId.value.trim() || null,
+      task_id: taskId.value.trim() || null,
       step_id: stepId.value.trim() || "s1",
       attempt: Number(attempt.value) || 1,
       publish_times: Number(publishTimes.value) || 1,
@@ -82,10 +82,10 @@ async function inject() {
     if (kind.value === "bad_command" && r.dlq_rows === 0) {
       // 幂等层（claim / has_result）先命中就 ack 了，消息根本走不到契约校验，自然不进 DLQ
       message.warning(
-        `已发布但没进 DLQ：幂等键 ${r.idempotency_key} 已被消费过，换 subtask_id / step / attempt 再试`,
+        `已发布但没进 DLQ：幂等键 ${r.idempotency_key} 已被消费过，换 task_id / step / attempt 再试`,
       );
     } else {
-      message.success(`注入完成：${r.subtask_id}`);
+      message.success(`注入完成：${r.task_id}`);
     }
     await load();
   } catch (e) {
@@ -175,7 +175,7 @@ onBeforeUnmount(stopAuto);
         icon="inbox"
         tone="danger"
         :title="d.reason ?? d.idempotency_key ?? `#${d.id}`"
-        :description="`${d.stage ?? '-'} · ${d.subtask_id ?? '-'} · ${textOf(d.body, 120)}`"
+        :description="`${d.stage ?? '-'} · ${d.task_id ?? '-'} · ${textOf(d.body, 120)}`"
       >
         <template #control>
           <span class="tnum muted">{{ relTime(d.created_at) }}</span>
@@ -242,8 +242,8 @@ onBeforeUnmount(stopAuto);
             <input v-model.number="publishTimes" class="input tnum" type="number" min="1" />
           </label>
           <label>
-            <span>subtask_id（留空自动生成）</span>
-            <input v-model="subtaskId" class="input" type="text" placeholder="inject-xxxxxxxxxxxx" />
+            <span>task_id（留空自动生成）</span>
+            <input v-model="taskId" class="input" type="text" placeholder="inject-xxxxxxxxxxxx" />
           </label>
         </div>
 
@@ -257,8 +257,8 @@ onBeforeUnmount(stopAuto);
             <span class="v mono">{{ injectResult.idempotency_key }}</span>
           </div>
           <div class="kv-row">
-            <span class="k">subtask_id</span>
-            <span class="v mono">{{ injectResult.subtask_id }}</span>
+            <span class="k">task_id</span>
+            <span class="v mono">{{ injectResult.task_id }}</span>
           </div>
           <div class="kv-row">
             <span class="k">已发命令</span>

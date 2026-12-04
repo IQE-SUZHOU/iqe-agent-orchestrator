@@ -7,7 +7,7 @@
 
 1. **PG 先落库，再物化，最后换指针**——顺序错了就会出现「内存里新配置、库里查不到」；
 2. 任何一步失败都**停在旧世代**，不落半截文件；
-3. 在飞 subtask 认自己钉住的那一版，新配置只影响之后的 subtask。
+3. 在飞 task 认自己钉住的那一版，新配置只影响之后的 task。
 """
 
 from __future__ import annotations
@@ -321,22 +321,22 @@ def test_history_holds_previous_generation(iso):
 
 
 def test_case_pin_uses_pinned_generation_not_current(iso):
-    from iqe_orchestrator.graph import SubtaskEngine
+    from iqe_orchestrator.graph import TaskEngine
 
     db = FakeDB()
     published = asyncio.run(hotreload.publish(db, _tweak(456), note="在飞期间发布", actor="amd"))
 
-    pinned = SubtaskEngine._nodes({"subtask_id": "c1", "nodes_version": iso.version})
-    fresh = SubtaskEngine._nodes({"subtask_id": "c2"})
-    assert pinned.version == iso.version, "在飞 subtask 下一步仍要用它开跑时那一版"
-    assert fresh.version == published.version, "没带 pin 的新 subtask 用当前生效世代"
+    pinned = TaskEngine._nodes({"task_id": "c1", "nodes_version": iso.version})
+    fresh = TaskEngine._nodes({"task_id": "c2"})
+    assert pinned.version == iso.version, "在飞 task 下一步仍要用它开跑时那一版"
+    assert fresh.version == published.version, "没带 pin 的新 task 用当前生效世代"
     assert pinned.must_node("triage", "classify")["dispatch"]["timeout_s"] != 456
 
 
 def test_case_pin_falls_back_with_counter(iso):
-    from iqe_orchestrator.graph import SubtaskEngine
+    from iqe_orchestrator.graph import TaskEngine
 
-    snap = SubtaskEngine._nodes({"subtask_id": "c3", "nodes_version": "1999-01-01.1"})
+    snap = TaskEngine._nodes({"task_id": "c3", "nodes_version": "1999-01-01.1"})
     assert snap.version == iso.version
     assert any(name == "ci_nodes_pin_fallback_total" for (name, _) in counters.c), "回落必须打点"
 

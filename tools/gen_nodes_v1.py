@@ -6,7 +6,7 @@
 
 事实来源分两类，尽量零手抄：
 
-- 客观事实直接从代码 import：``TERMINAL_STATUSES`` / ``SubtaskState``（graph.py）与
+- 客观事实直接从代码 import：``TERMINAL_STATUSES`` / ``TaskState``（graph.py）与
   ``STATUS_ENUM`` / ``ROUTE_VERBS`` / ``JUMP_VERBS``（plan.py），mode 名单来自契约
   JSON 的 ``x-mode-authority``；``status_on_success`` 取自 ``legacy_step_semantics.STATUS_AFTER``
   ——P3 之后 graph.py 里已经没有这张表，运行期读的是本文件产出的 nodes.json。
@@ -43,7 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import legacy_step_semantics as legacy  # noqa: E402
 from iqe_orchestrator.common.contracts import mode_authority  # noqa: E402
 from iqe_orchestrator.common.node_registry import doc_sha, next_version  # noqa: E402
-from iqe_orchestrator.graph import TERMINAL_STATUSES, SubtaskState  # noqa: E402
+from iqe_orchestrator.graph import TERMINAL_STATUSES, TaskState  # noqa: E402
 from iqe_orchestrator.plan import BANNED, JUMP_VERBS, ROUTE_VERBS, STATUS_ENUM  # noqa: E402
 
 SCHEMAS = ROOT / "orchestrator/src/iqe_orchestrator/common/data/schemas"
@@ -52,7 +52,7 @@ SCHEMAS = ROOT / "orchestrator/src/iqe_orchestrator/common/data/schemas"
 GEN_SOURCE = "gen:tools/gen_nodes_v1.py"
 NODES = SCHEMAS / "nodes.json"
 
-#: 输出顺序 = 流程图顺序（monitor 排最后：它不在 subtask 计划内）。
+#: 输出顺序 = 流程图顺序（monitor 排最后：它不在 task 计划内）。
 NODE_ORDER = [
     "triage.classify",
     "reviewer.gate1",
@@ -98,7 +98,7 @@ def const(value: Any) -> dict:
 
 #: graph.py:884-889 —— 除 reporting 外所有阶段的基底。
 BASE: dict[str, Any] = {
-    "subtask_id": state("subtask_id", required=True),
+    "task_id": state("task_id", required=True),
     "build": state("build"),
     "source": observation("source", default="mock"),
     "job": state("job", required=True),
@@ -220,11 +220,11 @@ INPUT_BINDINGS: dict[str, dict[str, Any]] = {
     ),
     # graph.py:890-892 —— reporting.subtask 不合并基底，直接给两个字段
     "reporting.subtask": {
-        "subtask_id": state("subtask_id", required=True),
+        "task_id": state("task_id", required=True),
         "day": const(None),
     },
     # graph.py:893
-    # monitor.scan 不在 subtask 计划内（scan.py 自己驱动），无输入绑定
+    # monitor.scan 不在 task 计划内（scan.py 自己驱动），无输入绑定
     "monitor.scan": {},
 }
 
@@ -301,7 +301,7 @@ ARTIFACT_BINDINGS: dict[str, list[dict[str, Any]]] = {
     ],
     "reporting.subtask": [
         {"writer": "kb_write"},
-        {"writer": "subtask_report", "args": {"truncate": 4000, "also_set_subtask_status": True}},
+        {"writer": "task_report", "args": {"truncate": 4000, "also_set_task_status": True}},
     ],
     "monitor.scan": [],
 }
@@ -333,7 +333,7 @@ ADVANCE = {"on_missing_route": "block", "invalidate_on_jump": list(INVALIDATE_ON
 
 
 def _jtype(hint: Any) -> str:
-    """把 SubtaskState 的类型标注塌缩成 schema 里的类型名。
+    """把 TaskState 的类型标注塌缩成 schema 里的类型名。
 
     先看容器（``dict[...]`` → object，``list[...]`` → array），再脱 ``Optional``：
     顺序反了会把 ``list[dict]`` 读成 object。
@@ -365,8 +365,8 @@ def _jtype(hint: Any) -> str:
 
 
 def build_state() -> dict[str, Any]:
-    """SubtaskState 元数据：类型靠反射，默认值按**键名**查 STATE_DEFAULTS，不按类型猜。"""
-    hints = get_type_hints(SubtaskState)
+    """TaskState 元数据：类型靠反射，默认值按**键名**查 STATE_DEFAULTS，不按类型猜。"""
+    hints = get_type_hints(TaskState)
     out: dict[str, Any] = {}
     for key, hint in hints.items():
         out[key] = {
@@ -437,7 +437,7 @@ def build_doc(old: dict[str, Any] | None) -> dict[str, Any]:
             "regression",
             "ticket",
             "kb_write",
-            "subtask_report",
+            "task_report",
         ],
         "nodes": {k: build_node(k) for k in NODE_ORDER},
     }

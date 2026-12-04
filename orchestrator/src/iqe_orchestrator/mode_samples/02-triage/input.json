@@ -1,5 +1,5 @@
 {
-  "subtask_id": "demo-subtask-external",
+  "task_id": "demo-task-external",
   "build": 1223,
   "source": "mock-jenkins",
   "job": "os-staging-test",
@@ -12,7 +12,7 @@
     "locked_resource": "sut-gfx1151-01",
     "family": "driver:crash",
     "component": "driver",
-    "scan_id": "scan-demo-demo-subtask-external",
+    "scan_id": "scan-demo-demo-task-external",
     "branch": "master",
     "duration_s": 1012,
     "started_at": "2026-11-25T04:20:00Z"

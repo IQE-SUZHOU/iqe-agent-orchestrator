@@ -146,7 +146,7 @@ class ScanFakeDB:
     async def scan_open(self, scan_id, run_id, scenario):
         self.scans.append({"scan_id": scan_id, "status": "running"})
 
-    async def scan_close(self, scan_id, status, counts, error):
+    async def scan_close(self, scan_id, status, counts, error, dispatch_task_ids=None):
         for s in self.scans:
             if s["scan_id"] == scan_id:
                 s.update(status=status, counts=counts, error=error)
@@ -192,8 +192,8 @@ class FakeGW:
 
 
 class FakeEngine:
-    async def start_subtask(self, **kw):
-        return kw["subtask_id"]
+    async def start_task(self, **kw):
+        return kw["task_id"]
 
     async def drain(self) -> None:
         pass

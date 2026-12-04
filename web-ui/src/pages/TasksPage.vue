@@ -11,13 +11,13 @@ import SpecSwitch from "../components/ui/SpecSwitch.vue";
 import StatRow from "../components/ui/StatRow.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import { api } from "../api/client";
-import type { SubtaskRow, TaskRow, Totals } from "../api/types";
+import type { TaskRow, TaskRow, Totals } from "../api/types";
 import { fmtNum, relTime, statusTone } from "../utils/format";
 
 /** B 型功能列表页（规范 §4.2 §5.2–§5.8 §8.2）：巡检任务台账。
  *  两级视图：上层是 pipeline 级 task 台账（GET /api/tasks，每 pipeline 一条），
- *  点开一条后下方内嵌该 task 的 job 级 subtask 列表（GET /api/tasks/{id}），
- *  subtask 行点击进 /subtasks/:id 详情。筛选/搜索沿用原台账交互。 */
+ *  点开一条后下方内嵌该 task 的 job 级 task 列表（GET /api/tasks/{id}），
+ *  task 行点击进 /tasks/:id 详情。筛选/搜索沿用原台账交互。 */
 const message = useMessage();
 
 const REFRESH_MS = 5000;
@@ -40,12 +40,17 @@ const error = ref<string | null>(null);
 const auto = ref(false);
 const taskQuery = ref("");
 const selectedTaskId = ref<string | null>(null);
+// 只记得 taskid 最后 16 位时的反查：GET /api/trigger/{rand16}
+const randQuery = ref("");
+const lookupRand = ref<string | null>(null);
+const batchNote = ref("");
+const lookupNote = ref("");
 
 const statItems = computed(() => {
   const t = totals.value;
   if (!t) return [];
   return [
-    { label: "子任务", value: fmtNum(t.subtasks) },
+    { label: "子任务", value: fmtNum(t.tasks) },
     { label: "Stage 执行", value: fmtNum(t.stage_runs) },
     { label: "计划", value: fmtNum(t.plans) },
     { label: "证据", value: fmtNum(t.evidence) },
@@ -69,8 +74,8 @@ const selectedTask = computed(
 );
 
 function taskDesc(t: TaskRow): string {
-  const n = t.subtask_count ?? 0;
-  const done = t.subtask_closed ?? 0;
+  const n = t.task_count ?? 0;
+  const done = t.task_closed ?? 0;
   const parts = [
     t.source ?? "-",
     `子任务 ${done}/${n}`,
@@ -85,9 +90,9 @@ function pick(f: Record<FilterKey, string>, key: FilterKey, value: string) {
   f[key] = value;
 }
 
-/* ── 选中 task 的 subtask 列表（本地筛选/搜索沿用原台账交互） ── */
-const subtasks = ref<SubtaskRow[]>([]);
-const subtasksLoading = ref(false);
+/* ── 选中 task 的 task 列表（本地筛选/搜索沿用原台账交互） ── */
+const tasks = ref<TaskRow[]>([]);
+const tasksLoading = ref(false);
 
 type FilterKey = "status" | "signal" | "source";
 const CHIP_GROUPS: { key: FilterKey; label: string; chips: { value: string; label: string }[] }[] = [
@@ -127,16 +132,16 @@ const CHIP_GROUPS: { key: FilterKey; label: string; chips: { value: string; labe
 const filters = ref<Record<FilterKey, string>>({ status: "", signal: "", source: "" });
 const query = ref("");
 
-const filteredSubtasks = computed(() => {
+const filteredTasks = computed(() => {
   const f = filters.value;
   const q = query.value.trim().toLowerCase();
-  return subtasks.value.filter((c) => {
+  return tasks.value.filter((c) => {
     if (f.status && c.status !== f.status) return false;
     if (f.signal && (c.signal ?? "") !== f.signal) return false;
     if (f.source && (c.plan_source ?? "") !== f.source) return false;
     if (
       q &&
-      !c.subtask_id.toLowerCase().includes(q) &&
+      !c.task_id.toLowerCase().includes(q) &&
       !(c.job ?? "").toLowerCase().includes(q)
     )
       return false;
@@ -151,7 +156,7 @@ const emptyTitle = computed(() =>
     : "这条 task 下还没有子任务",
 );
 
-function subtaskDesc(c: SubtaskRow): string {
+function taskDesc(c: TaskRow): string {
   return [
     c.job ?? "-",
     c.signal ?? "-",
@@ -161,12 +166,42 @@ function subtaskDesc(c: SubtaskRow): string {
   ].join(" · ");
 }
 
+function clearLookup(): void {
+  lookupRand.value = null;
+  lookupNote.value = "";
+  batchNote.value = "";
+  randQuery.value = "";
+  void load();
+}
+
+/** 反查：输入 taskid 的最后 16 位（第二段的触发随机），列回当时那一批派生的任务 */
+async function lookupByRand(): Promise<void> {
+  const rand = randQuery.value.trim().toLowerCase();
+  if (!/^[0-9a-f]{16}$/.test(rand)) {
+    message.error("批次段是 16 位十六进制小写（taskid 的最后一段）");
+    return;
+  }
+  try {
+    const r = await api.triggerRand(rand);
+    lookupRand.value = rand;
+    batchNote.value = "";
+    tasks.value = r.items;
+    lookupNote.value =
+      `批次 ${rand} → 下发 ${r.dispatch_task_id ?? "（legacy 无下发记录）"} · 派生 ${r.task_count} 条任务`;
+  } catch (e) {
+    message.error((e as Error).message);
+  }
+}
+
 let seq = 0;
 async function load(opts: { quiet?: boolean } = {}): Promise<void> {
   const mine = ++seq;
   loading.value = true;
   try {
-    const [res, t] = await Promise.all([api.tasks({ limit: TASK_LIMIT }), api.totals()]);
+    const [res, t] = await Promise.all([
+      lookupRand.value ? api.triggerRand(lookupRand.value) : api.tasks({ limit: TASK_LIMIT }),
+      api.totals(),
+    ]);
     if (mine !== seq) return; // 丢弃过期响应（自动刷新与手动点击可能交错）
     tasks.value = res.items;
     totals.value = t;
@@ -186,33 +221,41 @@ async function load(opts: { quiet?: boolean } = {}): Promise<void> {
 }
 
 let subSeq = 0;
-async function loadSubtasks(taskId: string, opts: { quiet?: boolean } = {}): Promise<void> {
+/** 点开一条任务：看它所属那次下发（dispatch_task_id）派生的整批任务；legacy 形状退回同一次巡检。 */
+async function loadTasks(taskId: string, opts: { quiet?: boolean } = {}): Promise<void> {
   const mine = ++subSeq;
-  subtasksLoading.value = true;
+  tasksLoading.value = true;
   try {
-    const res = await api.taskDetail(taskId);
+    const one = await api.task(taskId);
+    const dispatch = one.task.dispatch_task_id ?? null;
+    const res = dispatch
+      ? await api.tasks({ limit: TASK_LIMIT, dispatch_task_id: dispatch })
+      : await api.tasks({ limit: TASK_LIMIT, scan_id: one.task.scan_id ?? undefined });
     if (mine !== subSeq) return;
-    subtasks.value = res.subtasks;
+    batchNote.value = dispatch
+      ? `同批下发 …${dispatch.slice(-16)} · 这一批共 ${res.count} 条任务`
+      : "这条任务没有下发批次段（legacy），按同一次巡检显示";
+    tasks.value = res.items;
   } catch (e) {
     if (mine !== subSeq) return;
     const msg = (e as Error).message;
     if (!opts.quiet) message.error(msg);
-    subtasks.value = [];
+    tasks.value = [];
   } finally {
-    if (mine === subSeq) subtasksLoading.value = false;
+    if (mine === subSeq) tasksLoading.value = false;
   }
 }
 
 function toggleTask(t: TaskRow) {
   if (selectedTaskId.value === t.task_id) {
     selectedTaskId.value = null;
-    subtasks.value = [];
+    tasks.value = [];
     return;
   }
   selectedTaskId.value = t.task_id;
   filters.value = { status: "", signal: "", source: "" };
   query.value = "";
-  void loadSubtasks(t.task_id);
+  void loadTasks(t.task_id);
 }
 
 function clearFilters() {
@@ -222,7 +265,7 @@ function clearFilters() {
 
 function refreshNow() {
   void load();
-  if (selectedTaskId.value) void loadSubtasks(selectedTaskId.value);
+  if (selectedTaskId.value) void loadTasks(selectedTaskId.value);
 }
 
 let timer: number | null = null;
@@ -237,7 +280,7 @@ function startTimer() {
   timer = window.setInterval(() => {
     if (document.hidden) return; // 后台标签页不打扰
     void load({ quiet: true });
-    if (selectedTaskId.value) void loadSubtasks(selectedTaskId.value, { quiet: true });
+    if (selectedTaskId.value) void loadTasks(selectedTaskId.value, { quiet: true });
   }, REFRESH_MS);
 }
 
@@ -254,7 +297,7 @@ onBeforeUnmount(stopTimer);
     <template #head>
       <PageHeader
         title="任务"
-        subtitle="巡检任务台账：pipeline 级 task，点开看 job 级 subtask"
+        subtitle="任务台账：只有一级 taskid（三段式）；点开一条看它那次下发的整批任务"
         hint="数据来自 GET /api/tasks"
       >
         <template #actions>
@@ -287,7 +330,24 @@ onBeforeUnmount(stopTimer);
         placeholder="按 taskid / pipeline / scan 过滤"
         aria-label="按 taskid 或 pipeline 过滤"
       />
+      <label class="filter-label" for="task-rand">批次反查</label>
+      <input
+        id="task-rand"
+        v-model="randQuery"
+        class="input search"
+        type="search"
+        maxlength="16"
+        placeholder="taskid 最后 16 位"
+        aria-label="用 taskid 最后 16 位反查当时下发的整批任务"
+      />
+      <button type="button" class="btn-icon" aria-label="按批次反查任务" @click="lookupByRand">
+        <Icon name="search" :size="18" />
+      </button>
+      <button v-if="lookupRand" type="button" class="btn-icon" aria-label="退回全部任务" @click="clearLookup">
+        <Icon name="close" :size="18" />
+      </button>
     </div>
+    <p v-if="lookupRand || batchNote" class="err-hint">{{ lookupNote || batchNote }}</p>
     <div v-if="loading && !tasks.length" class="list" aria-busy="true">
       <div v-for="i in 2" :key="i" class="skeleton sk-row" aria-hidden="true" />
     </div>
@@ -319,11 +379,11 @@ onBeforeUnmount(stopTimer);
       </template>
     </EmptyState>
 
-    <!-- 选中 task 后内嵌的 subtask 视图（原 Case 台账逻辑，筛选/搜索沿用） -->
+    <!-- 选中 task 后内嵌的 task 视图（原 Case 台账逻辑，筛选/搜索沿用） -->
     <template v-if="selectedTask">
       <SectionHeader
         :title="`子任务 · ${selectedTask.pipeline}`"
-        :count="filteredSubtasks.length"
+        :count="filteredTasks.length"
       />
       <p class="task-context mono">
         taskid {{ selectedTask.task_id }}
@@ -350,29 +410,29 @@ onBeforeUnmount(stopTimer);
           </button>
         </div>
         <div class="filter-row">
-          <label class="filter-label" for="subtask-filter">本地搜索</label>
+          <label class="filter-label" for="task-filter">本地搜索</label>
           <input
-            id="subtask-filter"
+            id="task-filter"
             v-model="query"
             class="input search"
             type="search"
-            placeholder="按 subtaskid 或 job 过滤"
-            aria-label="按 subtaskid 或 job 过滤"
+            placeholder="按 taskid 或 job 过滤"
+            aria-label="按 taskid 或 job 过滤"
           />
         </div>
       </div>
-      <div v-if="subtasksLoading && !subtasks.length" class="list" aria-busy="true">
+      <div v-if="tasksLoading && !tasks.length" class="list" aria-busy="true">
         <div v-for="i in 2" :key="i" class="skeleton sk-row" aria-hidden="true" />
       </div>
-      <div v-else-if="filteredSubtasks.length" class="list">
+      <div v-else-if="filteredTasks.length" class="list">
         <ListItem
-          v-for="c in filteredSubtasks"
-          :key="c.subtask_id"
-          :to="`/subtasks/${c.subtask_id}`"
+          v-for="c in filteredTasks"
+          :key="c.task_id"
+          :to="`/tasks/${c.task_id}`"
           icon="flask"
           :tone="tileTone(c.status)"
-          :title="c.subtask_id"
-          :description="subtaskDesc(c)"
+          :title="c.task_id"
+          :description="taskDesc(c)"
         >
           <template #control>
             <StatusTag :value="c.status" />
@@ -419,7 +479,7 @@ onBeforeUnmount(stopTimer);
   color: var(--text-secondary);
 }
 
-/* task 台账行：整行可点（展开 subtask 视图），选中态用浅底 */
+/* task 台账行：整行可点（展开 task 视图），选中态用浅底 */
 .task-row {
   display: flex;
   align-items: center;

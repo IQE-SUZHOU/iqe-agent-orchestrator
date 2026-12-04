@@ -25,7 +25,7 @@ import StatusTag from "../components/ui/StatusTag.vue";
  * 「点我试试」——Agent 模拟投递列表（版式对齐 Event Bus 页）。
  *
  * 一行 = 一个 mode，点「模拟投递」弹出层：按契约造输入 → 本机预校验 →
- * `POST /api/dev/agents/{stage}/send` 真投 → 回执（subtask / evidence / DLQ）。
+ * `POST /api/dev/agents/{stage}/send` 真投 → 回执（task / evidence / DLQ）。
  * 发送通道与契约接口都已在后端实现（app.py api_mock_send）；
  * 后端没起时模式清单退回 data/agent-contracts.ts 本地样例，页面照常可读。
  */
@@ -264,12 +264,12 @@ async function copy(what: string, note: string) {
   }
 }
 
-function record(mode: ModeRow, o: SendRecord["outcome"], subtaskId: string, note: string) {
+function record(mode: ModeRow, o: SendRecord["outcome"], taskId: string, note: string) {
   history.value = pushHistory({
     at: Date.now(),
     agent: mode.agent,
     mode_key: mode.modeKey,
-    subtask_id: subtaskId,
+    task_id: taskId,
     outcome: o,
     note,
   });
@@ -304,21 +304,21 @@ async function send() {
         label: "投出去了，但被 agent 拒收进 DLQ",
         detail: r.dlq_reason ?? "DLQ 没给出原因",
       };
-      record(row, "rejected", r.subtask_id, r.dlq_reason ?? "contract_violation");
+      record(row, "rejected", r.task_id, r.dlq_reason ?? "contract_violation");
     } else if (r.evidence_rows > 0) {
       outcome.value = {
         value: "ok",
         label: `投出去了，agent 产出 ${r.evidence_rows} 条证据`,
-        detail: `subtask ${r.subtask_id} · 幂等键 ${r.idempotency_key}`,
+        detail: `task ${r.task_id} · 幂等键 ${r.idempotency_key}`,
       };
-      record(row, "sent", r.subtask_id, `evidence_rows=${r.evidence_rows}`);
+      record(row, "sent", r.task_id, `evidence_rows=${r.evidence_rows}`);
     } else {
       outcome.value = {
         value: "pending",
         label: "投出去了，但这轮没看到产出",
-        detail: `subtask ${r.subtask_id} · 去任务台账搜这个 subtask_id 看后续`,
+        detail: `task ${r.task_id} · 去任务台账搜这个 task_id 看后续`,
       };
-      record(row, "empty", r.subtask_id, "evidence_rows=0");
+      record(row, "empty", r.task_id, "evidence_rows=0");
     }
   } catch (e) {
     result.value = null;
@@ -356,11 +356,11 @@ async function injectNow() {
   try {
     const r = await api.inject({ kind: "duplicate_command", stage: row.agent, mode: row.modeKey, publish_times: 1 });
     injectNote.value =
-      `已投 1 条（subtask ${r.subtask_id}）：evidence_rows=${r.evidence_rows} dlq_rows=${r.dlq_rows}。` +
+      `已投 1 条（task ${r.task_id}）：evidence_rows=${r.evidence_rows} dlq_rows=${r.dlq_rows}。` +
       (r.dlq_rows
         ? " 这条被拒是预期的——inject 的 input 由后端写死，不满足该模式的 required_input。"
         : "");
-    record(row, r.dlq_rows ? "rejected" : "sent", r.subtask_id, "via /api/ops/inject");
+    record(row, r.dlq_rows ? "rejected" : "sent", r.task_id, "via /api/ops/inject");
   } catch (e) {
     injectNote.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -439,7 +439,7 @@ const OUTCOME_TEXT: Record<SendRecord["outcome"], string> = {
               </span>
               <span class="v">
                 {{ OUTCOME_TEXT[h.outcome] }}
-                <span v-if="h.subtask_id" class="mono aux">{{ h.subtask_id }}</span>
+                <span v-if="h.task_id" class="mono aux">{{ h.task_id }}</span>
               </span>
             </div>
           </div>
@@ -512,8 +512,8 @@ const OUTCOME_TEXT: Record<SendRecord["outcome"], string> = {
             <p class="detail">{{ outcome.detail }}</p>
             <div class="kv">
               <div v-if="result" class="kv-row">
-                <span class="k">subtask_id / 幂等键</span>
-                <span class="v mono">{{ result.subtask_id }} · {{ result.idempotency_key }}</span>
+                <span class="k">task_id / 幂等键</span>
+                <span class="v mono">{{ result.task_id }} · {{ result.idempotency_key }}</span>
               </div>
               <div v-if="result" class="kv-row">
                 <span class="k">published / evidence / dlq</span>

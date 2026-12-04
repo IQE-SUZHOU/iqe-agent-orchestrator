@@ -16,7 +16,7 @@
            "to": "a4a",                       # 前向目标节点
            "jump_to": "a2",                   # 回炉（指回更早的节点）
            "end": true,                       # 直接终止
-           "set_status": "routed_internal",   # 可选：命中后写入 subtask 状态
+           "set_status": "routed_internal",   # 可选：命中后写入 task 状态
            "max_loops": 2}                    # 仅 jump 有效
     连线：{"id": "e3", "from": "g1", "branch": "ba3i", "to": "a4a", "kind": "forward|jump"}
 
@@ -527,7 +527,7 @@ def compile_canvas(canvas: dict[str, Any], *, key: str | None = None) -> dict[st
         "source": "workflow",
         "workflow_key": wf_key,
         "signal": "error",
-        "scope": "subtask",
+        "scope": "task",
         "degraded": False,
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "steps": steps,

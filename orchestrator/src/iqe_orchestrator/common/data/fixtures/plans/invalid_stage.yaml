@@ -4,7 +4,7 @@ source: llm
 workflow_key: null
 degraded: false
 created_at: "2026-11-25T10:10:00Z"
-scope: subtask
+scope: task
 signal: error
 rationale: "故意非法：steps 里出现不存在的 stage（校验器必须两次拒绝，编排层 degraded 到内置 s2_full）"
 model: "mock-planner"

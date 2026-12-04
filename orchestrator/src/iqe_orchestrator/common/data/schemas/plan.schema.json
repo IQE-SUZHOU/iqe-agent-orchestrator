@@ -12,7 +12,7 @@
     "workflow_key": { "type": ["string", "null"], "maxLength": 64 },
     "degraded": { "type": "boolean", "default": false },
     "created_at": { "type": "string", "format": "date-time" },
-    "scope": { "enum": ["subtask", "scan", "daily"], "default": "subtask" },
+    "scope": { "enum": ["task", "scan", "daily"], "default": "task" },
     "signal": { "enum": ["none", "error", "unknown"], "default": "unknown" },
     "rationale": { "type": ["string", "null"], "maxLength": 500 },
     "model": { "type": ["string", "null"], "maxLength": 128 },

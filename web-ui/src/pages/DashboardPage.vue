@@ -55,7 +55,7 @@ const statItems = computed(() => {
   const t = totals.value;
   if (!t) return [];
   return [
-    { label: "子任务", value: fmtNum(t.subtasks) },
+    { label: "子任务", value: fmtNum(t.tasks) },
     { label: "Stage 执行", value: fmtNum(t.stage_runs) },
     { label: "计划", value: fmtNum(t.plans) },
     { label: "证据", value: fmtNum(t.evidence) },
@@ -70,7 +70,7 @@ const attention = computed<Attention[]>(() => {
   const s = stats.value;
   const dlq = t?.dlq ?? 0;
   const blocked = s
-    ? s.subtasks.filter((c) => c.status === "blocked").reduce((acc, c) => acc + c.n, 0)
+    ? s.tasks.filter((c) => c.status === "blocked").reduce((acc, c) => acc + c.n, 0)
     : 0;
   const degraded = s
     ? s.plans.filter((p) => p.degraded).reduce((acc, p) => acc + p.n, 0)
@@ -109,8 +109,8 @@ const attention = computed<Attention[]>(() => {
   return out;
 });
 
-const subtaskRows = computed<KVRow[]>(() =>
-  (stats.value?.subtasks ?? []).map((c) => ({
+const taskRows = computed<KVRow[]>(() =>
+  (stats.value?.tasks ?? []).map((c) => ({
     k: `${c.status} · ${c.signal} · ${c.plan_source ?? "-"}`,
     v: String(c.n),
   })),
@@ -240,9 +240,9 @@ onBeforeUnmount(stopTimer);
     </div>
     <EmptyState v-else title="没有需要注意的异常" hint="DLQ、blocked 子任务与降级计划都为 0。" />
 
-    <SectionHeader title="子任务分布" :count="subtaskRows.length" />
-    <div v-if="subtaskRows.length" class="kv">
-      <div v-for="row in subtaskRows" :key="row.k" class="kv-row">
+    <SectionHeader title="子任务分布" :count="taskRows.length" />
+    <div v-if="taskRows.length" class="kv">
+      <div v-for="row in taskRows" :key="row.k" class="kv-row">
         <span class="k">{{ row.k }}</span>
         <span class="v tnum">{{ row.v }}</span>
       </div>

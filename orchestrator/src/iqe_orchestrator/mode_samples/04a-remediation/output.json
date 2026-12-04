@@ -1,5 +1,5 @@
 {
-  "subtask_id": "demo-subtask-internal",
+  "task_id": "demo-task-internal",
   "fixed": true,
   "change_type": "script",
   "target": "ci/scripts/staging_install.sh",

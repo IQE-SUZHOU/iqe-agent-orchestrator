@@ -8,11 +8,11 @@ import TabsBar from "../components/ui/TabsBar.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import StatusTag from "../components/ui/StatusTag.vue";
 import { ApiError, api } from "../api/client";
-import type { SubtaskDetail, TaskRow } from "../api/types";
+import type { TaskDetail, TaskRow } from "../api/types";
 import { fmtTime, outputSummary, stepChainSummary, textOf } from "../utils/format";
 
-/** A 型长文页（规范 §4.1 §5.10）：子任务详情 = 一次 /detail 请求 + 4 个 Tab 分摊 680 窄列。
- *  头部展示 subtaskid 与所属 task（taskid + pipeline）；legacy 数据没有 task 关联时照实说。 */
+/** A 型长文页（规范 §4.1 §5.10）：任务详情 = 一次 /detail 请求 + 4 个 Tab 分摊 680 窄列。
+ *  头部展示 taskid 与所属 task（taskid + pipeline）；legacy 数据没有 task 关联时照实说。 */
 const route = useRoute();
 const message = useMessage();
 const dialog = useDialog();
@@ -25,8 +25,8 @@ const TABS = [
 ];
 const tab = ref("overview");
 
-const subtaskId = computed(() => String(route.params.id ?? ""));
-const detail = ref<SubtaskDetail | null>(null);
+const taskId = computed(() => String(route.params.id ?? ""));
+const detail = ref<TaskDetail | null>(null);
 const taskInfo = ref<TaskRow | null>(null);
 const loading = ref(false);
 const notFound = ref(false);
@@ -36,9 +36,9 @@ async function load() {
   loading.value = true;
   notFound.value = false;
   try {
-    detail.value = await api.subtaskDetail(subtaskId.value);
+    detail.value = await api.taskDetail(taskId.value);
     taskInfo.value = null;
-    const tid = detail.value?.subtask.task_id;
+    const tid = detail.value?.task.task_id;
     if (tid) {
       // 所属 task 的 pipeline 名：单独拉一次，失败不挡详情页
       try {
@@ -63,15 +63,15 @@ function downloadYaml() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `${subtaskId.value}.plan.yaml`;
+  a.download = `${taskId.value}.plan.yaml`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
 function askReplay() {
-  const id = subtaskId.value;
+  const id = taskId.value;
   dialog.warning({
-    title: "重放这个子任务？",
+    title: "重放这个任务？",
     content: `会重新投递 ${id} 的首个阶段命令（attempt 递增，历史保留）。`,
     positiveText: "重放",
     negativeText: "取消",
@@ -91,7 +91,7 @@ function askReplay() {
 }
 
 const overviewRows = computed<{ k: string; status?: string; text?: string }[]>(() => {
-  const c = detail.value?.subtask;
+  const c = detail.value?.task;
   if (!c) return [];
   const task = c.task_id
     ? `${c.task_id}${taskInfo.value?.pipeline ? ` · ${taskInfo.value.pipeline}` : ""}`
@@ -194,9 +194,9 @@ onMounted(load);
     <template #head>
       <div class="head-row">
         <div class="head-titles">
-          <h1 class="title mono">{{ subtaskId }}</h1>
-          <p v-if="taskInfo || detail?.subtask.task_id" class="task-line mono">
-            taskid {{ detail?.subtask.task_id }}<template v-if="taskInfo?.pipeline"> · {{ taskInfo.pipeline }}</template>
+          <h1 class="title mono">{{ taskId }}</h1>
+          <p v-if="taskInfo || detail?.task.task_id" class="task-line mono">
+            taskid {{ detail?.task.task_id }}<template v-if="taskInfo?.pipeline"> · {{ taskInfo.pipeline }}</template>
           </p>
         </div>
         <div class="controls">
@@ -212,7 +212,7 @@ onMounted(load);
           <button
             type="button"
             class="btn-icon"
-            aria-label="重放这个子任务"
+            aria-label="重放这个任务"
             :disabled="replaying"
             @click="askReplay"
           >
@@ -231,7 +231,7 @@ onMounted(load);
       <div class="skeleton line-60" />
     </div>
 
-    <EmptyState v-else-if="notFound" :title="`找不到子任务 ${subtaskId}`" hint="它可能还没被编排接住，或者 id 拼错了。">
+    <EmptyState v-else-if="notFound" :title="`找不到任务 ${taskId}`" hint="它可能还没被编排接住，或者 id 拼错了。">
       <template #action>
         <RouterLink to="/tasks" class="btn-secondary">去任务列表看看</RouterLink>
       </template>
@@ -240,7 +240,7 @@ onMounted(load);
     <template v-else-if="detail">
       <!-- 概览 -->
       <template v-if="tab === 'overview'">
-        <h2 class="block">这个子任务现在到哪一步</h2>
+        <h2 class="block">这个任务现在到哪一步</h2>
         <p class="chain mono">{{ chain }}</p>
         <div class="kv">
           <div v-for="row in overviewRows" :key="row.k" class="kv-row">
@@ -270,7 +270,7 @@ onMounted(load);
             </div>
           </details>
         </template>
-        <EmptyState v-else title="这个子任务没有封存计划" hint="没有计划说明它还没进入编排，或计划来源被拒绝。" />
+        <EmptyState v-else title="这个任务没有封存计划" hint="没有计划说明它还没进入编排，或计划来源被拒绝。" />
       </template>
 
       <!-- 步骤 -->
@@ -356,7 +356,7 @@ onMounted(load);
             <span class="v">{{ row.value }}</span>
           </div>
         </div>
-        <EmptyState v-if="!kbRows.length" title="这个子任务没有写回知识库" />
+        <EmptyState v-if="!kbRows.length" title="这个任务没有写回知识库" />
       </template>
     </template>
   </PageLayout>

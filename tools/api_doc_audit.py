@@ -80,7 +80,7 @@ def _interp(m: re.Match) -> str:
 
 
 def norm(path: str) -> str:
-    """`/api/subtasks/${encodeURIComponent(id)}/plan.yaml` ≡ `/api/subtasks/{subtask_id}/plan.yaml`。"""
+    """`/api/tasks/${encodeURIComponent(id)}/plan.yaml` ≡ `/api/tasks/{task_id}/plan.yaml`。"""
     p = TMPL.sub(_interp, path)
     p = p.split("?", 1)[0].split("#", 1)[0]
     p = re.sub(r"\{[^}]*\}", "{}", p)
