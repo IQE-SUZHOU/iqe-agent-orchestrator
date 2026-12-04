@@ -165,35 +165,24 @@ const dict = {
   "settings.about.buildOriginEnv": { zh: "环境变量指认", en: "set by environment" },
   "settings.about.buildOriginSource": { zh: "本机源码", en: "local source tree" },
   "settings.about.buildOriginUnknown": { zh: "未知", en: "unknown" },
-  "settings.about.image": { zh: "镜像", en: "Image" },
+  // 词典里的值必须是「一个双引号字符串」：i18n 自检（scripts/i18n_audit.mjs 的 entryRe）
+  // 不认 zh: "…" + "…" 这种拼接，会被算成「写坏了的条目」。
   "settings.about.buildBroken": { zh: "构建指纹", en: "Build fingerprint" },
   "settings.about.buildBrokenValue": {
     zh: "指纹文件读坏了（不是没读到）——查 /etc/iqe/build_info.json",
     en: "fingerprint file is unreadable (not missing) — check /etc/iqe/build_info.json",
   },
-  "settings.about.buildHowToUse": { zh: "构建号怎么用", en: "How to use the build number" },
-  // 值必须是「一个双引号字符串」：i18n 自检（scripts/i18n_audit.mjs 的 entryRe）
-  // 不认 zh: "…" + "…" 这种拼接，会把这条算成"写坏了的条目"。
-  "settings.about.buildHowToUseDesc": { zh: "构建号就是那次构建的镜像 tag 去掉 v<版本>- 之后那一段：tag = v<版本>-<构建号>。在 Harbor 按 tag 搜它，或跑 tools/find_image_by_build.py --build-number <构建号>，就能拿到镜像与 digest；版本由仓库根 VERSION 文件手动维护。", en: "The build number is exactly the image tag with the v<version>- prefix removed: tag = v<version>-<build number>. Search that tag in Harbor, or run tools/find_image_by_build.py --build-number <build number>, to get the image and its digest; the version is maintained by hand in the repo-root VERSION file." },
-
   // ---- 关于：静态事实 ----
   "settings.about.frontendStack": { zh: "前端栈", en: "Front-end stack" },
   "settings.about.frontendStackValue": {
     zh: "Vue 3 + Naive UI + Vite（TS strict）",
     en: "Vue 3 + Naive UI + Vite (TS strict)",
   },
-  "settings.about.hosting": { zh: "托管方式", en: "Hosting" },
-  "settings.about.hostingValue": {
-    zh: "orchestrator 在 /ui/* 托管 dist，根路径 / 302 到 /ui/",
-    en: "The orchestrator serves dist at /ui/*; root path / issues a 302 to /ui/",
-  },
   "settings.about.designSpec": { zh: "设计规范", en: "Design specification" },
   "settings.about.designSpecValue": {
     zh: "架构设计 / Web界面布局与色调规划-聊天页-功能页-侧栏.md",
     en: "架构设计 / Web界面布局与色调规划-聊天页-功能页-侧栏.md",
   },
-  "settings.about.implPlan": { zh: "本期实施计划", en: "Current implementation plan" },
-  "settings.about.implPlanValue": { zh: "web-ui/REDESIGN-PLAN.md", en: "web-ui/REDESIGN-PLAN.md" },
 } satisfies Record<string, { zh: string; en: string }>;
 
 export default dict;

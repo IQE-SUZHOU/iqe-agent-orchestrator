@@ -61,12 +61,10 @@ const LINKS = [
   { path: "/metrics", noteKey: "settings.link.metrics" },
 ];
 
-/** 后两行的 v 是仓库里的文档路径，属于事实数据，中英文同一串。 */
+/** 「关于」尾部的静态事实。托管方式 / 本期实施计划这类不放在界面上（要看去仓库文档）。 */
 const ABOUT = [
   { kKey: "settings.about.frontendStack", vKey: "settings.about.frontendStackValue" },
-  { kKey: "settings.about.hosting", vKey: "settings.about.hostingValue" },
   { kKey: "settings.about.designSpec", vKey: "settings.about.designSpecValue" },
-  { kKey: "settings.about.implPlan", vKey: "settings.about.implPlanValue" },
 ];
 
 const emit = defineEmits<{ (e: "close"): void }>();
@@ -181,7 +179,8 @@ const buildRows = computed(() => {
       v: t(BUILD_ORIGIN_KEYS[b.origin] ?? "settings.about.buildOriginUnknown"),
     },
   ];
-  if (b.image) rows.push({ k: "image", label: t("settings.about.image"), v: b.image });
+  // 完整镜像引用（含 registry 前缀）不在界面上展示：太长，而且 Harbor / docker inspect 里都有。
+  // 接口照旧返回 build.image，需要的人从 /api/config 取。
   if (b.fingerprint_broken) {
     rows.push({ k: "broken", label: t("settings.about.buildBroken"), v: t("settings.about.buildBrokenValue") });
   }
@@ -400,12 +399,6 @@ onMounted(async () => {
             <SettingsRow v-for="row in buildRows" :key="row.k" :label="row.label" mono>
               <span class="val mono">{{ row.v }}</span>
             </SettingsRow>
-            <SettingsRow
-              v-if="config?.build"
-              :label="t('settings.about.buildHowToUse')"
-              :desc="t('settings.about.buildHowToUseDesc')"
-              stacked
-            />
             <SettingsRow v-for="row in ABOUT" :key="row.kKey" :label="t(row.kKey)">
               <span class="val">{{ t(row.vKey) }}</span>
             </SettingsRow>
