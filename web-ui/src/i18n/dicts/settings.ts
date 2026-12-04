@@ -96,10 +96,13 @@ const dict = {
   // ---- 模型 ----
   "settings.chatChannelLabel": { zh: "聊天通道", en: "Chat channel" },
   "settings.chatChannelDesc": {
-    zh: "VITE_CHAT_BACKEND=http 时走 orchestrator 的 /api/chat，否则用本地演练适配器",
-    en: "Uses the orchestrator's /api/chat when VITE_CHAT_BACKEND=http, otherwise the local rehearsal adapter",
+    zh: "缺省走 orchestrator 的 POST /api/chat；VITE_CHAT_BACKEND=mock 才是本地演练。状态来自聊天页那次探测",
+    en: "Defaults to the orchestrator's POST /api/chat; only VITE_CHAT_BACKEND=mock gives local rehearsal. State comes from the chat page probe",
   },
-  "settings.chatChannelValue": { zh: "未接入（本地演练）", en: "Not connected (local rehearsal)" },
+  // 这三条读的是聊天页探测的结果（探测只在聊天页挂载时跑一次）：没探过就说没探过，不许写成"未启用"
+  "settings.chatChannelOn": { zh: "已启用：{model}", en: "Enabled: {model}" },
+  "settings.chatChannelOff": { zh: "未启用：{reason}", en: "Disabled: {reason}" },
+  "settings.chatChannelProbing": { zh: "未探测（打开聊天页时会探一次）", en: "Not probed (the chat page probes once on open)" },
   "settings.defaultModelLabel": { zh: "默认模型", en: "Default model" },
   "settings.defaultModelDesc": {
     zh: "模型名与凭据由后端环境变量决定，前端不保存密钥",

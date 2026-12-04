@@ -44,11 +44,50 @@ const dict = {
     en: "Once the backend is connected (`POST /api/chat`, SSE streaming) this becomes real model output, tied to concrete tasks / plans.",
   },
 
-  "chat.netError": { zh: "网络错误：{msg}", en: "Network error: {msg}" },  "chat.httpError": {
+  "chat.netError": { zh: "网络错误：{msg}", en: "Network error: {msg}" },
+  "chat.httpError": {
     zh: "HTTP {status}（/api/chat 是否已实现？）",
     en: "HTTP {status} (is /api/chat implemented?)",
   },
   "chat.parseError": { zh: "无法解析事件：{payload}", en: "Cannot parse event: {payload}" },
+  "chat.streamBroken": { zh: "流中断：{msg}", en: "Stream broken: {msg}" },
+  /* 用户主动停止：语义是「这一轮不完整」，不是故障，所以不许复用「网络错误」那套文案。 */
+  "chat.aborted": {
+    zh: "已停止生成（此前收到的正文保留）",
+    en: "Generation stopped (the text received so far is kept)",
+  },
+  "chat.stopping": { zh: "正在停止…", en: "Stopping…" },
+  "chat.stopAria": { zh: "停止生成", en: "Stop generating" },
+
+  /* ---- 助手通道状态（运行时探测 GET /api/chat/health） ----
+     「还没探测出来」与「探测出未启用」必须分开：前者不许写成已接入（静默假装成功），
+     后者不许写成网络错误（假报警）。 */
+  "chat.assistantProbing": { zh: "助手状态：检测中…", en: "Assistant: probing…" },
+  "chat.assistantOn": { zh: "助手已启用：{model}", en: "Assistant enabled: {model}" },
+  "chat.assistantOff": {
+    zh: "助手未启用（退回本地演练）",
+    en: "Assistant not enabled (local rehearsal)",
+  },
+  "chat.assistantOffReason": {
+    zh: "助手未启用：{msg}（退回本地演练）",
+    en: "Assistant not enabled: {msg} (local rehearsal)",
+  },
+  "chat.assistantMockBuild": {
+    zh: "助手通道：{label}（构建时固定）",
+    en: "Assistant channel: {label} (fixed at build time)",
+  },
+  "chat.assistantNoRoute": {
+    zh: "后端没有 /api/chat/health 这个路由",
+    en: "the backend has no /api/chat/health route",
+  },
+  "chat.assistantHttp": {
+    zh: "健康检查返回 HTTP {status}",
+    en: "health check returned HTTP {status}",
+  },
+  "chat.assistantTimeout": {
+    zh: "健康检查 4 秒内没有回应",
+    en: "the health check did not answer within 4 seconds",
+  },
 
   /* ---- 聊天页界面（ChatPage.vue） ---- */
   "chat.you": { zh: "你", en: "You" },
@@ -61,7 +100,8 @@ const dict = {
     zh: "服务就绪 · 聊天未接入",
     en: "Service ready · chat not connected",
   },
-  "chat.channelLive": { zh: "聊天通道：/api/chat", en: "Chat channel: /api/chat" },
+  // 「聊天通道：/api/chat」这句已删：状态行现在说的是助手通道的三种状态（见上面那组键），
+  // 页头那行由 statusChannelLive / channelOffline 承担，同一条信息不留第二份写法。
   "chat.channelOffline": {
     zh: "聊天通道：{label}（未接入后端）",
     en: "Chat channel: {label} (backend not connected)",
@@ -78,14 +118,26 @@ const dict = {
     en: "Which tasks were blocked recently?",
   },
   "chat.streaming": { zh: "正在生成…", en: "Generating…" },
+  /* 服务端重开了上下文：此前的结论只在这份本地历史里，用户必须知道助手已经「不记得」它们了 */
+  "chat.contextReset": {
+    zh: "服务端上下文已重置（此前的结论只存在于本条会话历史里）",
+    en: "Server-side context was reset (earlier conclusions only live in this session's history)",
+  },
+  /* 「会话轨迹」Tab：原来那句「需要后端 /api/chat」是占位期文案，接线后已换成真实时间线的空态。 */
   "chat.traceTitle": {
-    zh: "会话轨迹需要后端 /api/chat",
-    en: "Session trace requires the backend /api/chat",
+    zh: "这个会话还没有助手回过的轮次",
+    en: "This session has no assistant turn yet",
   },
   "chat.traceHint": {
-    zh: "预留契约已定义（web-ui/docs/chat-contract.md）：每条命令、每次重放都会在这里按时间线还原。",
-    en: "The contract is already defined (web-ui/docs/chat-contract.md): every command and every replay will be laid out here on a timeline.",
+    zh: "提一个问题，这一轮的外部调用就会在这里按时间线还原（工具名与时刻）。",
+    en: "Ask a question and this turn's external calls will be laid out here on a timeline (tool name and time).",
   },
+  "chat.traceNoCalls": { zh: "这一轮没有外部调用", en: "No external calls in this turn" },
+  "chat.traceUnnamed": { zh: "未命名调用", en: "unnamed call" },
+  "chat.usageIn": { zh: "输入 {n} tokens", en: "{n} input tokens" },
+  "chat.usageOut": { zh: "输出 {n} tokens", en: "{n} output tokens" },
+  "chat.usageTotal": { zh: "合计 {n} tokens", en: "{n} tokens total" },
+  "chat.usageElapsed": { zh: "用时 {ms} ms", en: "{ms} ms elapsed" },
   "chat.placeholder": {
     zh: "描述要排查的问题，或粘贴异常线索…",
     en: "Describe the problem to investigate, or paste an anomaly lead…",
