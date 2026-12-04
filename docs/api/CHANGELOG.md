@@ -7,6 +7,36 @@
 
 ---
 
+## 未发布（自然语言入口：把聊天页接到助手服务）
+
+> 代码节点：本分支 `feature/jsd_openHarness`。后端实现是独立模块
+> [chat_api.py](../../orchestrator/src/iqe_orchestrator/chat_api.py)（`POST /api/chat` 事件流 + `GET /api/chat/health`），
+> 端点正文见 [README.md §13](README.md#13-自然语言入口聊天页)，前端契约见
+> [chat-contract.md](../../web-ui/docs/chat-contract.md)，接入形态见 [openHarness/README.md](../../openHarness/README.md)。
+> **一句话**：聊天页此前一直是前端自己演的假回复；现在同一源问一句话，编排层把它转给助手服务，
+> 助手去调本编排层的只读接口取数，答案与「它查了什么」一起以事件流推回页面。
+>
+> **为什么不 bump 版本号**：这批只**新增**端点，现有端点的请求/响应形状一个都没动（聊天页原来用的
+> `POST /api/chat` 在后端根本不存在）。按末尾「版本递增」规则属 MINOR，等与 `v2.0.0` 一起发布时并入。
+
+### 🆕 ADDED
+
+| # | 变更 | 细节 | 前端动作 |
+|---|---|---|---|
+| A1 | 🆕 `POST /api/chat`（事件流） | 请求体 `{message, session_id?, subtask_id?}`；响应恒 200 + `text/event-stream`，帧为 `meta/text/reasoning/trace/usage/error/done` + `data: [DONE]`。**上游出事也是 200**，坏消息在流里（`{"error":"…"}`），不再有 5xx | 契约原来只有 `text/done/error`。新增帧**必须能忽略**（不认识就跳过），不能因为多认一个键就报错；`text` 仍是正文唯一来源 |
+| A2 | 🆕 `GET /api/chat/health` | 助手可用性探针：200 带 `provider/model/max_concurrent`，503 带 `{"ok":false,"error":"…"}`。页面挂载时探一次，据此决定真助手还是本地演练 | 必须运行时探测：`dist` 是构建期产物，靠重新打镜像开关不现实 |
+| A3 | 📝 `chat-contract.md` 的 `case_id` 纠偏 | 契约文档 §4 的示例还写 `case_id`，代码里早就是 `subtask_id`（命名换代后的历史字段名） | 已在文档里改齐；自研脚本照文档写的会拿到 422 |
+| A4 | 📝 助手能力由环境变量决定，默认关闭 | `DSH_BASE` 空 = 助手未启用：`POST /api/chat` 仍返回 200 + 一句「助手未启用」的 error 帧，`GET /api/chat/health` 返回 503 | 页面必须把「未启用」显示出来并退回本地演练，不许静默假装有助手 |
+
+### ⚠️ 前端要防御的两件事
+
+| # | 现实 | 建议 |
+|---|---|---|
+| 1 | 一轮助手回答**以十秒计**（它会自己去调好几个接口取数） | 发送按钮要能变成「停止」；`AbortController` 断流后已收到的正文要保留 |
+| 2 | 助手侧的会话上下文可能在你下一次提问时已经是新的（助手重启/会话过期） | 首帧 `meta.new_session=true` 且本页已有历史 → 明确提示「服务端上下文已重置」，不要假装连续 |
+
+---
+
 ## 未发布（任务标识换代：取消两级 taskid · 信封 v2）— 目标 `v2.0.0`
 
 > 代码节点：`364b5b8` 「P0.5 任务标识换代：取消 subtask 二级概念，taskid 三段式一把尺」（提交原文里的 subtask 指被取消的历史二级概念；含库内迁移 `migrations/007_single_task_id.sql`），

@@ -110,7 +110,7 @@
 
 ---
 
-## 2. 端点索引（49 个）
+## 2. 端点索引（51 个）
 
 > **taskid 换代（目标 `v2.0.0`）**：任务台账只有一级，`/api/cases*` 与 `/api/subtasks*` 这两族路径都已下线（已废弃）
 > （前者是 004 之前的历史名，后者是 004~007 之间的历史名），现名一律是 `/api/tasks/{task_id}/…`。
@@ -171,6 +171,8 @@
 | 47 | GET | `/api/dispatches` | 下发批次台账（一次 monitor 触发派生了哪些 task） | ✅ :146 | `v2.0.0` |
 | 48 | GET | `/api/trigger/{rand16}` | 只记得 taskid 最后 16 位时的反查 | ✅ :149 | `v2.0.0` |
 | 49 | GET | `/api/scans/{scan_id}` | 单轮巡检详情（scan 行 + 它的下发批次 + 这批 task） | ✅ :151 | `v2.0.0` |
+| 50 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
+| 51 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -1309,6 +1311,81 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 404：`{"detail":"scan_not_found"}`。
 `dispatch_task_ids` 的对账口径：**以 `tasks` 表为准**，`scans.dispatch_task_ids` 是 007 之后补写的列；
 007 之前建立的旧库这一列可能是 `[]`，端点会退回从 `tasks.dispatch_task_id` 聚合（代码注释里写明了这个取舍）。
+
+---
+
+## 13. 自然语言入口（聊天页）
+
+> 这一族接口的特殊之处：**它不是给页面取数据用的，它是把问题转给助手服务（DSH）**。
+> 页面依赖的其它接口都是「一问一答的 JSON」，这一族是**事件流**：一次 `POST` 里持续几十秒往外推帧。
+> 编排层在这里只做三件事：同源转发、服务端注入凭据、把助手的事件翻译成页面认识的帧。
+
+### `POST /api/chat`
+
+`未发布` · 前端在用：[chat.ts:276](../../web-ui/src/api/chat.ts#L276) → ChatPage
+
+**有副作用但不写业务数据**：它会在助手侧开/续一个会话（内存里的上下文，不落库），
+并允许助手去调本编排层的**只读**接口取数。它**不是第二条写数据的通道**：
+页面上任何「让助手去触发扫描 / 重放任务」都不经由本接口，那些动作仍走各自的原始终点。
+
+请求体（`subtask_id` 可选，其余必填，[chat_api.py](../../orchestrator/src/iqe_orchestrator/chat_api.py)）：
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `message` | string | 1–4000 字符 | 问题原文。超过 4000 直接 422（粘整页日志进聊天框会被助手读成看不懂的输入） |
+| `session_id` | string\|null | ≤64 | 页面侧会话 id；`null` = 让助手新建一个会话，新 id 在首帧 `meta` 里回来 |
+| `subtask_id` | string\|null | ≤64 | 会话绑定的任务 id（命名换代后的历史字段名，见 §5 与 [chat-contract.md](../../web-ui/docs/chat-contract.md)）。**只作为上下文拼进问题文本**，不校验、不据此改数据 |
+
+响应恒为 **200 + `text/event-stream`**，一帧一行 `data: <json>`，收尾 `data: [DONE]`：
+
+| 帧 | 载荷 | 页面必须处理？ | 说明 |
+|---|---|---|---|
+| `{"meta":{…}}` | `provider` / `model` / `new_session` / `session_id` | 否（不认识要忽略） | 首帧。`new_session=true` 表示助手侧上下文是新的（此前的结论只存在于页面自己的历史里） |
+| `{"text":"…"}` | 正文增量 | ✅ | 正文只从这里来 |
+| `{"reasoning":"…"}` | 思考增量 | 否 | 可选；默认不当正文渲染 |
+| `{"trace":{"kind":"tool","name":"web_fetch","at":<epoch秒>}}` | 助手调了一次外部工具 | 否 | 「会话轨迹」Tab 的数据源 |
+| `{"usage":{"input_tokens":…,"output_tokens":…,"total_tokens":…,"cached_tokens":…}}` | 本轮 token 用量 | 否 | 上游驼峰在这里换成下划线，**不给前端漏驼峰** |
+| `{"error":"…"}` | 一句可读的失败 | ✅ | 见下 |
+| `{"done":true}` + `data: [DONE]` | 收尾 | ✅ | 页面据此把「正在思考」落成完成态 |
+
+**错误语义（关键）**：上游助手出事**不改 HTTP 状态码**，一律 200 + 流内 `{"error": "…"}`。
+理由：页面已经渲染了助手气泡，一个 5xx 只会留下空白气泡和一条控制台报错。
+上游各种坏法的说法固定为：
+
+| 上游实况 | 页面看到的 `error` |
+|---|---|
+| 助手没配（未设 `DSH_BASE`） | `助手未启用：未配置助手服务地址（环境变量 DSH_BASE）` |
+| 助手 401 | `助手服务不接受凭据（服务端 DSH_TOKEN 与助手配置不一致）` |
+| 助手 429 | `助手正在处理另一个问题（单路并发），请等当前这一轮结束再问` |
+| 助手 404 | `助手服务上没有 /ask/stream 这个接口（检查 DSH_CHAT_PATH）` |
+| 助手 5xx | `助手服务返回 500：<上游正文前 200 字符>` |
+| 连不上 | `助手服务没连上（<base> 不可达）。聊天页已退回本地演练。` |
+| 读超时（`DSH_TIMEOUT_S`） | `助手这一轮超时了（超过 N 秒没有说完）…` |
+| 半路断流 | 已收到的 `text` 帧保留，后面补一帧 `error` |
+
+服务端配置（全部环境变量，不配就等于「助手未启用」，页面据此退回本地演练）：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `DSH_BASE` | 空 | 助手服务地址，如 `http://dsh-ops:3401`。空 = 关闭本能力 |
+| `DSH_TOKEN` | 空 | 转发时注入的 `Authorization: Bearer`。**只从服务端读，永不出现在任何一帧里** |
+| `DSH_CHAT_PATH` | `/ask/stream` | 助手侧事件流接口路径 |
+| `DSH_HEALTH_PATH` | `/health` | 助手侧健康接口路径 |
+| `DSH_TIMEOUT_S` | `300` | 整轮读超时（助手一轮里会自己发好几次请求，给足） |
+| `DSH_CONNECT_TIMEOUT_S` | `5` | 连接超时（连不上要立刻看得见，不能等满 300 秒） |
+
+### `GET /api/chat/health`
+
+`未发布` · 前端在用：[chat.ts:96](../../web-ui/src/api/chat.ts#L96) → ChatPage（挂载时探一次）
+
+**只读、无副作用**。页面挂载时问一次，据此决定聊天页是真助手还是本地演练——
+`dist` 是构建期产物，所以「用不用助手」必须是运行时可判定的，不能靠重新打镜像。
+
+- 200：`{"ok":true,"provider":"local-jsd-flash-next","model":"qwen3.8-flash-next-iq3_xxs","upstream_ok":true,"max_concurrent":1}`
+- 503：`{"ok":false,"error":"助手未启用：未配置助手服务地址（环境变量 DSH_BASE）"}`（或助手连不上 / 助手健康检查非 200）
+
+⚠️ 503 用结构化 body 而不是仓库常见的 `{"detail": "…"}`：探针的语义是「能力有没有」，不是「请求错了」，
+页面要能直接把 `error` 渲染成一行说明。
 
 ---
 
