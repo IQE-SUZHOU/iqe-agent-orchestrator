@@ -249,6 +249,7 @@
 - 于是 `tag = v<version>-<build_number>`：拿构建号在 Harbor 按 tag 搜（或 `make image-for-build N=<构建号>`）就能定位那次构建的镜像与 digest。
 - `origin` 说明指纹从哪来（优先级：环境变量 > 指纹文件 > 包声明）：`env`（环境变量指认）· `image`（只有 `/etc/iqe/build_info.json`）· `source`（本机源码跑，**没有构建号**，`build_number`/`tag` 为 `null`）。
   本仓库的两个 Dockerfile 同时写了 ENV 与指纹文件，所以正式镜像里实测报 `env`；只烘文件不设 ENV（自建镜像）才报 `image`。本机 `make run-local` 报 `source`。
+- `image` 是完整镜像引用（registry + repo + tag）。**界面上不展示这一行**——太长，而且 Harbor 与 `docker inspect` 里都有；需要它就从本接口的 `build.image` 取。
 - `fingerprint_broken: true` 表示指纹文件读坏了（不是没读到）——这时界面上的空值意味着"坏了"，不是"没构建过"。
 
 **`nodes` 段是未发布内容（doc 09 P4，随 v1.1.0 定版）**：`nodes_sha` 只给前 12 位；
