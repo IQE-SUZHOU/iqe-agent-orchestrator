@@ -1,0 +1,219 @@
+# 最小化 profile：模型可见工具只保留 web_fetch（+ skill 工具，用于技能驱动网站功能）
+# 语法：`- id: <rowId>` 定位 bundle 已有行；`disabled: true` 关掉整行；`config` 整行替换。
+
+# ── 1. 模型：本机 Strata 本地模型（无密钥），关掉 deepseek 官方适配器 ──────
+- id: llm-deepseek
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: llm-pi-ai
+  config:
+    providers:
+      local-jsd-flash-next:
+        displayName: Qwen3.8 Flash Next IQ3 (本机 Strata)
+        api: openai-completions
+        # 地址由环境给：本机跑指宿主 Strata，容器里由清单指到集群内的推理服务。
+        # `!!js` 是 cordis 的 YAML 自定义标签（本文件下方 sandbox 也在用），加载时求值一次。
+        baseURL: !!js process.env.DSH_MODEL_BASE_URL || 'http://172.31.1.15:8091/v1'
+        headers:
+          Authorization: Bearer not-needed
+        models:
+          - id: qwen3.8-flash-next-iq3_xxs
+            name: Qwen3.8 Flash Next IQ3_XXS
+            contextWindow: 131072
+            maxTokens: 16384
+            input: [text]
+            reasoningEfforts: false
+- id: agent-default-model
+  config:
+    provider: local-jsd-flash-next
+    model: qwen3.8-flash-next-iq3_xxs
+
+# ── 2. 只开 web_fetch，关掉 web_search 与其 provider ─────────────────────
+# siteops：自定义抓取 provider —— 内网可达 / 可在 URL 里指定方法与请求体 / 凭据宿主侧注入
+- insert:
+    - id: siteops-fetch
+      name: './siteops-fetch.mjs'
+      config:
+        # 唯一可达的编排层地址。写成环境变量而不是常量：同一份 profile 要能在本机
+        # （127.0.0.1:8080）与集群（orchestrator:8080 / allinone:8080）之间复用，
+        # 而「允许哪些 host」是这条线最外面那道 fence，不能靠改文件来换环境。
+        allowHosts:
+          - !!js process.env.IQE_ORCH_HOST || '127.0.0.1:8080'
+        credentials: []
+        maxResponseBytes: 2000000
+        maxBodyChars: 120000
+        timeoutMs: 20000
+        # 问数：虚拟主机 http://db/ 。DSN 从环境进来，配置文件里只出现变量名——
+        # 配置是要进仓库的，而连接串里有口令。
+        dbHost: db
+        databases:
+          - alias: orch
+            kind: postgres
+            dsn: !!js process.env.IQE_PG_DSN || ''
+            readOnly: true
+            maxRows: 50
+
+# 写操作护栏（可选）：拦住非 GET 的 web_fetch。临时放行：export DSH_SITEOPS_ALLOW_WRITES=1
+    - id: siteops-write-guard
+      name: './write-guard.mjs'
+      config:
+        # 分档刻度是「改动能影响多远」，不是 HTTP 方法长什么样（理由见 write-guard.mjs 头部）。
+        # G1：允许写，但每次调用都在 stderr 留一行审计；技能要求先复述影响、等用户回「确认」。
+        allowWrites:
+          - { method: POST, path: '^/api/scan$', reason: '触发一轮巡检（可重复、无破坏）' }
+          - { method: POST, path: '^/api/report/daily$', reason: '生成当天日报' }
+          - { method: POST, path: '^/api/workflows/[a-z0-9_]+/run$', reason: '手动跑一条工作流' }
+          - { method: POST, path: '^/api/tasks/[^/]+/replay$', reason: '重放一条任务（gen+1）' }
+          - { method: POST, path: '^/api/inspections$', reason: '新建巡检计划' }
+          - { method: POST, path: '^/api/inspections/[^/]+/run$', reason: '让某个巡检计划立刻跑一轮' }
+          - { method: POST, path: '^/api/jenkins/envs/[^/]+/test$', reason: '对一个 Jenkins 环境做连通性测试' }
+          # 语义上是只读：它只回 ok/errors，不落库、不改配置（app.py:932-935 里只有一个 validate_content 调用）。
+          # 它必须出现在这一档，否则闸门按 HTTP 方法判就会拒它——被拒之后模型最容易去做的事是"试别的写法"。
+          - { method: POST, path: '^/api/agents/contracts/validate$', reason: '契约干跑校验：不落盘、不改配置' }
+        # G2：永不放行，逃生开关 DSH_SITEOPS_ALLOW_WRITES 也不给。
+        denyAlways:
+          - { method: PUT, path: '^/api/agents/contracts/', reason: '改 agent 运行时契约会影响后续所有任务' }
+          - { method: PUT, path: '^/api/workflows/drafts/', reason: '改编排草稿会改变后续计划形状' }
+          - { method: PUT, path: '^/api/bus/agents/', reason: '改总线边界配置' }
+          - { method: POST, path: '^/api/ops/inject$', reason: '往总线注入伪造消息' }
+          - { method: POST, path: '^/api/dev/agents/', reason: '手动投递自定义数据（演示口，不是生产动作）' }
+          - { method: PUT, path: '^/api/inspections/', reason: '改或启停巡检计划' }
+          - { method: DELETE, path: '.', reason: '任何删除都不由助手做' }
+        auditWrites: true
+
+- id: tool-web
+  config:
+    fetch: true
+    search: false
+    fetchTimeoutMs: 30000
+    fetchMaxOutputChars: 120000
+- id: web
+  config:
+    fetchProvider: siteops
+- id: web-search-deepseek
+  disabled: true
+
+# ── 3. 关掉其它所有工具行 ────────────────────────────────────────────────
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-todo
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: tool-ralph
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-subagent-list-agents
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: user-questions
+  disabled: true
+
+# ── 4. 关掉工具之外的子系统（降低装配面） ────────────────────────────────
+- id: subagent
+  disabled: true
+- id: subagent-spawn-in-process
+  disabled: true
+- id: subagent-fork-in-process
+  disabled: true
+- id: workflow-ptc
+  disabled: true
+- id: ptc-runtime
+  disabled: true
+- id: plan-mode
+  disabled: true
+- id: goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: commands
+  disabled: true
+- id: command-compact
+  disabled: true
+- id: command-feedback
+  disabled: true
+- id: jobs
+  disabled: true
+- id: mcp-resources
+  disabled: true
+- id: otel
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+
+# ── 5. 权限层：无文件/进程工具，沙箱收紧为只读、批准不再打扰 ──────────────
+- id: approval
+  config:
+    policy: never
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()
+- id: bash-sandbox
+  disabled: true
+- id: pwsh-sandbox
+  disabled: true
+- id: permission
+  disabled: true
+
+# ── 6. 技能根目录：驱动网站的 skill 放这里 ───────────────────────────────
+- id: skill-filesystem
+  config:
+    customSkillDirs:
+      # 技能根目录也走环境：本机 = 仓库里的 openHarness/skills，容器 = 镜像里的 /app/openHarness/skills
+      - !!js process.env.DSH_IQE_SKILLS || 'openHarness/skills'
+
+# ==== 服务档：给"别的应用的 Web 前端"用的 HTTP/WS API（无 web-app / 无 client-ui）====
+- insert:
+    - id: webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config:
+        # 默认只绑回环是有意的：本机跑时这个端口不该对内网敞开（它背后是工具闸门，不是鉴权）。
+        # 容器里不绑 0.0.0.0 就等于 Service 打不通，所以这里吃环境变量，而不是把 0.0.0.0 写进仓库。
+        host: !!js process.env.DSH_BIND_HOST || '127.0.0.1'
+        port: !!js Number(process.env.DSH_WEB_PORT || 3401)
+        # SSE 必须关压缩：gzip 中间件会缓冲，增量推不出去
+        compression: none
+
+    - id: web-integration
+      name: './web-integration.mjs'
+      config:
+        # token 从环境进来（K8s Secret → env）。空数组 = 只允许 loopback 且免鉴权，
+        # 那是本机开发档；容器里必须给值，否则助手端口对内网完全敞开。
+        tokens: !!js (process.env.DSH_TOKEN || '').split(',')
+        # 跨源白名单留空：浏览器不直连助手，它走编排层同源的 POST /api/chat。
+        # 这一路因此不需要 CORS，也不需要给前端任何长期凭据。
+        allowOrigins: []
+        provider: local-jsd-flash-next
+        model: qwen3.8-flash-next-iq3_xxs
+        workspaceRoot: !!js process.env.DSH_WORKSPACE || 'openHarness'
+        maxWaitMs: 300000
+        # 单路：本机推理引擎只有一个推理槽，并发第二轮只会互相拖慢并撞超时。
+        maxConcurrent: !!js Number(process.env.DSH_MAX_CONCURRENT || 1)
+        servedModels:
+          - dsh-orch-assistant
+        # SSE 心跳：链路上多了一跳转发，心跳行让「还在跑」与「已经死了」可分辨
+        heartbeatMs: 5000
+        # 这一代形态里浏览器不直连助手，WS 口不开（少一个面）
+        enableWs: false
+
+# 服务态不需要前端热更新
+- id: hmr
+  disabled: true

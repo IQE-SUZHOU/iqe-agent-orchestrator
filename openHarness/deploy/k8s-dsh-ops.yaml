@@ -1,0 +1,133 @@
+# 助手服务（DSH）在本集群里的形态：独立工作负载，不是 all-in-one 的 sidecar。
+#
+# 为什么不是 sidecar（同 Pod 第二个容器）：
+#   1. 探针会互相绑死。all-in-one 的可用性判定看它自己的容器；把助手塞进同一个 Pod，
+#      助手起不来 → Pod NotReady → 编排层被当成"坏了"，而它其实完全正常。
+#   2. 爆炸半径不同。助手是被工具闸门约束的读侧组件，编排层是写侧调度核心，
+#      放同一个 Pod 就等于让最不需要重启的那个跟着最可能重启的那个一起重启。
+#   3. 资源画像不同：助手是 Node + 一份模型上下文（内存大户），编排层是异步 IO。
+#
+# 为什么仍然在同一 namespace：它要调的就是 `orchestrator:8080` / `allinone:8080`，
+# 同 ns 用集群内服务名就够了，不需要 Ingress、不需要 NodePort。
+#
+# ⚠️ 这份清单在本分支上**只提交、不 apply**。上线前要先解决三件事（见 deploy/README.md）：
+#   镜像得先构建并推到 Harbor 的 iqe-agent-orchestrator 项目；
+#   Secret 得先有那四个键；imagePullSecrets 用的 robot 是本项目的推送账号。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dsh-ops
+  namespace: ci-triage
+  labels:
+    app: dsh-ops
+    iqe-role: assistant          # 与编排层区分开：这一行是"它不是编排层"的声明
+spec:
+  replicas: 1                     # 有意 1：一轮对话一个推理槽，多副本没有意义（模型只有一个）
+  strategy:
+    type: Recreate              # 不用 RollingUpdate：会话上下文在进程内存里，滚动更新会让新旧会话交错
+  selector:
+    matchLabels: { app: dsh-ops }
+  template:
+    metadata:
+      labels: { app: dsh-ops, iqe-role: assistant }
+    spec:
+      # 本 ns 里的 Harbor 拉取凭据（与编排层同一个）。它由 deploy/allinone_env.sh 那条线维护；
+      # 若这个 ns 里还没有，先照 deploy/README.md 建一次。
+      imagePullSecrets: [{ name: harbor-pull }]
+      # 调度约束（与 21-agents.yaml / 30-allinone.yaml 同源，别省）：只有 dell-r7625 与 jsd 配了
+      # Harbor 的 insecure registry（HTTP:7777），新节点 d-001-g2-gfx1151 没配 → ErrImagePull
+      # "server gave HTTP response to HTTPS client"；jsd 有 DiskPressure，新建 pod 会被立刻驱逐。
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - dell-r7625
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001          # 与 Dockerfile 里的数字 UID 对齐（数字而不是用户名：镜像里没有 /etc/passwd 条目）
+        fsGroup: 10001            # emptyDir 挂进来要给写权限的是这个组
+      containers:
+        - name: dsh-assistant    # ⚠️ 名字里不许出现 "allinone"：deploy/allinone_env.sh 用
+                                 # `^        - name: allinone$` 这种锚定 sed 改清单，名字撞它会被误改
+          image: 172.31.0.3:7777/iqe-agent-orchestrator/dsh-ops:REPLACE_WITH_TAG
+          imagePullPolicy: IfNotPresent
+          env:
+            # 助手唯一可见的编排层地址。写成服务名而不是 IP：IP 会随重建变。
+            - name: IQE_ORCH_HOST
+              value: allinone:8080
+            # 模型地址：集群内的推理服务。注意 Pod 内访问宿主 172.31.1.15:8091 目前不通，
+            # 所以这里必须指集群服务（ai-inference 那一侧），不能照搬本机开发档的地址。
+            - name: DSH_MODEL_BASE_URL
+              value: http://llama-server-service.ai-inference.svc:8090/v1
+            - name: DSH_IQE_SKILLS
+              value: /app/openHarness/skills
+            - name: DSH_WORKSPACE
+              value: /app/openHarness
+            - name: DSH_MAX_CONCURRENT
+              value: "1"          # 单路：模型只有一个推理槽，并发只会互相拖慢并撞超时
+            - name: HOME
+              value: /data/dsh-home
+            # 必须显式给：profile 的 webserver.host 兜底是 127.0.0.1，容器里只监听回环
+            # 就等于这条 Service 有 endpoint 也连不上（现象：Connection refused，但 pod 是 Ready 的）。
+            # 端口沿用兜底值 3401，与上面 ports 和 Service 的 targetPort 对齐。
+            - name: DSH_BIND_HOST
+              value: "0.0.0.0"
+            - name: DSH_TOKEN
+              valueFrom:
+                secretKeyRef: { name: dsh-ops-secret, key: token }
+            # 问数用的连接串。**只能从这里进来**：profile 与仓库里只出现变量名，
+            # 助手没有任何工具能读环境变量，它拿不到口令。
+            - name: IQE_PG_DSN
+              valueFrom:
+                secretKeyRef: { name: dsh-ops-secret, key: pg_dsn }
+          ports:
+            - name: http
+              containerPort: 3401
+          resources:
+            requests: { cpu: 300m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }   # 上限有意小于编排层（2/3Gi）：它不该和调度核心抢内存
+          volumeMounts:
+            - name: dsh-home
+              mountPath: /data/dsh-home
+          readinessProbe:
+            # 关键：token 非空时，未带凭据的健康检查会 401 → 容器永远 NotReady。
+            # kubelet 的 httpGet 支持 httpHeaders，这里必须带上，否则 Pod 起来了也永远不 Ready。
+            httpGet: { path: /health, port: http, scheme: HTTP }
+            httpHeaders:
+              - name: Authorization
+                value: Bearer REPLACE_WITH_TOKEN_PLACEHOLDER   # 见 deploy/README.md：这一处是清单里唯一
+                                                               # 需要真实 token 的地方（清单本身别提交真值）
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            # 存活判定故意不带 Authorization：token 配错时 readiness 会挡住流量，
+            # 但不该让 kubelet 反复重启一个"其实活着"的进程。
+            tcpSocket: { port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 30
+      volumes:
+        - name: dsh-home
+          emptyDir:
+            sizeLimit: 512Mi     # DSH 的 home（会话、缓存）落在这里。故意有上限：
+                                 # 它长疯了要炸的是这个 emptyDir，不是节点根盘
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dsh-ops
+  namespace: ci-triage
+  labels: { app: dsh-ops }
+spec:
+  # 只有 ClusterIP：编排层的 POST /api/chat 是这条线唯一的入口。
+  # 不给 NodePort——助手端口一旦出现在节点上，就等于把工具闸门挪到了用户可达的位置。
+  type: ClusterIP
+  selector: { app: dsh-ops }
+  ports:
+    - name: http
+      port: 3401
+      targetPort: http

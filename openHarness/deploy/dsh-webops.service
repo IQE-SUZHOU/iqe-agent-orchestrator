@@ -1,0 +1,41 @@
+# openHarness 服务模式常驻单元（把 `dsh --profile webfetch-webapi` 变成 systemd 服务）
+#
+# 装：
+#   sudo cp openHarness/deploy/dsh-webops.service /etc/systemd/system/
+#   # 必须改的三行：User / WorkingDirectory / Environment 里的 HOME
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now dsh-webops
+# 看：journalctl -u dsh-webops -f      重启（配置改动后）：sudo systemctl restart dsh-webops
+# 停：sudo systemctl stop dsh-webops   （端口占用别用 pkill，按端口找 pid 更稳）
+
+[Unit]
+Description=openHarness webops API (dsh profile webfetch-webapi)
+After=network-online.target
+Wants=network-online.target
+# 依赖本机模型服务（172.31.1.15:8091）；没有本地推理服务就删掉这两行
+# Wants=strata-llm.service
+# After=strata-llm.service
+
+[Service]
+Type=simple
+User=amd
+Group=amd
+# 交付包根目录：profiles/ 与 skills/ 都在它下面，workspaceRoot 也指着它
+WorkingDirectory=/home/amd/sut-target-os/python_langraph_os_demo/code/openHarness
+Environment=HOME=/home/amd
+Environment=DSH_HOME=/home/amd/sut-target-os/python_langraph_os_demo/code/openHarness/.dsh
+# Node ≥ 22；自带 CLI 在 runtime/bin/dsh，不依赖全局 npm
+ExecStart=/home/amd/sut-target-os/python_langraph_os_demo/code/openHarness/runtime/bin/dsh --profile webfetch-webapi
+Restart=always
+RestartSec=3
+# 会话在内存里：重启 = 所有 session_id 失忆，前端要能接受（见 README §10.7.7）
+TimeoutStopSec=20
+# 只读为主，安全收紧（可选；确认 skills 里没有需要写的东西再开）
+ProtectSystem=full
+PrivateTmp=true
+NoNewPrivileges=true
+# 本地模型一轮 7–35s，别被默认 90s 的 watchdog 掐掉（这里不设，靠 TimeoutStopSec）
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
