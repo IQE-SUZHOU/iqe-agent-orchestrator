@@ -3,7 +3,11 @@
 -- 引用 subtask_id（或依赖 subtasks 表）的语句一律 DO 块保护——否则每轮启动重跑 001
 -- 会在老列名（stage_runs.case_id 等）上炸掉整个隐式事务，编排层起不来。
 DO $$ BEGIN
-  IF to_regclass('subtasks') IS NULL AND to_regclass('cases') IS NULL THEN
+  -- 判据 dispatch_task_id：这一列只在 007 之后存在。没有它，007 之后的库每次启动都会被
+  -- 抢建出一张空 subtasks，而 007 会把它当成「旧的 job 级表」再合并一次，把真 tasks 表 drop 掉。
+  IF to_regclass('subtasks') IS NULL AND to_regclass('cases') IS NULL
+     AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                     WHERE table_name = 'tasks' AND column_name = 'dispatch_task_id') THEN
     create table subtasks (
       subtask_id       text primary key,
       run_id        text not null,

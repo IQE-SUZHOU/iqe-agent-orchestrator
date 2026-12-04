@@ -3,10 +3,11 @@
  * 契约全文见 web-ui/docs/chat-contract.md。
  * 默认 mock 适配器（本地演练）；`VITE_CHAT_BACKEND=http` 时切 http 适配器（SSE 流式）。
  */
+import { t } from "../i18n";
 
 export interface ChatContext {
   sessionId: string;
-  /** 可选上下文：把某个子任务带进对话（mock 阶段仅作提示用） */
+  /** 可选上下文：把某个任务带进对话（mock 阶段仅作提示用） */
   taskId?: string | null;
 }
 
@@ -27,14 +28,27 @@ export interface ChatAdapter {
 
 /* ------------------------------- mock ------------------------------- */
 
+/** kw = 用户输入里的匹配词（中文也得命中），属于数据不是文案 → 标 i18n-allow 豁免审计；
+ *  labelKey 才是界面文案。 */
 const ROUTES = [
-  { kw: ["任务", "case", "用例", "分诊", "列表"], to: "/tasks", label: "任务" },
-  { kw: ["计划", "workflow", "编排", "步骤"], to: "/plans", label: "计划" },
-  { kw: ["扫描", "巡检", "scan", "触发"], to: "/scans", label: "巡检" },
-  { kw: ["日报", "报告", "报表"], to: "/reports", label: "日报" },
-  { kw: ["健康", "运行", "dlq", "计数器", "状态"], to: "/ops", label: "运行状态" },
-  { kw: ["设置", "配置", "plan_mode"], to: "/settings", label: "设置" },
-  { kw: ["总览", "工作台", "指标", "统计"], to: "/dashboard", label: "工作台" },
+  { kw: ["任务", "case", "用例", "分诊", "列表", "task"], to: "/tasks", labelKey: "nav.tasks" }, // i18n-allow
+  // 「计划」页已下线（featureFlags.ts）：计划类问法走巡检页（含计划列表与执行台账），
+  // 步骤链/编排类问法走 Workflow 编排页。
+  { kw: ["计划", "plan"], to: "/scans", labelKey: "nav.scans" }, // i18n-allow
+  { kw: ["workflow", "编排", "步骤", "画布", "dag"], to: "/workflows", labelKey: "nav.workflows" }, // i18n-allow
+  { kw: ["扫描", "巡检", "scan", "触发", "inspect"], to: "/scans", labelKey: "nav.scans" }, // i18n-allow
+  { kw: ["日报", "报告", "报表", "report"], to: "/reports", labelKey: "nav.reports" }, // i18n-allow
+  {
+    kw: ["健康", "运行", "dlq", "计数器", "状态", "health", "ops"], // i18n-allow
+    to: "/ops",
+    labelKey: "nav.ops",
+  },
+  { kw: ["设置", "配置", "plan_mode", "setting"], to: "/settings", labelKey: "nav.settings" }, // i18n-allow
+  {
+    kw: ["总览", "工作台", "指标", "统计", "dashboard", "metric"], // i18n-allow
+    to: "/dashboard",
+    labelKey: "nav.dashboard",
+  },
 ];
 
 function draftReply(input: string, ctx: ChatContext): string {
@@ -42,36 +56,37 @@ function draftReply(input: string, ctx: ChatContext): string {
   const hit = ROUTES.find((r) => r.kw.some((k) => text.includes(k)));
   const lines: string[] = [];
 
-  lines.push("（本地演练：这个回复由前端 mock 适配器生成，**未接入模型与后端 `/api/chat`**。）");
+  lines.push(t("chat.draftDisclaimer"));
   lines.push("");
 
   if (hit) {
-    lines.push(`你想看的应该是 **${hit.label}** 页：[${hit.label} 页 →](${hit.to})`);
+    lines.push(t("chat.routeHint", { label: t(hit.labelKey), to: hit.to }));
     lines.push("");
   }
 
   if (ctx.taskId) {
-    lines.push(
-      `当前会话绑定了子任务 \`${ctx.taskId}\`，可直接查看 [子任务详情](/tasks/${ctx.taskId})。`,
-    );
+    lines.push(t("chat.taskHint", { id: ctx.taskId }));
     lines.push("");
   }
 
-  lines.push("我在这个控制台里可以帮你做这些事（都只读，不会改动数据）：");
+  lines.push(t("chat.draftIntro"));
   lines.push("");
-  lines.push("1. 按子任务汇总分诊进展——状态、信号、计划来源与步骤链。");
-  lines.push("2. 解释编排计划：Workflow 注册表命中了哪条规则、步骤如何串。");
-  lines.push("3. 找出异常线索：DLQ 条目、`blocked` 的子任务、超时与重试。");
-  lines.push("4. 给出下一步动作建议：重放某个子任务、触发一轮扫描、查看某天日报。");
+  lines.push(t("chat.draftPoint1"));
+  lines.push(t("chat.draftPoint2"));
+  lines.push(t("chat.draftPoint3"));
+  lines.push(t("chat.draftPoint4"));
   lines.push("");
-  lines.push("接入后端后（`POST /api/chat`，SSE 流式），这里会换成真实模型回答，并把结论落到具体子任务 / 计划上。");
+  lines.push(t("chat.draftOutro"));
 
   return lines.join("\n");
 }
 
 const mockAdapter: ChatAdapter = {
   id: "mock",
-  label: "本地演练",
+  // getter：状态行每次渲染都重新求值，切换语言立刻跟着变
+  get label() {
+    return t("chat.adapterMock");
+  },
   live: false,
   async *send(input, ctx, signal) {
     const full = draftReply(input, ctx);
@@ -92,7 +107,9 @@ const mockAdapter: ChatAdapter = {
 
 const httpAdapter: ChatAdapter = {
   id: "http",
-  label: "后端 /api/chat",
+  get label() {
+    return t("chat.adapterHttp");
+  },
   live: true,
   async *send(input, ctx, signal) {
     let res: Response;
@@ -108,11 +125,11 @@ const httpAdapter: ChatAdapter = {
         signal,
       });
     } catch (e) {
-      yield { error: `网络错误：${(e as Error).message}`, done: true };
+      yield { error: t("chat.netError", { msg: (e as Error).message }), done: true };
       return;
     }
     if (!res.ok || !res.body) {
-      yield { error: `HTTP ${res.status}（/api/chat 是否已实现？）`, done: true };
+      yield { error: t("chat.httpError", { status: res.status }), done: true };
       return;
     }
     const reader = res.body.getReader();
@@ -136,7 +153,7 @@ const httpAdapter: ChatAdapter = {
             const obj = JSON.parse(payload) as ChatDelta;
             yield obj;
           } catch {
-            yield { error: `无法解析事件：${payload.slice(0, 80)}` };
+            yield { error: t("chat.parseError", { payload: payload.slice(0, 80) }) };
           }
         }
       }

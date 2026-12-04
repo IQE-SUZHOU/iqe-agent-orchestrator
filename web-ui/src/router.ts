@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from "vue-router";
+import { featureShown } from "./featureFlags";
 
 /**
  * 信息架构（REDESIGN-PLAN.md §1）：
@@ -17,7 +18,11 @@ export const router = createRouter({
       path: "/cases/:id",
       redirect: (to) => ({ name: "task", params: { id: to.params.id } }),
     },
-    { path: "/plans", name: "plans", component: () => import("./pages/PlansPage.vue") },
+    // 「计划」功能暂时下线（开关在 featureFlags.ts）：/plans 回落工作台，
+    // PlansPage.vue 与其接口调用原样保留，删掉开关里的登记即可恢复。
+    ...(featureShown("plans")
+      ? [{ path: "/plans", name: "plans", component: () => import("./pages/PlansPage.vue") }]
+      : [{ path: "/plans", redirect: "/dashboard" }]),
     { path: "/scans", name: "scans", component: () => import("./pages/ScansPage.vue") },
     { path: "/reports", name: "reports", component: () => import("./pages/ReportsPage.vue") },
     { path: "/ops", name: "ops", component: () => import("./pages/OpsPage.vue") },

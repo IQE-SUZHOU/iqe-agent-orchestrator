@@ -1,5 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { chatAdapter, type ChatContext } from "../api/chat";
+import { t } from "../i18n";
 
 export type ChatStatus = "running" | "unread" | "done";
 
@@ -19,6 +20,15 @@ export interface ChatSession {
   updated_at: string;
   task_id?: string | null;
   messages: ChatMessage[];
+  /** 还没发过第一条消息（标题还是默认值）；老数据没这个字段，见 isUntitled */
+  untitled?: boolean;
+}
+
+/** 老版本存进 localStorage 的默认标题，两种语言都要认，否则切过语言的旧会话永远改不了名。 */
+const LEGACY_UNTITLED = ["新会话", "New session"]; // i18n-allow 匹配的是历史数据，不是界面文案
+
+function isUntitled(s: ChatSession): boolean {
+  return s.untitled === true || LEGACY_UNTITLED.includes(s.title);
 }
 
 const STORE_KEY = "iqe.chat.sessions.v1";
@@ -74,7 +84,8 @@ function newSession(taskId?: string | null): ChatSession {
   const now = new Date().toISOString();
   const s: ChatSession = {
     id: uid(8),
-    title: "新会话",
+    title: t("chat.newTitle"),
+    untitled: true,
     created_at: now,
     updated_at: now,
     task_id: taskId ?? null,
@@ -112,7 +123,10 @@ async function send(input: string, taskId?: string | null): Promise<void> {
     streaming: true,
   };
   s.messages = [...s.messages, userMsg, reply];
-  if (s.title === "新会话") s.title = text.slice(0, 28);
+  if (isUntitled(s)) {
+    s.title = text.slice(0, 28);
+    s.untitled = false;
+  }
   s.updated_at = now;
   sending.value = true;
 

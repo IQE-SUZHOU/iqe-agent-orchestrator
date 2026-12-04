@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ApiError, api } from "../api/client";
 import type { BusAgentDto, BusUpdateResult } from "../api/types";
 import { clearDraft, draftFor, fmtMs, saveDraft, type BusDraft } from "../utils/busDrafts";
+import { intlLocale, t } from "../i18n";
 
 /**
  * 队列配置弹层：点列表里任何一条队列（命令 / 回程）打开，配置的是这个 mode。
@@ -69,11 +70,11 @@ const localErrors = computed(() => {
   const errs: { path: string; message: string }[] = [];
   const f = form.value;
   if (!Number.isInteger(f.prefetch) || f.prefetch < 1 || f.prefetch > 256)
-    errs.push({ path: "prefetch", message: "预取得是 1 ~ 256 的整数" });
+    errs.push({ path: "prefetch", message: t("bus.errPrefetchRange") });
   if (!Number.isInteger(f.message_ttl_ms) || f.message_ttl_ms < 1000 || f.message_ttl_ms > 604800000)
-    errs.push({ path: "message_ttl_ms", message: "队列 TTL 得是 1 秒 ~ 7 天之间的整数毫秒" });
-  if (!f.dlq_exchange.trim()) errs.push({ path: "dlq_exchange", message: "死信交换机不能为空" });
-  if (!f.dlq_binding_key.trim()) errs.push({ path: "dlq_binding_key", message: "死信路由键不能为空" });
+    errs.push({ path: "message_ttl_ms", message: t("bus.errTtlRange") });
+  if (!f.dlq_exchange.trim()) errs.push({ path: "dlq_exchange", message: t("bus.errDlqExchangeEmpty") });
+  if (!f.dlq_binding_key.trim()) errs.push({ path: "dlq_binding_key", message: t("bus.errDlqKeyEmpty") });
   return errs;
 });
 
@@ -115,7 +116,7 @@ async function submit() {
       dlq_exchange: form.value.dlq_exchange,
       dlq_binding_key: form.value.dlq_binding_key,
       account: props.row.account,
-      note: form.value.note || `${props.row.mode_key}：Event Bus 页面下发`,
+      note: form.value.note || `${props.row.mode_key}：Event Bus 页面下发`, // i18n-allow 写进 bus_config_changes 台账的数据，不是界面文案
     });
     result.value = r;
     clearDraft(props.row.mode_key);
@@ -126,7 +127,14 @@ async function submit() {
       const ce = (e.payload as { contract_errors?: { path: string; message: string }[] } | undefined)
         ?.contract_errors;
       if (ce?.length) serverErrors.value = ce;
-      else saveError.value = `${e.status === 404 || e.status === 405 ? "接口未接入" : `HTTP ${e.status}`}：${e.message}`;
+      else
+        saveError.value = t("bus.requestFailed", {
+          code:
+            e.status === 404 || e.status === 405
+              ? t("bus.apiNotWired")
+              : `HTTP ${e.status}`,
+          msg: e.message,
+        });
     } else {
       saveError.value = e instanceof Error ? e.message : String(e);
     }
@@ -160,7 +168,8 @@ async function togglePeek() {
     peekItems.value = r.items as PeekItem[];
     peekSource.value = r.source;
   } catch (e) {
-    peekError.value = e instanceof ApiError ? `HTTP ${e.status}：${e.message}` : String(e);
+    peekError.value =
+      e instanceof ApiError ? t("common.httpErr", { status: e.status, msg: e.message }) : String(e);
   } finally {
     peekLoading.value = false;
   }
@@ -168,15 +177,15 @@ async function togglePeek() {
 
 function fmtTs(ts?: number) {
   if (!ts) return "-";
-  return new Date(ts).toLocaleTimeString("zh-CN", { hour12: false });
+  return new Date(ts).toLocaleTimeString(intlLocale(), { hour12: false });
 }
 
 // ---------- 弹层外壳 ----------
 const queues = computed(() => [
   {
     side: "cmd" as const,
-    label: "命令队列",
-    dir: "编排层 → agent",
+    label: t("bus.cmdQueue"),
+    dir: t("bus.dirToAgent"),
     name: props.row.cmd_queue || props.row.queue,
     exchange: props.row.exchange,
     binding: props.row.binding_key,
@@ -186,8 +195,8 @@ const queues = computed(() => [
   },
   {
     side: "reply" as const,
-    label: "回程队列",
-    dir: "agent → 编排层",
+    label: t("bus.replyQueue"),
+    dir: t("bus.dirFromAgent"),
     name: props.row.reply_queue,
     exchange: props.row.reply_exchange,
     binding: props.row.reply_binding_key,
@@ -210,16 +219,16 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
 <template>
   <div class="overlay" @click.self="close">
-    <section class="card" role="dialog" aria-modal="true" :aria-label="`配置 ${row.mode_key} 的队列`">
+    <section class="card" role="dialog" aria-modal="true" :aria-label="t('bus.dialogAria', { mode: row.mode_key })">
       <header class="head">
         <div class="titles">
           <h2 class="mono">{{ row.mode_key }}</h2>
           <p class="aux">
             {{ row.stage }} / {{ row.mode }} · HTTP :{{ row.http_port ?? "-" }} ·
-            账号 <code class="mono">{{ row.account }}</code>
+            {{ t("bus.accountLabel") }} <code class="mono">{{ row.account }}</code>
           </p>
         </div>
-        <button class="x" type="button" aria-label="关闭" @click="close">×</button>
+        <button class="x" type="button" :aria-label="t('common.close')" @click="close">×</button>
       </header>
 
       <div class="body">
@@ -237,36 +246,48 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
             </div>
             <code class="mono qname">{{ q.name }}</code>
             <div class="qmeta tnum">
-              <span>积压 <b>{{ q.messages }}</b></span>
-              <span>消费者 <b>{{ q.consumers }}</b></span>
-              <span v-if="q.exists === false" class="miss">队列不存在</span>
+              <span>{{ t("bus.backlog") }} <b>{{ q.messages }}</b></span>
+              <span>{{ t("bus.consumersLabel") }} <b>{{ q.consumers }}</b></span>
+              <span v-if="q.exists === false" class="miss">{{ t("bus.queueMissing") }}</span>
             </div>
             <div class="qbind aux mono">{{ q.exchange }} ← {{ q.binding }}</div>
             <button class="peek-btn" type="button" @click="q.side === focus ? togglePeek() : null">
-              {{ q.side === focus ? (peekOpen ? "收起最近消息" : "查看最近消息") : "点击左/右侧卡片切换队列" }}
+              {{
+                q.side === focus
+                  ? peekOpen
+                    ? t("bus.peekCollapse")
+                    : t("bus.peekExpand")
+                  : t("bus.peekSwitchHint")
+              }}
             </button>
           </div>
         </div>
         <p class="same-src aux">
-          两条队列的 TTL 与死信指向<strong>同源</strong>：在这里改一处，命令与回程两条队列一起重建生效。
+          {{ t("bus.sameSourceA") }}<strong>{{ t("bus.sameSourceBold") }}</strong>{{ t("bus.sameSourceB") }}
         </p>
 
         <div v-if="peekOpen" class="peek">
           <div class="peek-head">
-            <span class="sec-title">最近消息（{{ focusQueue.name }}）</span>
-            <span v-if="peekSource" class="aux">来源 {{ peekSource }}，编排层内存缓冲，非 broker 现值</span>
+            <span class="sec-title">{{ t("bus.recentMessages", { name: focusQueue.name }) }}</span>
+            <span v-if="peekSource" class="aux">{{ t("bus.peekSourceLine", { src: peekSource }) }}</span>
           </div>
-          <p v-if="peekLoading" class="aux">读取中…</p>
+          <p v-if="peekLoading" class="aux">{{ t("bus.peekLoading") }}</p>
           <p v-else-if="peekError" class="err">{{ peekError }}</p>
-          <p v-else-if="!peekItems.length" class="aux">环形缓冲里没有这个队列的消息（agent 还没跑过或进程重启过）。</p>
+          <p v-else-if="!peekItems.length" class="aux">{{ t("bus.peekEmpty") }}</p>
           <table v-else class="peek-table">
             <thead>
-              <tr><th>时间</th><th>类型</th><th>子任务</th><th>路由键</th><th>状态</th></tr>
+              <tr>
+                <th>{{ t("bus.colTime") }}</th>
+                <th>{{ t("bus.colType") }}</th>
+                <th>{{ t("bus.colTask") }}</th>
+                <th>{{ t("bus.colRoutingKey") }}</th>
+                <th>{{ t("bus.colStatus") }}</th>
+              </tr>
             </thead>
             <tbody>
               <tr v-for="(it, i) in peekItems" :key="i">
                 <td class="tnum">{{ fmtTs(it.ts) }}</td>
-                <td>{{ it.kind === "command" ? "命令" : it.kind === "result" ? "结果" : it.kind ?? "-" }}</td>
+                <td>{{ it.kind === "command" ? t("bus.kindCommand") : it.kind === "result" ? t("bus.kindResult") : it.kind ?? "-" }}</td>
                 <td class="mono id">{{ it.task_id ?? "-" }}</td>
                 <td class="mono">{{ it.routing_key ?? "-" }}</td>
                 <td>{{ it.status ?? "-" }}</td>
@@ -277,58 +298,60 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
         <!-- 只读合同 -->
         <div class="section">
-          <span class="sec-title">拓扑合同（拆分后冻结，改这里请走配置文件）</span>
+          <span class="sec-title">{{ t("bus.frozenTitle") }}</span>
           <div class="frozen">
-            <div class="frow"><span class="k">命令队列名</span><code class="mono">{{ row.cmd_queue }}</code></div>
-            <div class="frow"><span class="k">回程队列名</span><code class="mono">{{ row.reply_queue }}</code></div>
-            <div class="frow"><span class="k">命令交换机 / 键</span><code class="mono">{{ row.exchange }} · {{ row.binding_key }}</code></div>
-            <div class="frow"><span class="k">回程交换机 / 键</span><code class="mono">{{ row.reply_exchange }} · {{ row.reply_binding_key }}</code></div>
-            <div class="frow"><span class="k">broker 账号</span><code class="mono">{{ row.account }}</code></div>
+            <div class="frow"><span class="k">{{ t("bus.frozenCmdQueue") }}</span><code class="mono">{{ row.cmd_queue }}</code></div>
+            <div class="frow"><span class="k">{{ t("bus.frozenReplyQueue") }}</span><code class="mono">{{ row.reply_queue }}</code></div>
+            <div class="frow"><span class="k">{{ t("bus.frozenCmdExchange") }}</span><code class="mono">{{ row.exchange }} · {{ row.binding_key }}</code></div>
+            <div class="frow"><span class="k">{{ t("bus.frozenReplyExchange") }}</span><code class="mono">{{ row.reply_exchange }} · {{ row.reply_binding_key }}</code></div>
+            <div class="frow"><span class="k">{{ t("bus.frozenAccount") }}</span><code class="mono">{{ row.account }}</code></div>
           </div>
         </div>
 
         <!-- 可编辑 -->
         <div class="section">
-          <span class="sec-title">运行参数</span>
+          <span class="sec-title">{{ t("bus.runParams") }}</span>
           <label class="field">
-            <span class="k">预取（并发度）</span>
+            <span class="k">{{ t("bus.fieldPrefetch") }}</span>
             <input type="number" min="1" max="256" step="1" :value="form.prefetch" @change="onField('prefetch', $event)" />
-            <span class="hint">channel.set_qos：同时处理几条。改后要重启该 agent。</span>
+            <span class="hint">{{ t("bus.hintPrefetch") }}</span>
           </label>
           <label class="field">
-            <span class="k">队列消息 TTL（毫秒）</span>
+            <span class="k">{{ t("bus.fieldTtl") }}</span>
             <input type="number" min="1000" step="1000" :value="form.message_ttl_ms" @change="onField('message_ttl_ms', $event)" />
-            <span class="hint">当前 {{ fmtMs(row.message_ttl_ms) }}；熬过这个时长进死信。它与信封 TTL 是两回事，后者在消息体里、页面改不动。</span>
+            <span class="hint">{{ t("bus.hintTtl", { value: fmtMs(row.message_ttl_ms) }) }}</span>
           </label>
           <label class="field">
-            <span class="k">死信交换机</span>
+            <span class="k">{{ t("bus.fieldDlqExchange") }}</span>
             <input type="text" :value="form.dlq_exchange" @change="onField('dlq_exchange', $event)" />
-            <span class="hint">队列声明时引用，必须已存在。</span>
+            <span class="hint">{{ t("bus.hintDlqExchange") }}</span>
           </label>
           <label class="field">
-            <span class="k">死信路由键</span>
+            <span class="k">{{ t("bus.fieldDlqKey") }}</span>
             <input type="text" :value="form.dlq_binding_key" @change="onField('dlq_binding_key', $event)" />
-            <span class="hint">q.dlq 绑的是 ci.dlq.#，换前缀等于死信没人收。</span>
+            <span class="hint">{{ t("bus.hintDlqKey") }}</span>
           </label>
           <label class="field">
-            <span class="k">改动备注</span>
-            <input type="text" placeholder="为什么改（写进配置台账）" :value="form.note" @change="onField('note', $event)" />
-            <span class="hint">留空则自动生成一条。</span>
+            <span class="k">{{ t("bus.fieldNote") }}</span>
+            <input type="text" :placeholder="t('bus.notePlaceholder')" :value="form.note" @change="onField('note', $event)" />
+            <span class="hint">{{ t("bus.hintNote") }}</span>
           </label>
         </div>
 
         <!-- 校验与回执 -->
         <div v-if="localErrors.length || serverErrors.length || saveError || result" class="section verdict">
           <div v-for="(er, i) in localErrors" :key="`l${i}`" class="err">✕ {{ er.path }}：{{ er.message }}</div>
-          <div v-for="(er, i) in serverErrors" :key="`s${i}`" class="err">✕ 服务端拒绝 {{ er.path }}：{{ er.message }}</div>
+          <div v-for="(er, i) in serverErrors" :key="`s${i}`" class="err">
+            ✕ {{ t("bus.serverRejected", { path: er.path, msg: er.message }) }}
+          </div>
           <div v-if="saveError" class="err">✕ {{ saveError }}</div>
           <div v-if="result" class="ok-box">
-            <p class="ok">✓ 已下发 {{ row.mode_key }}：{{ result.changed.join(" / ") || "无字段变化" }}</p>
-            <p v-if="result.restart_required" class="warn-line">重启该 agent 进程后新参数才被用上。</p>
-            <p v-if="result.requires_queue_recreate" class="warn-line">
-              改了队列声明参数：要先删旧队列（setup_broker 重建）才落到 broker。
+            <p class="ok">
+              ✓ {{ t("bus.dispatched", { mode: row.mode_key, fields: result.changed.join(" / ") || t("bus.noFieldChange") }) }}
             </p>
-            <p v-if="result.broker_error" class="err">broker：{{ result.broker_error }}</p>
+            <p v-if="result.restart_required" class="warn-line">{{ t("bus.restartRequired") }}</p>
+            <p v-if="result.requires_queue_recreate" class="warn-line">{{ t("bus.recreateRequired") }}</p>
+            <p v-if="result.broker_error" class="err">{{ t("bus.brokerError", { msg: result.broker_error }) }}</p>
             <ul v-if="result.notes?.length" class="notes">
               <li v-for="(n, i) in result.notes" :key="i" class="aux">{{ n }}</li>
             </ul>
@@ -338,12 +361,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
       <footer class="foot">
         <span class="aux foot-hint">
-          {{ dirty ? `草稿未下发：${changedFields.join(" / ")}` : "表单与现值一致" }}
+          {{ dirty ? t("bus.footDraft", { fields: changedFields.join(" / ") }) : t("bus.footClean") }}
         </span>
         <div class="foot-btns">
-          <button class="btn ghost" type="button" :disabled="!dirty && !form.note" @click="resetOne">恢复现值</button>
+          <button class="btn ghost" type="button" :disabled="!dirty && !form.note" @click="resetOne">{{ t("bus.resetToLive") }}</button>
           <button class="btn primary" type="button" :disabled="!dirty || !!localErrors.length || saving" @click="submit">
-            {{ saving ? "下发中…" : "下发改动" }}
+            {{ saving ? t("bus.dispatching") : t("bus.dispatch") }}
           </button>
         </div>
       </footer>

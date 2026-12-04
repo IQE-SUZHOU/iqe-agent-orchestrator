@@ -6,6 +6,8 @@
  * 不能把本机造的数据当成真实下发数据（AGENTS.md 规则 13 / 诚实性约束）。
  */
 
+import { t } from "../i18n";
+
 /** 契约字段的最小公共形状（api/types 的 AgentField 与本地样例的 AgentContractField 都满足） */
 export interface MockField {
   name: string;
@@ -35,7 +37,7 @@ const NAME_HINTS: { re: RegExp; value: (tag: string) => unknown }[] = [
   { re: /^lookback$/, value: () => "24h" },
   { re: /^signal$/, value: () => "error" },
   { re: /^source$/, value: () => "mock-jenkins" },
-  { re: /^rca$|^reason$/, value: () => "本机模拟：链接阶段缺少符号" },
+  { re: /^rca$|^reason$/, value: () => "本机模拟：链接阶段缺少符号" }, // i18n-allow 样例载荷内容（发给 agent 的值），不是界面文案
   { re: /^key_frames$/, value: () => ["frame-1"] },
   { re: /^evidence_count$/, value: () => 1 },
   { re: /^confidence$/, value: () => 0.7 },
@@ -45,7 +47,7 @@ const NAME_HINTS: { re: RegExp; value: (tag: string) => unknown }[] = [
   { re: /^branch$/, value: () => "main" },
   { re: /^commit|^sha/, value: () => "a1b2c3d" },
   { re: /^day$|^date$/, value: () => new Date().toISOString().slice(0, 10) },
-  { re: /^note$|^remark$/, value: () => "本机模拟数据" },
+  { re: /^note$|^remark$/, value: () => "本机模拟数据" }, // i18n-allow 同上：样例载荷内容
   { re: /^scenario$/, value: () => "default" },
 ];
 
@@ -123,35 +125,35 @@ export function validateMockInput(
   for (const f of fields) {
     const has = Object.prototype.hasOwnProperty.call(input, f.name);
     if (!has) {
-      if (f.required) issues.push({ field: f.name, message: "必填字段没给", level: "error" });
+      if (f.required) issues.push({ field: f.name, message: t("util.mockRequiredMissing"), level: "error" });
       continue;
     }
     const v = input[f.name];
     if (v === null) {
       if (f.nullable === false)
-        issues.push({ field: f.name, message: "该字段不允许为 null", level: "error" });
+        issues.push({ field: f.name, message: t("util.mockNullNotAllowed"), level: "error" });
       continue;
     }
     if (!typeMatches(v, f.type)) {
-      issues.push({ field: f.name, message: `类型应为 ${f.type}`, level: "error" });
+      issues.push({ field: f.name, message: t("util.mockWrongType", { type: f.type }), level: "error" });
       continue;
     }
     if (f.enum && f.enum.length && !f.enum.some((e) => e === v)) {
       issues.push({
         field: f.name,
-        message: `只能是 ${f.enum.map((e) => JSON.stringify(e)).join(" / ")}`,
+        message: t("util.mockEnumOnly", { values: f.enum.map((e) => JSON.stringify(e)).join(" / ") }),
         level: "error",
       });
       continue;
     }
     if (f.const !== undefined && f.const !== v) {
-      issues.push({ field: f.name, message: `该字段由后端固定为 ${JSON.stringify(f.const)}`, level: "warn" });
+      issues.push({ field: f.name, message: t("util.mockFixedByBackend", { value: JSON.stringify(f.const) }), level: "warn" });
     }
   }
 
   for (const key of Object.keys(input)) {
     if (!declared.has(key))
-      issues.push({ field: key, message: "契约里没有这个字段（agent 可能拒绝）", level: "warn" });
+      issues.push({ field: key, message: t("util.mockUnknownField"), level: "warn" });
   }
   return issues;
 }

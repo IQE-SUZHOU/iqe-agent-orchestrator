@@ -186,10 +186,21 @@ class BusGateway:
         scenario_hint: str | None = None,
         signal: str | None = None,
         timeout_s: float | None = None,
+        occupies_ledger: bool = True,
     ) -> StepResult:
         # routing key 与目标队列都查 bus-queues.json 的 modes 表（精确到 mode，无通配），
         # 见 :meth:`_publish_command`。这里不再自己拼 ``ci.cmd.<stage>.<mode>``。
         # 契约形状（schemas/stage-contracts.json 为权威）：payload = {mode, input:{...}}
+        #
+        # ``task_id`` 与「占不占 tasks 台账」是两件事，必须分开表达：
+        #   - 信封里的 task_id 是这条命令的身份——巡检下发阶段就是触发 id
+        #     ``task_<ts32>_<rand16>``，agent 回执、幂等键、之后派生出的 job 级 task 都靠它对齐；
+        #   - tasks 台账只装 job 级 task（``<dispatch>_0`` / ``<dispatch>_<rand16>``）。
+        # 下发按设计不占 tasks 行（归档在 scans.dispatch_task_ids），所以这一类 stage_runs 行的
+        # task_id 必须留空：否则外键 stage_runs_task_id_fkey 把整轮扫描打死——现象是
+        # POST /api/scan 500 + inspection_tick_failed 一直刷。这一行的可追溯性由
+        # scan_id 加 idempotency_key（里面就带触发 id）保证，不靠台账外键。
+        ledger_task_id = task_id if occupies_ledger else None
         envelope_payload = {"mode": mode, "input": payload}
         env = make_command(
             stage=stage,
@@ -210,7 +221,7 @@ class BusGateway:
         )  # 超时/异常分支已经落库，成功分支再补一次
         await self.db.stage_run_open(
             key=key,
-            task_id=task_id,
+            task_id=ledger_task_id,
             run_id=run_id,
             scan_id=scan_id,
             stage=stage,
@@ -454,10 +465,19 @@ class BusGateway:
         stage = env["stage"]
         mode = (env.get("payload") or {}).get("mode")
         task_id = env.get("task_id")
+        # 探针的 task_id 常常是页面上手填的假 id（试契约用的），它不在 tasks 台账里；
+        # 台账外键不接受，所以只有真实存在的 task 才挂上去，假 id 留空——
+        # 追溯靠 idempotency_key（里面带这个 id）。
+        ledger_task_id = None
+        if task_id:
+            try:
+                ledger_task_id = task_id if await self.db.get_task(task_id) else None
+            except Exception as exc:  # 探针路径不该因为查库失败而整个失败
+                log_with(log, "warn", "probe_task_lookup_failed", err=str(exc)[:160], task_id=task_id)
         counters.inc("ci_dispatch_total", stage=stage, mode=mode or "unknown")
         await self.db.stage_run_open(
             key=key,
-            task_id=task_id,
+            task_id=ledger_task_id,
             run_id=env["run_id"],
             scan_id=None,
             stage=stage,

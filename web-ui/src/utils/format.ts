@@ -1,9 +1,11 @@
 /** 状态/信号 → 视觉语义档位（规范 §2.1 状态点四色 + 语义色）。
  *  返回档位名，由 StatusTag / IconTile 决定具体色值。 */
+import { t } from "../i18n";
+
 export type Tone = "neutral" | "muted" | "success" | "warning" | "danger" | "running";
 
 const TONE_MAP: Record<string, Tone> = {
-  // 子任务状态
+  // 任务状态
   closed: "success",
   closed_rejected: "warning",
   triaged: "running",
@@ -18,6 +20,9 @@ const TONE_MAP: Record<string, Tone> = {
   verified: "success",
   running: "running",
   starting: "running",
+  // 大屏快照的 agent 状态灯（bigscreen_hub.OUTCOME_TO_NODE）
+  processing: "running",
+  idle: "muted",
   pending: "muted",
   waiting: "muted",
   timeout: "danger",
@@ -79,12 +84,12 @@ export function fmtTime(
 
 /** 相对时间（侧栏会话行、列表时间列；§3.2 时间列 12 灰 tabular-nums）。 */
 export function relTime(iso: string | null | undefined): string {
-  if (!iso) return "-";
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return String(iso);
-  const diff = Math.max(0, Date.now() - t);
+  if (!iso) return t("common.na");
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return String(iso);
+  const diff = Math.max(0, Date.now() - ts);
   const m = Math.floor(diff / 60000);
-  if (m < 1) return "刚刚";
+  if (m < 1) return t("common.justNow");
   if (m < 60) return `${m}min`;
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h`;
@@ -94,7 +99,7 @@ export function relTime(iso: string | null | undefined): string {
 }
 
 export function fmtNum(n: number | null | undefined): string {
-  if (n === null || n === undefined || Number.isNaN(n)) return "-";
+  if (n === null || n === undefined || Number.isNaN(n)) return t("common.na");
   return n.toLocaleString("en-US");
 }
 

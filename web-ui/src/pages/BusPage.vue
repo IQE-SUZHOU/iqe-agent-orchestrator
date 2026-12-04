@@ -13,6 +13,7 @@ import EmptyState from "../components/ui/EmptyState.vue";
 import PageHeader from "../components/ui/PageHeader.vue";
 import PageLayout from "../components/ui/PageLayout.vue";
 import SectionHeader from "../components/ui/SectionHeader.vue";
+import { intlLocale, isEn, t } from "../i18n";
 
 /**
  * Event Bus：Agent 队列列表。
@@ -47,7 +48,9 @@ async function load() {
     live.value = await api.busTopology();
   } catch (e) {
     liveError.value =
-      e instanceof ApiError ? `GET /api/bus/topology → HTTP ${e.status}：${e.message}` : String(e);
+      e instanceof ApiError
+        ? t("bus.topologyFailed", { status: e.status, msg: e.message })
+        : String(e);
   } finally {
     loading.value = false;
   }
@@ -97,27 +100,35 @@ const EXPECTED_BY_CATEGORY: Record<string, number> = {
 const brokerIdText = computed(() => {
   const b = queues.value?.broker;
   if (!b) return "";
-  const bits = [b.node || "节点名未知"];
-  if (b.identity_source === "cluster_name") bits.push("（按集群名识别）");
+  const bits = [b.node || t("bus.nodeUnknown")];
+  if (b.identity_source === "cluster_name") bits.push(t("bus.byClusterName"));
   if (b.rabbitmq_version) bits.push(`RabbitMQ ${b.rabbitmq_version}`);
   if (b.mgmt_url) bits.push(b.mgmt_url);
-  if (b.account) bits.push(`账号 ${b.account}`);
+  if (b.account) bits.push(`${t("bus.accountLabel")} ${b.account}`);
   return bits.join(" · ");
 });
 const brokerWarn = computed(() => {
   const b = queues.value?.broker;
-  return b && b.same_host_as_amqp === false ? "⚠ 管理口与 AMQP 不同主机" : "";
+  return b && b.same_host_as_amqp === false ? t("bus.brokerWarn") : "";
 });
 const queueCountText = computed(() => {
   const c = queues.value?.counts;
-  if (!c) return queues.value ? `共 ${queues.value.items.length} 条` : "";
-  return `队列 ${c.expected}/${c.expected_total ?? EXPECTED_BY_CATEGORY.agent_cmd * 2} 该有 · 共 ${c.total} 条`;
+  if (!c) return queues.value ? t("bus.queuesTotal", { n: queues.value.items.length }) : "";
+  return t("bus.queueCountLine", {
+    expected: c.expected,
+    expectTotal: c.expected_total ?? EXPECTED_BY_CATEGORY.agent_cmd * 2,
+    total: c.total,
+  });
 });
-const staleText = computed(() => {
-  const c = queues.value?.counts;
-  if (!c?.unexpected?.length) return "";
-  return `遗留 ${c.unexpected.length} 条：${c.unexpected.join("、")}`;
+const staleCountText = computed(() => {
+  const n = queues.value?.counts?.unexpected?.length ?? 0;
+  return n ? t("bus.staleCount", { n }) : "";
 });
+const staleList = computed(() => (queues.value?.counts?.unexpected ?? []).join(isEn() ? ", " : "、"));
+/** 悬停提示里给出完整的遗留队列名 */
+const staleText = computed(() =>
+  staleCountText.value ? `${staleCountText.value}${isEn() ? ": " : "："}${staleList}` : "",
+);
 
 function openDlg(row: BusAgentDto, focus: "cmd" | "reply") {
   dlg.value = { modeKey: row.mode_key, focus };
@@ -131,15 +142,15 @@ function dropAllDrafts() {
 }
 
 function stateOf(row: BusAgentDto): { label: string; cls: string } {
-  if (row.consumers && row.consumers > 0) return { label: "在消费", cls: "ok" };
-  if (row.queue_exists === false) return { label: "队列缺失", cls: "bad" };
-  return { label: "无消费者", cls: "dim" };
+  if (row.consumers && row.consumers > 0) return { label: t("bus.stateConsuming"), cls: "ok" };
+  if (row.queue_exists === false) return { label: t("bus.stateQueueMissing"), cls: "bad" };
+  return { label: t("bus.stateNoConsumer"), cls: "dim" };
 }
 
 function fmtTime(iso?: string) {
   if (!iso) return "-";
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("zh-CN", { hour12: false });
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(intlLocale(), { hour12: false });
 }
 </script>
 
@@ -148,33 +159,33 @@ function fmtTime(iso?: string) {
     <template #head>
       <PageHeader
         title="Event Bus"
-        subtitle="Agent 队列列表：每个 agent 进程一对队列（收命令 / 回结果），点队列弹出层配置"
+        :subtitle="t('bus.subtitle')"
       />
     </template>
 
     <div v-if="liveError" class="banner err-banner">
       <span>{{ liveError }}</span>
-      <button class="btn-mini" type="button" @click="load">重试</button>
+      <button class="btn-mini" type="button" @click="load">{{ t("common.retry") }}</button>
     </div>
 
-    <div v-if="loading && !live" class="aux loading-line">读取拓扑中…</div>
+    <div v-if="loading && !live" class="aux loading-line">{{ t("bus.loadingTopology") }}</div>
 
     <template v-else-if="live">
       <!-- 概览条 -->
       <div class="overview">
         <span class="ov"><i>vhost</i><b class="mono">{{ live.vhost }}</b></span>
-        <span class="ov"><i>mode 进程</i><b class="tnum">{{ live.agents.length }}</b></span>
+        <span class="ov"><i>{{ t("bus.modeProcesses") }}</i><b class="tnum">{{ live.agents.length }}</b></span>
         <span class="ov">
-          <i>信封 TTL（只读）</i><b class="tnum">{{ fmtMs(live.envelope_ttl_ms ?? 0) }}</b>
+          <i>{{ t("bus.envelopeTtl") }}</i><b class="tnum">{{ fmtMs(live.envelope_ttl_ms ?? 0) }}</b>
         </span>
         <span v-if="live.queues_missing?.length" class="ov miss">
-          <i>broker 上缺失</i><b>{{ live.queues_missing.join("、") }}</b>
+          <i>{{ t("bus.missingOnBroker") }}</i><b>{{ live.queues_missing.join(isEn() ? ", " : "、") }}</b>
         </span>
         <span v-if="draftCount" class="ov draft">
-          <i>本机草稿</i><b>{{ draftCount }} 个 mode</b>
-          <button class="btn-mini" type="button" @click="dropAllDrafts">清空</button>
+          <i>{{ t("bus.localDrafts") }}</i><b>{{ t("bus.draftModeCount", { n: draftCount }) }}</b>
+          <button class="btn-mini" type="button" @click="dropAllDrafts">{{ t("bus.clearDrafts") }}</button>
         </span>
-        <button class="btn-mini refresh" type="button" @click="load">刷新</button>
+        <button class="btn-mini refresh" type="button" @click="load">{{ t("common.refresh") }}</button>
       </div>
       <p v-if="live.source" class="source aux">{{ live.source }}</p>
 
@@ -183,51 +194,54 @@ function fmtTime(iso?: string) {
         <span class="mono">{{ brokerIdText }}</span>
         <span class="tnum">{{ queueCountText }}</span>
         <span v-if="queues.counts?.missing?.length" class="miss">
-          缺失：{{ queues.counts.missing.join("、") }}
+          {{ t("bus.missingLabel") }}{{ queues.counts.missing.join(isEn() ? ", " : "、") }}
         </span>
-        <span v-else-if="staleText" class="stale" :title="staleText">
-          {{ staleText.split("：")[0] }}（旧进程残留，跑 tools/migrate_bus_to_modes.py --apply 清）
+        <span v-else-if="staleCountText" class="stale" :title="staleText">
+          {{ staleCountText }}{{ t("bus.staleHint") }}
         </span>
         <span v-if="brokerWarn" class="warn">{{ brokerWarn }}</span>
       </div>
-      <p v-else-if="queuesError" class="source aux dim">{{ queuesError }}（自证横幅不可用，列表仍来自 topology）</p>
+      <p v-else-if="queuesError" class="source aux dim">{{ queuesError }}{{ t("bus.bannerUnavailable") }}</p>
 
       <!-- Agent 队列列表 -->
       <section class="block">
-        <SectionHeader title="Agent 队列" :count="live.agents.length" />
+        <SectionHeader :title="t('bus.agentQueues')" :count="live.agents.length" />
         <div v-for="g in groups" :key="g.stage" class="stage-group">
           <div class="stage-head">
             <span class="stage-name mono">{{ g.stage }}</span>
-            <span class="aux">{{ g.rows.length }} 个 mode</span>
+            <span class="aux">{{ t("bus.modeCount", { n: g.rows.length }) }}</span>
           </div>
           <div v-for="row in g.rows" :key="row.mode_key" class="agent-row">
             <div class="who">
               <div class="name-line">
                 <span class="mode mono">{{ row.mode_key }}</span>
-                <span v-if="drafts[row.mode_key]" class="dot" title="有未下发的草稿"></span>
+                <span v-if="drafts[row.mode_key]" class="dot" :title="t('bus.hasDraft')"></span>
                 <span class="state" :class="stateOf(row).cls">{{ stateOf(row).label }}</span>
               </div>
               <div class="aux meta-line">
-                账号 <code class="mono">{{ row.account }}</code> · :{{ row.http_port ?? "-" }} ·
-                队列TTL {{ fmtMs(drafts[row.mode_key]?.message_ttl_ms ?? row.message_ttl_ms) }} ·
-                预取 {{ drafts[row.mode_key]?.prefetch ?? row.prefetch }}
+                {{ t("bus.accountLabel") }} <code class="mono">{{ row.account }}</code> ·
+                :{{ row.http_port ?? "-" }} · {{ t("bus.queueTtlInline") }}
+                {{ fmtMs(drafts[row.mode_key]?.message_ttl_ms ?? row.message_ttl_ms) }} ·
+                {{ t("bus.prefetchInline") }} {{ drafts[row.mode_key]?.prefetch ?? row.prefetch }}
               </div>
             </div>
             <div class="queues">
               <button class="qbtn" type="button" @click="openDlg(row, 'cmd')">
-                <span class="qside">命令队列 · 收</span>
+                <span class="qside">{{ t("bus.cmdQueueIn") }}</span>
                 <span class="qname mono">{{ row.cmd_queue || row.queue }}</span>
                 <span class="qstat tnum">
-                  积压 {{ row.messages ?? 0 }} · 消费者 {{ row.consumers ?? 0 }}
-                  <em v-if="row.queue_exists === false" class="miss">不存在</em>
+                  {{ t("bus.backlog") }} {{ row.messages ?? 0 }} · {{ t("bus.consumersLabel") }}
+                  {{ row.consumers ?? 0 }}
+                  <em v-if="row.queue_exists === false" class="miss">{{ t("bus.notExist") }}</em>
                 </span>
               </button>
               <button class="qbtn" type="button" @click="openDlg(row, 'reply')">
-                <span class="qside">回程队列 · 发</span>
+                <span class="qside">{{ t("bus.replyQueueOut") }}</span>
                 <span class="qname mono">{{ row.reply_queue }}</span>
                 <span class="qstat tnum">
-                  积压 {{ row.reply_messages ?? 0 }} · 消费者 {{ row.reply_consumers ?? 0 }}
-                  <em v-if="row.reply_queue_exists === false" class="miss">不存在</em>
+                  {{ t("bus.backlog") }} {{ row.reply_messages ?? 0 }} · {{ t("bus.consumersLabel") }}
+                  {{ row.reply_consumers ?? 0 }}
+                  <em v-if="row.reply_queue_exists === false" class="miss">{{ t("bus.notExist") }}</em>
                 </span>
               </button>
             </div>
@@ -237,10 +251,15 @@ function fmtTime(iso?: string) {
 
       <!-- 交换机与共享队列（只读） -->
       <section class="block">
-        <SectionHeader title="交换机与共享队列（只读）" />
+        <SectionHeader :title="t('bus.exchangesTitle')" />
         <table class="spec-table">
           <thead>
-            <tr><th>交换机</th><th>类型</th><th>谁能写</th><th>谁在消费</th></tr>
+            <tr>
+              <th>{{ t("bus.colExchange") }}</th>
+              <th>{{ t("bus.colType") }}</th>
+              <th>{{ t("bus.colWriters") }}</th>
+              <th>{{ t("bus.colConsumers") }}</th>
+            </tr>
           </thead>
           <tbody>
             <tr v-for="ex in live.exchanges" :key="ex.name">
@@ -253,15 +272,21 @@ function fmtTime(iso?: string) {
         </table>
         <table class="spec-table shared">
           <thead>
-            <tr><th>共享队列</th><th>绑到</th><th>绑定键</th><th>TTL</th><th>长度上限</th></tr>
+            <tr>
+              <th>{{ t("bus.colSharedQueue") }}</th>
+              <th>{{ t("bus.colBoundTo") }}</th>
+              <th>{{ t("bus.colBindingKey") }}</th>
+              <th>TTL</th>
+              <th>{{ t("bus.colMaxLength") }}</th>
+            </tr>
           </thead>
           <tbody>
             <tr v-for="q in live.shared_queues" :key="q.name">
               <td class="mono">{{ q.name }}</td>
               <td class="mono">{{ q.bound_to }}</td>
               <td class="mono">{{ q.binding_key }}</td>
-              <td class="tnum">{{ q.ttl_ms == null ? "不限" : fmtMs(q.ttl_ms) }}</td>
-              <td class="tnum">{{ q.max_length ?? "不限" }}</td>
+              <td class="tnum">{{ q.ttl_ms == null ? t("bus.unlimited") : fmtMs(q.ttl_ms) }}</td>
+              <td class="tnum">{{ q.max_length ?? t("bus.unlimited") }}</td>
             </tr>
           </tbody>
         </table>
@@ -269,13 +294,19 @@ function fmtTime(iso?: string) {
 
       <!-- 改动台账 -->
       <section class="block">
-        <SectionHeader title="改动台账" :count="changes?.items.length" />
-        <p v-if="!changes" class="aux">台账不可用（GET /api/bus/changes 没读到）。</p>
+        <SectionHeader :title="t('bus.changesLedger')" :count="changes?.items.length" />
+        <p v-if="!changes" class="aux">{{ t("bus.changesUnavailable") }}</p>
         <p v-else-if="changes.storage !== 'bus_config_changes'" class="aux">{{ changes.note }}</p>
-        <EmptyState v-else-if="!changes.items.length" title="还没有下发过任何改动。" />
+        <EmptyState v-else-if="!changes.items.length" :title="t('bus.noChangesYet')" />
         <table v-else class="spec-table changes">
           <thead>
-            <tr><th>时间</th><th>对象</th><th>字段</th><th>生效方式</th><th>备注</th></tr>
+            <tr>
+              <th>{{ t("bus.colTime") }}</th>
+              <th>{{ t("bus.colObject") }}</th>
+              <th>{{ t("bus.colFields") }}</th>
+              <th>{{ t("bus.colApplied") }}</th>
+              <th>{{ t("bus.colNote") }}</th>
+            </tr>
           </thead>
           <tbody>
             <tr v-for="(c, i) in changes.items" :key="c.id ?? i">
@@ -290,7 +321,11 @@ function fmtTime(iso?: string) {
       </section>
     </template>
 
-    <EmptyState v-else title="读不到拓扑" hint="检查 orchestrator 与 RabbitMQ 管理口是否在运行。" />
+    <EmptyState
+      v-else
+      :title="t('bus.noTopology')"
+      :hint="t('bus.noTopologyHint')"
+    />
 
     <BusQueueDialog
       v-if="dlg && dlgRow"

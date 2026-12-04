@@ -15,9 +15,17 @@ VENV="${VENV:-$HERE/../.venv/bin/python}"
 
 # 凭据来自 deploy/secrets.env（.gitignore 排除），不在脚本里留明文
 SECRETS_ENV="${SECRETS_ENV:-$HERE/deploy/secrets.env}"
+# 调用方显式传进来的连接目标优先于 secrets.env：secrets.env 带 PG_DSN / AMQP_HOST（集群），
+# 而它是在这里才 source 的，同名变量会被它盖掉。实测踩过：想连本机中间件、结果对生产库跑了迁移。
+_CALLER_PG_DSN="${PG_DSN:-}"
+_CALLER_AMQP_HOST="${AMQP_HOST:-}"
+_CALLER_AMQP_HOST_LOCAL="${AMQP_HOST_LOCAL:-}"
 if [ -f "$SECRETS_ENV" ]; then
   set -a; . "$SECRETS_ENV"; set +a
 fi
+[ -n "$_CALLER_PG_DSN" ] && PG_DSN="$_CALLER_PG_DSN"
+[ -n "$_CALLER_AMQP_HOST" ] && AMQP_HOST="$_CALLER_AMQP_HOST"
+[ -n "$_CALLER_AMQP_HOST_LOCAL" ] && AMQP_HOST_LOCAL="$_CALLER_AMQP_HOST_LOCAL"
 : "${CI_APP_PASS:?缺少 CI_APP_PASS：cp deploy/secrets.env.example deploy/secrets.env 后填真实值}"
 : "${PG_APP_PASS:?缺少 PG_APP_PASS（本系统专属库角色口令，同上）}"
 
@@ -35,6 +43,11 @@ PG_DSN="${PG_DSN:-postgresql://${PG_APP_USER:-ci_triage_app}:${PG_APP_PASS}@10.9
 LOG_DIR="${LOG_DIR:-$HERE/.run}"
 ORCH_PORT="${ORCH_PORT:-8080}"
 mkdir -p "$LOG_DIR"
+
+# 真实连接目标要可核对（口令打码）：本机中间件与集群中间件并存时，
+# 「这一栈连的是哪套」不能靠猜——猜错的代价是拿生产库当演练场。
+echo "[run_local] PG → $(printf '%s' "$PG_DSN" | sed -E 's|://[^@]*@|://***@|')"
+echo "[run_local] AMQP → ${AMQP_HOST}（本机管理口 ${MQ_MGMT_URL:-未设}）"
 
 # 跑「这份检出」的代码，不是 pip -e 指向的另一个 worktree。
 # 多 worktree 并行开发时，site-packages 里那条 editable 路径只有一份，

@@ -222,6 +222,10 @@ class ScanRunner:
                     task_id=dispatch_id,  # 下发用的触发 id：回执与派生 task 都靠它对齐
                     scan_id=scan_id,
                     scenario_hint=scenario,
+                    # 触发 id 不占 tasks 台账（它归档在 scans.dispatch_task_ids）：
+                    # 这一条 stage_runs 记的是「这一轮对这条 pipeline 的下发」，task_id 必须留空，
+                    # 否则台账外键会把整轮扫描打死（见 dispatch() 的 occupies_ledger 注释）。
+                    occupies_ledger=False,
                 )
             )
         log_with(log, "info", "scan_dispatched", scan_id=scan_id, dispatches=len(dispatches))

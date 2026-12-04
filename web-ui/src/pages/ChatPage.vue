@@ -9,16 +9,18 @@ import { useChat } from "../stores/chat";
 import { fmtTime } from "../utils/format";
 import { renderMarkdown } from "../utils/markdown";
 import * as runtime from "../stores/runtime";
+import { t } from "../i18n";
 
 /** A 型会话页（规范 §4.1 §5.9 §8.1）：首页预留给聊天。
  *  后端未接入时走 mock 适配器（本地演练），状态行明确标注。 */
 const router = useRouter();
 const chat = useChat();
 
-const TABS = [
-  { key: "chat", label: "对话" },
-  { key: "trace", label: "会话轨迹" },
-];
+// 标签文案存键，切语言时重算
+const TABS = computed(() => [
+  { key: "chat", label: t("chat.tabChat") },
+  { key: "trace", label: t("chat.tabTrace") },
+]);
 const tab = ref("chat");
 
 const draft = ref("");
@@ -39,17 +41,17 @@ function md(text: string): string {
 /** 页头运行态：/readyz 通过只说明「服务就绪」，聊天通道是另一件事。
  *  两者分开表述，避免「后端就绪」与「后端未接入」同屏矛盾。 */
 const runtimeNote = computed(() => {
-  if (runtime.ready.value === false) return runtime.healthNote.value ?? "服务未连接";
-  if (runtime.ready.value === null) return "运行态读取中";
-  const channel = chat.adapter.live ? "聊天通道已接入" : "服务就绪 · 聊天未接入";
+  if (runtime.ready.value === false) return runtime.healthNote.value ?? t("chat.statusServiceDown");
+  if (runtime.ready.value === null) return t("chat.statusReading");
+  const channel = chat.adapter.live ? t("chat.statusChannelLive") : t("chat.statusReadyNoChat");
   return `${channel} · plan_mode=${runtime.planMode.value ?? "?"}`;
 });
 
 const statusLine = computed(() =>
   [
-    chat.adapter.live ? "聊天通道：/api/chat" : `聊天通道：${chat.adapter.label}（未接入后端）`,
-    "Enter 发送",
-    "Shift+Enter 换行",
+    chat.adapter.live ? t("chat.channelLive") : t("chat.channelOffline", { label: chat.adapter.label }),
+    t("chat.enterToSend"),
+    t("chat.shiftEnter"),
   ].join(" · "),
 );
 
@@ -110,7 +112,7 @@ onMounted(() => {
     <template #head>
       <div class="chat-head">
         <div class="row">
-          <h1 class="title">助手</h1>
+          <h1 class="title">{{ t("nav.chat") }}</h1>
           <p class="runtime tnum">{{ runtimeNote }}</p>
         </div>
         <TabsBar v-model:active="tab" :items="TABS" />
@@ -118,25 +120,25 @@ onMounted(() => {
     </template>
 
     <div v-if="tab === 'chat'" class="chat-body" :data-empty="!messages.length">
-      <EmptyState v-if="!messages.length" title="问我关于子任务、编排计划或异常线索的事">
+      <EmptyState v-if="!messages.length" :title="t('chat.emptyTitle')">
         <template #action>
           <button
             type="button"
             class="btn-secondary"
-            @click="draft = '最近哪些子任务被 blocked？'; area?.focus()"
+            @click="draft = t('chat.sampleQuestion'); area?.focus()"
           >
-            试试这个提问
+            {{ t("chat.tryThis") }}
           </button>
         </template>
       </EmptyState>
 
       <article v-for="m in messages" :key="m.id" class="msg">
         <p class="msg-who">
-          <span>{{ m.role === "user" ? "你" : "助手" }}</span>
+          <span>{{ m.role === "user" ? t("chat.you") : t("nav.chat") }}</span>
           <span class="msg-time tnum">{{ fmtTime(m.created_at, "hms") }}</span>
         </p>
         <div v-if="m.text" class="md-body" @click="onBodyClick" v-html="md(m.text)" />
-        <p v-if="m.streaming" class="streaming">正在生成…</p>
+        <p v-if="m.streaming" class="streaming">{{ t("chat.streaming") }}</p>
         <p v-if="m.error" class="err">{{ m.error }}</p>
       </article>
 
@@ -145,8 +147,8 @@ onMounted(() => {
 
     <div v-else class="chat-body">
       <EmptyState
-        title="会话轨迹需要后端 /api/chat"
-        hint="预留契约已定义（web-ui/docs/chat-contract.md）：每条命令、每次重放都会在这里按时间线还原。"
+        :title="t('chat.traceTitle')"
+        :hint="t('chat.traceHint')"
       />
     </div>
 
@@ -157,21 +159,21 @@ onMounted(() => {
           v-model="draft"
           class="area"
           rows="3"
-          placeholder="描述要排查的问题，或粘贴异常线索…"
-          aria-label="输入消息"
+          :placeholder="t('chat.placeholder')"
+          :aria-label="t('chat.inputAria')"
           @keydown="onKeydown"
         />
         <div class="tools">
-          <button type="button" class="btn-round" aria-label="新建会话" @click="newChat">
+          <button type="button" class="btn-round" :aria-label="t('nav.newSession')" @click="newChat">
             <Icon name="plus" :size="16" />
           </button>
-          <span class="tool-text">上下文：本地会话</span>
-          <span class="tool-text">模型：{{ chat.adapter.live ? "服务端配置" : "本地模拟" }}</span>
+          <span class="tool-text">{{ t("chat.contextLocal") }}</span>
+          <span class="tool-text">{{ t("chat.modelLine", { model: chat.adapter.live ? t("chat.modelServer") : t("chat.modelLocal") }) }}</span>
           <button
             type="button"
             class="btn-send"
             :data-ready="draft.trim().length > 0 && !chat.sending.value"
-            aria-label="发送"
+            :aria-label="t('chat.sendAria')"
             :disabled="!draft.trim() || chat.sending.value"
             @click="submit"
           >

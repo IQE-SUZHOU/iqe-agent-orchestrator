@@ -55,8 +55,13 @@ DO $$ BEGIN
   END IF;
 END $$;
 
-ALTER TABLE subtasks ADD COLUMN IF NOT EXISTS task_id text REFERENCES tasks(task_id);
-CREATE INDEX IF NOT EXISTS idx_subtasks_task ON subtasks(task_id);
+-- 007 之后的库没有 subtasks 表了：这两句必须判存在性，否则重放直接报错。
+DO $$ BEGIN
+  IF to_regclass('subtasks') IS NOT NULL THEN
+    ALTER TABLE subtasks ADD COLUMN IF NOT EXISTS task_id text REFERENCES tasks(task_id);
+    CREATE INDEX IF NOT EXISTS idx_subtasks_task ON subtasks(task_id);
+  END IF;
+END $$;
 
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns

@@ -277,8 +277,15 @@ def test_monitor_scenario_end_to_end(scenario: str):
     if exp["signals"]:
         assert {r["signal"] for r in rows} == exp["signals"]
 
-    # Monitor 自身的 stage_run 记录：新链路每个 pipeline 一条 monitor 命令（run_scan 拆分）
-    scan_runs = q("select stage, status, error from stage_runs where scan_id=$1", scan_id)
+    # Monitor 自身的 stage_run 记录：新链路「一次下发 = 一条 monitor 命令」。
+    # 一次下发派生几条 job 级 task 是后面的事，所以这里的尺子是 counts["dispatches"]，不是 task 数
+    # （旧断言写的 len(mon) == len(tasks) 在「一次下发两个 job」的 feed 上必然错）。
+    # 下发 id 按设计不占 tasks 台账，所以这些行 task_id 必须为空——撞外键把整轮扫描打死的
+    # 那条路（POST /api/scan 500）已经封掉，这里钉住。
+    scan_runs = q(
+        "select stage, status, error, task_id, idempotency_key from stage_runs where scan_id=$1",
+        scan_id,
+    )
     mon = [r for r in scan_runs if r["stage"] == "monitor"]
     if exp.get("scan_status") == "blocked":
         # pipeline 清单为空（feed 缺失）→ 不推 monitor 命令，扫描直接 blocked
@@ -288,8 +295,10 @@ def test_monitor_scenario_end_to_end(scenario: str):
         assert q("select 1 from scans where scan_id=$1 and status='blocked'", scan_id)
         return
 
-    assert len(mon) == len(res["tasks"]) >= 1, "每个 pipeline 一条 monitor 命令"
+    assert len(mon) == counts["dispatches"] >= 1, f"一次下发一条 monitor 命令：{len(mon)} vs {counts}"
     assert all(r["status"] == "done" for r in mon)
+    assert all(r["task_id"] is None for r in mon), "monitor 这一步不占 task 台账（下发 id 不在 tasks 里）"
+    assert all(r["idempotency_key"].split(":")[0].startswith("task_") for r in mon), "幂等键里要带触发 id"
     # 每个 Task 的计划来源与终态
     for r in rows:
         assert r["plan_id"], f"Task {r['task_id']} 没有封存计划"
@@ -726,7 +735,7 @@ def test_ui_spa_shell_and_aggregate_endpoints():
 
     detail = api(f"/api/tasks/{task_id}/detail")
     assert {
-        "subtask",
+        "task",
         "plan",
         "plan_yaml",
         "trace",
