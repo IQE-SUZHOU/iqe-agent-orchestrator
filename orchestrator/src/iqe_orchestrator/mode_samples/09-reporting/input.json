@@ -1,4 +1,9 @@
 {
-  "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
-  "day": null
+  "orchestrator": {
+    "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0"
+  },
+  "agent": {
+    "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
+    "day": null
+  }
 }

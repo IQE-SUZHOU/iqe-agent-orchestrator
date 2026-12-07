@@ -94,6 +94,43 @@ def test_required_fields_are_declared():
             assert set(item[f"required_{direction}"]) <= names
 
 
+def test_samples_are_full_wire_messages():
+    """v3 样例口径：12 对样例本体就是完整 MQ 报文（两段式），页面上所见即线上形状。"""
+    body = client.get("/api/agents/contracts").json()
+    for item in body["items"]:
+        for direction in ("input", "output"):
+            sample = item[f"sample_{direction}"]
+            orch = sample.get("orchestrator")
+            agent = sample.get("agent")
+            assert isinstance(orch, dict) and isinstance(orch.get("task_id"), str) and orch["task_id"], f"{item['mode_key']} {direction} 缺 orchestrator.task_id"
+            assert isinstance(agent, dict) and agent, f"{item['mode_key']} {direction} 缺 agent 区"
+            if direction == "output":
+                assert orch.get("produced_by") == item["agent"], f"{item['mode_key']} 回显区缺 produced_by"
+                assert isinstance(orch.get("duration_ms"), int), f"{item['mode_key']} 回显区缺 duration_ms"
+
+
+def test_validate_content_accepts_wire_rejects_half_shell_and_keeps_flat_compat():
+    # 两段式：包内样例原样过门
+    for mode_key in ("monitor.scan", "reporting.subtask"):
+        assert cat.validate_content(mode_key, "input", cat.sample(mode_key, "input")) == []
+        assert cat.validate_content(mode_key, "output", cat.sample(mode_key, "output")) == []
+    # 半壳（有 orchestrator 没 agent）→ 拒
+    errs = cat.validate_content("monitor.scan", "input", {"orchestrator": {"task_id": "t"}})
+    assert any("两段式不完整" in e["message"] for e in errs)
+    # orchestrator 区缺 task_id → 拒，路径点名
+    full_agent = cat.sample("monitor.scan", "input")["agent"]
+    errs = cat.validate_content("monitor.scan", "input", {"orchestrator": {}, "agent": full_agent})
+    assert any(e["path"] == "$.orchestrator.task_id" for e in errs)
+    # orchestrator 区未知键 → 拒
+    errs = cat.validate_content("monitor.scan", "input", {"orchestrator": {"task_id": "t", "debug_flag": 1}, "agent": full_agent})
+    assert any(e["path"] == "$.orchestrator.debug_flag" for e in errs)
+    # agent 区错误带 $.agent. 前缀
+    errs = cat.validate_content("reviewer.gate1", "output", {"orchestrator": {"task_id": "t"}, "agent": {"decision": "no_such_path"}})
+    assert any(e["path"] == "$.agent.decision" and "取值必须在" in e["message"] for e in errs)
+    # 扁平旧口径保持兼容（12-02 前保存的存量定制不会突然报错）
+    assert cat.validate_content("monitor.scan", "input", dict(full_agent)) == []
+
+
 def test_validate_rejects_unknown_type_enum_and_missing():
     # 未知字段
     errs = cat.validate_content("reviewer.gate1", "output", {"decision": "internal", "bogus": 1})

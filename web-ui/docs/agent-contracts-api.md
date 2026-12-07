@@ -61,17 +61,25 @@
   `nodes.json` 没声明该字段（本流程不下发）；`agent` 是输出侧。
 - `contract` 是该 mode 的契约账本版本 + 指纹，与 `make contract-version` 盖戳用的是同一份账本。
 
-## 2.1 样例数据口径（payload 两段式 v3 批次）
+## 2.1 样例数据口径（完整 MQ 报文 · 两段式）
 
-- `sample_input` / `sample_output` 示范的是 **agent 区业务字段**：两段式外壳只存在于 MQ
-  （`make_command` 自动包 / agent 发结果前包，见 `docs/architecture/02-消息总线与消息契约.md` §4.1），
-  **样例本身保持扁平是正确形态**，不要把 `{orchestrator, agent}` 写进 input 编辑框。
-- 样例里的链路 id 已按当前架构换代：`task_id` 用三段式（`task_<32 位时间戳>_<16 位 hex>_<后缀>`）、
-  `scan_id` 用裸 ULID、`obs_id` = `obs-<scan_id>-<build>`（旧 `demo-task-external` / `scan-demo-*` 形态已迁掉）。
-- 钉子测试：`tests/contract/test_mode_samples.py`（12 mode × 3 关：advisory 零告警 / 包成 wire 后 schema 合法 /
-  output 过硬契约）。改契约字段或改样例，两边必须一起绿。
-- 注意 `reporting.subtask`：它按 **input 里的 `task_id`**（优先于信封）去 `tasks` 表取真实任务出结案报告——
-  试投这条样例要把 `task_id` 换成台账里真实存在的任务 id，否则得到 `blocked（tasks 表里没有 …）`，这是设计行为不是 bug。
+- `sample_input` / `sample_output` 本身就是**完整 MQ 报文**（两段式 `{orchestrator, agent}`）——
+  页面上所见即线上真实形状；「恢复默认 + 保存」写回的 custom 也是两段式。
+  外壳的运行时来源见 `docs/architecture/02-消息总线与消息契约.md` §4.1（`make_command` 注入 / agent 回显）。
+- input 样例的 `orchestrator` 区只带 `task_id`（示范值；`run_id / step_id / attempt` 是运行时注入的上下文）；
+  output 样例的 `orchestrator` 区带回显三件套：`task_id + produced_by + duration_ms`。
+- **试投时前端会换 task_id**（`mockGen.prepareWireInput`）：`orchestrator.task_id` 与「没被手改过」的业务
+  `task_id` 一起换成本次投递的新信封 id——样例里的值只是示范，原样投出去会因 task 不一致被 agent 硬拒收进
+  DLQ（那是演练通道，不是试投该有的下场）。手改过的业务 `task_id` 会被保留（见末条 reporting）。
+- validate / PUT 门对两段式感知：`orchestrator` 区只硬校验 `task_id`（`run_id / step_id / attempt /
+  scenario_hint / produced_by / duration_ms` 出现时按类型核查，其余未知键 422）；`agent` 区按字段表核，
+  错误路径带 `$.agent.` 前缀。**旧扁平形状的存量定制依旧合法兼容**，不必被迫迁移。
+- 样例里的链路 id 按当前架构：`task_id` 三段式、`scan_id` 裸 ULID、`obs_id` = `obs-<scan_id>-<build>`。
+- 钉子测试：`tests/contract/test_mode_samples.py`（12 mode × 4 关：样例本身即合法 wire / agent 区 advisory
+  零告警 / output 的 agent 区过硬契约 / 回显区完整且与 input 同链）。改契约字段或改样例，两边必须一起绿。
+- 注意 `reporting.subtask`：它按 **agent 区的 `task_id`**（优先于信封）去 `tasks` 表取真实任务出结案报告——
+  试投这条要把编辑框里 agent 区的 `task_id` 改成台账里真实存在的任务 id（手改的值前端不会覆盖），
+  否则得到 `blocked（tasks 表里没有 …）`，这是设计行为不是 bug。
 
 ## 3. 页面怎么用
 

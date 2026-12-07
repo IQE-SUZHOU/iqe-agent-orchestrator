@@ -41,10 +41,25 @@
   所以 `make contract-version` 判定「有效字段契约没有变化，不发新版本」——这是预期结果，不是漏盖戳。
 - **agent 设置页样例数据（包内 `mode_samples/` 12 对 input/output JSON）按当前架构迁移 id 口径**：
   链路 `task_id` 换三段式、`scan_id` 换裸 ULID、`obs_id` 换 `obs-<scan_id>-<build>`（旧 `demo-task-external` /
-  `scan-demo-*` 全部退役）；样例本体保持扁平（它就是 agent 区示范数据，两段式外壳只属于 MQ）。
-  新增钉子测试 `tests/contract/test_mode_samples.py`（12 mode × 3 关），`web-ui/src/data/agent-contracts.ts`
+  `scan-demo-*` 全部退役）。当时口径「样例本体保持扁平」已被本批末节 **两段式口径改版** 取代。
+  新增钉子测试 `tests/contract/test_mode_samples.py`，`web-ui/src/data/agent-contracts.ts`
   离线兜底与 `web-ui/docs/agent-contracts-api.md` 同步（顺带修掉文档里残留的 `case_id` 上上代口径）。
 - `openapi.snapshot.json` 本批刷新（`make api-audit-update`）。
+
+### ♻️ COMPAT（同批追加：agent 设置页样例改「完整 MQ 报文」两段式存储）
+
+- **样例本体口径反转**：包内 `mode_samples/` 12 对 JSON 与前端离线兜底改为两段式——
+  `{"orchestrator": {"task_id"}, "agent": {业务字段}}`（output 的 orchestrator 区多带 `produced_by + duration_ms` 回显）。
+  **字段契约与执行路径没有任何变化**（`stage-contracts.json`、agent 运行时、dispatch 零改动，契约账本继续不盖戳）；
+  变的只是「设置页/接口展示的样例内容」：`GET /api/agents/contracts` 的 `input/output/custom_*/sample_*` 键值随存随取。
+- `POST /api/agents/contracts/validate` 与 `PUT …/{mode_key}/{direction}` 门两段式感知：`orchestrator` 区只硬校验
+  `task_id` 非空字符串（`run_id / step_id / attempt / scenario_hint / produced_by / duration_ms` 出现时核查类型）；
+  `agent` 区按字段表核（错误路径带 `$.agent.` 前缀）；**旧扁平形状的存量定制依旧合法**，无需被迫迁移。
+- 「点我试试」试投补强（纯前端）：发送前把 `orchestrator.task_id` 换成新的 `mock-…` 信封 id（每次真投都换，
+  顺带避开 agent 幂等去重的 timeout 假象）；手改过的业务 `task_id`（如 reporting 指真实台账任务）保留不覆盖。
+- 钉子测试重定义：`tests/contract/test_mode_samples.py` 12 mode × 4 关（样例本身即合法 wire / agent 区 advisory
+  零告警 / output 的 agent 区过硬契约 / 回显区完整且与 input 同链）；`orchestrator/tests/test_agents_api.py`
+  新增两段式与半壳拒收用例。
 
 ---
 

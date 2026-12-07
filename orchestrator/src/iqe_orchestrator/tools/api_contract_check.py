@@ -24,6 +24,7 @@ import json
 import os
 import sys
 import tempfile
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -669,6 +670,21 @@ async def _bus_checks() -> None:
                 "send 200 回执键齐全（含 advisory_warnings）",
                 _status(sent) == 200 and set(_body(sent)) >= MOCK_SEND_KEYS,
                 str(sorted(_body(sent)))[:200],
+            )
+            # v3 样例口径：两段式 input 直投（orchestrator.task_id 与信封一致 → 不该进 DLQ）
+            wire_tid = f"sample-{uuid.uuid4().hex[:16]}"
+            wire = await A.api_mock_send(
+                "monitor",
+                MockSendRequest(
+                    mode="scan",
+                    task_id=wire_tid,
+                    input={"orchestrator": {"task_id": wire_tid}, "agent": {"scan_id": "ui-check-2"}},
+                ),
+            )
+            check(
+                "send 两段式样例直投 → 200 且 dlq_rows=0（agent 拆包正常处理）",
+                _status(wire) == 200 and _body(wire).get("dlq_rows") == 0,
+                str(_body(wire))[:200],
             )
     finally:
         os.environ.pop("BUS_QUEUES_PATH", None)

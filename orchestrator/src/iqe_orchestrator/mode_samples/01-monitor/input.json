@@ -1,5 +1,10 @@
 {
-  "scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0F",
-  "lookback": "15m",
-  "jobs_filter": []
+  "orchestrator": {
+    "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0"
+  },
+  "agent": {
+    "scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0F",
+    "lookback": "15m",
+    "jobs_filter": []
+  }
 }

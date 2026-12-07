@@ -97,6 +97,10 @@ const dict = {
     zh: "advisory：{n} 处与 hint 契约不符（已投递，agent 不拒收，建议按需补齐）",
     en: "Advisory: {n} fields deviate from the hint contract (already sent; the agent does not reject)",
   },
+  "debug.wireHint": {
+    zh: "输入是完整 MQ 报文（两段式）：发送时 orchestrator.task_id 自动换成本次投递的新信封 id，编辑框里的只是示范值",
+    en: "Input is a full MQ message (two-section): orchestrator.task_id is swapped to a fresh envelope id on send; the value here is illustrative",
+  },
   "debug.sentWithEvidence": { zh: "投出去了，agent 产出 {n} 条证据", en: "Sent; the agent produced {n} evidence rows" },
   "debug.detailIdempotency": { zh: "task {id} · 幂等键 {key}", en: "task {id} · idempotency key {key}" },
   "debug.sentNoOutput": { zh: "投出去了，但这轮没看到产出", en: "Sent, but no output was seen in this round" },
