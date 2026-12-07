@@ -895,10 +895,11 @@ async def api_agent_contracts():
 
 @app.put("/api/agents/contracts/{mode_key}/{direction}")
 async def api_agent_contract_put(mode_key: str, direction: str, body: AgentContractBody):
-    """保存某个 mode 某个方向的契约。校验不过返回 422 + 字段级错误。"""
-    errors = agents_catalog.validate_content(mode_key, direction, body.content)
-    if errors:
-        return JSONResponse(status_code=422, content={"ok": False, "errors": errors})
+    """保存某个 mode 某个方向的契约。硬校验（两段式结构 + orchestrator.task_id）不过返回 422；
+    业务字段偏离不拦保存，随 200 返回 ``advisory_warnings``（运行时仍按 stage-contracts.json 检测）。"""
+    hard, advisory = agents_catalog.validate_content(mode_key, direction, body.content)
+    if hard:
+        return JSONResponse(status_code=422, content={"ok": False, "errors": hard})
     if RT.db is None:
         raise HTTPException(503, "db_not_ready")
     at = now_iso()
@@ -922,13 +923,15 @@ async def api_agent_contract_put(mode_key: str, direction: str, body: AgentContr
         "updated_at": at,
         "version": saved["version"],
         "sha256": saved["sha256"],
+        "advisory_warnings": advisory,
     }
 
 
 @app.post("/api/agents/contracts/validate")
 async def api_agent_contract_validate(body: AgentContractValidateBody):
-    errors = agents_catalog.validate_content(body.mode_key, body.direction, body.content)
-    return {"ok": not errors, "errors": errors}
+    """干跑保存门：返回 {ok, errors, advisory_warnings}（ok 只看 hard 错误）。"""
+    hard, advisory = agents_catalog.validate_content(body.mode_key, body.direction, body.content)
+    return {"ok": not hard, "errors": hard, "advisory_warnings": advisory}
 
 
 @app.get("/api/workflows/modes")

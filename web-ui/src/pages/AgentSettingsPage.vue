@@ -313,7 +313,13 @@ async function save() {
     saved.value = { ...saved.value, [currentId.value]: text.value };
     persist();
     edited.delete(currentId.value);
-    message.success(t("agentSettings.savedToServer", { version: res.version, sha: res.sha256.slice(0, 8) }));
+    const adv = res.advisory_warnings?.length ?? 0;
+    if (adv) {
+      // 保存门只硬拦「两段式 + orchestrator.task_id」；业务偏离随保存成功回显，不回滚
+      message.warning(t("agentSettings.savedWithAdvisory", { n: adv, version: res.version }));
+    } else {
+      message.success(t("agentSettings.savedToServer", { version: res.version, sha: res.sha256.slice(0, 8) }));
+    }
   } catch (e) {
     if (e instanceof ApiError && e.status === 422)
       message.error(t("agentSettings.validationRejected", { err: e.message }));

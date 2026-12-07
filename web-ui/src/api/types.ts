@@ -651,11 +651,14 @@ export interface AgentContractSaveResult {
   updated_at: string;
   version: string;
   sha256: string;
+  /** 保存门不拦的业务偏离（硬校验只有两段式 + orchestrator.task_id） */
+  advisory_warnings?: { path: string; message: string }[];
 }
 
 export interface AgentContractValidateResult {
   ok: boolean;
   errors: { path: string; message: string }[];
+  advisory_warnings?: { path: string; message: string }[];
 }
 
 /** GET /api/workflows/modes：画布 palette 的一项 */

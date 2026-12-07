@@ -61,6 +61,18 @@
   零告警 / output 的 agent 区过硬契约 / 回显区完整且与 input 同链）；`orchestrator/tests/test_agents_api.py`
   新增两段式与半壳拒收用例。
 
+### ♻️ COMPAT（同批追加：保存门放宽——硬校验只保留两段式 + orchestrator.task_id）
+
+- `POST /api/agents/contracts/validate` 与 `PUT …/{mode_key}/{direction}` 的**保存门**只硬拦两条：
+  ① content 必须两段式（`orchestrator`/`agent` 两区都存在且为对象）；② `orchestrator.task_id` 非空字符串。
+  不过即 422。其余（agent 区缺必填/类型/枚举/未知字段；orchestrator 区上下文键的未知键与类型偏差）
+  全部降为 **advisory**：保存成功，响应回显 `advisory_warnings: [{path, message}]`（validate 响应同时新增该键）。
+- 扁平形状的 content 不能再保存（缺两段式结构 → 422，提示「可点恢复默认」）；**库里旧扁平 custom 仍可读、
+  页面仍兼容显示**，只是再保存要转成两段式。
+- 依据：定制内容不进执行路径（agent 出参校验、路由 verb 策略、画布字段白名单都读 `stage-contracts.json`）。
+  **运行时检测逻辑零改动**——mock-send 预检、agent 出入参硬校验、DLQ 定性口径全部不变。
+- 页面：保存成功但有业务偏离 → 黄条「已保存（v…），但 N 处与契约字段表有出入」；编辑器黄条不变（advisory 提示）。
+
 ---
 
 ## 未发布（任务标识换代：取消两级 taskid · 信封 v2）— 目标 `v2.0.0`
