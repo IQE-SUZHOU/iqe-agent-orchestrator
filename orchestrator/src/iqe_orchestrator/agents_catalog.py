@@ -516,8 +516,27 @@ def _type_ok(type_str: str, value: Any) -> bool:
     return False
 
 
+#: 两段式样例里 orchestrator 区允许的键 → 类型（wire_input_schema 的同款上下文）
+_ORCH_FIELD_TYPES = {
+    "task_id": "string",
+    "run_id": "string",
+    "step_id": "string",
+    "attempt": "integer",
+    "scenario_hint": "string",
+    "produced_by": "string",
+    "duration_ms": "integer",
+}
+
+
 def validate_content(mode_key: str, direction: str, content: Any) -> list[dict]:
     """校验前端提交的契约。错误列表为空才算通过（422 的 body 就是这个列表）。
+
+    v3 起样例口径是「完整 MQ 报文」：content 允许两种形状——
+    * **两段式**（推荐）：``{"orchestrator": {...}, "agent": {业务字段}}``。
+      orchestrator 区只硬校验 ``task_id``（非空字符串），上下文键按 _ORCH_FIELD_TYPES
+      查类型——它只是示范值，试投时页面会换成本次信封的真实值；
+      agent 区按现行字段表校验，错误路径带 ``$.agent.`` 前缀。
+    * **扁平**（兼容旧存量定制）：顶层就是业务字段，行为与旧版一致。
 
     拒绝未知字段是有意的：编辑器的样例可能带编排层内部的调试键，放进去会让
     ``nodes.json`` 的 ``allow_extra=false`` 在运行期直接拒收。
@@ -529,22 +548,46 @@ def validate_content(mode_key: str, direction: str, content: Any) -> list[dict]:
     if not isinstance(content, dict):
         return [{"path": "$", "message": "契约必须是 JSON 对象"}]
 
-    table = {f["name"]: f for f in fields_of(mode_key, direction)}
     errors: list[dict] = []
-    for name, value in content.items():
+    business: Any = content
+    wire = "orchestrator" in content or "agent" in content
+    if wire:
+        if "orchestrator" not in content or "agent" not in content:
+            return [{"path": "$", "message": "两段式不完整：需要同时有 orchestrator 和 agent 区"}]
+        orch = content["orchestrator"]
+        if not isinstance(orch, dict):
+            return [{"path": "$.orchestrator", "message": "orchestrator 区必须是 JSON 对象"}]
+        if not isinstance(orch.get("task_id"), str) or not orch.get("task_id"):
+            errors.append({"path": "$.orchestrator.task_id", "message": "orchestrator.task_id 必须是非空字符串（示范值，试投时由编排层换成真实信封值）"})
+        for name, value in orch.items():
+            if name == "task_id":
+                continue
+            type_str = _ORCH_FIELD_TYPES.get(name)
+            if type_str is None:
+                errors.append({"path": f"$.orchestrator.{name}", "message": "契约里没有这个字段"})
+            elif not _type_ok(type_str, value):
+                errors.append({"path": f"$.orchestrator.{name}", "message": f"类型应为 {type_str}"})
+        business = content["agent"]
+        if not isinstance(business, dict):
+            errors.append({"path": "$.agent", "message": "agent 区必须是 JSON 对象"})
+            return errors
+
+    table = {f["name"]: f for f in fields_of(mode_key, direction)}
+    pfx = "$.agent." if wire else "$."
+    for name, value in business.items():
         field = table.get(name)
         if field is None:
-            errors.append({"path": f"$.{name}", "message": "契约里没有这个字段"})
+            errors.append({"path": f"{pfx}{name}", "message": "契约里没有这个字段"})
             continue
         if not _type_ok(field["type"], value):
-            errors.append({"path": f"$.{name}", "message": f"类型应为 {field['type']}"})
+            errors.append({"path": f"{pfx}{name}", "message": f"类型应为 {field['type']}"})
             continue
         enum = field.get("enum")
         if enum and value not in enum:
-            errors.append({"path": f"$.{name}", "message": f"取值必须在 {enum} 内"})
+            errors.append({"path": f"{pfx}{name}", "message": f"取值必须在 {enum} 内"})
     for name, field in table.items():
-        if field["required"] and name not in content:
-            errors.append({"path": f"$.{name}", "message": "必填字段缺失"})
+        if field["required"] and name not in business:
+            errors.append({"path": f"{pfx}{name}", "message": "必填字段缺失"})
     return errors
 
 

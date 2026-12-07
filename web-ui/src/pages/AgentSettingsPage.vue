@@ -121,7 +121,7 @@ function fromApi(items: AgentContractItem[]): AgentContract[] {
   }));
 }
 
-/** demos 原始样例（「恢复默认」回到这里，而不是回到已定制内容）。 */
+/** 包内样例原文（两段式完整 MQ 报文；「恢复默认」回到这里，而不是回到已定制内容）。 */
 function sampleText(agent: AgentContract, dir: ContractDirection): string {
   const sample = dir === "input" ? agent.sampleInput : agent.sampleOutput;
   return JSON.stringify(sample ?? (dir === "input" ? agent.input : agent.output), null, 2);
@@ -562,6 +562,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
           </div>
           <p v-else class="fields-empty">{{ t("agentSettings.fieldsEmpty") }}</p>
 
+          <p class="aux">{{ t("agentSettings.wireHint") }}</p>
           <div class="editor" :data-level="check.level">
             <div ref="gutter" class="gutter" aria-hidden="true">
               <span v-for="n in lineCount" :key="n">{{ n }}</span>

@@ -91,6 +91,44 @@ export function generateMockInput(fields: MockField[], includeOptional = false):
   return out;
 }
 
+/**
+ * v3 样例口径：input 是「完整 MQ 报文」两段式 {orchestrator, agent}。
+ * 以下三个 helper 让页面既能编辑两段式，也让「试投」永远带着本次信封的 task_id。
+ */
+
+/** 两段式形状判定：出现任一区键即视为 wire（agent 区缺失时由 prepareWireInput 兜底补齐） */
+export function isWireInputShape(v: Record<string, unknown>): boolean {
+  return "agent" in v || "orchestrator" in v;
+}
+
+/** 取业务区：wire 取 agent 区，扁平原样返回——本机预校验对业务区做，壳不参与 */
+export function businessOf(input: Record<string, unknown>): Record<string, unknown> {
+  if (!isWireInputShape(input)) return input;
+  const a = input.agent;
+  return a && typeof a === "object" && !Array.isArray(a) ? (a as Record<string, unknown>) : {};
+}
+
+/**
+ * 试投前整理：统一成两段式，并把 orchestrator.task_id 换成本次投递的信封 task_id
+ * （样例里的 task_id 只是示范值，不一致会被 agent 侧硬拒收进 DLQ——那是演练通道，
+ * 不是试投该有的下场）。业务区若也带 task_id（链路字段），一并对齐信封。
+ */
+export function prepareWireInput(input: Record<string, unknown>, taskId: string): Record<string, unknown> {
+  const business = businessOf(input);
+  const o = input.orchestrator;
+  const hadOrch = Boolean(o && typeof o === "object" && !Array.isArray(o));
+  let aligned = business;
+  const bizTid = business.task_id;
+  // 只对齐「没人动过」的 task_id：样例默认两区同值，或全新按契约造的数据；
+  // 用户手改的业务 task_id（如 reporting 试投指真实台账任务）保留原值。
+  if (typeof bizTid === "string" && (!hadOrch || bizTid === (o as Record<string, unknown>).task_id)) {
+    aligned = { ...business, task_id: taskId };
+  }
+  const orch: Record<string, unknown> = hadOrch ? { ...(o as Record<string, unknown>) } : {};
+  orch.task_id = taskId;
+  return { orchestrator: orch, agent: aligned };
+}
+
 function typeMatches(value: unknown, type: string): boolean {
   switch (type) {
     case "string":
