@@ -132,6 +132,29 @@ class DB:
             )
             return row is not None
 
+    async def cached_result(self, key: str) -> dict | None:
+        """本地缓存的完整 result envelope（agents migrations/002）；没有则 None。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("select result from msg_dedup where dedup_key=$1", key)
+        return row["result"] if row else None
+
+    async def remember_result(self, key: str, result: dict) -> None:
+        """执行完先落结果再 publish；崩溃窗口内重投凭它重发。"""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "update msg_dedup set result=$2::jsonb where dedup_key=$1",
+                key,
+                json.dumps(result, ensure_ascii=False),
+            )
+
+    async def stage_output_by_key(self, key: str) -> dict | None:
+        """迁移前旧数据兜底：从编排层 stage_runs 的 done 行取 output 重建 result。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select output from stage_runs where idempotency_key=$1 and status='done'", key
+            )
+        return row["output"] if row else None
+
     # ---------- 证据 ----------
     async def save_evidence(
         self,

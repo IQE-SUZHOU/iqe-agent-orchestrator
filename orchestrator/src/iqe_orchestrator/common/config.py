@@ -127,6 +127,8 @@ class Config:
     max_inflight_tasks: int = field(default_factory=lambda: _i("MAX_INFLIGHT_TASKS", 4))
     recursion_limit: int = field(default_factory=lambda: _i("RECURSION_LIMIT", 40))
     ttl_ms: int = field(default_factory=lambda: _i("TTL_MS", 900_000))
+    # A3 启动恢复扫描（设计稿 §5.2）：默认关闭，开启后重启时续跑有 checkpoint 的非终态 task
+    resume_on_start: bool = field(default_factory=lambda: _b("RESUME_ON_START", False))
 
     # --- 计划层 ---
     plan_mode: str = field(default_factory=lambda: _s("PLAN_MODE", "auto"))  # auto|strict|llm_only

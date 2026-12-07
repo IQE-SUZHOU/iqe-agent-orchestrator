@@ -105,6 +105,8 @@ class AgentRuntime:
         self.db: DB | None = None
         self.fixtures = Fixtures()
         self.stopped = asyncio.Event()
+        # 本进程正在执行的幂等键（C4：区分"真在跑"与"死账"）
+        self._inflight: set[str] = set()
 
     # ---------------- 入口 ----------------
     async def run(self) -> None:
@@ -262,18 +264,28 @@ class AgentRuntime:
             await message.ack()
             return
 
-        # 幂等层 2：该 key 已有 done 结果
-        if await self.db.has_result(key):
+        # 幂等层 2：本地缓存或编排层 done 行命中 → 重发结果再 ack（B3 修复）
+        cached = await self.db.cached_result(key)
+        if cached is not None or await self.db.has_result(key):
+            if cached is None:
+                # 迁移前旧数据兜底：用 stage_runs 的 output 重建 result
+                output = await self.db.stage_output_by_key(key)
+                cached = make_result(
+                    command=env, status="ok", output=output or {}, produced_by=self.stage
+                )
             counters.inc("ci_dedup_skip_total", stage=self.stage, layer="result")
-            log_with(log, "info", "dedup_skip", stage=self.stage, key=key, layer="result")
+            log_with(log, "info", "dedup_replay", stage=self.stage, key=key, layer="result")
+            await self._publish(env, cached)
             await message.ack()
             return
-        # 幂等层 1：抢锁
+        # 幂等层 1：抢锁；失败且本进程在飞 → 只 ack；死账（C4）落入下方同键重执行
         if not await self.db.claim(key, self.stage):
-            counters.inc("ci_dedup_skip_total", stage=self.stage, layer="claim")
-            log_with(log, "info", "dedup_skip", stage=self.stage, key=key, layer="claim")
-            await message.ack()
-            return
+            if key in self._inflight:
+                counters.inc("ci_dedup_skip_total", stage=self.stage, layer="claim")
+                log_with(log, "info", "dedup_skip", stage=self.stage, key=key, layer="claim")
+                await message.ack()
+                return
+            log_with(log, "warn", "dedup_stale_reexec", stage=self.stage, key=key)
 
         # 入参契约校验（stage-contracts 为权威：mode 归属 + payload 形状）
         try:
@@ -292,76 +304,92 @@ class AgentRuntime:
             await bus_mod.nack_to_dlq(message)
             return
 
-        ctx = Ctx(stage=self.stage, env=env, scenario=scenario, db=self.db, fixtures=self.fixtures)
+        self._inflight.add(key)
         try:
-            await ctx.sleep()
-            ctx.fail_if_injected()
-            output = await self.handler(ctx)
-            if output is None:
-                output = {}
-            self._check_output(output, task_id, mode)
-            result = make_result(
-                command=env,
-                status="ok",
-                output=output,
-                evidence_refs=ctx.refs,
-                produced_by=self.stage,
+            ctx = Ctx(
+                stage=self.stage,
+                env=env,
+                scenario=scenario,
+                db=self.db,
+                fixtures=self.fixtures,
             )
-        except Blocked as exc:
-            counters.inc("ci_stage_results_total", stage=self.stage, status="blocked")
-            result = make_result(
-                command=env,
-                status="blocked",
-                error={"code": exc.code, "detail": exc.detail},
-                evidence_refs=ctx.refs,
-                produced_by=self.stage,
-            )
-        except MockRetry as exc:
-            counters.inc("ci_stage_results_total", stage=self.stage, status="retryable")
-            result = make_result(
-                command=env,
-                status="retryable",
-                error={"code": exc.code, "detail": exc.detail},
-                evidence_refs=ctx.refs,
-                produced_by=self.stage,
-            )
-        except Exception as exc:  # 剧本异常 → retryable，交给编排层重试
-            counters.inc("ci_stage_results_total", stage=self.stage, status="retryable")
-            log_with(log, "error", "handler_crash", stage=self.stage, key=key, err=repr(exc)[:400])
-            result = make_result(
-                command=env,
-                status="retryable",
-                error={"code": "mock_fault", "detail": repr(exc)[:300]},
-                evidence_refs=ctx.refs,
-                produced_by=self.stage,
-            )
+            try:
+                await ctx.sleep()
+                ctx.fail_if_injected()
+                output = await self.handler(ctx)
+                if output is None:
+                    output = {}
+                self._check_output(output, task_id, mode)
+                result = make_result(
+                    command=env,
+                    status="ok",
+                    output=output,
+                    evidence_refs=ctx.refs,
+                    produced_by=self.stage,
+                )
+            except Blocked as exc:
+                counters.inc("ci_stage_results_total", stage=self.stage, status="blocked")
+                result = make_result(
+                    command=env,
+                    status="blocked",
+                    error={"code": exc.code, "detail": exc.detail},
+                    evidence_refs=ctx.refs,
+                    produced_by=self.stage,
+                )
+            except MockRetry as exc:
+                counters.inc("ci_stage_results_total", stage=self.stage, status="retryable")
+                result = make_result(
+                    command=env,
+                    status="retryable",
+                    error={"code": exc.code, "detail": exc.detail},
+                    evidence_refs=ctx.refs,
+                    produced_by=self.stage,
+                )
+            except Exception as exc:  # 剧本异常 → retryable，交给编排层重试
+                counters.inc("ci_stage_results_total", stage=self.stage, status="retryable")
+                log_with(
+                    log, "error", "handler_crash", stage=self.stage, key=key, err=repr(exc)[:400]
+                )
+                result = make_result(
+                    command=env,
+                    status="retryable",
+                    error={"code": "mock_fault", "detail": repr(exc)[:300]},
+                    evidence_refs=ctx.refs,
+                    produced_by=self.stage,
+                )
 
-        dur = (asyncio.get_event_loop().time() - t0) * 1000
-        counters.observe("ci_stage_duration_seconds", dur / 1000)
-        counters.inc("ci_stage_results_total", stage=self.stage, status=result["payload"]["status"])
-        log_io(
-            log,
-            "io_result_out",
-            {
-                "mode": mode,
-                "status": result["payload"]["status"],
-                "output": result["payload"].get("output"),
-                "error": result["payload"].get("error"),
-            },
-        )
-        await self._publish(env, result)
-        await message.ack()
-        log_with(
-            log,
-            "info",
-            "result_published",
-            stage=self.stage,
-            mode=mode,
-            task_id=task_id,
-            key=key,
-            status=result["payload"]["status"],
-            dur_ms=int(dur),
-        )
+            # 先落结果缓存再 publish：崩溃窗口内重投凭缓存重发（migrations/002）
+            await self.db.remember_result(key, result)
+            dur = (asyncio.get_event_loop().time() - t0) * 1000
+            counters.observe("ci_stage_duration_seconds", dur / 1000)
+            counters.inc(
+                "ci_stage_results_total", stage=self.stage, status=result["payload"]["status"]
+            )
+            log_io(
+                log,
+                "io_result_out",
+                {
+                    "mode": mode,
+                    "status": result["payload"]["status"],
+                    "output": result["payload"].get("output"),
+                    "error": result["payload"].get("error"),
+                },
+            )
+            await self._publish(env, result)
+            await message.ack()
+            log_with(
+                log,
+                "info",
+                "result_published",
+                stage=self.stage,
+                mode=mode,
+                task_id=task_id,
+                key=key,
+                status=result["payload"]["status"],
+                dur_ms=int(dur),
+            )
+        finally:
+            self._inflight.discard(key)
 
     async def _publish(self, command: dict, result: dict) -> None:
         """把 result 发回编排层；**发不出去也必须给个交代**。

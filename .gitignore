@@ -30,3 +30,13 @@ deploy/secret_denylist.txt
 /deploy/.last_build
 deploy/.allinone_build
 deploy/.allinone_prev
+
+# ── 旁路文档（本地设计/用法说明，不入库；设计稿在 review-pauses 分支单独推送）──
+scripts/*.md
+agents/tests/*.md
+orchestrator/tests/*.md
+agents/src/iqe_agents/migrations/*.md
+docs/superpowers/
+
+# ── 本地知识图谱数据 ──
+.ua/

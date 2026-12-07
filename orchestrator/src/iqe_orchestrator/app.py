@@ -241,6 +241,9 @@ async def lifespan(app: FastAPI):
     RT.saver = AsyncPostgresSaver(RT.ckpt_pool)
     await RT.saver.setup()
     RT.engine = TaskEngine(RT.db, RT.gw, RT.resolver, RT.planner, RT.store, RT.saver)
+    # A3 启动恢复扫描（设计稿 §5.2）：默认关闭；开启时续跑有 checkpoint 的非终态 task
+    if cfg.resume_on_start:
+        await RT.engine.resume_incomplete()
     RT.runner = ScanRunner(RT.db, RT.gw, RT.engine)
     RT.inspections = InspectionRunner(RT.db, RT.runner)
     RT.scheduler = Scheduler(RT.runner, RT.db, RT.inspections)

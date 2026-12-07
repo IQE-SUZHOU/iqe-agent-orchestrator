@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, TypedDict
+from typing import Any, ClassVar, TypedDict, cast
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
@@ -110,6 +110,8 @@ class TaskEngine:
         self.sem = asyncio.Semaphore(cfg.max_inflight_tasks)
         self.graph = self._build_graph().compile(checkpointer=saver)
         self.tasks: set[asyncio.Task] = set()
+        # 同一 task#gen 至多一个 worker（设计稿 §5.2）：启动扫描据此跳过在跑线程
+        self.workers: dict[str, asyncio.Task] = {}
 
     # ------------------------------------------------------------- 对外入口
     async def start_task(
@@ -209,6 +211,7 @@ class TaskEngine:
         task = asyncio.create_task(self._run(task_id, state, resume=False))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+        self.workers[f"{task_id}#1"] = task
         return task_id
 
     async def replay_task(self, task_id: str) -> dict:
@@ -259,7 +262,66 @@ class TaskEngine:
         task = asyncio.create_task(self._run(task_id, state, resume=False))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+        self.workers[f"{task_id}#{gen}"] = task
         return {"ok": True, "task_id": task_id, "gen": gen}
+
+    #: 不参与启动恢复扫描的状态：终态 + 恢复失败；waiting_external 是设计内等待而非中断
+    _SCAN_EXCLUDE: ClassVar[frozenset[str]] = frozenset(
+        {"closed", "closed_rejected", "rejected", "recovery_failed", "waiting_external"}
+    )
+
+    async def resume_incomplete(self) -> dict:
+        """A3 启动恢复扫描（设计稿 §5.2）。resume_on_start=False 时 no-op（R0）。"""
+        summary = {
+            "enabled": cfg.resume_on_start,
+            "scanned": 0,
+            "resumed": 0,
+            "recovery_failed": 0,
+            "skipped_busy": 0,
+        }
+        if not cfg.resume_on_start:
+            return summary
+        for row in await self.db.list_tasks(limit=500):
+            if (row.get("status") or "") in self._SCAN_EXCLUDE:
+                continue
+            summary["scanned"] += 1
+            task_id = row["task_id"]
+            progress = row.get("progress") or {}
+            gen = int(progress.get("gen", 1))
+            thread = f"{task_id}#{gen}"
+            busy = self.workers.get(thread)
+            if busy is not None and not busy.done():
+                summary["skipped_busy"] += 1
+                continue
+            snap = await self.saver.aget_tuple({"configurable": {"thread_id": thread}})
+            reason = None
+            if snap is None:
+                reason = "no_checkpoint"
+            else:
+                pinned = progress.get("nodes_version")
+                if pinned and pinned != node_reg.current().version:
+                    reason = "nodes_version_mismatch"
+            if reason:
+                await self.db.set_task_status(task_id, "recovery_failed", blocked_reason=reason)
+                summary["recovery_failed"] += 1
+                log_with(log, "warning", "resume_recovery_failed", task_id=task_id, reason=reason)
+                continue
+            # 续跑输入是 None：状态全部来自 checkpoint；这份 state 只供日志与 pin 检查
+            state = cast(TaskState, {
+                "task_id": task_id,
+                "run_id": row.get("run_id"),
+                "scan_id": row.get("scan_id"),
+                "signal": row.get("signal") or "error",
+                "gen": gen,
+            })
+            task = asyncio.create_task(self._run(task_id, state, resume=True))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            self.workers[thread] = task
+            summary["resumed"] += 1
+            log_with(log, "info", "resume_started", task_id=task_id, thread=thread)
+        log_with(log, "info", "resume_scan", **summary)
+        return summary
 
     async def _run(self, task_id: str, state: TaskState, *, resume: bool) -> dict:
         async with self.sem:
@@ -278,7 +340,7 @@ class TaskEngine:
             )
             try:
                 final = await self.graph.ainvoke(
-                    dict(state),
+                    None if resume else dict(state),
                     config={
                         "configurable": {"thread_id": thread},
                         "recursion_limit": cfg.recursion_limit,
