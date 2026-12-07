@@ -25,8 +25,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from iqe_orchestrator.common import bus_config
+from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.ids import dispatch_id_of
 from iqe_orchestrator.common.logs import counters
+
+from . import workflow_compile as wc
 
 log = logging.getLogger("orchestrator.bigscreen")
 
@@ -150,6 +153,8 @@ class BigscreenHub:
         self._broker_meta_at = 0.0
         self._pg: dict = {}
         self._pg_at = 0.0
+        self._wf: dict | None = None
+        self._wf_at = 0.0
         self._task: asyncio.Task | None = None
         self._tick = 0
         self._last_ping = 0.0
@@ -643,6 +648,101 @@ class BigscreenHub:
             )
         return rows
 
+    async def _refresh_workflow(self, *, force: bool = False) -> dict | None:
+        """画布联动帧（doc 03）：当前生效发布版本的节点拓扑 + 每 mode 近 24h 流转计数。
+
+        None = 没有 active 画布版本 / 库不可用——前端据此回落内置拓扑视图，不硬造数据。
+        口径：done/blocked/late 按 ``stage_runs.status``；inflight 只算 10 分钟内 dispatched
+        （僵尸 dispatched 不算在跑）；running_tasks 是未终态任务数，整屏一个数，不分节点。
+        """
+        now = time.monotonic()
+        if not force and now - self._wf_at < PG_TTL_S:
+            return self._wf
+        out: dict[str, Any] | None = None
+        try:
+            from .app import RT
+
+            if RT.db is not None:
+                active = await RT.db.workflow_active(wc.WORKFLOW_KEY)
+                if active and active.get("canvas"):
+                    async with RT.db.pool.acquire() as conn:
+                        rows = await conn.fetch(
+                            "select stage, mode,"
+                            " count(*) filter (where status='done'"
+                            "   and started_at > now() - interval '24 hours') as done24,"
+                            " count(*) filter (where status='blocked'"
+                            "   and started_at > now() - interval '24 hours') as blocked24,"
+                            " count(*) filter (where status in ('late','timeout','retryable')"
+                            "   and started_at > now() - interval '24 hours') as late24,"
+                            " count(*) filter (where status='dispatched'"
+                            "   and started_at > now() - interval '10 minutes') as inflight,"
+                            " avg(latency_ms) as avg_ms"
+                            " from stage_runs where started_at > now() - interval '24 hours'"
+                            " group by 1, 2"
+                        )
+                        running = await conn.fetchrow(
+                            "select count(*) n from tasks"
+                            " where status not in ('closed', 'closed_rejected', 'blocked')"
+                        )
+                    per_mode: dict[str, dict[str, Any]] = {}
+                    for r in rows:
+                        key = str(r["mode"] or r["stage"] or "")
+                        per_mode[key] = {
+                            "done24": int(r["done24"]),
+                            "blocked24": int(r["blocked24"]),
+                            "late24": int(r["late24"]),
+                            "inflight": int(r["inflight"]),
+                            "avg_ms": round(float(r["avg_ms"]), 1) if r["avg_ms"] is not None else None,
+                        }
+                    nodes: list[dict[str, Any]] = []
+                    for n in active["canvas"].get("nodes") or []:
+                        mode_key = str(n.get("mode") or "")
+                        stats = (
+                            per_mode.get(mode_key)
+                            or per_mode.get(mode_key.split(".")[-1])
+                            or {}
+                        )
+                        nodes.append(
+                            {
+                                "id": str(n.get("id") or ""),
+                                "mode": mode_key,
+                                "x": n.get("x"),
+                                "y": n.get("y"),
+                                "done24": stats.get("done24", 0),
+                                "blocked24": stats.get("blocked24", 0),
+                                "late24": stats.get("late24", 0),
+                                "inflight": stats.get("inflight", 0),
+                                "avg_ms": stats.get("avg_ms"),
+                            }
+                        )
+                    edges: list[dict[str, Any]] = []
+                    for n in active["canvas"].get("nodes") or []:
+                        for b in n.get("branches") or []:
+                            if b.get("to"):
+                                edges.append(
+                                    {"from": str(n["id"]), "to": str(b["to"]), "kind": "forward", "branch": b.get("id")}
+                                )
+                            elif b.get("jump_to"):
+                                edges.append(
+                                    {"from": str(n["id"]), "to": str(b["jump_to"]), "kind": "jump", "branch": b.get("id")}
+                                )
+                    published = active.get("published_at")
+                    out = {
+                        "version": active.get("version"),
+                        "title": active.get("title"),
+                        "sha": str(active.get("sha256") or "")[:12],
+                        "published_at": published.isoformat() if hasattr(published, "isoformat") else published,
+                        "takeover": bool(cfg.canvas_takeover),
+                        "running_tasks": int(running["n"]) if running else 0,
+                        "nodes": nodes,
+                        "edges": edges,
+                    }
+        except Exception:
+            log.debug("bigscreen_workflow_frame_failed", exc_info=True)
+        self._wf = out
+        self._wf_at = now
+        return out
+
     async def snapshot_payload(self) -> dict:
         """``snapshot`` 帧 = ``GET /api/bigscreen/snapshot``（同一份聚合，别写两遍）。
 
@@ -666,6 +766,8 @@ class BigscreenHub:
             # 「这台机器读的是哪个 broker、队列该有几条」：两台大屏数字不同时，
             # 先比这个块里的 node/counts，而不是各自猜对方连了哪台。
             "broker": dict(self._broker_meta or {"reachable": self._broker_ok}),
+            # 画布联动（doc 03）：active 发布版本 + 每节点近 24h 流转；没有生效画布时是 null。
+            "workflow": await self._refresh_workflow(),
         }
 
     # ------------------------------------------------------------------ 连接与广播

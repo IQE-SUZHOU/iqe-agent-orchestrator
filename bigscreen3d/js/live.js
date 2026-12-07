@@ -120,6 +120,7 @@ export class Live {
     this.topoDiff = [];           // 本机镜像与后端拓扑不一致的地方（要如实报出来）
     this.totals = null;           // snapshot.totals（真实累计）
     this.e2e = null;              // {avg_ms, n}
+    this.workflow = null;         // snapshot.workflow：生效画布版本 + 节点流转（null=没有）
     // identity = snapshot.broker / GET /api/bus/queues 的 broker：这台机器读的是哪个 broker
     this.broker = { reachable: null, vhost: "", collectedAt: 0, identity: null };
     this.cycles = { flowMs: 1000, agentMetricsMs: 2000, pingMs: 15000 };
@@ -292,6 +293,8 @@ export class Live {
       this.stats.dlq = num(s.totals.dlq, this.stats.dlq);
     }
     if (s.e2e_avg_ms != null) this.e2e = { avgMs: s.e2e_avg_ms, n: num(s.e2e_n, 0) };
+    // 键恒在（后端恒发），null = 没有生效画布；旧后端没带这个键时保持原值不硬造
+    if ("workflow" in s) this.workflow = s.workflow ?? null;
     if (Array.isArray(s.agents)) this._agents(s.agents);
   }
 

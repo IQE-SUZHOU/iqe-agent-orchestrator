@@ -40,6 +40,17 @@ const dict = {
 
   // ---- 右侧 KPI / 事件流 ----
   "side.title": ["流转事件", "Flow events"],
+
+  // ---- 画布联动（发布版本 DAG 缩略） ----
+  "canvas.title": ["编排画布", "Orchestration canvas"],
+  "canvas.watermark": ["v{v} · 生效", "v{v} · active"],
+  "canvas.watermarkSha": ["v{v} · {sha}", "v{v} · {sha}"],
+  "canvas.off": ["v{v} 已发布 · 接管关闭", "v{v} published · takeover off"],
+  "canvas.running": ["在途任务 {n}", "running tasks {n}"],
+  "canvas.legendDone": ["近24h 有完成", "done in 24h"],
+  "canvas.legendRun": ["正在执行", "in flight"],
+  "canvas.legendBlocked": ["近24h 有卡点", "blocked in 24h"],
+  "canvas.legendIdle": ["无流转", "idle"],
   "side.rateUnit": ["件 / 分钟", "msgs / min"],
   "side.avgLatency": ["平均端到端", "Avg end-to-end"],
   "side.tasks": ["任务数", "Tasks"],

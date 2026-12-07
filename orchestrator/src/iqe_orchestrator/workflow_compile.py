@@ -509,11 +509,102 @@ def _lane(mode: str) -> bool:
     return mode in {"fix", "verify", "gate2"}
 
 
-def compile_canvas(canvas: dict[str, Any], *, key: str | None = None) -> dict[str, Any]:
+def _coerce_value(v: Any) -> Any:
+    """草稿分支的 value 是字符串；进编译画布前还原成 JSON 类型（求值器按类型比较）。"""
+    if isinstance(v, (bool, int, float, list, dict)) or v is None:
+        return v
+    s = str(v)
+    low = s.strip().lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if re.fullmatch(r"-?\d+", s.strip()):
+        return int(s.strip())
+    try:
+        return float(s.strip())
+    except ValueError:
+        return s
+
+
+def canvas_from_draft(draft: dict[str, Any]) -> dict[str, Any]:
+    """UI 草稿（分支带条件、边带去向）→ 编译画布（分支自带 to/jump_to/end 路由）。
+
+    规则：
+    - ``edges[].kind == "jump"`` 的边 → 分支 ``jump_to``（回炉），否则 ``to``（前向）；
+    - 没有任何出线的分支 → ``end: true``（终态端口）；
+    - 无条件/兜底分支合成路由动词（jump 支 ``rework``，其余 ``done``）——满足
+      validate_canvas 的「verb 或 when 至少其一」，且 V5 回炉动词检查自然过；
+    - ``value`` 做类型还原（"true"→bool、数字串→number），求值器按 JSON 类型比较。
+    """
+    fwd: dict[tuple[str, str], str] = {}
+    jmp: dict[tuple[str, str], str] = {}
+    for e in draft.get("edges") or []:
+        if not isinstance(e, dict):
+            continue
+        key = (e.get("from"), e.get("branch"))
+        if e.get("kind") == "jump":
+            jmp[key] = e.get("to")
+        else:
+            fwd[key] = e.get("to")
+
+    nodes_out: list[dict[str, Any]] = []
+    for node in draft.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        branches_out: list[dict[str, Any]] = []
+        for b in node.get("branches") or []:
+            if not isinstance(b, dict):
+                continue
+            cb: dict[str, Any] = {"id": b.get("id")}
+            if b.get("verb"):
+                cb["verb"] = b["verb"]
+            field = b.get("field") or ""
+            if field:
+                when: dict[str, Any] = {"field": field, "op": b.get("op") or "exists"}
+                if b.get("value") not in (None, ""):
+                    when["value"] = _coerce_value(b.get("value"))
+                cb["when"] = when
+            if b.get("fallback"):
+                cb["fallback"] = True
+            target = jmp.get((node.get("id"), b.get("id")))
+            if target:
+                cb["jump_to"] = target
+                cb.setdefault("verb", "rework")
+            elif (target := fwd.get((node.get("id"), b.get("id")))):
+                cb["to"] = target
+                cb.setdefault("verb", "done")
+            else:
+                cb["end"] = True
+                cb.setdefault("verb", "done")
+            if b.get("set_status"):
+                cb["set_status"] = b["set_status"]
+            if b.get("max_loops") is not None:
+                cb["max_loops"] = int(b["max_loops"])
+            branches_out.append(cb)
+        node_out: dict[str, Any] = {
+            k: node[k]
+            for k in ("id", "mode", "max_attempts", "timeout_s", "contract_pin", "seq", "x", "y")
+            if node.get(k) is not None
+        }
+        node_out["branches"] = branches_out
+        nodes_out.append(node_out)
+    return {
+        "key": draft.get("key") or WORKFLOW_KEY,
+        "title": draft.get("title") or "canvas",
+        "nodes": nodes_out,
+    }
+
+
+def compile_canvas(
+    canvas: dict[str, Any], *, key: str | None = None, canvas_exempt: bool = False
+) -> dict[str, Any]:
     """一步到位：画布 → {steps, sha256, violations, canvas_violations}。
 
     ``violations`` 非空即不可发布；两道校验都跑（画布级 + 编译产物的 plan 校验），
     因为 V0–V12 是执行层与 agent 侧共同认得的契约，不能只靠画布校验兜。
+    ``canvas_exempt=True``（UI 草稿编译）豁免 plan 侧 V4/V9 设计规则，见
+    :func:`plan.validate_plan` 文档；V5/V6（方向与回炉预算）不豁免。
     """
     wf_key = key or canvas.get("key") or WORKFLOW_KEY
     canvas_errors = validate_canvas(canvas)
@@ -533,7 +624,11 @@ def compile_canvas(canvas: dict[str, Any], *, key: str | None = None) -> dict[st
         "steps": steps,
         "validator": "plan-validator/v1",
     }
-    plan_errors = validate_plan(plan_doc) if steps else ["没有可执行的 step（画布只剩 monitor 入口？）"]
+    plan_errors = (
+        validate_plan(plan_doc, canvas_exempt=canvas_exempt)
+        if steps
+        else ["没有可执行的 step（画布只剩 monitor 入口？）"]
+    )
     payload = json.dumps({"key": wf_key, "steps": steps}, ensure_ascii=False, sort_keys=True)
     return {
         "key": wf_key,

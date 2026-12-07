@@ -540,6 +540,72 @@ publish(contracts):
 
 ---
 
+## 14. 画布接管执行的落地（2026-12 批次：发布 → 版本钉住 → 引擎路由 → 大屏联动）
+
+本节是 §0「一页结论」里画布链路（而非 v4 契约批次）的**已实现**记录：画布草稿从「只能保存回显」变成「真正接管执行」。
+契约 pin / V4 设计规则那一摊（§2–§3）仍在原批次计划里，与本节互不阻塞。
+
+### 14.1 一条链
+
+```
+画布草稿（UI 形状：branches{field,op,value,fallback} + edges{from,branch,to,kind?}）
+  │  PUT /api/workflows/drafts/{key}          ← validate_draft（jump 边不参与成环检测）
+  ▼
+POST /api/workflows/drafts/{key}/publish
+  │  canvas_from_draft：UI 形状 → 编译形状（边路由折进 branch：jump→jump_to，否则→to；无出线→end；
+  │  _coerce_value 还原 JSON 类型）→ compile_canvas(canvas_exempt=True)：V0–V12 全跑，只豁免 V4/V9
+  ▼
+workflow_revisions 新行（steps + branch_map + canvas 原文）→ workflow_publish 立即 active
+  │  版本名 `v{YYYYMMDD-HHMMSS}-{version}`，同名旧 active 自动 retired
+  ▼
+TaskEngine：_resolve_plan 优先级 plan_pinned > 画布 active > registry YAML > LLM/内置
+  │  start_task / 重放都重新钉「当下 active」版本；task.progress 带 workflow_version
+  ▼
+_step 执行 branch_map（pick_branch 声明序，fallback 兜底）→ route_from_branch（jump_to > end > to）
+  │  复用原 _advance 的 jump/loop/失效机制；回炉耗尽 → blocked「{key} 回炉超过 {n} 轮」；
+  │  分支没命中 → blocked「画布分支没有命中 step=…」（不回退内置，D3）
+  ▼
+大屏 snapshot.workflow 帧：active 版本 + 每节点近 24h done/blocked/late/inflight → 3D/2D 画布面板
+```
+
+### 14.2 已定的四个口径（用户确认）
+
+| # | 决策 | 落地 |
+|---|---|---|
+| D1 | 接管开关默认开 | `CI_CANVAS_TAKEOVER`（默认 true）；没发布过版本前行为与旧链路完全一致；关掉开关即整链回落（安全阀） |
+| D2 | 发布即生效 | publish 内部直接 `workflow_publish`，无「草稿→待审」中间态；回滚/撤下走版本抽屉 |
+| D3 | 分支没命中 = blocked | 不做 DLQ、不做内置兜底；`blocked_reason` 带 step 与动词，人工重放 |
+| D4 | 重放重新钉版本 | replay 与新建任务一样吃「当下 active」；进行中的任务始终跑自己钉住的那版 |
+
+### 14.3 校验口径为什么豁免 V4/V9
+
+- V4（`on` 表设计形状）与 V9（gate 双分支闭合等 on 表闭合规则）吃的是 **YAML `on:` 语义**；画布编译产物的路由活在 **branch_map** 里，`on` 表只是 steps 兼容投影，逐字照它校验必炸（同一 verb 两条出线的覆盖歧义）。
+- 豁免只发生在 `canvas_exempt=True`（publish 与画布计划运行期 `_validate_plan` 同一口径）；**V5（next 前进/jump 后退/max_loops/set_status 枚举）与 V6 不豁免**。
+- 画布自己的结构闸门在 `validate_canvas`：恰好一个 `reporting.subtask` 终态、终态无前进出线、唯一入口、全可达、`when.field` 在可路由白名单（`fields_of(mode,"output")` + `__verb`）——环检测天然不吃 jump 边（回炉线合法）。
+
+### 14.4 接口与数据面
+
+- `POST /api/workflows/drafts/{key}/publish`（422 逐条违规 `{ok,errors:[{path,message}]}`，画布违规带 `$.canvas` 前缀、计划违规 `$.plan`）
+- `GET /api/workflows/versions` / `POST /api/workflows/versions/{v}/activate`（回滚）/ `POST /api/workflows/deactivate`（撤下接管）/ `GET /api/workflows/active`（takeover 开关 + 生效版本）
+- `plan.schema.json` 的 `source` 枚举加 `canvas`；`task.progress` 新增 `workflow_version`；`graph.TaskState` 新增 `plan_branches`/`workflow_version`（已进 nodes.json state 段，`make gen-check` 把关）
+- `snapshot` 帧新增 `workflow` 段（null=无生效画布）：`{version,title,sha,published_at,takeover,running_tasks,nodes[{id,mode,x,y,done24,blocked24,late24,inflight,avg_ms}],edges[{from,to,kind}]}`，见 [13 篇 §快照帧](13-3D大屏后端接口实现与差异裁决.md)
+
+### 14.5 UI 联动
+
+- **WorkflowPage**：工具条「发布」（确认弹窗，脏则先存草稿）+「版本」抽屉（列表/设生效/撤下）+ 生效版本徽标；422 违规逐条进 toast。
+- **大屏**：复用既有 WS `snapshot` 帧，不新增轮询。3D（bigscreen3d）右栏「编排画布」SVG 缩略：节点按画布 x/y 摆放，着色 idle 灰 / done 绿 / 在途青 / 卡点红 + `✓n ✕n ▶n` 徽标，jump 边橙色虚线，水印 `vN · 生效 · 在途任务数`；2D 驾驶舱同款面板（`snapshot.workflow` 直读）。
+
+### 14.6 测试矩阵（本批新增）
+
+| 层 | 文件 | 覆盖 |
+|---|---|---|
+| 纯函数 | `tests/test_workflow_runtime.py`（38） | `_match_when`/`pick_branch`/`route_from_branch` 三态、fallback、优先级 |
+| API | `orchestrator/tests/test_workflows_publish.py`（10） | 发布/版本名/双闸门 422/jump 边豁免/回滚/撤下/无库 503 |
+| 引擎 | `orchestrator/tests/test_graph_canvas.py`（6） | 前进路由动词、回炉 jump+预算耗尽、分支未命中 blocked、跨发布版本钉住、开关关回落、无 active 回落 |
+| 大屏 | `orchestrator/tests/test_bigscreen_workflow.py`（4） | workflow 帧形状/短 mode 兜底/null 空态/缓存与 force |
+
+---
+
 ## 附录 A：需求映射
 
 | # | 前端接口 | 处置 |

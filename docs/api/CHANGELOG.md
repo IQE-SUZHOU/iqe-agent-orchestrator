@@ -7,6 +7,41 @@
 
 ---
 
+## 未发布（画布接管执行：草稿发布 → 版本钉住 → 引擎 branch_map 路由 → 大屏联动）— 目标 `v1.3.0`
+
+> 分支：`feature/jsd_canvas_exec`。全链路与口径见 [10 篇 §14](../architecture/10-前端编排驱动执行与路由DSL规划.md)、大屏帧见 [13 篇 §5.2](../architecture/13-3D大屏后端接口实现与差异裁决.md)。
+> **一句话**：WorkflowPage 的画布草稿从「保存回显」变成「发布即接管执行」——新版本落 `workflow_revisions` 并立即 active，
+> 之后每个新任务（含重放）钉住当下 active 版本，按画布 branch_map 路由；大屏 snapshot 帧带画布节点流转。
+
+### 🆕 ADDED（5 个端点）
+
+| # | 端点 | 说明 |
+|---|---|---|
+| A20 | `POST /api/workflows/drafts/{key}/publish` | 草稿 → 编译形状（`canvas_from_draft`）→ 全量校验（V0–V12，画布口径豁免 V4/V9）→ 新版本立即生效。版本名 `v{YYYYMMDD-HHMMSS}-{version}`（不重复）。422 回 `{ok:false,errors:[{path,message}]}`（`$.canvas` 画布违规 / `$.plan` 计划违规），发布按钮逐条展示 |
+| A21 | `GET /api/workflows/versions` | `{key,takeover,items:[{version,status,active,title,sha256,note,step_count}]}`，新→旧 |
+| A22 | `POST /api/workflows/versions/{version}/activate` | 回滚/切换生效版本（404 = 版本不存在） |
+| A23 | `POST /api/workflows/deactivate` | 撤下接管：active → retired，之后新任务回落内置/registry 链路 |
+| A24 | `GET /api/workflows/active` | `{takeover,key,version,sha256,title,step_count,published_at}`；WorkflowPage 徽标与大屏共用 |
+
+### 🆕 ADDED（wire 形状，只加不减）
+
+- `snapshot` 帧（WS 首帧 + `GET /api/bigscreen/snapshot`）新增 **`workflow`** 段：`{version,title,sha,published_at,takeover,running_tasks,nodes[],edges[]}`；无生效画布/无库 = `null` 键恒在。3D 右栏与 2D 驾驶舱的「编排画布」面板只吃这一段。
+- 草稿 `branches[]` 透传可选 `set_status`/`max_loops`；`edges[]` 新增可选 `kind:"jump"`（回炉线不参与草稿成环检测，编译成 `jump_to` 分支）。
+- `task.progress` 新增 `workflow_version`（画布计划任务）；`plan.source` 枚举新增 `canvas`。
+
+### ♻️ COMPAT（行为口径）
+
+- **默认无变化**：没发布过画布版本前，新建任务仍走内置/registry 链路；开关 `CI_CANVAS_TAKEOVER`（默认开）关掉即整链回落。
+- 画布任务的分支没命中 → 任务 `blocked`（`画布分支没有命中 step=…`），不做内置兜底；回炉耗尽 → `blocked`（`{key} 回炉超过 {n} 轮`）。
+- `validate_plan` 新增关键字参数 `canvas_exempt`（仅画布链路传 True，豁免 V4/V9；V5/V6 照常）；外部调用方不传 = 行为不变。
+
+### 📝 DOCS（同批）
+
+- 架构 [10 篇](../architecture/10-前端编排驱动执行与路由DSL规划.md) 新增 §14「画布接管执行的落地」；[13 篇](../architecture/13-3D大屏后端接口实现与差异裁决.md) §5.2 增 `snapshot.workflow` 键说明。
+- 测试：`test_workflow_runtime.py`（38）/ `test_workflows_publish.py`（10）/ `test_graph_canvas.py`（6）/ `test_bigscreen_workflow.py`（4）。
+
+---
+
 ## 未发布（MQ 消息 payload 两段式：orchestrator 区 / agent 区）— 目标 `v2.0.0`（与任务标识换代同批发布）
 
 > 分支：`feature/jsd_contract_format_v3`。格式声明的权威真源是 `stage-contracts.json` 顶层 `x-payload-format` 键；
