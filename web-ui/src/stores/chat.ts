@@ -27,7 +27,7 @@ export interface ChatSession {
 /** 老版本存进 localStorage 的默认标题，两种语言都要认，否则切过语言的旧会话永远改不了名。 */
 const LEGACY_UNTITLED = ["新会话", "New session"]; // i18n-allow 匹配的是历史数据，不是界面文案
 
-function isUntitled(s: ChatSession): boolean {
+export function isUntitled(s: ChatSession): boolean {
   return s.untitled === true || LEGACY_UNTITLED.includes(s.title);
 }
 

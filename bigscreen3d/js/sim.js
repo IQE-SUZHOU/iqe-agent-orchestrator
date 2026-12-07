@@ -7,6 +7,7 @@ import {
   NODES, BY_ID, EDGES, PATHS, SCENARIOS, pickScenario,
   makePath, dlqPoints, WALK_SPEED, CASE_SIGNALS, CASE_JOBS,
 } from "./data.js";
+import { t } from "./i18n.js";
 
 let UID = 0;
 const uid = (p) => `${p}${(++UID).toString(36).padStart(4, "0")}`;
@@ -59,7 +60,7 @@ export class Sim {
     this.cases.set(caseId, msg);
     this.stats.spawned++;
     this.nodes.a1.inQueue.push(msg);
-    this.pushEvent("spawn", "a1", `注入案件 ${caseId} · ${SCENARIOS[scen].name} · ${msg.signal}`, caseId);
+    this.pushEvent("spawn", "a1", t("msg.spawn", { id: caseId, scen: SCENARIOS[scen].name, signal: msg.signal }), caseId);
     return msg;
   }
 
@@ -72,7 +73,7 @@ export class Sim {
     };
     this.nodes.a1.inQueue.push(msg);
     this.stats.spawned++;
-    this.pushEvent("dlq", "a1", `毒消息 ${caseId} 入站 · 信封校验即将失败`, caseId);
+    this.pushEvent("dlq", "a1", t("msg.poisonIn", { id: caseId }), caseId);
     return msg;
   }
 
@@ -91,29 +92,29 @@ export class Sim {
     const scen = SCENARIOS[msg.scenario];
     switch (nodeId) {
       case "a1":
-        if (msg.scenario === "poison") return { dlq: true, reason: "信封非法 → nack(requeue=false)" };
+        if (msg.scenario === "poison") return { dlq: true, reason: t("msg.envelopeInvalid") };
         return { edge: "e1" };
       case "a2": return { edge: "e2" };
       case "a3": {
         const internal = scen.path === "internal";
-        this.pushEvent("gate", nodeId, `闸门一 ${msg.caseId} · decision=${internal ? "internal" : "external"}`, msg.caseId);
+        this.pushEvent("gate", nodeId, t("msg.gate", { name: t("gate.one"), id: msg.caseId, decision: internal ? "internal" : "external" }), msg.caseId);
         return { edge: internal ? "e3" : "e4" };
       }
       case "a4a": return { edge: "e5" };
       case "a5a": return { edge: "e6" };
-      case "a6a": return this.gateVerdict(nodeId, msg, "闸门二", "rw1", "e7");
+      case "a6a": return this.gateVerdict(nodeId, msg, "gate.two", "rw1", "e7");
       case "a4b": return { edge: "e8" };
       case "a5b": {
         const reg = scen.regression;
-        this.pushEvent("gate", nodeId, `回归判定 ${msg.caseId} · is_regression=${reg}`, msg.caseId);
+        this.pushEvent("gate", nodeId, t("msg.regCheck", { id: msg.caseId, reg }), msg.caseId);
         return { edge: reg ? "e9" : "e10" };
       }
       case "a6c": return { edge: "e11" };
       case "a7b": {
-        if (scen.duplicate) this.pushEvent("warn", nodeId, `工单去重 ${msg.caseId} · linked_duplicate（已知问题库命中）`, msg.caseId);
+        if (scen.duplicate) this.pushEvent("warn", nodeId, t("msg.dedup", { id: msg.caseId }), msg.caseId);
         return { edge: "e12" };
       }
-      case "a8b": return this.gateVerdict(nodeId, msg, "闸门三", "rw2", "e13");
+      case "a8b": return this.gateVerdict(nodeId, msg, "gate.three", "rw2", "e13");
       case "a9": return { done: true };
       default: return { done: true };
     }
@@ -123,16 +124,16 @@ export class Sim {
     const scen = SCENARIOS[msg.scenario];
     const fail = Math.random() < scen.gateFail;
     if (!fail) {
-      this.pushEvent("gate", nodeId, `${name} ${msg.caseId} · verdict=approve`, msg.caseId);
+      this.pushEvent("gate", nodeId, t("msg.gateVerdict", { name: t(name), id: msg.caseId, verdict: "approve" }), msg.caseId);
       return { edge: approveEdge };
     }
     if (msg.reworks < 1) {
       msg.reworks++;
-      this.pushEvent("warn", nodeId, `${name} ${msg.caseId} · verdict=rework → 回炉重办（第 ${msg.reworks} 次）`, msg.caseId);
+      this.pushEvent("warn", nodeId, t("msg.rework", { name: t(name), id: msg.caseId, n: msg.reworks }), msg.caseId);
       return { edge: reworkEdge, rework: true };
     }
-    this.pushEvent("dlq", nodeId, `${name} ${msg.caseId} · verdict=reject → 拒收归档`, msg.caseId);
-    return { dlq: true, reason: "二次复核仍不通过 → reject" };
+    this.pushEvent("dlq", nodeId, t("msg.reject", { name: t(name), id: msg.caseId }), msg.caseId);
+    return { dlq: true, reason: t("msg.rejectReason") };
   }
 
   /** 发件：生成驿使沿路径投递 */
@@ -140,7 +141,7 @@ export class Sim {
     if (hop.dlq) {
       const path = makePath(dlqPoints(fromId));
       this.couriers.push({ id: uid("K-"), path, dist: 0, msg, kind: "dlq", target: "dlq" });
-      this.pushEvent("dlq", fromId, `${msg.caseId} 交死信驿使 · ${hop.reason}`, msg.caseId);
+      this.pushEvent("dlq", fromId, t("msg.dlqHop", { id: msg.caseId, reason: hop.reason }), msg.caseId);
       return;
     }
     if (hop.done) {
@@ -148,7 +149,7 @@ export class Sim {
       this.stats.latencies.push(this.clock - msg.born);
       if (this.stats.latencies.length > 40) this.stats.latencies.shift();
       this.cases.delete(msg.caseId);
-      this.pushEvent("done", fromId, `案件 ${msg.caseId} 收口归档 · 端到端 ${(this.clock - msg.born).toFixed(1)}s`, msg.caseId);
+      this.pushEvent("done", fromId, t("msg.done", { id: msg.caseId, sec: (this.clock - msg.born).toFixed(1) }), msg.caseId);
       return;
     }
     const edge = EDGES.find((e) => e.id === hop.edge);
@@ -196,7 +197,7 @@ export class Sim {
         st.dispatchId = null;
         st.status = "processing";
         st.progress = 0;
-        this.pushEvent("process", n.id, `${n.label} 开始处理 ${st.current.caseId}`, st.current.caseId);
+        this.pushEvent("process", n.id, t("msg.processing", { name: n.label, id: st.current.caseId }), st.current.caseId);
       }
     }
 
@@ -209,13 +210,13 @@ export class Sim {
         if (c.kind === "dlq") {
           this.stats.dlq++;
           this.cases.delete(c.msg.caseId);
-          this.pushEvent("dlq", "a1", `${c.msg.caseId} 落入死信回收井 q.dlq`, c.msg.caseId);
+          this.pushEvent("dlq", "a1", t("msg.dlqWell", { id: c.msg.caseId }), c.msg.caseId);
           this.emit({ type: "dlq-arrive", node: "dlq", caseId: c.msg.caseId });
         } else {
           const target = this.nodes[c.target];
           target.inQueue.push(c.msg);
           c.msg.hop++;
-          this.pushEvent("deliver", c.target, `${c.msg.caseId} 送达收件室 · 第 ${c.msg.hop} 跳`, c.msg.caseId);
+          this.pushEvent("deliver", c.target, t("msg.deliverHop", { id: c.msg.caseId, hop: c.msg.hop }), c.msg.caseId);
           this.emit({ type: "arrive", node: c.target, caseId: c.msg.caseId, scenario: c.msg.scenario });
         }
       }
