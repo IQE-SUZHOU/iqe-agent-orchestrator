@@ -18,8 +18,8 @@
 | # | 方法 | 路径 | 用途 | 状态 |
 |---|---|---|---|---|
 | 1 | GET | `/api/agents/contracts` | 12 个 agent 的默认字段 + 包内 mode_samples 样例 + 已定制内容 | 已实现 |
-| 2 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向 | 已实现（422 字段级 / 503 没连库） |
-| 3 | POST | `/api/agents/contracts/validate` | 只校验不落库，口径与 PUT 一致 | 已实现 |
+| 2 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向 | 已实现（422 只拦两段式结构与 orchestrator.task_id / 503 没连库；业务偏离 advisory 随 200 回显） |
+| 3 | POST | `/api/agents/contracts/validate` | 只校验不落库，口径与 PUT 一致 | 已实现（响应 `{ok, errors, advisory_warnings}`） |
 | 4 | POST | `/api/agents/contracts/export` | 导出全部契约 | 未实现（页面导出走前端下载） |
 
 `direction` ∈ `input` | `output`。
@@ -71,9 +71,14 @@
 - **试投时前端会换 task_id**（`mockGen.prepareWireInput`）：`orchestrator.task_id` 与「没被手改过」的业务
   `task_id` 一起换成本次投递的新信封 id——样例里的值只是示范，原样投出去会因 task 不一致被 agent 硬拒收进
   DLQ（那是演练通道，不是试投该有的下场）。手改过的业务 `task_id` 会被保留（见末条 reporting）。
-- validate / PUT 门对两段式感知：`orchestrator` 区只硬校验 `task_id`（`run_id / step_id / attempt /
-  scenario_hint / produced_by / duration_ms` 出现时按类型核查，其余未知键 422）；`agent` 区按字段表核，
-  错误路径带 `$.agent.` 前缀。**旧扁平形状的存量定制依旧合法兼容**，不必被迫迁移。
+- **validate / PUT 保存门（放宽版）**：硬校验只有两条——**必须两段式**（`orchestrator` 与 `agent`
+  两区都存在且为对象）+ **`orchestrator.task_id` 非空字符串**；不过即 422。其余全部降为 advisory：
+  `agent` 区的缺必填/类型/枚举/未知字段（路径带 `$.agent.` 前缀）、`orchestrator` 区上下文键
+  （`run_id / step_id / attempt / scenario_hint / produced_by / duration_ms`）的未知键与类型偏差——
+  **保存照样成功**，200 响应回显 `advisory_warnings: [{path, message}]`。
+  放宽的理由：这份定制内容不进执行路径（agent 出参校验、路由、画布字段白名单都读
+  `stage-contracts.json`）。库里旧扁平 custom 仍可读、页面仍兼容显示，只是再保存要转成两段式。
+  运行时的检测逻辑（mock-send 预检、agent 出入参硬校验）不受影响、口径不变。
 - 样例里的链路 id 按当前架构：`task_id` 三段式、`scan_id` 裸 ULID、`obs_id` = `obs-<scan_id>-<build>`。
 - 钉子测试：`tests/contract/test_mode_samples.py`（12 mode × 4 关：样例本身即合法 wire / agent 区 advisory
   零告警 / output 的 agent 区过硬契约 / 回显区完整且与 input 同链）。改契约字段或改样例，两边必须一起绿。
@@ -86,7 +91,7 @@
 1. 进入页面 `GET` 一次 → 12 项按图上编号替换本地样例，左栏显示编号 + 中文名 + mode 键。
 2. 右侧头部显示英文职能名、泳道、契约版本与三条职责；tabs 下方「默认字段」条给
    `字段名 / 类型 / 必填 *`，`title` 说明来源（编排层状态、监视项、上游产物…）。
-3. 保存 = `PUT` 当前方向：422 弹出第一条字段级错误并跳到出错位置；503 提示没连库并降级本机。
+3. 保存 = `PUT` 当前方向：422 只来自两条硬杠（缺两段式结构 / 缺 `orchestrator.task_id`），弹出错误并跳到出错位置；业务偏离保存成功、黄条提示 advisory 条数；503 提示没连库并降级本机。
 4. 「恢复默认」回到 `sample_input` / `sample_output`（包内样例原文），**保存后**才写回服务端，
    避免手滑一键覆盖。
 
@@ -98,3 +103,5 @@
   但不属于这 12 个 agent，所以不在这里显示。
 - 保存即生效（写 `config_revisions` 的 published 世代），没有独立发布动作；发布/回滚留给后续 admin 接口。
 - 允许改字段类型，但服务端以 `stage-contracts.json` 为准：未知字段、类型不符、枚举越界、必填缺失一律 422。
+  （此条已被**放宽保存门**批次取代：这些偏离不再 422，降为 advisory 随保存成功回显，见 §2.1；
+  运行时的契约检测——agent 出入参、路由、画布——口径不变。）
