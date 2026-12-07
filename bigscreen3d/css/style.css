@@ -302,3 +302,54 @@ body {
   #dock { gap: 10px; padding: 8px 12px; }
   .dock-group + .dock-group { border-left: none; padding-left: 0; }
 }
+
+/* ---------- 画布联动面板（doc 03） ---------- */
+.canvas {
+  margin: 0 12px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.canvas-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-dim);
+  margin-bottom: 4px;
+}
+.canvas-head .mono { font-family: var(--mono); font-size: 11px; color: var(--cyan); }
+#canvas-map { width: 100%; height: 150px; display: block; }
+.ce { stroke: var(--line-strong); stroke-width: 2; fill: none; opacity: 0.7; }
+.ce.jump { stroke: var(--amber); stroke-dasharray: 6 5; }
+.cn rect { fill: rgba(90, 120, 147, 0.25); stroke: var(--ink-faint); stroke-width: 1.5; }
+.cn.done rect { fill: rgba(125, 255, 94, 0.14); stroke: var(--green); }
+.cn.run rect { fill: rgba(55, 230, 255, 0.16); stroke: var(--cyan); }
+.cn.blocked rect { fill: rgba(255, 59, 92, 0.18); stroke: var(--red); }
+.cn-label { fill: var(--ink); font-family: var(--mono); font-size: 15px; }
+.cn-badges { fill: var(--ink-dim); font-family: var(--mono); font-size: 13px; }
+.cn.done .cn-badges { fill: var(--green); }
+.cn.run .cn-badges { fill: var(--cyan); }
+.cn.blocked .cn-badges { fill: var(--red); }
+.canvas-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--ink-dim);
+}
+.canvas-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.canvas-legend .done { background: var(--green); }
+.canvas-legend .run { background: var(--cyan); }
+.canvas-legend .blocked { background: var(--red); }
+.canvas-legend .idle { background: var(--ink-faint); }

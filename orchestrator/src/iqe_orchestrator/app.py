@@ -29,6 +29,7 @@ from iqe_orchestrator.common.contracts import (
     stage_modes,
 )
 from iqe_orchestrator.common.db import DB
+from iqe_orchestrator.common.dates import now
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
 from iqe_orchestrator.common.ids import (
     dispatch_id_of,
@@ -45,6 +46,7 @@ from . import bigscreen_hub
 from . import buildinfo
 from . import bus_api
 from . import jenkins_env_api
+from . import workflow_compile as wc
 from .dispatch import BusGateway, UnroutableCommand
 from .graph import TaskEngine
 from .inspection import InspectionRunner, StrategyError, STRATEGIES
@@ -150,6 +152,11 @@ class WorkflowDraftBody(BaseModel):
     nodes: list[dict]
     edges: list[dict]
     title: str | None = None
+
+
+class WorkflowPublishBody(BaseModel):
+    note: str | None = None
+    actor: str | None = None
 
 
 class InjectRequest(BaseModel):
@@ -971,6 +978,120 @@ async def api_workflow_draft_put(key: str, body: WorkflowDraftBody):
         kind=agents_catalog.DRAFT_CONFIG_KIND, key=key, doc=doc, actor="web"
     )
     return {"ok": True, "key": key, "sha256": saved["sha256"], "draft": doc}
+
+
+# --------------------------------------------------------------------------- 画布接管执行（doc 03）
+
+
+@app.post("/api/workflows/drafts/{key}/publish")
+async def api_workflow_draft_publish(key: str, body: WorkflowPublishBody):
+    """发布草稿为新的 workflow 版本，并立即接管执行（此后新任务钉住这一版）。
+
+    版本号由库内序列自增；同时生成时间戳版本名 ``vYYYYMMDD-HHMMSS-<version>``
+    （版本号保证同秒发布也不撞名）。内置 default 画布也可直接发布（等价基线灰度用）。
+    编译不过（画布级 + plan V0–V12 双重违规）→ 422 逐条回显，不落库。
+    """
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    if key == agents_catalog.DEFAULT_DRAFT_KEY:
+        canvas_doc = agents_catalog.default_flow()
+    else:
+        row = await RT.db.config_revision(agents_catalog.DRAFT_CONFIG_KIND, key)
+        if not row:
+            raise HTTPException(404, "draft_not_found")
+        canvas_doc = dict(row.get("doc") or {})
+    compiled_canvas = wc.canvas_from_draft(canvas_doc)
+    result = wc.compile_canvas(compiled_canvas, key=wc.WORKFLOW_KEY, canvas_exempt=True)
+    if not result["ok"]:
+        errors = [
+            *result["canvas_violations"],
+            *[{"path": "$.plan", "message": v} for v in result["violations"]],
+        ]
+        return JSONResponse(status_code=422, content={"ok": False, "errors": errors})
+    stamp = now().strftime("%Y%m%d-%H%M%S")
+    actor = body.actor or "web"
+    saved = await RT.db.workflow_revision_put(
+        key=wc.WORKFLOW_KEY,
+        canvas=result["canvas"],
+        steps=result["steps"],
+        branch_map=wc.branch_map_from_canvas(compiled_canvas),
+        title=result["title"],
+        validator="publish/web",
+        note=body.note or f"publish@{stamp}",
+        actor=actor,
+    )
+    await RT.db.workflow_publish(key=wc.WORKFLOW_KEY, version=saved["version"], actor=actor)
+    version_name = f"v{stamp}-{saved['version']}"
+    log_with(
+        log,
+        "info",
+        "workflow_published",
+        key=wc.WORKFLOW_KEY,
+        version=saved["version"],
+        version_name=version_name,
+        steps=result["step_count"],
+        sha=str(saved["sha256"])[:12],
+        actor=actor,
+    )
+    counters.inc("ci_workflow_publish_total")
+    return {
+        "ok": True,
+        "key": wc.WORKFLOW_KEY,
+        "version": saved["version"],
+        "version_name": version_name,
+        "sha256": saved["sha256"],
+        "step_count": result["step_count"],
+        "active": True,
+    }
+
+
+@app.get("/api/workflows/versions")
+async def api_workflow_versions(limit: int = 50):
+    """版本清单（含 active 标记与接管开关状态）。"""
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    rows = await RT.db.workflow_history(wc.WORKFLOW_KEY, limit=limit)
+    return {"key": wc.WORKFLOW_KEY, "takeover": cfg.canvas_takeover, "items": rows}
+
+
+@app.post("/api/workflows/versions/{version}/activate")
+async def api_workflow_activate(version: int, body: WorkflowPublishBody | None = None):
+    """把历史版本重新置为生效（回滚）：此后新任务钉住这一版。"""
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    try:
+        pub = await RT.db.workflow_publish(
+            key=wc.WORKFLOW_KEY, version=version, actor=(body.actor if body else None) or "web"
+        )
+    except LookupError:
+        raise HTTPException(404, "version_not_found") from None
+    log_with(log, "info", "workflow_activated", key=wc.WORKFLOW_KEY, version=version)
+    return {"ok": True, "key": wc.WORKFLOW_KEY, "version": pub["version"], "active": True}
+
+
+@app.post("/api/workflows/deactivate")
+async def api_workflow_deactivate():
+    """撤下画布接管：新任务回落 registry/builtin 链路（版本保留，可再激活）。"""
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    retired = await RT.db.workflow_deactivate(key=wc.WORKFLOW_KEY, actor="web")
+    log_with(log, "info", "workflow_deactivated", key=wc.WORKFLOW_KEY, retired_version=retired)
+    return {"ok": True, "retired_version": retired}
+
+
+@app.get("/api/workflows/active")
+async def api_workflow_active():
+    """当前接管状态（WorkflowPage 徽标与任务详情核对的数据源）。"""
+    row = await RT.db.workflow_active(wc.WORKFLOW_KEY) if RT.db is not None else None
+    return {
+        "takeover": cfg.canvas_takeover,
+        "key": wc.WORKFLOW_KEY,
+        "version": (row or {}).get("version"),
+        "sha256": (row or {}).get("sha256"),
+        "title": (row or {}).get("title"),
+        "step_count": (row or {}).get("step_count"),
+        "published_at": (row or {}).get("published_at"),
+    }
 
 
 @app.get("/api/dlq")

@@ -21,6 +21,33 @@ const dict = {
   "workflow.savedServer": { zh: "已存服务端", en: "Saved to server" },
   "workflow.savedLocal": { zh: "草稿已存本机", en: "Draft saved locally" },
 
+  /* ---- 发布与版本（画布接管执行） ---- */
+  "workflow.publishDraft": { zh: "发布", en: "Publish" },
+  "workflow.publishing": { zh: "发布中…", en: "Publishing…" },
+  "workflow.publishConfirmTitle": { zh: "发布画布为新版本？", en: "Publish the canvas as a new version?" },
+  "workflow.publishConfirmBody": {
+    zh: "发布即生效：之后新建的任务都按这一版 DAG 执行；进行中的任务仍跑完它们各自钉住的版本。可用「版本」面板回滚或撤下接管。",
+    en: "Publishing takes effect immediately: tasks created after this point follow this DAG version; running tasks finish on their own pinned version. Use the Versions panel to roll back or deactivate.",
+  },
+  "workflow.publishGo": { zh: "确认发布", en: "Publish now" },
+  "workflow.publishedMsg": { zh: "已发布 {name}（{steps} 步），立即生效", en: "Published {name} ({steps} steps), now active" },
+  "workflow.publishFailed": { zh: "发布失败：{msg}", en: "Publish failed: {msg}" },
+  "workflow.publishNeedsServer": {
+    zh: "草稿只存在本机，连上服务端后再发布",
+    en: "The draft is saved only locally; connect to the server before publishing",
+  },
+  "workflow.versionsBtn": { zh: "版本", en: "Versions" },
+  "workflow.versionsTitle": { zh: "画布版本（发布即生效，可回滚）", en: "Canvas versions (publish takes effect immediately; rollback available)" },
+  "workflow.activeBadge": { zh: "生效画布 v{v}", en: "Active canvas v{v}" },
+  "workflow.noActive": { zh: "无生效画布（走内置链路）", en: "No active canvas (built-in chain)" },
+  "workflow.verEmpty": { zh: "还没有发布过版本", en: "No published versions yet" },
+  "workflow.verActive": { zh: "生效中", en: "Active" },
+  "workflow.verActivate": { zh: "设为生效", en: "Activate" },
+  "workflow.verDeactivate": { zh: "撤下接管", en: "Deactivate" },
+  "workflow.verActivated": { zh: "已切换生效版本 v{v}", en: "Switched active version to v{v}" },
+  "workflow.verDeactivated": { zh: "已撤下 v{v} 的接管，新任务回落内置链路", en: "Deactivated v{v}; new tasks fall back to the built-in chain" },
+  "workflow.verFailed": { zh: "操作失败：{msg}", en: "Operation failed: {msg}" },
+
   /* ---- 左侧 Agent 目录 ---- */
   "workflow.paletteAria": { zh: "Agent 列表", en: "Agent list" },
   "workflow.searchPlaceholder": { zh: "搜索模式或名称", en: "Search mode or name" },

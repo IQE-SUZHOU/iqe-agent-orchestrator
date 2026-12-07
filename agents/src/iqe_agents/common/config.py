@@ -130,6 +130,9 @@ class Config:
 
     # --- 计划层 ---
     plan_mode: str = field(default_factory=lambda: _s("PLAN_MODE", "auto"))  # auto|strict|llm_only
+    #: 画布接管执行（doc 03）：on = DB 里 active 的画布编译版本进入计划选择链首位
+    #: （钉住 > 画布 active > registry YAML > builtin/LLM）；off = 回到旧行为（安全阀）。
+    canvas_takeover: bool = field(default_factory=lambda: _b("CI_CANVAS_TAKEOVER", True))
     plan_llm_endpoint: str = field(default_factory=lambda: _s("PLAN_LLM_ENDPOINT", ""))
     plan_model: str = field(default_factory=lambda: _s("PLAN_MODEL", "mock-planner/v1"))
     plan_mock_enabled: bool = field(default_factory=lambda: _b("MOCK_LLM_ENABLED", True))

@@ -4,7 +4,7 @@ import { useDialog, useMessage } from "naive-ui";
 import FlowCard from "../components/workflow/FlowNode.vue";
 import Icon from "../components/ui/Icon.vue";
 import { ApiError, api } from "../api/client";
-import type { WorkflowDraft, WorkflowMode } from "../api/types";
+import type { WorkflowDraft, WorkflowMode, WorkflowVersion } from "../api/types";
 import { AGENT_CONTRACTS, type AgentContract } from "../data/agent-contracts";
 import { agentLabel, agentSummary } from "../data/agentText";
 import {
@@ -64,6 +64,13 @@ const savedTo = ref<"server" | "local" | "">("");
 const CATALOG = ref<AgentContract[]>(AGENT_CONTRACTS);
 /** 后端 palette 明细（输出字段 / 建议分支 / 必填入参） */
 const MODES = ref<Record<string, WorkflowMode>>({});
+/* 画布接管（发布/版本）：active = 当前生效版本；versions = 版本抽屉数据 */
+const publishing = ref(false);
+const versionsOpen = ref(false);
+const versionsBusy = ref(false);
+const versions = ref<WorkflowVersion[]>([]);
+const takeoverOn = ref(true);
+const activeVersion = ref<number | null>(null);
 
 /* ---------------------------------------------------------------- 基础派生 */
 
@@ -709,6 +716,102 @@ async function save() {
   }
 }
 
+/* ---------------------------------------------------------------- 发布与版本（画布接管执行） */
+
+/** 422 的逐条违规拼成一行文案（payload.errors 来自后端 compile 双闸门）。 */
+function serverErrors(e: unknown): string {
+  if (e instanceof ApiError && e.payload && Array.isArray(e.payload.errors)) {
+    return (e.payload.errors as { message?: string }[])
+      .map((x) => x.message ?? JSON.stringify(x))
+      .slice(0, 4)
+      .join("；");
+  }
+  return e instanceof ApiError ? e.message : String(e);
+}
+
+/** 发布 = 先确保草稿已存服务端，再创建新版本并立即接管。 */
+function publishFlow() {
+  if (publishing.value) return;
+  if (savedTo.value === "local") {
+    message.error(t("workflow.publishNeedsServer"));
+    return;
+  }
+  dialog.warning({
+    title: t("workflow.publishConfirmTitle"),
+    content: t("workflow.publishConfirmBody"),
+    positiveText: t("workflow.publishGo"),
+    negativeText: t("common.cancel"),
+    onPositiveClick: () => {
+      void doPublish();
+    },
+  });
+}
+
+async function doPublish() {
+  publishing.value = true;
+  try {
+    if (dirty.value) {
+      await save();
+      if (dirty.value || savedTo.value !== "server") return; // 没存上服务端就不发布
+    }
+    const res = await api.publishWorkflowDraft(DRAFT_KEY);
+    message.success(t("workflow.publishedMsg", { name: res.version_name, steps: res.step_count }));
+    await Promise.all([loadActive(), loadVersions()]);
+  } catch (e) {
+    message.error(t("workflow.publishFailed", { msg: serverErrors(e) }));
+  } finally {
+    publishing.value = false;
+  }
+}
+
+async function loadActive() {
+  try {
+    const info = await api.workflowActive();
+    takeoverOn.value = info.takeover;
+    activeVersion.value = info.version;
+  } catch {
+    activeVersion.value = null;
+  }
+}
+
+async function loadVersions() {
+  versionsBusy.value = true;
+  try {
+    const res = await api.workflowVersions();
+    versions.value = res.items;
+    takeoverOn.value = res.takeover;
+  } catch (e) {
+    message.error(t("workflow.verFailed", { msg: serverErrors(e) }));
+  } finally {
+    versionsBusy.value = false;
+  }
+}
+
+function toggleVersions() {
+  versionsOpen.value = !versionsOpen.value;
+  if (versionsOpen.value) void loadVersions();
+}
+
+async function activateVersion(v: number) {
+  try {
+    await api.activateWorkflowVersion(v);
+    message.success(t("workflow.verActivated", { v }));
+    await Promise.all([loadActive(), loadVersions()]);
+  } catch (e) {
+    message.error(t("workflow.verFailed", { msg: serverErrors(e) }));
+  }
+}
+
+async function deactivateTakeover() {
+  try {
+    const res = await api.deactivateWorkflow();
+    message.success(t("workflow.verDeactivated", { v: res.retired_version }));
+    await Promise.all([loadActive(), loadVersions()]);
+  } catch (e) {
+    message.error(t("workflow.verFailed", { msg: serverErrors(e) }));
+  }
+}
+
 /** load() 期间不要让 watch 把 dirty 打上。 */
 let hydrating = true;
 let saveTimer: number | undefined;
@@ -903,6 +1006,7 @@ onMounted(() => {
   void load().finally(() => {
     void nextTick(() => requestAnimationFrame(() => fitView(false)));
   });
+  void loadActive();
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("keyup", onKeyup);
 });
@@ -944,11 +1048,45 @@ onBeforeUnmount(() => {
           <Icon name="check" :size="15" />
           {{ t("workflow.saveDraft") }}
         </button>
+        <button type="button" class="btn-primary" :disabled="publishing" @click="publishFlow">
+          {{ publishing ? t("workflow.publishing") : t("workflow.publishDraft") }}
+        </button>
+        <button type="button" class="btn-secondary" @click="toggleVersions">
+          {{ t("workflow.versionsBtn") }}
+        </button>
+        <span v-if="activeVersion" class="tag mono tnum" data-level="ok">
+          {{ t("workflow.activeBadge", { v: activeVersion }) }}
+        </span>
+        <span v-else class="tag mono">{{ t("workflow.noActive") }}</span>
         <span class="saved" :data-dirty="dirty">
           {{ saving ? t("common.saving") : dirty ? t("workflow.dirty") : savedAt ? (savedTo === "server" ? t("workflow.savedServer") : t("workflow.savedLocal")) : t("common.notSaved") }}
         </span>
       </div>
     </header>
+
+    <section v-if="versionsOpen" class="ver-panel" :aria-label="t('workflow.versionsBtn')">
+      <div class="ver-head">
+        <span>{{ t("workflow.versionsTitle") }}</span>
+        <button type="button" class="btn-secondary" @click="toggleVersions">{{ t("common.close") }}</button>
+      </div>
+      <p v-if="versionsBusy && !versions.length" class="ver-empty">{{ t("common.loading") }}</p>
+      <p v-else-if="!versions.length" class="ver-empty">{{ t("workflow.verEmpty") }}</p>
+      <ul v-else class="ver-list">
+        <li v-for="v in versions" :key="v.version" :data-active="v.active">
+          <span class="mono tnum">v{{ v.version }}</span>
+          <span class="ver-note">{{ v.note || "—" }}</span>
+          <span class="mono">{{ v.step_count }} steps</span>
+          <span class="mono ver-sha">{{ (v.sha256 || "").slice(0, 8) }}</span>
+          <span v-if="v.active" class="tag" data-level="ok">{{ t("workflow.verActive") }}</span>
+          <button v-else type="button" class="btn-secondary" @click="activateVersion(v.version)">
+            {{ t("workflow.verActivate") }}
+          </button>
+        </li>
+      </ul>
+      <button v-if="activeVersion" type="button" class="btn-secondary ver-deactivate" @click="deactivateTakeover">
+        {{ t("workflow.verDeactivate") }}
+      </button>
+    </section>
 
     <div class="wf-body">
       <aside class="palette" :aria-label="t('workflow.paletteAria')">
@@ -1805,6 +1943,58 @@ onBeforeUnmount(() => {
 }
 .btn-secondary.danger:hover {
   border-color: var(--danger);
+}
+
+/* 版本抽屉（画布接管） */
+.ver-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: var(--sp-8) var(--sp-12);
+  margin: var(--sp-6) 0 0;
+}
+.ver-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  margin-bottom: var(--sp-6);
+}
+.ver-empty {
+  color: var(--text-dim);
+  font-size: var(--fs-min);
+}
+.ver-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+.ver-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  font-size: var(--fs-min);
+}
+.ver-list li[data-active="true"] {
+  font-weight: 600;
+}
+.ver-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+.ver-sha {
+  color: var(--text-dim);
+}
+.ver-deactivate {
+  margin-top: var(--sp-8);
+  color: var(--danger);
 }
 
 .edge-path {

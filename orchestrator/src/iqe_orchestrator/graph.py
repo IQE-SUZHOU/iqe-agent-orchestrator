@@ -30,6 +30,8 @@ from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common import node_registry as node_reg
 
 from .dispatch import BusGateway
+from . import workflow_compile as wc
+from . import workflow_runtime as wf_rt
 from .plan import (
     LLMPlanner,
     Plan,
@@ -65,6 +67,10 @@ class TaskState(TypedDict, total=False):
     plan_id: str
     plan_source: str
     workflow_key: str | None
+    #: 画布接管（doc 03）：钉住版本的 {step_id: [归一化分支...]}；非画布计划为 None/缺省。
+    plan_branches: dict[str, list[dict]]
+    #: 画布接管：钉住的 workflow_revisions.version（观察与排障用）。
+    workflow_version: int | None
     degraded: bool
     plan_violations: list[str]
     cursor: int
@@ -133,9 +139,30 @@ class TaskEngine:
         # 手动触发：显式钉住 workflow 与起始节点（origin_step）。不钉的话 _resolve_plan
         # 会按 signal 重新 match，把「从中间节点起跑」演成整链重跑。
         pinned_plan: Plan | None = None
+        pinned_branches: dict[str, list[dict]] = {}
+        pinned_version: int | None = None
+        pinned_source = "workflow"
         start_cursor = 0
         if plan_key:
-            pinned_plan = self.resolver.plan_by_key(plan_key, signal=signal)
+            # 手动触发画布：钉当下 active 的画布编译版本（与自动链路口径一致）
+            canvas_row = await self._active_canvas() if plan_key == wc.WORKFLOW_KEY else None
+            if canvas_row:
+                pinned_plan = plan_from_dict(
+                    {
+                        "plan_id": ulid(),
+                        "source": "canvas",
+                        "workflow_key": canvas_row["key"],
+                        "steps": canvas_row["steps"],
+                        "signal": signal,
+                        "rationale": f"manual canvas v{canvas_row['version']}",
+                        "created_at": now_iso(),
+                    }
+                )
+                pinned_branches = canvas_row.get("branch_map") or {}
+                pinned_version = canvas_row["version"]
+                pinned_source = "canvas"
+            else:
+                pinned_plan = self.resolver.plan_by_key(plan_key, signal=signal)
             if pinned_plan is None:
                 raise ValueError(f"workflow 不存在或已停用：{plan_key}")
             start_cursor = resolve_start_cursor(pinned_plan, start_step)
@@ -185,8 +212,10 @@ class TaskEngine:
                 {
                     "plan": pinned_plan.to_dict(),
                     "plan_id": pinned_plan.plan_id,
-                    "plan_source": "workflow",
+                    "plan_source": pinned_source,
                     "workflow_key": pinned_plan.workflow_key,
+                    "plan_branches": pinned_branches,
+                    "workflow_version": pinned_version,
                     "degraded": False,
                     "plan_pinned": True,
                     "cursor": start_cursor,
@@ -313,6 +342,7 @@ class TaskEngine:
                 "plan_id": final.get("plan_id"),
                 "plan_source": final.get("plan_source"),
                 "workflow_key": final.get("workflow_key"),
+                "workflow_version": final.get("workflow_version"),
                 "degraded": final.get("degraded", False),
                 "terminal_from": final.get("terminal_from"),
                 "nodes_version": final.get("nodes_version") or node_reg.current().version,
@@ -364,6 +394,20 @@ class TaskEngine:
         return b
 
     # ------------------------------------------------------------- 节点
+    async def _active_canvas(self) -> dict | None:
+        """当下生效的画布编译版本（workflow_revisions）。没库/没 active 版本 → None。
+
+        查询失败只降级不炸：画布接管是计划来源之一，不是链路的前提条件。
+        """
+        if self.db is None:
+            return None
+        try:
+            row = await self.db.workflow_active(wc.WORKFLOW_KEY)
+        except Exception as exc:
+            log.warning("workflow_active_query_failed err=%s", str(exc)[:200])
+            return None
+        return row if row and row.get("steps") else None
+
     async def _resolve_plan(self, s: TaskState) -> dict:
         if s.get("plan_pinned") and s.get("plan"):
             # 手动触发显式钉住的计划：起始节点由调用方指定，这里不再按 signal 重新匹配
@@ -377,6 +421,40 @@ class TaskEngine:
             )
             return {}
         signal, job, sig = s["signal"], s["job"], s.get("signature")
+        # 画布接管（doc 03）：任务创建时钉住当下 active 的画布编译版本；此后发布/回滚
+        # 只影响之后新建的 case（本任务在内存里跑完自己钉的那一版）。
+        canvas_row = await self._active_canvas() if cfg.canvas_takeover else None
+        if canvas_row:
+            plan = plan_from_dict(
+                {
+                    "plan_id": ulid(),
+                    "source": "canvas",
+                    "workflow_key": canvas_row["key"],
+                    "steps": canvas_row["steps"],
+                    "signal": signal,
+                    "rationale": f"canvas active v{canvas_row['version']}",
+                    "created_at": now_iso(),
+                }
+            )
+            log_with(
+                log,
+                "info",
+                "plan_resolved",
+                task_id=s["task_id"],
+                source="canvas",
+                workflow_key=canvas_row["key"],
+                workflow_version=canvas_row["version"],
+                steps=[x.id for x in plan.steps],
+            )
+            return {
+                "plan": plan.to_dict(),
+                "plan_id": plan.plan_id,
+                "plan_source": "canvas",
+                "workflow_key": canvas_row["key"],
+                "workflow_version": canvas_row["version"],
+                "plan_branches": canvas_row.get("branch_map") or {},
+                "degraded": False,
+            }
         wf = self.resolver.match(signal=signal, job=job, signature=sig)
         if wf and cfg.plan_mode != "llm_only":
             plan = self.resolver.plan_for(signal=signal, job=job, signature=sig)
@@ -451,7 +529,8 @@ class TaskEngine:
 
     async def _validate_plan(self, s: TaskState) -> dict:
         plan_dict = s["plan"]
-        violations = validate_plan(plan_dict)
+        # 画布计划：运行期与编译期同一豁免口径（V4/V9 设计规则不吃 on 表，执行吃 branch_map）
+        violations = validate_plan(plan_dict, canvas_exempt=s.get("plan_source") == "canvas")
         if violations:
             counters.inc("ci_plan_rejected_total")
             log_with(
@@ -602,7 +681,49 @@ class TaskEngine:
                     return merged
                 verb = node_reg.resolve_verb(node, res.output)
                 step_status[step_id] = "done"
-                route = self._route_for(raw, verb)
+                if s.get("plan_source") == "canvas":
+                    # 画布接管模式（doc 03）：按钉住版本的 branch_map 求值，产出与
+                    # on 查表同形的 route；jump/回炉/invalidation 全走 _advance 原机制。
+                    branches = (s.get("plan_branches") or {}).get(step_id)
+                    if branches:
+                        branch, eval_notes = wf_rt.pick_branch(branches, res.output, verb)
+                        for n in eval_notes:
+                            trace.append(
+                                {
+                                    "at": now_iso(),
+                                    "event": f"canvas_eval:{step_id}:{n['branch']}:{n['note']}",
+                                }
+                            )
+                        if branch is None:
+                            # 出参合法但没有 when 命中且无 fallback：阻断（不进 DLQ 不重试）
+                            step_status[step_id] = "blocked"
+                            counters.inc("ci_canvas_branch_unmatched_total", stage=stage, mode=mode)
+                            counters.inc("ci_steps_blocked_total", stage=stage, mode=mode)
+                            merged = {
+                                **self._progress(s, outputs, attempts, step_status, trace),
+                                "terminated": True,
+                                "status": "blocked",
+                                "cursor": idx,
+                                "blocked_reason": f"画布分支没有命中 step={step_id}（{mode} 出参"
+                                "不满足任何 when 条件，也没有 fallback 分支）"[:300],
+                                "pending_verb": None,
+                                "pending_route": None,
+                            }
+                            await self._persist({**dict(s), **merged})
+                            return merged
+                        route = wf_rt.route_from_branch(branch) or {}
+                        trace.append(
+                            {
+                                "at": now_iso(),
+                                "event": f"canvas_route:{step_id}:{branch.get('id') or 'uncond'}",
+                            }
+                        )
+                        # 同一步多条分支的回炉预算要可区分：动词缺失时用分支 id 顶位
+                        verb = verb or str(branch.get("id") or "canvas")
+                    else:
+                        route = {}  # 画布线性步：顺序前进（_advance 的 cursor+1 支路）
+                else:
+                    route = self._route_for(raw, verb)
                 status = (route or {}).get("set_status") or node["status_on_success"] or s["status"]
                 break
             if res.status in ("retryable", "timeout") and attempt < max_attempts:
@@ -641,7 +762,8 @@ class TaskEngine:
             correlation_id=s["task_id"],
             data={"stage": stage, "mode": mode, "step_id": step_id, "verb": verb},
         )
-        route = self._route_for(raw, verb or "")
+        if s.get("plan_source") != "canvas":
+            route = self._route_for(raw, verb or "")
         log_with(
             log,
             "info",
@@ -818,6 +940,7 @@ class TaskEngine:
             "plan_id": s.get("plan_id"),
             "plan_source": s.get("plan_source"),
             "workflow_key": s.get("workflow_key"),
+            "workflow_version": s.get("workflow_version"),
             "degraded": s.get("degraded", False),
             "updated_at": now_iso(),
         }

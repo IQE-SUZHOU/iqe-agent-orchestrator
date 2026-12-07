@@ -1,9 +1,9 @@
 {
   "$schema": "./nodes.schema.json",
   "meta": {
-    "version": "2026-12-04.1",
+    "version": "2026-12-07.1",
     "source": "gen:tools/gen_nodes_v1.py",
-    "sha": "64886e36d6a75248c97d2afc78ed9475290d48db913a56da09f1577091785d63"
+    "sha": "fda195eff2582e39c5cea9049a5e89055169184d385ec108a1f260f570f9274a"
   },
   "kernel": {
     "name": "orch-kernel",
@@ -72,6 +72,16 @@
     },
     "workflow_key": {
       "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "plan_branches": {
+      "type": "object",
+      "default": null,
+      "persist": true
+    },
+    "workflow_version": {
+      "type": "integer",
       "default": null,
       "persist": true
     },

@@ -182,8 +182,17 @@ def resolve_start_cursor(plan: Plan, ref: str | None) -> int:
 
 
 # --------------------------------------------------------------------------- 校验器 V0–V9
-def validate_plan(plan_dict: dict, *, max_steps: int | None = None) -> list[str]:
-    """返回违规列表；空列表 = 合法。JSON Schema 打底 + V1–V9 语义规则。"""
+def validate_plan(
+    plan_dict: dict, *, max_steps: int | None = None, canvas_exempt: bool = False
+) -> list[str]:
+    """返回违规列表；空列表 = 合法。JSON Schema 打底 + V1–V9 语义规则。
+
+    ``canvas_exempt=True``（画布编译产物）：跳过 V4/V9 两条**计划设计规则**——
+    「signal=error 必须有 gate1」「gate1 必须 internal/external 双路由」等是给
+    LLM/builtin 计划兜底的形状约束；画布的字段驱动分支是作者自由设计的，
+    执行走 branch_map 求值，不吃 on 表。V5/V6 方向与回炉预算规则**不豁免**
+    （next 前向 / jump 回退 / max_loops 上限是执行安全线）。
+    """
     v: list[str] = []
     if any(True in s for s in plan_dict.get("steps") or []):
         plan_dict = {**plan_dict, "steps": normalize_steps(plan_dict.get("steps"))}
@@ -220,6 +229,7 @@ def validate_plan(plan_dict: dict, *, max_steps: int | None = None) -> list[str]
             v.append(f"V7 非法 step id: {sid!r}")
 
     # ---------------- V4 主线形状：分流闸门必须在修/建单之前，报告必须最后 ----------------
+    v4_from = len(v)
     signal = plan_dict.get("signal", "unknown")
     has = {(s["stage"], s["mode"]) for s in steps}
     if signal == "error":
@@ -257,6 +267,8 @@ def validate_plan(plan_dict: dict, *, max_steps: int | None = None) -> list[str]
             v.append("V4 reporting 必须是计划的最后一步（且只能出现一次）")
         if sum(1 for s in steps if s["stage"] == "reporting" and s["mode"] == "subtask") > 1:
             v.append("V4 reporting:subtask 在一个计划里只能出现一次")
+    if canvas_exempt:
+        del v[v4_from:]  # V4 是给 LLM/builtin 计划的兜底形状，画布作者不受这条约束
 
     # ---------------- V5 / V6 路由与回炉 ----------------
     for s in steps:
@@ -305,6 +317,7 @@ def validate_plan(plan_dict: dict, *, max_steps: int | None = None) -> list[str]
                 v.append(f"V8 step 字段非法: {val!r}")
 
     # ---------------- V9 分支闭合 ----------------
+    v9_from = len(v)
     for s in steps:
         on = s.get("on") or {}
         if (
@@ -323,6 +336,8 @@ def validate_plan(plan_dict: dict, *, max_steps: int | None = None) -> list[str]
             "regression" not in on or "not_regression" not in on
         ):
             v.append(f"V9 step={s['id']}（5b）必须同时给出 regression 与 not_regression 路由")
+    if canvas_exempt:
+        del v[v9_from:]  # 画布走 branch_map 求值，on 表的"闭合"约束不适用
 
     # ---------------- V11 / V12 契约 pin（doc 10 §4.3） ----------------
     for s in steps:
