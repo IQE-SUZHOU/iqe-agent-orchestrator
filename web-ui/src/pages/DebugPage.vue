@@ -210,7 +210,8 @@ const parsed = computed<{ data: Record<string, unknown> | null; message: string 
 const issues = computed(() =>
   parsed.value.data && current.value ? validateMockInput(parsed.value.data, current.value.fieldsIn) : [],
 );
-const hardIssues = computed(() => issues.value.filter((i) => i.level === "error"));
+// v3：本机预校验只剩 warn 一档（业务字段按需填写），不再本机拦截发送；
+// 真校验口径以后端回执的 advisory_warnings 为准。
 const softIssues = computed(() => issues.value.filter((i) => i.level === "warn"));
 
 const body = computed<MockSendRequest>(() => ({
@@ -293,19 +294,6 @@ async function send() {
     message.error(parsed.value.message);
     return;
   }
-  if (hardIssues.value.length && !skipValidation.value) {
-    outcome.value = {
-      value: "blocked",
-      label: t("debug.blockedLocally"),
-      detail: hardIssues.value
-        .map((i) => t("debug.issueLine", { field: i.field, message: i.message }))
-        .join(t("debug.issueJoin")),
-    };
-    result.value = null;
-    message.error(t("debug.issuesCount", { n: hardIssues.value.length }));
-    return;
-  }
-
   sending.value = true;
   result.value = null;
   try {
@@ -317,7 +305,7 @@ async function send() {
         label: t("debug.rejectedDlq"),
         detail: r.dlq_reason ?? t("debug.noDlqReason"),
       };
-      record(row, "rejected", r.task_id, r.dlq_reason ?? "contract_violation");
+      record(row, "rejected", r.task_id, r.dlq_reason ?? "hard_reject");
     } else if (r.evidence_rows > 0) {
       outcome.value = {
         value: "ok",
@@ -358,7 +346,7 @@ async function send() {
   }
 }
 
-/** 今天真的能跑的动作：走现有故障注入接口（payload 后端写死，已知会被契约拒收） */
+/** 真的能跑的演练动作：走现有故障注入接口（payload 后端写死，v3 用 orchestrator 回显不一致演硬拒收） */
 const injecting = ref(false);
 const injectNote = ref("");
 async function injectNow() {
@@ -546,6 +534,18 @@ const OUTCOME_KEYS: Record<SendRecord["outcome"], string> = {
               </div>
             </div>
             <div v-if="result?.dlq_reason" class="reason mono">{{ result.dlq_reason }}</div>
+            <div v-if="result?.advisory_warnings?.length" class="check advisory">
+              <span class="aux">{{ t("debug.advisoryTitle", { n: result.advisory_warnings.length }) }}</span>
+              <div
+                v-for="w in result.advisory_warnings"
+                :key="`${w.path}-${w.message}`"
+                class="issue"
+                data-level="warn"
+              >
+                <code class="mono">{{ w.path }}</code>
+                <span>{{ w.message }}</span>
+              </div>
+            </div>
           </div>
           <EmptyState v-else :title="t('debug.notSentYet')" :hint="t('debug.notSentHint')" />
         </div>

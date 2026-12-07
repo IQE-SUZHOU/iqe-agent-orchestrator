@@ -714,7 +714,7 @@ export interface MockSendRequest {
   /** 省略则由后端生成（建议以 mock- 开头，方便在台账里认出来） */
   task_id?: string;
   scenario?: string;
-  /** true = 跳过服务端契约校验直接投，用来演练 DLQ 路径 */
+  /** true = 跳过服务端 advisory 业务对照（硬类——mode 归属/契约可用性——不受豁免） */
   skip_validation?: boolean;
 }
 
@@ -727,11 +727,13 @@ export interface MockSendResult {
   published: number;
   /** 这条 task 产出的证据行数：> 0 说明 agent 真的处理了 */
   evidence_rows: number;
-  /** > 0 说明消息被 agent 拒收进了 DLQ */
+  /** > 0 说明消息被 agent 硬拒收进了 DLQ（v3 硬类：mode 归属 / orchestrator 回显不一致 / 坏形状） */
   dlq_rows: number;
   dlq_reason?: string | null;
-  /** 本机预校验/服务端校验不通过时返回；不通过就不会投 */
+  /** 422（硬校验）时才出现：不通过就不会投 */
   contract_errors?: { path: string; message: string }[];
+  /** v3：200 已投递，但业务区与 hint 契约不完全对齐——只提示，不拦截（agent 侧计同样的数） */
+  advisory_warnings?: { path: string; message: string }[];
   stage_runs?: { stage: string; mode: string; status: string; detail?: string | null }[];
 }
 
