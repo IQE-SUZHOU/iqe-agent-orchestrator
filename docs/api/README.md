@@ -744,7 +744,9 @@ body `{"title":"…","nodes":[…],"edges":[…]}`
 | `body` | **`left(body,600)`** 截断的信封 JSON 文本，前端要 `try { JSON.parse }` |
 
 表里还有 `original_routing_key`、`redelivered` 两列**不返回**。
-`reason` 常见值：`envelope_invalid`、`expired`、`contract_violation: …`、`consumer_rejected`、以及 x-death 原因。
+`reason` 常见值：`envelope_invalid`、`expired`、`contract_violation: …`（旧形状在途消息）、
+`orchestrator_task_mismatch: …` / `missing_orchestrator`（`v2.0.0` 批次 wire 硬类，CHANGELOG B13）、
+`consumer_rejected`，以及 x-death 原因。
 **Agent 入参违约的真实原因只能在这里看到**（编排侧只会显示 `timeout`）。
 
 ### `POST /api/ops/inject`
@@ -753,7 +755,7 @@ body `{"title":"…","nodes":[…],"edges":[…]}`
 
 | 字段 | 类型 | 默认 |
 |---|---|---|
-| `kind` | string **必填** | — `bad_command` \| `bad_payload` \| `duplicate_command`（三种去向不同：无绑定的 mode → broker 退回生产者 `unroutable_command`；mode 真但 `input` 空 → agent 侧拒收进 `q.dlq` `contract_violation`；真 mode + 同键投多次演幂等） |
+| `kind` | string **必填** | — `bad_command` \| `bad_payload` \| `duplicate_command`（三种去向不同：无绑定的 mode → broker 退回生产者 `unroutable_command`；`bad_payload` 在 `v2.0.0` 批次改投「`orchestrator.task_id` 故意不一致的两段式」→ agent 硬拒收进 `q.dlq` `orchestrator_task_mismatch`——入参业务字段 advisory 化之后，空 input 不再进死信（CHANGELOG B13）；真 mode + 同键投多次演幂等） |
 | `stage` / `mode` | string | `triage` / `classify` |
 | `task_id` | string\|null | `null` → 自动生成 `inject-<ulid 前 12 位>`（v2 起注入也必须带任务标识，否则消息进死信） |
 | `step_id` / `attempt` | string / int | `x1` / `1` |
@@ -1218,31 +1220,35 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 契约细节在 `web-ui/docs/debug-send-api.md`，这里是服务端实测口径：
 
 - body：`{"mode","input"?,"task_id"?,"scenario"?,"skip_validation"=false,"timeout_s"?}`；
-  `mode` 用**短名**（`scan`），写全名 `monitor.scan` 会被契约拒收；`timeout_s` 夹到 `1..120`。
-- **先校验后投递**：`mode` 不属于该 stage、或 `input` 不符合该 mode 的 input 契约 → **422**，一条都不发
-  （避免往 DLQ 灌垃圾，那是运维最烦的噪声来源）：
+  `mode` 用**短名**（`scan`），写全名 `monitor.scan` 会被契约拒收（硬类）；`timeout_s` 夹到 `1..120`。
+  `input` 常规写法是**扁平业务字段**——`make_command` 自动包成两段式（`orchestrator` 区由服务端注入）；
+  也允许直接给两段式：`orchestrator.task_id` 故意与信封不一致，就能演练 agent 侧硬拒收（进 DLQ，
+  `reason=orchestrator_task_mismatch…`，见 CHANGELOG B10/B13）。
+- **硬校验先行**（`v2.0.0` 批次语义，CHANGELOG B12）：**422 只剩硬类**——`mode` 不属于该 stage、
+  或契约文档不可用，一条都不发（避免往 DLQ 灌垃圾）。业务字段（agent 区）按需填写，
+  形状偏差**不再拦投**，在 200 回执的 `advisory_warnings` 里回显（agent 侧照样处理并计同名的数）：
 
 ```jsonc
-{"detail":"契约校验未通过，未投递",
- "contract_errors":[{"path":"input","message":"'scan_id' is a required property"},
-                    {"path":"input","message":"'lookback' is a required property"}]}
-// mode 不属于该 stage：
-{"detail":"契约校验未通过，未投递",
+{"detail":"硬校验未通过，未投递",
  "contract_errors":[{"path":"mode","message":"monitor 没有 classify 这个模式，可用：scan"}]}
 ```
 
-- `skip_validation=true` 才真的投坏数据（用来演练 DLQ），此时响应里 `contract_errors` 会把服务端本会拦下的问题回显，页面能解释"为什么进 DLQ"。
+- `skip_validation=true` 跳过 advisory 对照（**不豁免硬类**），此时 `advisory_warnings` 恒为空。
 - 成功 **200**（实测 `monitor.scan`，走夹具：`payload` 没给非空 `jobs_filter`）：
 
 ```jsonc
 {"task_id":"mock-01M8RYBG3X2G","idempotency_key":"mock-01M8RYBG3X2G:s1:1",
  "stage":"monitor","mode":"scan","published":1,"status":"ok","latency_ms":410,
  "evidence_rows":1,"evidence":[{"id":16257,"stage":"monitor","kind":"log_excerpt","excerpt":"Started by upstream project …"}],
- "dlq_rows":0,"dlq_reason":null,"contract_errors":[],
+ "dlq_rows":0,"dlq_reason":null,
+ "advisory_warnings":[{"path":"input","message":"'scan_id' is a required property"}],  // 缺 hint 必填就是 200 + 这条提示
  "stage_runs":[{"stage":"monitor","mode":"scan","status":"done","detail":null}],
  "output":{"scan_id":"scan-doc-demo","observations":[{"obs_id":"obs-scan-doc-demo-1201","source":"mock-jenkins",
              "job":"os-staging-image","build":1201,"result":"SUCCESS","signal":"none","…":"…"}]}}
 ```
+
+- `output` 读回来是**扁平业务区**：MQ 上的两段式（含 agent 回显）在编排层拆完才进台账与响应——
+  回显比对不过的消息根本到不了这里（`result_echo_mismatch`，CHANGELOG B11）。
 
 - `status` ∈ `ok` / `rejected` / `timeout`；落库的 task 状态相应为 `mock_done` / `mock_rejected` / `mock_timeout`（[app.py:1220-1222](../../orchestrator/src/iqe_orchestrator/app.py#L1220)，这三个是**演示专用的状态值**，不在 §5.1 的 16 态词表里），
   `task_id` 统一 `mock-` 前缀（不给 `task_id` 时自动生成 `mock-<ulid 前 12 位>`，`source="mock"`），台账里按前缀就能过滤、批量清。

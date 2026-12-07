@@ -65,7 +65,7 @@ REQUIRED_INPUT = {"scan": ["scan_id", "lookback"]}
 REQUIRED_OUTPUT = {"scan": ["scan_id", "observations", "counts"]}
 SUMMARY = {"scan": ["scan_id", "counts"]}
 
-SAMPLE = {"scan": {"scan_id": "scan-demo-demo-task-external", "lookback": "15m", "jobs_filter": []}}
+SAMPLE = {"scan": {"scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0F", "lookback": "15m", "jobs_filter": []}}
 
 # 夹具：一次扫描窗口内看到的 CI 状态（真实实现从 Jenkins/流水线 API 取）
 CI_FEED = [
@@ -109,7 +109,7 @@ async def mock_process(
     mode: str, inp: dict, scenario: str, env: dict
 ) -> tuple[str, dict, list, dict | None]:
     """scan：把 CI feed 变成 observations + counts，只保留 promoted 的失败。"""
-    scan_id = inp.get("scan_id") or f"scan-demo-{env.get('task_id') or 'run'}"
+    scan_id = inp.get("scan_id") or "01J8ZQ4V7K2M9XN3TPEYB6RD0F"  # 现网形状：编排层注入裸 ULID
     quiet = scenario == "quiet"  # 全部健康：promoted=0
     noisy = scenario == "noisy"  # 有失败但命中已知问题：suppressed
     observations: list[dict] = []

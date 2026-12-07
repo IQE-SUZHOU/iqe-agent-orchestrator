@@ -44,6 +44,7 @@ def test_cross_mode_inside_same_stage_is_queue_mode_mismatch() -> None:
 
 def test_matching_mode_is_not_a_boundary_violation() -> None:
     env = env_of("reviewer", "gate1")
+    env["payload"]["input"] = {}  # 旧扁平形状（切换窗口的在途消息）：沿用契约定性口径
     reason = _dlq_reason(env, {}, "ci.dlq.reviewer.gate1")
     assert not reason.startswith("queue_mode_mismatch")
     # input 是空对象 → 该由契约检查定性
@@ -83,3 +84,39 @@ def test_unrecognizable_routing_key_does_not_invent_a_stage() -> None:
 def test_mode_taken_from_every_key_shape(rk: str) -> None:
     """命令 / 回程 / 死信三种键形状都要能认出 mode —— 死信可能来自任何一条边。"""
     assert _dlq_reason(env_of("reviewer", "gate2"), {}, rk).startswith("queue_mode_mismatch")
+
+
+# --------------------------------------------------------------------------- v3 wire 形状定性
+
+
+def test_wire_orchestrator_mismatch_is_its_own_reason() -> None:
+    """agent 硬拒收「回显与信封不一致」后，台账必须写清是串线，不是冤枉的 contract_violation。"""
+    env = env_of("reviewer", "gate1")
+    env["payload"]["input"] = {"orchestrator": {"task_id": "someone-else"}, "agent": {}}
+    reason = _dlq_reason(env, {}, "ci.dlq.reviewer.gate1")
+    assert reason.startswith("orchestrator_task_mismatch")
+    assert "someone-else" in reason
+
+
+def test_wire_missing_orchestrator_is_missing_orchestrator() -> None:
+    env = env_of("reviewer", "gate1")
+    env["payload"]["input"] = {"agent": {}}
+    assert _dlq_reason(env, {}, "ci.dlq.reviewer.gate1").startswith("missing_orchestrator")
+
+
+def test_wire_shaped_valid_input_is_not_contract_violation() -> None:
+    """v3：wire 形状且硬类都过 → 不能再拿旧的扁平业务契约做整体定性（业务字段已是 advisory），
+    定性交回 x-death / 默认 consumer_rejected。"""
+    env = env_of("reviewer", "gate1")  # make_command 已自动包成 wire（input 空但 orchestrator 正确）
+    reason = _dlq_reason(env, {}, "ci.dlq.reviewer.gate1")
+    assert not reason.startswith("contract_violation")
+    assert not reason.startswith("orchestrator_task_mismatch")
+    assert reason == "consumer_rejected"
+
+
+def test_non_dict_input_is_contract_violation() -> None:
+    env = env_of("reviewer", "gate1")
+    env["payload"]["input"] = "not-an-object"
+    reason = _dlq_reason(env, {}, "ci.dlq.reviewer.gate1")
+    assert reason.startswith("contract_violation")
+    assert "对象" in reason

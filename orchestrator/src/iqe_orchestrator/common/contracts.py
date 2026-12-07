@@ -122,3 +122,77 @@ def validate_stage_contract(
 
 def path_matrix() -> dict:
     return dict(contracts_doc().get("x-path-matrix") or {})
+
+
+# --------------------------------------------------------------------------- wire 两段式（v3 格式）
+#: 下发 payload.input 与回执 payload.output 的 wire 形状版本（见 .plans 方案 §0/§6）。
+#: 两段式只存在于 MQ 消息上：投递方包、消费方拆，进程内部（graph/handler/台账）保持扁平。
+PAYLOAD_FORMAT = "orchestrator_agent.v1"
+
+
+def is_wire_input(input_part: Any) -> bool:
+    """payload.input 是否已是两段式（含 orchestrator/agent 任一区即认定 wire 形状）。"""
+    return isinstance(input_part, dict) and ("orchestrator" in input_part or "agent" in input_part)
+
+
+def orchestrator_input_schema() -> dict:
+    """下发 input 的 orchestrator 区契约——**唯一硬校验区**。
+
+    ``task_id`` 必填且必须与信封 task_id 一致（消费侧比对，这里声明形状）；
+    run_id/step_id/attempt/scenario_hint 是编排层注入的上下文透传，全部可选。
+    """
+    return {
+        "type": "object",
+        "required": ["task_id"],
+        "properties": {
+            "task_id": {"type": "string", "minLength": 1},
+            "run_id": {"type": ["string", "null"]},
+            "step_id": {"type": ["string", "null"]},
+            "attempt": {"type": ["integer", "null"], "minimum": 1},
+            "scenario_hint": {"type": ["string", "null"]},
+        },
+    }
+
+
+def agent_input_schema(stage: str, mode: str | None = None, doc: dict | None = None) -> dict:
+    """业务 input 契约（wire 的 ``agent`` 区）= 历史 stage/mode input 契约剥掉
+    ``{mode, input}`` 信封那一层。
+
+    v3 起它**不再硬拦**（advisory/hint）：页面字段表、样例生成、advisory 计数都吃这份；
+    硬校验只剩信封类 + orchestrator 一致性（见 orchestrator_input_schema）。
+    """
+    payload_schema = validate_stage_contract(stage, "input", mode, doc=doc)
+    inner = dict((payload_schema.get("properties") or {}).get("input") or {})
+    inner.setdefault("type", "object")
+    inner["$defs"] = payload_schema.get("$defs") or {}
+    return inner
+
+
+def wire_input_schema(stage: str, mode: str | None = None, doc: dict | None = None) -> dict:
+    """下发 payload 的完整 wire 形状：``{mode, input:{orchestrator, agent}}``。
+
+    用于测试与文档对账；运行期的硬校验不走整份 schema（agent 区是 advisory）。
+    """
+    source = doc or contracts_doc()
+    stage_doc = source["stages"][stage]
+    mode_part: dict = {"type": "string"}
+    if mode:
+        mode_part = {"enum": [mode]}
+    elif stage_doc.get("modes"):
+        mode_part = {"enum": list(stage_doc["modes"])}
+    return {
+        "$defs": source["$defs"],
+        "type": "object",
+        "required": ["mode", "input"],
+        "properties": {
+            "mode": mode_part,
+            "input": {
+                "type": "object",
+                "required": ["orchestrator"],
+                "properties": {
+                    "orchestrator": orchestrator_input_schema(),
+                    "agent": {k: v for k, v in agent_input_schema(stage, mode, doc=source).items() if k != "$defs"},
+                },
+            },
+        },
+    }

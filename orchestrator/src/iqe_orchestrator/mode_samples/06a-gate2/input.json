@@ -1,5 +1,5 @@
 {
-  "task_id": "demo-task-internal",
+  "task_id": "task_20261125091203181234567890123457_bc23de45f678bc89_0",
   "build": 1243,
   "source": "mock-jenkins",
   "job": "os-staging-image",
@@ -20,7 +20,7 @@
   "loop_seq": 1,
   "requested_focus": null,
   "remediation": {
-    "task_id": "demo-task-internal",
+    "task_id": "task_20261125091203181234567890123457_bc23de45f678bc89_0",
     "fixed": true,
     "change_type": "script",
     "target": "ci/scripts/staging_install.sh",
@@ -42,7 +42,7 @@
     ]
   },
   "reproduction": {
-    "task_id": "demo-task-internal",
+    "task_id": "task_20261125091203181234567890123457_bc23de45f678bc89_0",
     "mode": "verify",
     "reproducible": "yes",
     "attempts": 3,

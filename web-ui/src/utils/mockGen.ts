@@ -112,8 +112,9 @@ function typeMatches(value: unknown, type: string): boolean {
 }
 
 /**
- * 本机预校验：必填、类型、枚举、可空、const 固定值，以及「契约里没有的字段」。
- * 后端接口补齐后这套规则仍然有用——先在本机报错，省一次被拒的往返。
+ * 本机预校验（v3：advisory 口径）：必填、类型、枚举、可空、const 固定值，以及「契约里没有的字段」。
+ * 全部只出 warn——v3 起业务 input 字段按需填写，服务端与 agent 都不因这些拒收；
+ * 这里的提示与后端回执里的 ``advisory_warnings`` 是同一件事的本机预览。
  */
 export function validateMockInput(
   input: Record<string, unknown>,
@@ -125,24 +126,24 @@ export function validateMockInput(
   for (const f of fields) {
     const has = Object.prototype.hasOwnProperty.call(input, f.name);
     if (!has) {
-      if (f.required) issues.push({ field: f.name, message: t("util.mockRequiredMissing"), level: "error" });
+      if (f.required) issues.push({ field: f.name, message: t("util.mockRequiredMissing"), level: "warn" });
       continue;
     }
     const v = input[f.name];
     if (v === null) {
       if (f.nullable === false)
-        issues.push({ field: f.name, message: t("util.mockNullNotAllowed"), level: "error" });
+        issues.push({ field: f.name, message: t("util.mockNullNotAllowed"), level: "warn" });
       continue;
     }
     if (!typeMatches(v, f.type)) {
-      issues.push({ field: f.name, message: t("util.mockWrongType", { type: f.type }), level: "error" });
+      issues.push({ field: f.name, message: t("util.mockWrongType", { type: f.type }), level: "warn" });
       continue;
     }
     if (f.enum && f.enum.length && !f.enum.some((e) => e === v)) {
       issues.push({
         field: f.name,
         message: t("util.mockEnumOnly", { values: f.enum.map((e) => JSON.stringify(e)).join(" / ") }),
-        level: "error",
+        level: "warn",
       });
       continue;
     }
