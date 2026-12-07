@@ -1,5 +1,5 @@
 {
-  "task_id": "demo-task-external",
+  "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
   "build": 1223,
   "source": "mock-jenkins",
   "job": "os-staging-test",
@@ -12,7 +12,7 @@
     "locked_resource": "sut-gfx1151-01",
     "family": "driver:crash",
     "component": "driver",
-    "scan_id": "scan-demo-demo-task-external",
+    "scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0F",
     "branch": "master",
     "duration_s": 1012,
     "started_at": "2026-11-25T04:20:00Z"

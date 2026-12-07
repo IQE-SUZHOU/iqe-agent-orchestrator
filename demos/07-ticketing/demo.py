@@ -94,7 +94,7 @@ SUMMARY = {"create": ["ticket_status", "priority", "external_key"]}
 
 SAMPLE = {
     "create": {
-        "task_id": "demo-task-external",
+        "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -111,7 +111,7 @@ SAMPLE = {
         "signal": "error",
         "path": "external",
         "reproduction": {
-            "task_id": "demo-task-external",
+            "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
             "mode": "evidence",
             "reproducible": "yes",
             "attempts": 2,
@@ -149,7 +149,7 @@ SAMPLE = {
             "repro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
         },
         "regression": {
-            "task_id": "demo-task-external",
+            "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
             "mode": "bisect",
             "is_regression": True,
             "baseline": "staging-pass-2026-11-24",

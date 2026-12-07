@@ -161,7 +161,7 @@ SUMMARY = {
 
 SAMPLE = {
     "gate1": {
-        "task_id": "demo-task-external",
+        "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -270,7 +270,7 @@ SAMPLE = {
         },
     },
     "gate3": {
-        "task_id": "demo-task-external",
+        "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -291,7 +291,7 @@ SAMPLE = {
         "loop_seq": 1,
         "requested_focus": None,
         "reproduction": {
-            "task_id": "demo-task-external",
+            "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
             "mode": "evidence",
             "reproducible": "yes",
             "attempts": 2,
@@ -329,7 +329,7 @@ SAMPLE = {
             "repro attempt 2: 同一错误簇复现，dmesg 尾部 Oops 一致",
         },
         "regression": {
-            "task_id": "demo-task-external",
+            "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
             "mode": "bisect",
             "is_regression": True,
             "baseline": "staging-pass-2026-11-24",
@@ -353,7 +353,7 @@ SAMPLE = {
             "notes": ["二分 3 轮定位到单提交"],
         },
         "ticketing": {
-            "task_id": "demo-task-external",
+            "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
             "backend": "jira-mock",
             "external_key": "OST-1654",
             "url": "http://jira.mock/browse/OST-1654",
@@ -407,7 +407,7 @@ SAMPLE = {
                 "backend": "jira-mock",
                 "autocreate": True,
                 "project_key": "OST",
-                "task_id": "demo-task-external",
+                "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
                 "signature": "driver:crash:877804487963",
                 "scenario": "new_failure",
                 "dedup_source": "none",

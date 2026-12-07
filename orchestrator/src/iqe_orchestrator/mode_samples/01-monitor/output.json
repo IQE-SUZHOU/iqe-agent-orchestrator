@@ -1,8 +1,8 @@
 {
-  "scan_id": "scan-demo-demo-task-external",
+  "scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0F",
   "observations": [
     {
-      "obs_id": "obs-scan-demo-demo-task-external-1221",
+      "obs_id": "obs-01J8ZQ4V7K2M9XN3TPEYB6RD0F-1221",
       "source": "mock-jenkins",
       "job": "os-staging-image",
       "build": 1221,
@@ -20,7 +20,7 @@
       }
     },
     {
-      "obs_id": "obs-scan-demo-demo-task-external-1222",
+      "obs_id": "obs-01J8ZQ4V7K2M9XN3TPEYB6RD0F-1222",
       "source": "mock-jenkins",
       "job": "os-staging-boot",
       "build": 1222,
@@ -38,7 +38,7 @@
       }
     },
     {
-      "obs_id": "obs-scan-demo-demo-task-external-1223",
+      "obs_id": "obs-01J8ZQ4V7K2M9XN3TPEYB6RD0F-1223",
       "source": "mock-jenkins",
       "job": "os-staging-test",
       "build": 1223,
@@ -63,7 +63,7 @@
         "locked_resource": "sut-gfx1151-01",
         "family": "driver:crash",
         "component": "driver",
-        "scan_id": "scan-demo-demo-task-external",
+        "scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0F",
         "branch": "master",
         "duration_s": 1012,
         "started_at": "2026-11-25T04:20:00Z"
