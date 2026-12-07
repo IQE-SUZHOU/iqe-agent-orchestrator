@@ -21,11 +21,12 @@ from iqe_orchestrator.common import jenkins
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.contracts import (
     STAGES,
+    agent_input_schema,
     is_valid_mode,
+    is_wire_input,
     mode_authority,
     path_matrix,
     stage_modes,
-    validate_stage_contract,
 )
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
@@ -1019,8 +1020,10 @@ async def api_inject(req: InjectRequest):
     #
     # * ``bad_command``：mode 不存在 → broker 无绑定可路由 → Basic.Return，编排层补死信行
     #   （``reason=unroutable_command``）。消息**不会**进 q.dlq，这是 L1。
-    # * ``bad_payload``：mode 真实存在、input 给空对象 → agent 侧契约校验拒收 → nacked → q.dlq
-    #   （``reason=contract_violation``）。这条是拆分前 bad_command 的效果，留着继续演 L3。
+    # * ``bad_payload``：mode 真实存在、input 给成 orchestrator.task_id 故意不一致的两段式
+    #   → agent 侧硬拒收（防串线条款，方案 §6.3）→ nacked → q.dlq
+    #   （``reason=orchestrator_task_mismatch``）。v3 起业务字段是 advisory，
+    #   空对象不再进死信——演练必须用硬类，这条继续演 L3。
     # * ``duplicate_command``：真 mode + 完整 input，同 ``idempotency_key`` 投多次，演幂等。
     bad_payload = req.kind == "bad_payload"
     mode = (
@@ -1035,7 +1038,7 @@ async def api_inject(req: InjectRequest):
     payload = {
         "mode": mode,
         "input": (
-            {}
+            {"orchestrator": {"task_id": f"mismatch-{task_id[-6:]}"}, "agent": {}}
             if bad_payload
             else {
                 "task_id": task_id,
@@ -1045,9 +1048,9 @@ async def api_inject(req: InjectRequest):
                 "rca": "test",
                 "confidence": 0.7,
                 "key_frames": ["frame-1"],
-                # reviewer.gate1 的 required 里有这三个「上游产物」字段（值可空，但键必须在）。
-                # 少一个键 → agent 侧 runtime 判 contract_violation 进 DLQ，
-                # `duplicate_command` 就变成「必然被拒收」，幂等那条集成测试也就测不到幂等了。
+                # reviewer.gate1 的 hint 契约里有这三个「上游产物」字段（值可空，但键要给齐）。
+                # v3 起缺键不再拒收，但剧本会拿 garbage 当输入、出参契约告警，
+                # 「必然被拒收」就测不到幂等了——duplicate_command 演练要保证字段完整。
                 "component": "driver",
                 "path": "/var/log/kern.log",
                 "signature": f"driver:crash:{task_id[-6:]}",
@@ -1117,40 +1120,46 @@ class MockSendRequest(BaseModel):
     input: dict | None = None
     task_id: str | None = None
     scenario: str | None = None
-    #: true = 跳过服务端契约校验直接投，用来演练 DLQ 路径
+    #: true = 跳过 advisory 业务对照（硬类——mode 归属/契约可用性——不受豁免）
     skip_validation: bool = False
     #: 等 agent 回结果的上限（秒）；被拒收时不会等满（见 dispatch.send_probe）
     timeout_s: float | None = None
 
 
-def _mock_contract_errors(stage: str, mode: str, data: dict) -> list[dict]:
-    """mode 归属 + input 形状，返回前端 ``contract_errors`` 形状（``{path, message}``）。
+def _mock_contract_problems(stage: str, mode: str, data: dict) -> tuple[list[dict], list[dict]]:
+    """v3 预检分两类：返回 ``(hard, advisory)``，形状都是前端用的 ``{path, message}``。
 
-    ``validate_stage_contract(stage, "input", mode)`` 给的是**信封载荷**的 schema
-    （``{mode, input:{...}}``），页面上编辑的只是 ``input`` 那一层，
-    所以要取 ``properties.input`` 再校验，并把 ``$defs`` 带上，否则 ``$ref`` 解析不了。
+    * hard（→ 422，一条都不发）：mode 归属、契约文档不可用——这是「连投给谁都不知道」
+      的错误，投递出去只会变成 unroutable/DLQ 噪声；``skip_validation`` 也不救这类。
+    * advisory（→ 200，照常投递）：业务区形状偏差——v3 起业务字段按需填写，
+      服务端不再替 agent 拒收，只把问题回显给页面标黄。
+      两段式 input（含 orchestrator/agent 区）只校验其 agent 区；orchestrator 区原样透传，
+      可以故意与信封不一致，演练 agent 侧硬拒收（进 DLQ 的合法路径，见 inject）。
+
+    ``agent_input_schema`` 给的是 wire ``input.agent`` 业务区的 schema（原 stage/mode
+    input 契约剥掉 ``{mode, input}`` 信封那一层），``$defs`` 已带上，``$ref`` 可解析。
     """
     if not is_valid_mode(stage, mode):
-        return [
-            {
-                "path": "mode",
-                "message": f"{stage} 没有 {mode or '（空）'} 这个模式，可用：{'、'.join(stage_modes(stage))}",
-            }
-        ]
+        return (
+            [
+                {
+                    "path": "mode",
+                    "message": f"{stage} 没有 {mode or '（空）'} 这个模式，可用：{'、'.join(stage_modes(stage))}",
+                }
+            ],
+            [],
+        )
     try:
-        schema = validate_stage_contract(stage, "input", mode)
+        schema = agent_input_schema(stage, mode)
     except Exception as exc:  # 契约文档本身出问题（stage 不存在 / 文档坏了）
-        return [
-            {"path": "mode", "message": f"取不到 {stage}.{mode} 的 input 契约：{str(exc)[:200]}"}
-        ]
-    inner = dict((schema.get("properties") or {}).get("input") or {})
-    inner.setdefault("$defs", schema.get("$defs") or {})
-    validator = jsonschema.validators.validator_for(inner)(inner)
-    out = []
-    for err in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))[:8]:
+        return [{"path": "mode", "message": f"取不到 {stage}.{mode} 的 input 契约：{str(exc)[:200]}"}], []
+    business = (data.get("agent") or {}) if is_wire_input(data) else data
+    validator = jsonschema.validators.validator_for(schema)(schema)
+    advisories = []
+    for err in sorted(validator.iter_errors(business), key=lambda e: list(e.absolute_path))[:8]:
         path = ".".join(str(p) for p in err.absolute_path) or "input"
-        out.append({"path": path, "message": str(err.message)[:300]})
-    return out
+        advisories.append({"path": path, "message": str(err.message)[:300]})
+    return [], advisories
 
 
 @app.post("/api/dev/agents/{stage}/send")
@@ -1166,13 +1175,16 @@ async def api_mock_send(stage: str, req: MockSendRequest):
     if stage not in STAGES:
         raise HTTPException(404, f"未知的 stage：{stage}（可用：{'、'.join(STAGES)}）")
     data = req.input or {}
-    problems = _mock_contract_errors(stage, req.mode, data)
-    if problems and not req.skip_validation:
-        # 先校验后投递：不通过就一条都不发，避免往 DLQ 灌垃圾（那是运维最烦的噪声来源）
+    hard, advisories = _mock_contract_problems(stage, req.mode, data)
+    if hard:
+        # 硬类不过一条都不发：mode 归属错误投出去只会变成 unroutable/DLQ 噪声。
+        # 业务字段（agent 区）v3 起不再拦——advisory 只回显，页面标黄。
         return JSONResponse(
             status_code=422,
-            content={"detail": "契约校验未通过，未投递", "contract_errors": problems},
+            content={"detail": "硬校验未通过，未投递", "contract_errors": hard},
         )
+    if req.skip_validation:
+        advisories = []  # 跳过的是 advisory 对照；硬类不受 skip_validation 豁免
     if RT.gw is None or RT.bus is None:
         raise HTTPException(503, "编排层尚未连上消息总线，无法投递（/readyz 现在应该也是未通过）")
     if RT.db is None:
@@ -1256,8 +1268,8 @@ async def api_mock_send(stage: str, req: MockSendRequest):
         ],
         "dlq_rows": probe["dlq_rows"],
         "dlq_reason": probe["dlq_reason"],
-        # 跳过校验投出去时，把服务端本会拦下的问题一并回显：页面能解释「为什么进 DLQ」
-        "contract_errors": problems,
+        # v3：业务字段按需填写——这里回显 advisory（agent 侧也计同样的数），页面标黄不拦
+        "advisory_warnings": advisories,
         "stage_runs": [
             {
                 "stage": r.get("stage") or stage,
