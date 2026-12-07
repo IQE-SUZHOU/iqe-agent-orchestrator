@@ -19,6 +19,7 @@
 import {
   NODES, BY_ID, EDGES, PATHS, SCENARIOS, WORLD, queueIn, ports, dlqPoints, makePath, WALK_SPEED,
 } from "./data.js";
+import { isEn, t } from "./i18n.js";
 
 const ORCH = "orchestrator"; // 保留字：result 帧的落点不是 agent
 const DLQ_NODE = "q.dlq";    // 保留字：死信井（与后端常量同名）
@@ -144,7 +145,7 @@ export class Live {
     this._openWs();
     this._freshTimer = setInterval(() => {
       if (this.source === "live" && nowMs() - this.lastFrameAt > FRESH_MS) {
-        this._setSource("mirror", `接口 ${((nowMs() - this.lastFrameAt) / 1000).toFixed(0)}s 没来帧`, "帧超时");
+        this._setSource("mirror", t("msg.staleFrame", { sec: ((nowMs() - this.lastFrameAt) / 1000).toFixed(0) }), t("msg.frameTimeout"));
       }
     }, 1000);
   }
@@ -174,7 +175,7 @@ export class Live {
     ws.onopen = () => {
       this.everConnected = true;
       this._send({ type: "subscribe", topics: ["topology", "agent_metrics", "flow", "node_status", "dlq"], interval_ms: 1000 });
-      this._setSource("live", "WebSocket 已连接", "");
+      this._setSource("live", t("msg.wsConnected"), "");
       if (this._pollTimer) { clearInterval(this._pollTimer); this._pollTimer = null; }
     };
     ws.onmessage = (e) => {
@@ -187,13 +188,13 @@ export class Live {
     ws.onclose = () => {
       this._ws = null;
       if (this.source === "live") {
-        this._setSource("mirror", `WebSocket 断开 · 显示 ${((nowMs() - this.lastFrameAt) / 1000).toFixed(0)}s 前的真值`, "重连中");
+        this._setSource("mirror", t("msg.wsLost", { sec: ((nowMs() - this.lastFrameAt) / 1000).toFixed(0) }), t("msg.reconnecting"));
       }
       this._retry();
     };
     ws.onerror = () => {
-      this.lastError = "WS /ws/bigscreen 连接失败";
-      if (!this.everConnected) this._setSource("error", "接口连不上", "本页面在演示模拟下不会自动启用真数据");
+      this.lastError = t("msg.wsFail");
+      if (!this.everConnected) this._setSource("error", t("msg.apiDown"), t("msg.demoNoLive"));
     };
   }
 
@@ -218,11 +219,11 @@ export class Live {
       this.lastFrameAt = nowMs();
       this._snapshot(d);
       if (!this.connected) {
-        this._setSource("mirror", `轮询快照 · 每 ${(POLL_MS / 1000)}s`, "WS 未连接");
+        this._setSource("mirror", t("msg.polling", { sec: POLL_MS / 1000 }), t("msg.wsNotConnected"));
       }
     } catch (err) {
-      this.lastError = `GET /api/bigscreen/snapshot 失败：${err?.message ?? err}`;
-      if (!this.everConnected) this._setSource("error", "接口读不到", this.lastError);
+      this.lastError = t("msg.snapshotFail", { err: err?.message ?? err });
+      if (!this.everConnected) this._setSource("error", t("msg.apiUnreadable"), this.lastError);
     }
   }
 
@@ -238,20 +239,20 @@ export class Live {
       const diff = [];
       for (const n of NODES) {
         const m = remote.get(n.modeKey);
-        if (!m) { diff.push(`后端没有 ${n.modeKey}`); continue; }
-        if (m.x !== n.x || m.y !== n.y) diff.push(`${n.modeKey} 楼位不同（后端 ${m.x},${m.y} / 本机 ${n.x},${n.y}）`);
+        if (!m) { diff.push(t("msg.topoMissing", { mode: n.modeKey })); continue; }
+        if (m.x !== n.x || m.y !== n.y) diff.push(t("msg.topoPos", { mode: n.modeKey, bx: m.x, by: m.y, lx: n.x, ly: n.y }));
       }
-      for (const m of remote.keys()) if (!MODE_TO_ID[m]) diff.push(`后端多出的 mode：${m}`);
+      for (const m of remote.keys()) if (!MODE_TO_ID[m]) diff.push(t("msg.topoExtra", { mode: m }));
       if (flowEdges.length && flowEdges.length !== EDGES.filter((e) => !e.rework).length) {
-        diff.push(`边数不同（后端 ${flowEdges.length} / 本机 ${EDGES.filter((e) => !e.rework).length}）`);
+        diff.push(t("msg.topoEdges", { remote: flowEdges.length, local: EDGES.filter((e) => !e.rework).length }));
       }
       this.topoDiff = diff;
       if (diff.length) {
-        this.pushEvent("source", "a1", `拓扑与后端有 ${diff.length} 处不同：${diff[0]}`, null);
-        this._setSource(this.source, `拓扑差异 ${diff.length} 处`, diff.slice(0, 3).join("；"));
+        this.pushEvent("source", "a1", t("msg.topoDiffEvent", { n: diff.length, first: diff[0] }), null);
+        this._setSource(this.source, t("msg.topoDiffSource", { n: diff.length }), diff.slice(0, 3).join(isEn() ? "; " : "；"));
       }
     } catch (err) {
-      this.lastError = `GET /api/workflows/modes 失败：${err?.message ?? err}`;
+      this.lastError = t("msg.modesFail", { err: err?.message ?? err });
     }
   }
 
@@ -274,7 +275,7 @@ export class Live {
       case "topology": break; // 拓扑用 GET /api/workflows/modes 校验，这里不重复消费
       case "error":
         this.lastError = `${f.code ?? "error"}: ${f.detail ?? ""}`;
-        this.pushEvent("error", "a1", `后端拒绝：${this.lastError}`, null);
+        this.pushEvent("error", "a1", t("msg.backendRejected", { err: this.lastError }), null);
         break;
       default: break;
     }
@@ -350,8 +351,9 @@ export class Live {
         this._seenProcess.add(`${it.mode_key}|${sid}`);
         if (this._seenProcess.size > 2000) this._seenProcess.clear();
         const tk = st.dispatchId;
-        this.pushEvent("process", id,
-          `${BY_ID[id].label} 开始处理 ${sid}${tk ? `（批次 ${tk.slice(-16)}）` : "（legacy 无批次段）"}`, sid);
+        this.pushEvent("process", id, tk
+          ? t("msg.processingBatch", { name: BY_ID[id].label, id: sid, tail: tk.slice(-16) })
+          : t("msg.processingLegacy", { name: BY_ID[id].label, id: sid }), sid);
       }
     }
   }
@@ -380,23 +382,23 @@ export class Live {
       const outcome = it.outcome ?? null;
       const scenario = scenarioOf(it.scenario_hint, it.from_mode, outcome);
       const latency = typeof it.latency_ms === "number" ? it.latency_ms : null;
-      const caseId = sid ?? "（无 task_id）";
+      const caseId = sid ?? t("msg.noTaskId");
 
       if (kind === "command") {
         const toId = MODE_TO_ID[it.to_mode];
         if (!toId) {
           // 收件方都对不上 12 个 mode，就没法在街上画它：只留日志，不编位置
-          this.pushEvent("dispatch", fromId ?? "a1", `${caseId} 投递 · 收件方不认识（${it.from_mode}→${it.to_mode || "?"}）`, caseId);
+          this.pushEvent("dispatch", fromId ?? "a1", t("msg.dispatchUnknown", { id: caseId, from: it.from_mode, to: it.to_mode || "?" }), caseId);
           continue;
         }
         const fromOrch = it.from_mode === ORCH || !fromId;
         const edge = fromOrch ? null : (EDGE_BY_MODE.get(`${it.from_mode}→${it.to_mode}`) ?? EDGES.find((e) => e.id === it.edge_id));
         const path = edge ? PATHS[edge.id] : entryPath(toId);
-        const tail = latency != null ? ` · 上一跳 ${Math.round(latency)}ms` : "";
+        const tail = latency != null ? t("msg.hopLatency", { ms: Math.round(latency) }) : "";
         this._spawnCourier(path, { id: caseId, scenario }, edge?.rework ? "rework" : "normal", toId);
-        const where = fromOrch ? "编排层驿站" : BY_ID[fromId].label;
+        const where = fromOrch ? t("msg.orchStation") : BY_ID[fromId].label;
         this.pushEvent(edge?.rework ? "warn" : "dispatch", toId,
-          `${caseId} ${where} → ${BY_ID[toId].label}${edge?.tag ? ` · ${edge.tag}` : ""}${tail}`, caseId);
+          t("msg.dispatchLine", { id: caseId, from: where, to: BY_ID[toId].label, tag: edge?.tag ? ` · ${edge.tag}` : "", tail }), caseId);
         continue;
       }
 
@@ -408,10 +410,13 @@ export class Live {
           st.status = light;
           st.lastDecision = outcome ?? st.lastDecision;
         }
-        const label = outcome === "ok" ? "回传" : outcome === "blocked" ? "等待补料" : outcome === "expired" ? "超时" : outcome === "dlq" ? "拒收" : "回传";
+        const label = outcome === "blocked" ? t("msg.replyBlocked") : outcome === "expired" ? t("msg.replyExpired") : outcome === "dlq" ? t("msg.replyDlq") : t("msg.replyOk");
         if (fromId && outcome !== "dlq") this._spawnCourier(returnPath(fromId), { id: caseId, scenario }, "return", null);
         this.pushEvent(fromId === "a9" ? "done" : "result", fromId ?? "a1",
-          `${caseId} ${BY_ID[fromId]?.label ?? it.from_mode} → 编排层 · ${label}${latency != null ? ` · ${Math.round(latency)}ms` : ""}`, caseId);
+          t("msg.replyLine", {
+            id: caseId, name: BY_ID[fromId]?.label ?? it.from_mode, label,
+            lat: latency != null ? ` · ${Math.round(latency)}ms` : "",
+          }), caseId);
         continue;
       }
 
@@ -429,7 +434,7 @@ export class Live {
     for (const it of items) {
       const fromId = MODE_TO_ID[it.mode_key ?? ""] ?? NODES.find((n) => n.agent === it.stage)?.id ?? "a1";
       const sid = it.task_id ?? it.case_id ?? "?";
-      this.pushEvent("dlq", fromId, `死信 ${sid} · ${it.stage ?? "?"} · ${it.reason ?? "原因未给出"}`, sid);
+      this.pushEvent("dlq", fromId, t("msg.dlqEvent", { id: sid, stage: it.stage ?? "?", reason: it.reason ?? t("msg.reasonUnknown") }), sid);
       this.stats.dlq = num(it.total, this.stats.dlq + 1);
     }
   }
@@ -475,22 +480,22 @@ export class Live {
   get sourceState() {
     const age = this.lastFrameAt ? Math.round((nowMs() - this.lastFrameAt) / 1000) : null;
     const srcText = {
-      live: "实时接口", mirror: "本机镜像", error: "接口异常", connecting: "正在连接口",
+      live: t("src.live"), mirror: t("src.mirror"), error: t("src.error"), connecting: t("src.connecting"),
     }[this.source] ?? this.source;
     const real = this.source === "live" || this.source === "mirror";
     return {
       source: this.source,
       badge: srcText,
       realCounts: real,
-      note: age == null ? "" : `${age}s 前`,
+      note: age == null ? "" : t("msg.age", { sec: age }),
       detail: [
         this.lastError || "",
-        this.topoDiff.length ? `拓扑差异 ${this.topoDiff.length} 处：${this.topoDiff.join("；")}` : "",
+        this.topoDiff.length ? t("msg.topoDiffDetail", { n: this.topoDiff.length, list: this.topoDiff.join(isEn() ? "; " : "；") }) : "",
         `agent ${this.agentCount.got}/${this.agentCount.want}`,
         this.totals
-          ? `任务 ${this.totals.tasks ?? "—"} · 子任务 ${this.totals.tasks ?? this.totals.cases} · dlq ${this.totals.dlq}`
-          : "无 totals",
-        `topology ${this.topologyVersion || "未知"}`,
+          ? t("msg.totals", { tasks: this.totals.tasks ?? "—", subs: this.totals.tasks ?? this.totals.cases, dlq: this.totals.dlq })
+          : t("msg.noTotals"),
+        t("msg.topologyVersion", { v: this.topologyVersion || t("msg.topologyUnknown") }),
         this._brokerLine(),
       ].filter(Boolean).join("\n"),
     };
@@ -516,13 +521,13 @@ export class Live {
         if (stale) continue; // 超时收掉：不给收件室打脉冲，免得把「没落地」演成「送到了」
         if (c.kind === "dlq") {
           this.emit({ type: "dlq-arrive", node: "dlq", caseId: c.msg.id });
-          this.pushEvent("dlq", "a1", `${c.msg.id} 落入死信回收井 q.dlq`, c.msg.id);
+          this.pushEvent("dlq", "a1", t("msg.dlqWell", { id: c.msg.id }), c.msg.id);
         } else if (c.kind === "return") {
           // 回巢驿使走到马路口就退场：不给收件室打脉冲，那会演成「送到了别的办公室」
         } else {
           const target = this.nodes[c.target];
           if (target) target.inQueue.push(c.msg);
-          this.pushEvent("deliver", c.target, `${c.msg.id} 送达收件室（真实投递，动画为本机回放）`, c.msg.id);
+          this.pushEvent("deliver", c.target, t("msg.deliverReal", { id: c.msg.id }), c.msg.id);
           this.emit({ type: "arrive", node: c.target, caseId: c.msg.id, scenario: c.msg.scenario });
         }
       }
@@ -536,7 +541,7 @@ export class Live {
     this._seenProcess.clear();
     for (const n of NODES) { const st = this.nodes[n.id]; st.recentEvents = []; st.inQueue = []; }
     this.emit({ type: "reset" });
-    this.pushEvent("source", "a1", "已清本机动画与事件流；后端累计计数不受影响", null);
+    this.pushEvent("source", "a1", t("msg.resetDone"), null);
   }
 
   pushEvent(type, nodeId, text, caseId) {
@@ -552,28 +557,28 @@ export class Live {
   /* ---------- 控制台的注入入口：实时层一律拒绝 ---------- */
 
   inject() {
-    this.pushEvent("error", "a1", "实时数据源下不注入案件：注入请走 IQE 工作台的「点我试试」或后端 /api/ops/inject", null);
+    this.pushEvent("error", "a1", t("msg.noInjectLive"), null);
     return null;
   }
 
   injectPoison() {
-    this.pushEvent("error", "a1", "实时数据源下不造毒消息：真死信请让 agent 拒收一条真消息", null);
+    this.pushEvent("error", "a1", t("msg.noPoisonLive"), null);
     return null;
   }
 
   /** 「读的是哪个 broker」：两台大屏数字不同，先比这一行（节点名是硬身份，IP 可能是 port-forward） */
   _brokerLine() {
-    if (this.broker.reachable == null) return "broker 未知";
-    if (!this.broker.reachable) return "broker 不可达";
+    if (this.broker.reachable == null) return t("msg.brokerUnknown");
+    if (!this.broker.reachable) return t("msg.brokerUnreachable");
     const id = this.broker.identity || {};
     const c = id.counts || {};
-    const bits = [id.node || id.mgmt_url || "身份未知"];
+    const bits = [id.node || id.mgmt_url || t("msg.brokerIdentityUnknown")];
     // 账号只有 management 标签时读不到 /api/nodes，后端会退到 cluster_name 顶节点名 —— 这句得让人看见
-    if (id.identity_source === "cluster_name") bits.push("（按集群名识别）");
-    if (id.same_host_as_amqp === false) bits.push("⚠ 管理口与 AMQP 不同主机");
-    if (c.total != null) bits.push(`队列 ${c.expected ?? "?"}/${c.expected_total ?? "?"} 该有、共 ${c.total} 条`);
-    if (c.unexpected?.length) bits.push(`遗留 ${c.unexpected.length} 条`);
-    if (c.consistency && c.consistency !== "ok") bits.push(`口径 ${c.consistency}`);
+    if (id.identity_source === "cluster_name") bits.push(t("msg.brokerCluster"));
+    if (id.same_host_as_amqp === false) bits.push(t("msg.brokerHostWarn"));
+    if (c.total != null) bits.push(t("msg.brokerQueues", { expected: c.expected ?? "?", total: c.expected_total ?? "?", n: c.total }));
+    if (c.unexpected?.length) bits.push(t("msg.brokerStale", { n: c.unexpected.length }));
+    if (c.consistency && c.consistency !== "ok") bits.push(t("msg.brokerConsistency", { value: c.consistency }));
     return bits.join(" · ");
   }
 

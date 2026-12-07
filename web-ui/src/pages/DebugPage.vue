@@ -4,6 +4,7 @@ import { useMessage } from "naive-ui";
 import { ApiError, api } from "../api/client";
 import type { AgentContractItem, MockSendRequest, MockSendResult } from "../api/types";
 import { AGENT_CONTRACTS } from "../data/agent-contracts";
+import { agentLabel, agentSummary } from "../data/agentText";
 import { formatJson } from "../utils/jsonCheck";
 import {
   clearHistory,
@@ -419,9 +420,9 @@ const OUTCOME_KEYS: Record<SendRecord["outcome"], string> = {
             <div class="who">
               <div class="name-line">
                 <span class="mode mono">{{ m.modeKey }}</span>
-                <span class="label aux">{{ m.label }}</span>
+                <span class="label aux">{{ agentLabel(m) }}</span>
               </div>
-              <p class="summary aux">{{ m.summary }}</p>
+              <p class="summary aux">{{ agentSummary(m) }}</p>
             </div>
             <div class="queues">
               <button type="button" class="qbtn" @click="openDlg(m)">
@@ -474,7 +475,7 @@ const OUTCOME_KEYS: Record<SendRecord["outcome"], string> = {
         <div class="card">
           <div class="card-head">
             <div class="card-title">
-              <span class="t18">{{ current.label }}</span>
+              <span class="t18">{{ agentLabel(current) }}</span>
               <code class="mono t14">{{ current.modeKey }}</code>
               <button type="button" class="x" :aria-label="t('common.close')" @click="dlgOpen = false">×</button>
             </div>
@@ -487,7 +488,7 @@ const OUTCOME_KEYS: Record<SendRecord["outcome"], string> = {
               </button>
             </div>
           </div>
-          <p class="lead">{{ current.summary }}</p>
+          <p class="lead">{{ agentSummary(current) }}</p>
 
           <div class="editor">
             <div class="editor-bar">

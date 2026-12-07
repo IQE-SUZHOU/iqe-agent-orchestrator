@@ -13,6 +13,7 @@ import {
   type AgentContractField,
   type ContractDirection,
 } from "../data/agent-contracts";
+import { agentDuties, agentLabel, agentSummary } from "../data/agentText";
 import { checkJson, formatJson, type CheckLevel } from "../utils/jsonCheck";
 import { t } from "../i18n";
 
@@ -198,6 +199,9 @@ const active = computed(
   () => AGENTS.value.find((a) => a.key === activeKey.value) ?? AGENTS.value[0] ?? AGENT_CONTRACTS[0],
 );
 
+/** 职责条目：en 模式查词典（dicts/agentMeta.ts），zh 模式用接口原文 */
+const activeDuties = computed(() => agentDuties(active.value));
+
 /** 当前模式的默认字段表（后端给；本地兜底时为空） */
 const activeFields = computed<AgentContractField[]>(() => {
   const both = active.value.fields;
@@ -377,7 +381,7 @@ function validateAll() {
   dir.value = first.dir;
   dlgOpen.value = true;
   message.warning(
-    t("agentSettings.issuesFound", { n: bad.length, name: target?.label ?? first.key }),
+    t("agentSettings.issuesFound", { n: bad.length, name: target ? agentLabel(target) : first.key }),
   );
   nextTick(gotoIssue);
 }
@@ -453,7 +457,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
             <div class="name-line">
               <Icon :name="a.icon" :size="16" />
               <span v-if="a.order" class="order mono">{{ a.order }}</span>
-              <span class="label">{{ a.label }}</span>
+              <span class="label">{{ agentLabel(a) }}</span>
               <code class="mode mono">{{ a.key }}</code>
               <span
                 v-if="levels[a.key] !== 'ok'"
@@ -462,7 +466,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
                 :title="stateTitle(levels[a.key])"
               ></span>
             </div>
-            <p class="summary aux">{{ a.summary }}</p>
+            <p class="summary aux">{{ agentSummary(a) }}</p>
           </div>
           <div class="queues">
             <button type="button" class="qbtn" @click="openDlg(a.key, 'input')">
@@ -499,11 +503,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
             <div class="panel-title">
               <h2>
                 <span v-if="active.order" class="h2-order mono">{{ active.order }}</span>
-                {{ active.label }}
+                {{ agentLabel(active) }}
               </h2>
-              <p class="desc">{{ active.summary }}</p>
-              <ul v-if="active.duties?.length" class="duties">
-                <li v-for="d in active.duties" :key="d">{{ d }}</li>
+              <p class="desc">{{ agentSummary(active) }}</p>
+              <ul v-if="activeDuties.length" class="duties">
+                <li v-for="(d, i) in activeDuties" :key="i">{{ d }}</li>
               </ul>
             </div>
             <div class="tags">

@@ -104,10 +104,21 @@ npm run build
   停在面板上切语言不会回换，下一次动作才用新语言。要即时响应得改成存键再渲染，成本不划算。
 - `strategy_text`（巡检计划的人话策略）由后端算好，EN 模式下仍是中文。前端不自己拼，也不在前端翻译。
   要真正双语，需要后端加 `strategy_text_en` 或按 `Accept-Language` 返回。
-- 节点标题/描述、命令面板条目来自后端与 `src/data/agent-contracts.ts` 契约镜像，按 §4 不译。
+- 契约正文（JSON 样例、checks、demo 输出）按 §4 不译；但 12 个 agent 的**展示名/摘要/职责**是人读的界面文案，
+  走 [`../src/i18n/dicts/agentMeta.ts`](../src/i18n/dicts/agentMeta.ts)：zh 用接口原文，en 查词典，缺键退回 `name`（见 `src/data/agentText.ts`）。
+  后端叫 `reporting.subtask`、本地契约镜像叫 `reporting.task`，两个 key 都要备。
 - `SideNav` 的「新建会话」此前是 `New Session`，本次统一为中文「新建会话」/ 英文 "New session"。
 
-## 9. 范围外
+## 9. 静态大屏 `bigscreen3d/`
 
-`web-ui/bigscreen3d/` 是静态大屏（约 450 行中文，不在 SPA 里）。它没接词典，但可以复用同一套信号：
-监听 `window` 上的 `iqe:lang` 事件 + 读同一个 `localStorage["iqe.ui.lang"]`。要翻它请单开分支。
+静态大屏不在 SPA 里（Three.js + importmap，vite 中间件挂 `/bigscreen3d/`），所以自己带一份极简 i18n：
+[`../../bigscreen3d/js/i18n.js`](../../bigscreen3d/js/i18n.js)。
+
+- 词典是扁平表：`"键": ["中文", "English"]`，键前缀按区域分（`top` / `rail` / `side` / `drawer` / `dock` / `msg` / `scene` / `agent` 等）。
+- 偏好与 SPA 共用 `localStorage["iqe.ui.lang"]`，`?lang=zh|en` 同样可覆盖；`readLang()` 优先级与 SPA 一致。
+- 静态 DOM 用 `data-i18n` / `data-i18n-title` / `data-i18n-aria`，启动时 `applyStatic()` 铺一遍；动态文案在 `data.js` / `hud.js` / `sim.js` / `live.js` 里调 `t()`。
+- **语言变化整页重载**：3D 贴图（招牌、面单、徽章）是启动时烘焙的 canvas 纹理，重载比逐个重绘稳；
+  `watchLangReload()` 监听 `storage` 与 `iqe:lang`，URL 显式带 `?lang=` 时固定在 URL 语言、不跟随其他标签页。
+- 3D 场景里的字（`scene.*`）也在同一张表里，`scene.js` 建纹理时取 `t()`。
+
+`web-ui/scripts/i18n_audit.mjs` 只扫 `web-ui/src`，不扫这份静态页；改大屏文案请按上表加键，别在代码里写死中文。
