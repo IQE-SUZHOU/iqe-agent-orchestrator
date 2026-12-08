@@ -14,6 +14,7 @@ gate3（阶段 8b） 工单是否具备可交付质量？        approve / needs
 from __future__ import annotations
 
 import logging
+import random
 from typing import Any
 
 from iqe_agents.common.config import cfg
@@ -238,9 +239,9 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
     gate = str(payload.get("mode") or "gate1")
     src = payload.get("input", {}) or {}
-    case_id = src.get("case_id") or ctx.env.get("case_id")
-    if not case_id:
-        raise Blocked("schema_invalid", f"reviewer 输入缺少 case_id（gate={gate}）")
+    task_id = src.get("task_id") or ctx.env.get("task_id")
+    if not task_id:
+        raise Blocked("schema_invalid", f"reviewer 输入缺少 task_id（gate={gate}）")
     if gate not in ("gate1", "gate2", "gate3"):
         raise Blocked("schema_invalid", f"reviewer 不支持的 gate={gate}")
 
@@ -254,7 +255,13 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         checks, verdict, reason_code = _gate1(
             {**src, "evidence_count": evidence_count}, loop_seq, loop_max
         )
-        decision = str(src.get("path") or "external")
+        # 2026-12-08（jsd_debug）：signal=none 的 path 只是 triage 的缺省兜底（恒 external），
+        # 不是真实分流信号——成功构建一律随机 internal/external，画布两条具名线都被演练；
+        # signal=error 时分诊给了合法路径照用（真实语义与 e2e 确定性不变），路径非法也随机。
+        # 夹具 gate1.decision 覆盖（approve 时）不变。
+        decision = str(src.get("path") or "")
+        if str(src.get("signal") or "") == "none" or decision not in ("internal", "external"):
+            decision = random.choice(("internal", "external"))
     elif gate == "gate2":
         checks, verdict, reason_code = _gate2(
             {**src, "evidence_count": evidence_count}, loop_seq, loop_max
@@ -277,6 +284,13 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         if verdict != "approve":
             requested = [str(x) for x in (spec.get("requested_info") or [])]
 
+    if gate == "gate1" and str(src.get("signal") or "") == "none" and verdict != "approve":
+        # 2026-12-08（jsd_debug）mock 演示口径：成功构建没有分诊内容，机械预检必输
+        # （rca=unknown、无路径），旧规则把 decision 锁成 none——画布接管下任务全部从
+        # fallback 线在闸门 1 结束。现在视为「观测放行」（reason=mock_observe_only），
+        # decision 走上面的随机 internal/external，画布两条具名线都被演练。
+        # signal=error 的真实分诊语义不变。
+        verdict, reason_code = "approve", "mock_observe_only"
     if not _loop_check(loop_seq, loop_max)["pass"]:
         verdict, reason_code = "reject", "loop_exhausted"
     if gate == "gate1" and verdict != "approve":
@@ -304,10 +318,10 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             + [f"requested_info: {r}" for r in requested]
         ),
         {
-            "case_id": case_id,
+            "task_id": task_id,
             "gate": gate,
             "verdict": verdict,
-            "decision": decision,
+            **({"decision": decision} if gate == "gate1" else {}),
             "reason_code": reason_code,
             "loop_seq": loop_seq,
             "checks_failed": [c["id"] for c in checks if not c["pass"]],
@@ -319,20 +333,22 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "reviewer_gate",
         extra={
             "ctx": {
-                "case_id": case_id,
+                "task_id": task_id,
                 "gate": gate,
                 "verdict": verdict,
-                "decision": decision,
+                **({"decision": decision} if gate == "gate1" else {}),
                 "loop_seq": loop_seq,
             }
         },
     )
 
     return {
-        "case_id": case_id,
+        "task_id": task_id,
         "gate": gate,
         "verdict": verdict,
-        "decision": decision,
+        # decision 是闸门 1 独有的分流语义（internal/external/none）；
+        # gate2/3 曾经无差别带出恒为 "none" 的该字段，误导 UI 读成「gate1 判了 none」（2026-12-08 修）。
+        **({"decision": decision} if gate == "gate1" else {}),
         "reason_code": reason_code,
         "requested_info": requested[:10],
         "checks": checks[:20],

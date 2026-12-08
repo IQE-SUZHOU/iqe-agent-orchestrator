@@ -1,17 +1,46 @@
-# 8 个 Agent（monitor / triage / reviewer / remediation / reproduction / regression /
-# ticketing / reporting）：各自独立 Deployment / 独立账号 / 独立队列，互不直连（星型拓扑，只经编排层）。
-# 一个 Agent 承载多个 mode（reviewer 三闸门、reproduction evidence|verify、regression check|bisect、
-# reporting case|daily），mode 由命令载荷里的 payload.mode 决定，队列与账号按 Agent 划分。
-# 同一个镜像不同 command —— 已在 docs/architecture/05 记录为可接受的演示偏离。
+# 12 个 Agent（**一个 mode 一个 Deployment**）：monitor.scan / triage.classify /
+# reviewer.gate1|gate2|gate3 / remediation.fix / reproduction.evidence|verify /
+# regression.check|bisect / ticketing.create / reporting.case。
+# 各自独立 Deployment / 独立 broker 账号 / 独立命令队列+回传队列，互不直连（星型拓扑，只经编排层）。
+#
+# 为什么按 mode 拆而不是一个 stage 一个进程里 if/else 分发：
+# 跨团队对接靠"字段约定"是拦不住人的 —— A 团队把 gate2 的活干成了 gate3 的结论，
+# 报文每个字段都合法。按 mode 拆之后边界落在 broker 权限上：ci_agent_reviewer_gate1 的
+# read 权限只有 q.agent.reviewer.gate1，它**连**不上 gate2 的队列；回传串了 mode，
+# 消费端对账直接 nack 进 q.dlq。详见 docs/architecture/12-队列按mode拆分与跨团队强制边界.md。
+#
+# 三处必须一起改的东西（本文件由 tools/gen_agents_yaml.py 从 bus-queues.json 生成，别手改）：
+#   1) env AGENT_MODE        —— 进程自己认领哪个 mode，取不到就拒绝启动
+#   2) secretKeyRef AMQP_<STAGE>_<MODE> —— 一个 mode 一个账号（ci_agent_<stage>_<mode>）
+#      （Deployment 名字用连字符 agent-<stage>-<mode>：点也合法，但 kubectl 里要转义，没必要）
+#   3) selector 里的 mode 标签 —— 少了它，reviewer 三个 Deployment 的 selector 互相重叠，
+#      谁抢到谁的 Pod 完全看运气（这正是拆分要消灭的那类"看起来在跑"故障）
+#
+# ⛔ 已下线（2026-11-30，已定）：mock agent **不再由本项目部署**，后续由各业务自主对接自己的实现。
+#   集群 ci-triage 里原来的 agent-* Deployment 已 scale 0 → 删除，Namespace 现在只剩
+#   orchestrator + ci-triage-ui(30099)；没有 per-agent Service，删它们不影响任何服务发现。
+#   同时 00-infra.yaml 的 SCHEDULER_ENABLED 已置 "false"（没 agent 接活，定时扫描只会产出
+#   必然失败的 case）。业务接入后自行改回 "true"，或直接 POST /api/scan 触发。
+#   删除前的完整快照：jsd 机器 /home/amd/.backups/ci-triage-agents-20261130/*.yaml。
+#
+# ⚠ 历史现状：Agent 早已不在流水线范围内 ——
+#   deploy/deploy_image.sh 只 apply 00-infra.yaml + 20-orchestrator.yaml，
+#   既不 apply 本文件，也不滚动 / 删除集群里现存的 agent-* Deployment。
+#   这份清单留作**参考实现**（协议 / 队列 / 账号划分的样例），不要 apply 到线上：
+#   apply 会把 12 个 mock agent 重新拉起来，与业务自己的实现抢同一批队列。
+#   ⚠ 2026-12-08 起编排层镜像不再含 agents：本清单里的 image 行只是占位样式，
+#   真要 apply 必须换成自己构建的 agents 镜像（agents/ 目录独立打包）。
+#   本地开发仍可用（scripts/run_local.sh，连同一个 broker）。
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-monitor
+  name: agent-monitor-scan
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: monitor
+    mode: scan
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
@@ -21,11 +50,13 @@ spec:
     matchLabels:
       app: ci-triage-agent
       stage: monitor
+      mode: scan
   template:
     metadata:
       labels:
         app: ci-triage-agent
         stage: monitor
+        mode: scan
         app.kubernetes.io/part-of: ci-triage-demo
     spec:
       imagePullSecrets:
@@ -44,7 +75,7 @@ spec:
                     values:
                       - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-monitor
+        - name: agent-monitor-scan
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-monitor"]
           envFrom:
@@ -54,12 +85,16 @@ spec:
                 name: ci-triage-credentials
           env:
             - name: SVC
-              value: agent-monitor
+              value: agent-monitor.scan
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: scan
             - name: AMQP_URL
               valueFrom:
                 secretKeyRef:
                   name: ci-triage-credentials
-                  key: AMQP_MONITOR
+                  key: AMQP_MONITOR_SCAN
           ports:
             - name: http
               containerPort: 8080
@@ -95,11 +130,12 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-triage
+  name: agent-triage-classify
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: triage
+    mode: classify
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
@@ -109,11 +145,13 @@ spec:
     matchLabels:
       app: ci-triage-agent
       stage: triage
+      mode: classify
   template:
     metadata:
       labels:
         app: ci-triage-agent
         stage: triage
+        mode: classify
         app.kubernetes.io/part-of: ci-triage-demo
     spec:
       imagePullSecrets:
@@ -132,7 +170,7 @@ spec:
                     values:
                       - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-triage
+        - name: agent-triage-classify
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-triage"]
           envFrom:
@@ -142,12 +180,16 @@ spec:
                 name: ci-triage-credentials
           env:
             - name: SVC
-              value: agent-triage
+              value: agent-triage.classify
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: classify
             - name: AMQP_URL
               valueFrom:
                 secretKeyRef:
                   name: ci-triage-credentials
-                  key: AMQP_TRIAGE
+                  key: AMQP_TRIAGE_CLASSIFY
           ports:
             - name: http
               containerPort: 8080
@@ -183,11 +225,12 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-reviewer
+  name: agent-reviewer-gate1
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: reviewer
+    mode: gate1
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
@@ -197,11 +240,13 @@ spec:
     matchLabels:
       app: ci-triage-agent
       stage: reviewer
+      mode: gate1
   template:
     metadata:
       labels:
         app: ci-triage-agent
         stage: reviewer
+        mode: gate1
         app.kubernetes.io/part-of: ci-triage-demo
     spec:
       imagePullSecrets:
@@ -220,7 +265,7 @@ spec:
                     values:
                       - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-reviewer
+        - name: agent-reviewer-gate1
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-reviewer"]
           envFrom:
@@ -230,12 +275,16 @@ spec:
                 name: ci-triage-credentials
           env:
             - name: SVC
-              value: agent-reviewer
+              value: agent-reviewer.gate1
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: gate1
             - name: AMQP_URL
               valueFrom:
                 secretKeyRef:
                   name: ci-triage-credentials
-                  key: AMQP_REVIEWER
+                  key: AMQP_REVIEWER_GATE1
           ports:
             - name: http
               containerPort: 8080
@@ -271,11 +320,202 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-remediation
+  name: agent-reviewer-gate2
+  namespace: ci-triage
+  labels:
+    app: ci-triage-agent
+    stage: reviewer
+    mode: gate2
+    app.kubernetes.io/part-of: ci-triage-demo
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ci-triage-agent
+      stage: reviewer
+      mode: gate2
+  template:
+    metadata:
+      labels:
+        app: ci-triage-agent
+        stage: reviewer
+        mode: gate2
+        app.kubernetes.io/part-of: ci-triage-demo
+    spec:
+      imagePullSecrets:
+        - name: harbor-pull
+      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
+      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
+      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
+      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
+      containers:
+        - name: agent-reviewer-gate2
+          image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
+          command: ["ci-agent-reviewer"]
+          envFrom:
+            - configMapRef:
+                name: ci-triage-config
+            - secretRef:
+                name: ci-triage-credentials
+          env:
+            - name: SVC
+              value: agent-reviewer.gate2
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: gate2
+            - name: AMQP_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ci-triage-credentials
+                  key: AMQP_REVIEWER_GATE2
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 320Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: work
+              mountPath: /var/lib/ci-triage
+      volumes:
+        - name: work
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-reviewer-gate3
+  namespace: ci-triage
+  labels:
+    app: ci-triage-agent
+    stage: reviewer
+    mode: gate3
+    app.kubernetes.io/part-of: ci-triage-demo
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ci-triage-agent
+      stage: reviewer
+      mode: gate3
+  template:
+    metadata:
+      labels:
+        app: ci-triage-agent
+        stage: reviewer
+        mode: gate3
+        app.kubernetes.io/part-of: ci-triage-demo
+    spec:
+      imagePullSecrets:
+        - name: harbor-pull
+      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
+      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
+      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
+      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
+      containers:
+        - name: agent-reviewer-gate3
+          image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
+          command: ["ci-agent-reviewer"]
+          envFrom:
+            - configMapRef:
+                name: ci-triage-config
+            - secretRef:
+                name: ci-triage-credentials
+          env:
+            - name: SVC
+              value: agent-reviewer.gate3
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: gate3
+            - name: AMQP_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ci-triage-credentials
+                  key: AMQP_REVIEWER_GATE3
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 320Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: work
+              mountPath: /var/lib/ci-triage
+      volumes:
+        - name: work
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-remediation-fix
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: remediation
+    mode: fix
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
@@ -285,11 +525,13 @@ spec:
     matchLabels:
       app: ci-triage-agent
       stage: remediation
+      mode: fix
   template:
     metadata:
       labels:
         app: ci-triage-agent
         stage: remediation
+        mode: fix
         app.kubernetes.io/part-of: ci-triage-demo
     spec:
       imagePullSecrets:
@@ -308,7 +550,7 @@ spec:
                     values:
                       - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-remediation
+        - name: agent-remediation-fix
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-remediation"]
           envFrom:
@@ -318,12 +560,16 @@ spec:
                 name: ci-triage-credentials
           env:
             - name: SVC
-              value: agent-remediation
+              value: agent-remediation.fix
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: fix
             - name: AMQP_URL
               valueFrom:
                 secretKeyRef:
                   name: ci-triage-credentials
-                  key: AMQP_REMEDIATION
+                  key: AMQP_REMEDIATION_FIX
           ports:
             - name: http
               containerPort: 8080
@@ -359,11 +605,12 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-reproduction
+  name: agent-reproduction-evidence
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: reproduction
+    mode: evidence
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
@@ -373,11 +620,13 @@ spec:
     matchLabels:
       app: ci-triage-agent
       stage: reproduction
+      mode: evidence
   template:
     metadata:
       labels:
         app: ci-triage-agent
         stage: reproduction
+        mode: evidence
         app.kubernetes.io/part-of: ci-triage-demo
     spec:
       imagePullSecrets:
@@ -396,7 +645,7 @@ spec:
                     values:
                       - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-reproduction
+        - name: agent-reproduction-evidence
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-reproduction"]
           envFrom:
@@ -406,12 +655,16 @@ spec:
                 name: ci-triage-credentials
           env:
             - name: SVC
-              value: agent-reproduction
+              value: agent-reproduction.evidence
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: evidence
             - name: AMQP_URL
               valueFrom:
                 secretKeyRef:
                   name: ci-triage-credentials
-                  key: AMQP_REPRODUCTION
+                  key: AMQP_REPRODUCTION_EVIDENCE
             - name: REPRO_MAX_RUNS
               value: "3"
           ports:
@@ -449,11 +702,12 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-regression
+  name: agent-reproduction-verify
   namespace: ci-triage
   labels:
     app: ci-triage-agent
-    stage: regression
+    stage: reproduction
+    mode: verify
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
@@ -462,12 +716,14 @@ spec:
   selector:
     matchLabels:
       app: ci-triage-agent
-      stage: regression
+      stage: reproduction
+      mode: verify
   template:
     metadata:
       labels:
         app: ci-triage-agent
-        stage: regression
+        stage: reproduction
+        mode: verify
         app.kubernetes.io/part-of: ci-triage-demo
     spec:
       imagePullSecrets:
@@ -486,9 +742,9 @@ spec:
                     values:
                       - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-regression
+        - name: agent-reproduction-verify
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
-          command: ["ci-agent-regression"]
+          command: ["ci-agent-reproduction"]
           envFrom:
             - configMapRef:
                 name: ci-triage-config
@@ -496,12 +752,18 @@ spec:
                 name: ci-triage-credentials
           env:
             - name: SVC
-              value: agent-regression
+              value: agent-reproduction.verify
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: verify
             - name: AMQP_URL
               valueFrom:
                 secretKeyRef:
                   name: ci-triage-credentials
-                  key: AMQP_REGRESSION
+                  key: AMQP_REPRODUCTION_VERIFY
+            - name: REPRO_MAX_RUNS
+              value: "3"
           ports:
             - name: http
               containerPort: 8080
@@ -537,11 +799,12 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-ticketing
+  name: agent-regression-check
   namespace: ci-triage
   labels:
     app: ci-triage-agent
-    stage: ticketing
+    stage: regression
+    mode: check
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
@@ -550,12 +813,14 @@ spec:
   selector:
     matchLabels:
       app: ci-triage-agent
-      stage: ticketing
+      stage: regression
+      mode: check
   template:
     metadata:
       labels:
         app: ci-triage-agent
-        stage: ticketing
+        stage: regression
+        mode: check
         app.kubernetes.io/part-of: ci-triage-demo
     spec:
       imagePullSecrets:
@@ -574,7 +839,197 @@ spec:
                     values:
                       - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-ticketing
+        - name: agent-regression-check
+          image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
+          command: ["ci-agent-regression"]
+          envFrom:
+            - configMapRef:
+                name: ci-triage-config
+            - secretRef:
+                name: ci-triage-credentials
+          env:
+            - name: SVC
+              value: agent-regression.check
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: check
+            - name: AMQP_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ci-triage-credentials
+                  key: AMQP_REGRESSION_CHECK
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 320Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: work
+              mountPath: /var/lib/ci-triage
+      volumes:
+        - name: work
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-regression-bisect
+  namespace: ci-triage
+  labels:
+    app: ci-triage-agent
+    stage: regression
+    mode: bisect
+    app.kubernetes.io/part-of: ci-triage-demo
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ci-triage-agent
+      stage: regression
+      mode: bisect
+  template:
+    metadata:
+      labels:
+        app: ci-triage-agent
+        stage: regression
+        mode: bisect
+        app.kubernetes.io/part-of: ci-triage-demo
+    spec:
+      imagePullSecrets:
+        - name: harbor-pull
+      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
+      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
+      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
+      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
+      containers:
+        - name: agent-regression-bisect
+          image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
+          command: ["ci-agent-regression"]
+          envFrom:
+            - configMapRef:
+                name: ci-triage-config
+            - secretRef:
+                name: ci-triage-credentials
+          env:
+            - name: SVC
+              value: agent-regression.bisect
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: bisect
+            - name: AMQP_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ci-triage-credentials
+                  key: AMQP_REGRESSION_BISECT
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 320Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: work
+              mountPath: /var/lib/ci-triage
+      volumes:
+        - name: work
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-ticketing-create
+  namespace: ci-triage
+  labels:
+    app: ci-triage-agent
+    stage: ticketing
+    mode: create
+    app.kubernetes.io/part-of: ci-triage-demo
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ci-triage-agent
+      stage: ticketing
+      mode: create
+  template:
+    metadata:
+      labels:
+        app: ci-triage-agent
+        stage: ticketing
+        mode: create
+        app.kubernetes.io/part-of: ci-triage-demo
+    spec:
+      imagePullSecrets:
+        - name: harbor-pull
+      # 调度约束：只有 dell-r7625 与 jsd 配了 Harbor 的 insecure registry（HTTP:7777）；
+      # 新节点 d-001-g2-gfx1151 没配 → ErrImagePull("server gave HTTP response to HTTPS client")。
+      # jsd 当前 DiskPressure=True（新建 pod 立刻被 Evicted），所以只用 dell-r7625。
+      # 不改节点配置，用调度约束绕开——生产上应给节点补齐 certs.d 配置。
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
+      containers:
+        - name: agent-ticketing-create
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-ticketing"]
           envFrom:
@@ -584,12 +1039,16 @@ spec:
                 name: ci-triage-credentials
           env:
             - name: SVC
-              value: agent-ticketing
+              value: agent-ticketing.create
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: create
             - name: AMQP_URL
               valueFrom:
                 secretKeyRef:
                   name: ci-triage-credentials
-                  key: AMQP_TICKETING
+                  key: AMQP_TICKETING_CREATE
             - name: TICKET_BACKEND
               value: "jira-mock"
           ports:
@@ -627,11 +1086,12 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-reporting
+  name: agent-reporting-subtask
   namespace: ci-triage
   labels:
     app: ci-triage-agent
     stage: reporting
+    mode: subtask
     app.kubernetes.io/part-of: ci-triage-demo
 spec:
   replicas: 1
@@ -641,11 +1101,13 @@ spec:
     matchLabels:
       app: ci-triage-agent
       stage: reporting
+      mode: subtask
   template:
     metadata:
       labels:
         app: ci-triage-agent
         stage: reporting
+        mode: subtask
         app.kubernetes.io/part-of: ci-triage-demo
     spec:
       imagePullSecrets:
@@ -664,7 +1126,7 @@ spec:
                     values:
                       - dell-r7625   # 实测：Harbor 可拉 + 无 DiskPressure（jsd 有磁盘压力会被驱逐）
       containers:
-        - name: agent-reporting
+        - name: agent-reporting-subtask
           image: 172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator:IMAGE_TAG
           command: ["ci-agent-reporting"]
           envFrom:
@@ -674,12 +1136,16 @@ spec:
                 name: ci-triage-credentials
           env:
             - name: SVC
-              value: agent-reporting
+              value: agent-reporting.subtask
+            # 一个进程只认领一个 mode：runtime 用它去 passive 声明 q.agent.<stage>.<mode>，
+            # 账号没那条队列的权限就是 ACCESS_REFUSED 起不来，不会"随便挑一个 mode 跑"。
+            - name: AGENT_MODE
+              value: subtask
             - name: AMQP_URL
               valueFrom:
                 secretKeyRef:
                   name: ci-triage-credentials
-                  key: AMQP_REPORTING
+                  key: AMQP_REPORTING_SUBTASK
           ports:
             - name: http
               containerPort: 8080

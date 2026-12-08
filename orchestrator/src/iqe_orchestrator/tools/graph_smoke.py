@@ -18,7 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.dispatch import StepResult
-from iqe_orchestrator.graph import CaseEngine
+from iqe_orchestrator.graph import TaskEngine
 from iqe_orchestrator.plan import LLMPlanner, PlanResolver, PlanStore
 
 PASS = FAIL = 0
@@ -65,10 +65,11 @@ class FakeGateway:
         run_id,
         step_id,
         attempt,
-        case_id=None,
+        task_id=None,
         scan_id=None,
         scenario_hint=None,
         timeout_s=None,
+        signal=None,  # 大屏埋点染色参数（graph.py dispatch 传入，Fake 不消费）
     ):
         self.calls.append(f"{stage}:{mode}")
         out: dict = {}
@@ -76,7 +77,7 @@ class FakeGateway:
         error = None
         if stage == "triage":
             out = {
-                "case_id": case_id,
+                "task_id": task_id,
                 "rca": "driver" if self.path == "internal" else "test",
                 "path": self.path,
                 "component": "os-staging-driver",
@@ -90,7 +91,7 @@ class FakeGateway:
         elif stage == "reviewer":
             verdict = self._verdict(mode)
             out = {
-                "case_id": case_id,
+                "task_id": task_id,
                 "gate": mode,
                 "verdict": verdict,
                 "decision": self.path if mode == "gate1" and verdict == "approve" else "none",
@@ -101,7 +102,7 @@ class FakeGateway:
             }
         elif stage == "remediation":
             out = {
-                "case_id": case_id,
+                "task_id": task_id,
                 "fixed": True,
                 "change_type": "script",
                 "target": "ci/staging/driver.sh",
@@ -116,7 +117,7 @@ class FakeGateway:
                 status, error = "timeout", {"code": "timeout", "detail": "20s"}
             else:
                 out = {
-                    "case_id": case_id,
+                    "task_id": task_id,
                     "mode": mode,
                     "reproducible": "yes",
                     "attempts": 1,
@@ -126,7 +127,7 @@ class FakeGateway:
         elif stage == "regression":
             if mode == "check":
                 out = {
-                    "case_id": case_id,
+                    "task_id": task_id,
                     "mode": "check",
                     "is_regression": self.is_regression,
                     "baseline": "build-99",
@@ -134,7 +135,7 @@ class FakeGateway:
                 }
             else:
                 out = {
-                    "case_id": case_id,
+                    "task_id": task_id,
                     "mode": "bisect",
                     "is_regression": True,
                     "bisected": True,
@@ -142,7 +143,7 @@ class FakeGateway:
                 }
         elif stage == "ticketing":
             out = {
-                "case_id": case_id,
+                "task_id": task_id,
                 "backend": "mock",
                 "ticket_status": "created",
                 "external_key": "OST-1",
@@ -158,9 +159,9 @@ class FakeGateway:
             }
         elif stage == "reporting":
             out = {
-                "case_id": case_id,
+                "task_id": task_id,
                 "day": None,
-                "report_md": "## 案例报告\n内容",
+                "report_md": "## 子任务报告\n内容",
                 "metrics": {"steps": len(self.calls)},
                 "kb_writes": (
                     [
@@ -169,10 +170,10 @@ class FakeGateway:
                             "component": "os-staging-driver",
                             "signature": "driver:crash:aaa111222bbb",
                             "summary": "驱动在 staging 崩溃",
-                            "case_id": case_id,
+                            "task_id": task_id,
                         }
                     ]
-                    if mode == "case"
+                    if mode == "subtask"
                     else []
                 ),
             }
@@ -180,7 +181,7 @@ class FakeGateway:
             stage=stage,
             step_id=step_id,
             attempt=attempt,
-            key=f"{case_id or run_id}:{step_id}:{attempt}",
+            key=f"{task_id or run_id}:{step_id}:{attempt}",
             status=status,
             output=out,
             error=error,
@@ -218,7 +219,7 @@ async def main() -> int:
         gw: FakeGateway,
         scenario_hint: str | None = None,
     ) -> dict:
-        engine = CaseEngine(db, gw, resolver, LLMPlanner(), store, saver)
+        engine = TaskEngine(db, gw, resolver, LLMPlanner(), store, saver)
         obs = {
             "job": job,
             "build": 100,
@@ -228,16 +229,16 @@ async def main() -> int:
             "log_excerpt": "log",
             "context": {"mock_scenario": scenario_hint or "default"},
         }
-        cid = await engine.start_case(obs=obs, run_id="R-" + job, scan_id=None)
+        cid = await engine.start_task(obs=obs, run_id="R-" + job, scan_id=None)
         await engine.drain()
-        return await db.get_case(cid)
+        return await db.get_task(cid)
 
     print("场景 1：signal=none → 只做分类观测（2→9）")
     gw = FakeGateway()
     c = await run_case("none", "os-staging-test", None, gw)
     check(c["status"] == "closed", "终态 closed", c["blocked_reason"] or "")
     check(
-        gw.calls == ["triage:classify", "reporting:case"], "只调用 triage/reporting", str(gw.calls)
+        gw.calls == ["triage:classify", "reporting:subtask"], "只调用 triage/reporting", str(gw.calls)
     )
     check(
         c["progress"]["workflow_key"] == "s1_observe_only",
@@ -256,14 +257,14 @@ async def main() -> int:
             "remediation:fix",
             "reproduction:verify",
             "reviewer:gate2",
-            "reporting:case",
+            "reporting:subtask",
         ],
         "internal 主线",
         str(gw.calls),
     )
     check(c["status"] == "closed", "终态 closed")
     check(c["progress"]["workflow_key"] == "s2_full", "workflow=s2_full")
-    check(any(e.startswith("ci.event.case.closed") for e in gw.published), "闭合事件已发布")
+    check(any(e.startswith("ci.event.task.closed") for e in gw.published), "闭合事件已发布")
     internal_case = c
 
     print("场景 3：error + external 且有回归（闸门 1 → 4b → 5b → 6c → 7b → 闸门 3 → 9）")
@@ -279,7 +280,7 @@ async def main() -> int:
             "regression:bisect",
             "ticketing:create",
             "reviewer:gate3",
-            "reporting:case",
+            "reporting:subtask",
         ],
         "external 主线（含 6c）",
         str(gw.calls),
@@ -299,7 +300,7 @@ async def main() -> int:
             "regression:check",
             "ticketing:create",
             "reviewer:gate3",
-            "reporting:case",
+            "reporting:subtask",
         ],
         "非回归主线",
         str(gw.calls),
@@ -333,7 +334,7 @@ async def main() -> int:
             "remediation:fix",
             "reproduction:verify",
             "reviewer:gate2",
-            "reporting:case",
+            "reporting:subtask",
         ],
         "rework 后重跑 4a/5a",
         str(gw.calls),
@@ -353,7 +354,7 @@ async def main() -> int:
         "耗尽后 blocked",
         c["blocked_reason"] or "",
     )
-    check("reporting:case" not in gw.calls, "不再执行 reporting", str(gw.calls))
+    check("reporting:subtask" not in gw.calls, "不再执行 reporting", str(gw.calls))
 
     print("场景 9：闸门 1 reject → closed_rejected")
     gw = FakeGateway(path="internal", verdicts={"gate1": ["reject"]})
@@ -361,7 +362,7 @@ async def main() -> int:
     check(c["status"] == "closed_rejected", "终态 closed_rejected", c["status"])
     check("remediation:fix" not in gw.calls, "reject 不走 4a", str(gw.calls))
 
-    print("场景 10：复现被 blocked → case blocked")
+    print("场景 10：复现被 blocked → task blocked")
     gw = FakeGateway(path="external", repro_status="blocked")
     c = await run_case("error", "os-staging-blocked", "driver:crash:iii", gw)
     check(c["status"] == "blocked", "blocked 终态", c["status"])
@@ -407,7 +408,7 @@ async def main() -> int:
     check(c["plan_source"] == "llm", "plan_source=llm", str(c["plan_source"]))
     check(c["status"] == "closed", "终态 closed", c["blocked_reason"] or "")
 
-    print("场景 14：落库完整性（internal 案例）")
+    print("场景 14：落库完整性（internal 子任务）")
     prog = internal_case["progress"]
     check(bool(prog.get("plan_steps")), "progress 记录了计划步骤", str(prog)[:200])
     check(
@@ -416,26 +417,26 @@ async def main() -> int:
         "三道闸门按 step_id 记状态",
         str(prog.get("step_status")),
     )
-    plan = await db.get_plan(internal_case["case_id"])
+    plan = await db.get_plan(internal_case["task_id"])
     check(plan is not None and plan["yaml_sha256"], "计划封存记录")
-    check(store.read(internal_case["case_id"], plan["plan_id"]) is not None, "计划文件可读")
+    check(store.read(internal_case["task_id"], plan["plan_id"]) is not None, "计划文件可读")
     async with db.pool.acquire() as conn:
         gates = [
             r["gate"]
             for r in await conn.fetch(
-                "select gate from reviews where case_id=$1 order by id", internal_case["case_id"]
+                "select gate from reviews where task_id=$1 order by id", internal_case["task_id"]
             )
         ]
         fix = await conn.fetchrow(
-            "select change_type, target from remediations where case_id=$1",
-            internal_case["case_id"],
+            "select change_type, target from remediations where task_id=$1",
+            internal_case["task_id"],
         )
         ver = await conn.fetchrow(
-            "select mode, fix_verified from verifications where case_id=$1",
-            internal_case["case_id"],
+            "select mode, fix_verified from verifications where task_id=$1",
+            internal_case["task_id"],
         )
         kb_n = await conn.fetchval(
-            "select count(*) from kb_entries where case_id=$1", internal_case["case_id"]
+            "select count(*) from kb_entries where task_id=$1", internal_case["task_id"]
         )
     check(gates == ["gate1", "gate2"], "reviews 记了两道闸门", str(gates))
     check(fix is not None and fix["change_type"] == "script", "remediations 已落库", str(fix))

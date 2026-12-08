@@ -83,7 +83,7 @@ def _priority(rca: str, reproducible: str | None, regression: dict) -> str:
 async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
     src = payload.get("input", {}) or {}
-    case_id = src.get("case_id") or ctx.env.get("case_id")
+    task_id = src.get("task_id") or ctx.env.get("task_id")
     job = str(src.get("job") or "unknown-job")
     build = src.get("build") if isinstance(src.get("build"), int) else 0
     rca = str(src.get("rca") or "unknown")
@@ -91,8 +91,8 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     requested_focus = str(src.get("requested_focus") or "")
     repro = dict(src.get("reproduction") or {})
     regression = dict(src.get("regression") or {})
-    if not case_id:
-        raise Blocked("schema_invalid", "ticketing 输入缺少 case_id")
+    if not task_id:
+        raise Blocked("schema_invalid", "ticketing 输入缺少 task_id")
 
     spec = _spec(ctx)
     backend = str(getattr(cfg, "ticket_backend", "") or spec.get("backend") or "jira")
@@ -110,11 +110,11 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         url = None
     elif autocreate:
         ticket_status = "created"
-        external_key = f"{project_key}-{1000 + (zlib.crc32(str(case_id).encode('utf-8')) % 800)}"
+        external_key = f"{project_key}-{1000 + (zlib.crc32(str(task_id).encode('utf-8')) % 800)}"
         url = f"http://jira.mock/browse/{external_key}"
     else:
         ticket_status = "drafted"
-        external_key = f"DRAFT-{str(case_id)[:6]}"
+        external_key = f"DRAFT-{str(task_id)[:6]}"
         url = None
 
     priority = _priority(rca, repro.get("reproducible"), regression)
@@ -183,7 +183,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "backend": backend,
         "autocreate": autocreate,
         "project_key": project_key,
-        "case_id": case_id,
+        "task_id": task_id,
         "signature": signature,
         "scenario": ctx.scenario,
         "dedup_source": "fixture" if dup_from_fixture else ("triage" if dup_from_input else "none"),
@@ -207,7 +207,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             indent=2,
         ),
         {
-            "case_id": case_id,
+            "task_id": task_id,
             "backend": backend,
             "ticket_status": ticket_status,
             "note": f"{ticket_status}：{external_key or duplicate_of}（{priority}/{assignee}）",
@@ -217,7 +217,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "ticketing_done",
         extra={
             "ctx": {
-                "case_id": case_id,
+                "task_id": task_id,
                 "status": ticket_status,
                 "priority": priority,
                 "assignee": assignee,
@@ -226,7 +226,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     )
 
     return {
-        "case_id": case_id,
+        "task_id": task_id,
         "backend": backend,
         "external_key": external_key,
         "url": url,

@@ -1,9 +1,11 @@
-"""Reporting 剧本（阶段 9）：结案报告 / 日报 + 知识库回写清单。
+"""Reporting 剧本（阶段 9）：结案报告 + 知识库回写清单。
 
-数据来源全部是 Postgres（cases / stage_runs / evidence / scans / daily_reports），
+数据来源全部是 Postgres（tasks / stage_runs / evidence / scans），
 剧本本身不做推理：
-- case：get_case + stage_outputs + evidence → Markdown 结案报告 + kb_writes；
-- daily：daily_metrics(day) + list_cases(limit) + fixtures/reporting/template.md → 日报正文。
+- task：get_task + stage_outputs + evidence → Markdown 结案报告 + kb_writes。
+
+日报（原 daily mode）已下线：由编排层 ``iqe_orchestrator.reporting.trigger_daily``
+自汇总落库，不再经消息总线派单到本 Agent。
 
 知识库回写遵循写权分工：Agent 只把条目放进 result 的 ``kb_writes``，
 由编排层落到 kb_entries 表（Agent 不直写知识库）。
@@ -75,13 +77,6 @@ def _ms(row: dict) -> int:
     return 0
 
 
-def _render(template: str, mapping: dict[str, str]) -> str:
-    out = template
-    for key, val in mapping.items():
-        out = out.replace("{{" + key + "}}", val)
-    return out
-
-
 def _metrics_jsonable(metrics: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in metrics.items():
@@ -101,13 +96,13 @@ def _by_mode(outputs: dict[str, list[dict]], stage: str) -> dict[str, dict]:
     return out
 
 
-def _kb_writes(case: dict, outputs: dict[str, list[dict]], reports: dict[str, dict]) -> list[dict]:
+def _kb_writes(task: dict, outputs: dict[str, list[dict]], reports: dict[str, dict]) -> list[dict]:
     """把本 Case 的可复用结论整理成知识条目（由编排层落库）。"""
     triage = outputs.get("triage") or []
     triage_out = (triage[-1].get("output") if triage else {}) or {}
     component = str(triage_out.get("component") or "unknown")
-    signature = triage_out.get("signature") or case.get("signature")
-    case_id = case.get("case_id")
+    signature = triage_out.get("signature") or task.get("signature")
+    task_id = task.get("task_id")
     entries: list[dict] = []
 
     if triage_out.get("rca") and triage_out.get("rca") != "unknown":
@@ -121,7 +116,7 @@ def _kb_writes(case: dict, outputs: dict[str, list[dict]], reports: dict[str, di
                     f"置信度={triage_out.get('confidence')}；"
                     f"{(triage_out.get('triage_notes') or [''])[0][:160]}"
                 ),
-                "case_id": case_id,
+                "task_id": task_id,
             }
         )
 
@@ -133,7 +128,7 @@ def _kb_writes(case: dict, outputs: dict[str, list[dict]], reports: dict[str, di
                 "component": component,
                 "signature": signature,
                 "summary": f"{fix.get('change_type')} → {fix.get('target')}：{fix.get('diff_summary')}",
-                "case_id": case_id,
+                "task_id": task_id,
             }
         )
 
@@ -148,7 +143,7 @@ def _kb_writes(case: dict, outputs: dict[str, list[dict]], reports: dict[str, di
                     f"{patch.get('commit')}（{patch.get('pr')} / {patch.get('author')}）："
                     f"{patch.get('rationale') or ''}"
                 ),
-                "case_id": case_id,
+                "task_id": task_id,
             }
         )
 
@@ -163,20 +158,52 @@ def _kb_writes(case: dict, outputs: dict[str, list[dict]], reports: dict[str, di
                     f"该路径（{reports.get('path') or 'unknown'}）通过闸门复核："
                     f"gate2={verdicts.get('gate2', '—')}，gate3={verdicts.get('gate3', '—')}"
                 ),
-                "case_id": case_id,
+                "task_id": task_id,
             }
         )
     return entries[:10]
 
 
-# --------------------------------------------------------------------------- mode=case
-async def _case_report(ctx: Ctx, case_id: str) -> dict[str, Any]:
-    case = await ctx.db.get_case(case_id)
-    if case is None:
-        raise Blocked("schema_invalid", f"cases 表里没有 {case_id}，无法出结案报告")
-    trace = list(await ctx.db.trace(case_id) or [])
-    evidence = list(await ctx.db.evidence(case_id) or [])
-    outputs = await ctx.db.stage_outputs(case_id)
+# --------------------------------------------------------------------------- mode=subtask
+async def _task_report_no_db(ctx: Ctx, task_id: str) -> dict[str, Any]:
+    """AGENT_NO_DB 模式（mock 只连 MQ，2026-12-08 裁决）：读不到台账，出降级但契约完整的报告。
+
+    聚合项（trace/evidence/stage outputs）是台账侧能力；完整结案视图走编排层
+    GET /api/tasks/{task_id} 与大屏。这里只保形状与闭环。"""
+    src = (ctx.env.get("payload") or {}).get("input") or {}
+    day = src.get("day") or _today()
+    md = "\n".join(
+        [
+            f"# Case 结案报告（降级版） {task_id}",
+            "",
+            "- 生成方：mock agent（AGENT_NO_DB 模式，只连 MQ，不读台账库）",
+            "- 历史/trace/证据聚合省略——完整台账见编排层 GET /api/tasks/{task_id} 与大屏快照",
+            "- 本报告保持 subtask 契约形状（day/kb_writes/metrics/report_md/task_id），保证链路闭环",
+        ]
+    )
+    await ctx.evidence(
+        "report_md",
+        md,
+        {"task_id": task_id, "mode": "subtask", "note": "降级结案报告（agent_no_db）"},
+    )
+    return {
+        "task_id": task_id,
+        "day": day,
+        "report_md": md,
+        "metrics": {"task_id": task_id, "degraded": "agent_no_db"},
+        "kb_writes": [],
+    }
+
+
+async def _task_report(ctx: Ctx, task_id: str) -> dict[str, Any]:
+    if ctx.db is None:
+        return await _task_report_no_db(ctx, task_id)
+    task = await ctx.db.get_task(task_id)
+    if task is None:
+        raise Blocked("schema_invalid", f"tasks 表里没有 {task_id}，无法出结案报告")
+    trace = list(await ctx.db.trace(task_id) or [])
+    evidence = list(await ctx.db.evidence(task_id) or [])
+    outputs = await ctx.db.stage_outputs(task_id)
 
     triage_out = (outputs.get("triage") or [{}])[-1].get("output") or {}
     gates = _by_mode(outputs, "reviewer")
@@ -199,12 +226,12 @@ async def _case_report(ctx: Ctx, case_id: str) -> dict[str, Any]:
     tat_ms = sum(_ms(r) for r in stage_rows)
     stage_status = {r.get("stage"): r.get("status") for r in stage_rows}
 
-    md: list[str] = [f"# Case 结案报告 {case_id}", ""]
+    md: list[str] = [f"# Case 结案报告 {task_id}", ""]
     md += [
         "## 结论摘要",
-        f"- 状态：**{case.get('status') or 'unknown'}**（signal={case.get('signal')}，"
-        f"job={case.get('job')}#{case.get('build') or '-'}）",
-        f"- 签名：`{case.get('signature') or triage_out.get('signature') or '无'}`",
+        f"- 状态：**{task.get('status') or 'unknown'}**（signal={task.get('signal')}，"
+        f"job={task.get('job')}#{task.get('build') or '-'}）",
+        f"- 签名：`{task.get('signature') or triage_out.get('signature') or '无'}`",
         f"- 根因：**{triage_out.get('rca') or '未分诊'}**（置信度 {triage_out.get('confidence', '—')}，"
         f"组件 {triage_out.get('component') or '—'}，OS 阶段 {triage_out.get('os_stage') or '—'}）",
         f"- 分流：**{path}**（闸门 1 {verdicts.get('gate1') or '未执行'}，"
@@ -219,7 +246,7 @@ async def _case_report(ctx: Ctx, case_id: str) -> dict[str, Any]:
         f"{ticket.get('external_key') or ticket.get('duplicate_of') or ''}"
         f"（{ticket.get('priority') or '—'} / {ticket.get('assignee_team') or '—'}，"
         f"闸门 3 {verdicts.get('gate3') or '未执行'}）",
-        f"- 计划来源：{case.get('plan_source') or '—'} / {case.get('workflow_key') or '—'}",
+        f"- 计划来源：{task.get('plan_source') or '—'} / {task.get('workflow_key') or '—'}",
         "",
     ]
 
@@ -249,8 +276,8 @@ async def _case_report(ctx: Ctx, case_id: str) -> dict[str, Any]:
     md.append("")
 
     unresolved: list[str] = [
-        f"Case 终态 {case.get('status')}："
-        f"{'需要人工收尾' if case.get('status') in OPEN_STATUSES else '已闭环'}"
+        f"Case 终态 {task.get('status')}："
+        f"{'需要人工收尾' if task.get('status') in OPEN_STATUSES else '已闭环'}"
     ]
     if verify and verify.get("fix_verified") is False:
         unresolved.append("验证未通过：修复无效，闸门 2 已打回或需人工介入")
@@ -271,14 +298,14 @@ async def _case_report(ctx: Ctx, case_id: str) -> dict[str, Any]:
 
     metrics = _metrics_jsonable(
         {
-            "case_id": case_id,
-            "status": case.get("status"),
-            "signal": case.get("signal"),
-            "job": case.get("job"),
-            "build": case.get("build"),
-            "signature": case.get("signature"),
-            "plan_source": case.get("plan_source"),
-            "workflow_key": case.get("workflow_key"),
+            "task_id": task_id,
+            "status": task.get("status"),
+            "signal": task.get("signal"),
+            "job": task.get("job"),
+            "build": task.get("build"),
+            "signature": task.get("signature"),
+            "plan_source": task.get("plan_source"),
+            "workflow_key": task.get("workflow_key"),
             "path": path,
             "rca": triage_out.get("rca"),
             "confidence": triage_out.get("confidence"),
@@ -311,7 +338,7 @@ async def _case_report(ctx: Ctx, case_id: str) -> dict[str, Any]:
         "fix": fix,
         "guilty_patch": patch,
     }
-    kb_writes = _kb_writes(case, outputs, reports)
+    kb_writes = _kb_writes(task, outputs, reports)
     if kb_writes:
         md += ["", "## 知识库回写"] + [
             f"- [{e['kind']}] {e['component']}：{e['summary'][:160]}" for e in kb_writes
@@ -321,132 +348,26 @@ async def _case_report(ctx: Ctx, case_id: str) -> dict[str, Any]:
     await ctx.evidence(
         "report_md",
         report_md,
-        {"case_id": case_id, "mode": "case", "note": f"Case 结案报告（{len(report_md)} 字）"},
+        {"task_id": task_id, "mode": "subtask", "note": f"子任务结案报告（{len(report_md)} 字）"},
     )
-    log.info("report_case", extra={"ctx": {"case_id": case_id, "tat_ms": tat_ms}})
+    log.info("report_case", extra={"ctx": {"task_id": task_id, "tat_ms": tat_ms}})
     return {
-        "case_id": case_id,
-        "day": _date_of(case.get("created_at")) or _today(),
+        "task_id": task_id,
+        "day": _date_of(task.get("created_at")) or _today(),
         "report_md": report_md,
         "metrics": metrics,
         "kb_writes": kb_writes,
     }
 
 
-# --------------------------------------------------------------------------- mode=daily
-async def _daily_report(ctx: Ctx, day: str) -> dict[str, Any]:
-    metrics = dict(await ctx.db.daily_metrics(day) or {})
-    cases_all = list(await ctx.db.list_cases(limit=200) or [])
-    cases = [c for c in cases_all if _date_of(c.get("created_at")) == day] or cases_all
-
-    rca_dist = dict(metrics.get("rca_distribution") or {})
-    rca_table = (
-        (
-            "| 根因 | 案例数 |\n| --- | --- |"
-            + "\n".join(
-                f"| {k} | {v} |" for k, v in sorted(rca_dist.items(), key=lambda kv: -kv[1])
-            )
-        )
-        if rca_dist
-        else "| 根因 | 案例数 |\n| --- | --- |\n| （当日无分诊记录） | 0 |"
-    )
-
-    status_dist = dict(metrics.get("status_distribution") or {})
-    status_table = (
-        (
-            "| 终态 | 数量 |\n| --- | --- |"
-            + "\n".join(
-                f"| {k} | {v} |" for k, v in sorted(status_dist.items(), key=lambda kv: -kv[1])
-            )
-        )
-        if status_dist
-        else "| 终态 | 数量 |\n| --- | --- |\n| （无） | 0 |"
-    )
-
-    sig_counts: dict[str, int] = {}
-    for c in cases:
-        sig = c.get("signature")
-        if sig:
-            sig_counts[sig] = sig_counts.get(sig, 0) + 1
-    top_signatures = sorted(sig_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
-    sig_table = (
-        (
-            "| 签名 | 出现次数 |\n| --- | --- |"
-            + "\n".join(f"| `{s}` | {n} |" for s, n in top_signatures)
-        )
-        if top_signatures
-        else "| 签名 | 出现次数 |\n| --- | --- |\n| （无） | 0 |"
-    )
-
-    open_cases = [c for c in cases if (c.get("status") or "") in OPEN_STATUSES]
-    if open_cases:
-        open_md = "\n".join(
-            f"- `{c.get('case_id')}` {c.get('job')}#{c.get('build')} "
-            f"状态 {c.get('status')}（签名 {c.get('signature') or '—'}）"
-            for c in open_cases[:20]
-        )
-    else:
-        open_md = "无未闭环案例。"
-
-    overview = (
-        "| 指标 | 数值 |\n| --- | --- |\n"
-        f"| 案例总数 | {metrics.get('cases_total', 0)} |\n"
-        f"| error 信号 | {metrics.get('errors', 0)} |\n"
-        f"| 仅观测（无新失败） | {metrics.get('observed_only', 0)} |\n"
-        f"| 被抑制的已知噪声 | {metrics.get('suppressed', 0)} |\n"
-        f"| 扫描次数 | {metrics.get('scans', 0)} |\n"
-        f"| 平均端到端用时 | {metrics.get('tat_ms_avg', 0)} ms |\n"
-        f"| 计划来源 | {json.dumps(metrics.get('plan_source_distribution') or {}, ensure_ascii=False)} |"
-    )
-
-    template = ""
-    if ctx.fixtures.exists("reporting", "template.md"):
-        template = ctx.fixtures.text("reporting", "template.md")
-    mapping = {
-        "day": day,
-        "metrics": overview,
-        "rca_table": rca_table,
-        "open_cases": open_md,
-        "status_table": status_table,
-        "top_signatures": sig_table,
-        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
-    }
-    if template:
-        report_md = _render(template, mapping)
-        for key in ("status_table", "top_signatures"):
-            if "{{" + key + "}}" not in template:
-                report_md += f"\n## {('终态分布' if key == 'status_table' else '高频签名')}\n{mapping[key]}\n"
-    else:
-        report_md = (
-            f"# Staging-CI 日报 {day}\n\n## 总览\n{overview}\n\n## 根因分布\n{rca_table}\n\n"
-            f"## 未闭环案例\n{open_md}\n"
-        )
-
-    await ctx.evidence(
-        "report_md",
-        report_md[:20000],
-        {"day": day, "mode": "daily", "note": f"日报（{len(report_md)} 字）"},
-    )
-    log.info("report_daily", extra={"ctx": {"day": day, "cases": len(cases)}})
-    return {
-        "case_id": None,
-        "day": day,
-        "report_md": report_md[:20000],
-        "metrics": _metrics_jsonable({**metrics, "cases": [c.get("case_id") for c in cases]}),
-        "kb_writes": [],
-    }
-
-
 async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
-    mode = str(payload.get("mode") or "case")
+    mode = str(payload.get("mode") or "subtask")
     src = payload.get("input", {}) or {}
-    if mode == "daily":
-        day = str(src.get("day") or _today())
-        return await _daily_report(ctx, day)
-    if mode != "case":
+    # daily mode 已下线：日报由编排层 reporting.trigger_daily 自汇总，不再派单到本 Agent
+    if mode != "subtask":
         raise Blocked("schema_invalid", f"reporting 不支持的 mode={mode}")
-    case_id = src.get("case_id") or ctx.env.get("case_id")
-    if not case_id:
-        raise Blocked("schema_invalid", "reporting(case) 输入缺少 case_id")
-    return await _case_report(ctx, case_id)
+    task_id = src.get("task_id") or ctx.env.get("task_id")
+    if not task_id:
+        raise Blocked("schema_invalid", "reporting(subtask) 输入缺少 task_id")
+    return await _task_report(ctx, task_id)

@@ -1,0 +1,129 @@
+{
+  "capture_note": "按 trace 真实执行序列重建；jump 按 plan 顺序作废目标及其之后产出",
+  "task_id": "01M8DGEXWBB1TF68KZZ962GYJF",
+  "evidence_count": 5,
+  "final_status": "closed",
+  "job": "os-staging-image",
+  "jump_replays": 0,
+  "label": "s1_observe_only",
+  "plan_source": "workflow",
+  "signal": "none",
+  "steps": [
+    {
+      "artifact_calls": [],
+      "index": 0,
+      "input": {
+        "build": 1221,
+        "task_id": "01M8DGEXWBB1TF68KZZ962GYJF",
+        "context": {
+          "mock_scenario": "new_failure"
+        },
+        "evidence_refs": [],
+        "job": "os-staging-image",
+        "log_excerpt": "Started by timer (nightly-warming)\nRunning on builder-07 in /tmp/jenkins-ws-77e1/os-staging-image\n[checkout] Cloning branch master (sha 8f3c1de) … done in 12s\n[stage: warming-构建] 产出 os-staging-image 24.04.1201\n[stage: warming-构建] 推送 registry.mock:5000/os-staging-image:24.04.1201 完成\n汇总：9 个 stage 全部通过，告警 0 条\nFinished: SUCCESS",
+        "requested_focus": null,
+        "signal": "none",
+        "signature": null,
+        "source": "mock-jenkins"
+      },
+      "input_fields": [
+        "build",
+        "task_id",
+        "context",
+        "evidence_refs",
+        "job",
+        "log_excerpt",
+        "requested_focus",
+        "signal",
+        "signature",
+        "source"
+      ],
+      "mode": "classify",
+      "output_keys": [
+        "task_id",
+        "component",
+        "confidence",
+        "duplicate_of",
+        "evidence",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "path",
+        "rca",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+      ],
+      "output_types": {
+        "task_id": "string",
+        "component": "string",
+        "confidence": "number",
+        "duplicate_of": "null",
+        "evidence": "array",
+        "kb_refs": "array",
+        "key_frames": "array",
+        "llm_calls": "number",
+        "os_stage": "string",
+        "path": "string",
+        "rca": "string",
+        "routed_reason": "string",
+        "signature": "string",
+        "skill_refs": "array",
+        "triage_notes": "array"
+      },
+      "plan_index": 0,
+      "replay": false,
+      "route": {},
+      "stage": "triage",
+      "status_after": "triaged",
+      "status_from_route_only": false,
+      "step_id": "t1",
+      "verb": "done"
+    },
+    {
+      "artifact_calls": [
+        [
+          "task_report",
+          {
+            "chars": 1316
+          }
+        ]
+      ],
+      "index": 1,
+      "input": {
+        "task_id": "01M8DGEXWBB1TF68KZZ962GYJF",
+        "day": null
+      },
+      "input_fields": [
+        "task_id",
+        "day"
+      ],
+      "mode": "subtask",
+      "output_keys": [
+        "task_id",
+        "day",
+        "kb_writes",
+        "metrics",
+        "report_md"
+      ],
+      "output_types": {
+        "task_id": "string",
+        "day": "string",
+        "kb_writes": "array",
+        "metrics": "object",
+        "report_md": "string"
+      },
+      "plan_index": 1,
+      "replay": false,
+      "route": {},
+      "stage": "reporting",
+      "status_after": "reported",
+      "status_from_route_only": false,
+      "step_id": "p1",
+      "verb": "done"
+    }
+  ],
+  "workflow_key": "s1_observe_only"
+}

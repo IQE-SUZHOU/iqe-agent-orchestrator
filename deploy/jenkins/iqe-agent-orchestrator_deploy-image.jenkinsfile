@@ -1,0 +1,220 @@
+// iqe-agent-orchestrator_deploy-image · v1
+//
+// 职责：把**构建段已经推上 Harbor 的镜像**部署到 k8s 命名空间 ci-triage，并验收。
+//   本任务从不 docker build（那是 iqe-agent-orchestrator_build-image 的事）。
+//
+// 真正的部署逻辑是仓库自带的 deploy/deploy_image.sh（镜像存在性校验、MAX_PLAN_STEPS 防漂移、
+// broker/建库建表/Secret、清单渲染、滚动等待都在那一份里）。
+// pipeline 只负责：取码 → 在 jsd 上跑那个脚本 → 盯 /readyz 验收 → 把失败说清楚。
+//
+// 部署范围（务必先看）：只有 orchestrator 一个 Deployment。
+//   12 个 Agent 进程（一个 mode 一个进程）已决定不在 k8s 部署：deploy_image.sh 不 apply deploy/k8s/21-agents.yaml，
+//   不滚动也不删除集群里现存的 agent-* Deployment（日志里它们只做展示，改不了）。
+//   连带后果：agent 进程是 q.agent.<stage>.<mode> 唯一的消费者，k8s 侧没有 agent 时
+//   端到端流程会停在第一个 stage（Case 一直 running）。所以本任务的验收只看
+//   orchestrator 的 rollout / /readyz / /api/config，**不验端到端跑单**。
+//
+// 安全默认（务必看懂再点 Build）：
+//   * MODE 默认 status = 只看现状，什么都不改。
+//   * MODE=dry-run    = 渲染清单 + kubectl diff，只读，不改集群。
+//   * MODE=deploy     = 真部署，但必须同时把 CONFIRM 填成 yes，否则本任务直接失败退出。
+//     这条闸门是给"手滑点 Build"和"自动化误触发"兜底的：开发阶段默认不该动集群。
+//
+// 编排约束（实测）：agent 只能 built-in（jsd_key 只在控制器 pod）；pod 里没有 kubectl，
+// 所有 kubectl 必须 ${SSH} ${JSD} 到 jsd 上跑；长任务用远端 nohup + 轮询日志标记。
+
+pipeline {
+  agent { label 'built-in' }
+
+  parameters {
+    choice(name: 'MODE', choices: ['status', 'dry-run', 'deploy'],
+           description: 'status=只看现状（默认，安全）；dry-run=渲染清单+kubectl diff（只读）；deploy=真部署（必须再填 CONFIRM=yes）')
+    string(name: 'IMAGE_TAG', defaultValue: '',
+           description: '要部署的镜像 tag（构建段结尾打印的 ##TAG=）。MODE≠status 时必填。回滚就是把上一个 tag 再部署一次（并把 SETUP 关掉）')
+    booleanParam(name: 'SETUP', defaultValue: true,
+                 description: 'true = 一并做 broker vhost/账号、建库建表、生成 Secret（首次或口令变了要开）；false = 只换镜像与清单，回滚时更保守')
+    string(name: 'CONFIRM', defaultValue: '',
+           description: 'MODE=deploy 时必须原样填 yes，否则本任务拒绝执行。这是防误触集群的闸门')
+    string(name: 'BRANCH', defaultValue: 'develop',
+           description: '取哪条分支的 deploy/k8s 清单（清单和镜像要同一代，否则环境变量会跟代码错位）。默认 develop = 线上交付分支')
+    string(name: 'GIT_URL', defaultValue: 'https://github.com/IQE-SUZHOU/iqe-agent-orchestrator.git',
+           description: '仓库地址（公开仓库匿名可克隆）')
+    string(name: 'LOCAL_REPO', defaultValue: '',
+           description: '非空 = 用 jsd 上这个已有克隆里的清单部署（开发期分支还没 push 时用）')
+    booleanParam(name: 'VERIFY', defaultValue: true,
+                 description: 'MODE=deploy 后是否盯 /readyz 验收（nodes_version / degraded_config）')
+    string(name: 'NOTE', defaultValue: '', description: '备注，只写进构建描述，方便事后追溯是谁让上的')
+  }
+
+  environment {
+    JSD = 'amd@172.31.1.15'
+    KEY = '/var/jenkins_home/.ssh/jsd_key'
+    SSH = "ssh -i ${KEY} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15"
+    WS  = '/home/amd/jenkins_ws/iqe-agent-orchestrator'
+    NS  = 'ci-triage'
+    UI  = 'http://172.31.0.3:30099'
+  }
+
+  options { timestamps(); disableConcurrentBuilds(); timeout(time: 2, unit: 'HOURS') }
+
+  stages {
+
+    stage('0. 预检与闸门') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        case "${BRANCH:-}"     in ''|*[!A-Za-z0-9._/-]*)  echo "✗ BRANCH 非法：[${BRANCH:-}]"; exit 2;; esac
+        # GIT_URL / LOCAL_REPO / IMAGE_TAG 都允许为空（MODE=status 三个都不用；
+        # 真取码时下面会单独拦"两个来源都空"，真部署时单独拦"没给 IMAGE_TAG"）。
+        case "${GIT_URL:-}"    in *[!A-Za-z0-9._/:@-]*)  echo "✗ GIT_URL 非法：[${GIT_URL:-}]"; exit 2;; esac
+        case "${LOCAL_REPO:-}" in *[!A-Za-z0-9._/-]*)    echo "✗ LOCAL_REPO 非法：[${LOCAL_REPO:-}]"; exit 2;; esac
+        case "${IMAGE_TAG:-}"  in *[!A-Za-z0-9._-]*)     echo "✗ IMAGE_TAG 非法：[${IMAGE_TAG:-}]"; exit 2;; esac
+
+        if [ "${MODE:-status}" = "deploy" ] && [ "${CONFIRM:-}" != "yes" ]; then
+          echo "✗ MODE=deploy 但 CONFIRM 不是 yes —— 已拒绝，集群一个字节都没动。"
+          echo "  确认要上线就把 CONFIRM 填成 yes 重跑；只想看会改什么就选 MODE=dry-run。"
+          exit 2
+        fi
+        if [ "${MODE:-status}" != "status" ] && [ -z "${IMAGE_TAG:-}" ]; then
+          echo "✗ MODE=${MODE} 需要 IMAGE_TAG（构建段结尾的 ##TAG=，或 MODE=status 列出现成 tag）"; exit 2
+        fi
+
+        ${SSH} ${JSD} "test -x /usr/local/bin/kubectl && echo 'jsd: kubectl ok'" \\
+          || { echo "✗ jsd 上没有 kubectl"; exit 2; }
+        ${SSH} ${JSD} "kubectl get ns ${NS} -o name" \\
+          || { echo "✗ 命名空间 ${NS} 不存在（或 kubeconfig 不对）"; exit 2; }
+        ${SSH} ${JSD} "kubectl auth can-i update deployments -n ${NS}" \\
+          || { echo "✗ 当前 kubeconfig 没有改 ${NS} Deployment 的权限"; exit 2; }
+        # 部署前把现状钉进日志：真出事时这就是回滚锚点
+        echo "== ${NS} 现状（部署前的回滚锚点）"
+        ${SSH} ${JSD} "kubectl -n ${NS} get deploy -o custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,IMAGE:.spec.template.spec.containers[0].image"
+        echo "   注：只有 orchestrator 在本任务管辖内；agent-* 不在 k8s 部署，不会被 apply/滚动/删除。"
+        '''
+      }
+    }
+
+    stage('1. 取码（取清单）') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        if [ -n "${LOCAL_REPO:-}" ]; then
+          SRC=${LOCAL_REPO}
+          echo "用本机已有克隆：$SRC（只读使用：不 fetch、不 checkout）"
+        else
+          SRC=$WS
+          ${SSH} ${JSD} "
+            set -e
+            if [ ! -d $SRC/.git ]; then
+              mkdir -p $SRC; git -C $SRC init -q; git -C $SRC remote add origin ${GIT_URL}
+            fi
+            git -C $SRC remote set-url origin ${GIT_URL}
+            git -C $SRC fetch --depth=1 origin ${BRANCH}
+            git -C $SRC checkout -q -f FETCH_HEAD
+            git -C $SRC clean -qfdx
+          "
+        fi
+        ${SSH} ${JSD} "test -f $SRC/deploy/deploy_image.sh && test -f $SRC/deploy/k8s/20-orchestrator.yaml" || {
+          echo "✗ $SRC 里没有 deploy/deploy_image.sh 或 deploy/k8s/20-orchestrator.yaml —— 这个分支还没有拆分后的部署脚本/清单。"
+          echo "  做法：把包含它们的分支 push 到 GitHub（或填 LOCAL_REPO 指向含这些文件的本机克隆），再重跑。"
+          exit 3
+        }
+        SHA=$(${SSH} ${JSD} "cd $SRC && git rev-parse --short HEAD" | tr -d '\\r')
+        echo "$SRC" > .src
+        echo "$SHA" > .sha
+        echo "清单来自 ${SRC} @ ${SHA}"
+        '''
+        script {
+          env.SRC_DIR   = readFile('.src').trim()
+          env.BUILD_SHA = readFile('.sha').trim()
+          currentBuild.description = "${params.MODE} @ ${env.BUILD_SHA}"
+        }
+      }
+    }
+
+    stage('2. 执行 deploy_image.sh') {
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        SRC=$(cat .src)
+        LOG=/tmp/iqe_deploy_${BUILD_NUMBER}.log
+        RS=/tmp/iqe_deploy_${BUILD_NUMBER}.sh
+        {
+          printf 'export SRC=%q MODE=%q IMAGE_TAG=%q SETUP=%q NS=%q NODE_BASE=%q\\n' \\
+            "$SRC" "${MODE:-status}" "${IMAGE_TAG:-}" "$([ "${SETUP}" = "true" ] && echo 1 || echo 0)" "${NS}" "${UI}"
+          cat <<'BODY'
+set -uo pipefail
+cd "$SRC" || exit 2
+bash deploy/deploy_image.sh
+echo "##RC=$?"
+BODY
+        } > remote_deploy.sh
+        ${SSH} ${JSD} "cat > $RS" < remote_deploy.sh
+        ${SSH} ${JSD} "setsid nohup bash $RS > $LOG 2>&1 < /dev/null & echo started"
+        echo "远端日志：jsd:$LOG"
+
+        RC=124
+        for i in $(seq 1 200); do                      # 最长 200*15s = 50min（SETUP 建库建表 + orchestrator 240s 滚动窗口）
+          OUT=$(${SSH} ${JSD} "grep -a '^##RC=' $LOG 2>/dev/null | tail -1; echo ---; tail -2 $LOG 2>/dev/null")
+          echo "[$i] $(echo "$OUT" | tr '\\n' ' ' | cut -c1-220)"
+          if echo "$OUT" | grep -q '^##RC='; then
+            RC=$(echo "$OUT" | grep -a -o '##RC=.*' | head -1 | cut -d= -f2 | tr -d ' \\r')
+            break
+          fi
+          sleep 15
+        done
+        ${SSH} ${JSD} "cat $LOG" > deploy.log 2>/dev/null || true
+        echo "##RC=$RC" >> deploy.log
+        grep -a '^##' deploy.log | tail -8 || true
+        if [ "$RC" != "0" ]; then
+          echo "✗ ${MODE} 没跑完 rc=$RC（rc=124 = 轮询超时，远端可能还在跑，去 jsd:$LOG 看）"
+          tail -50 deploy.log
+          echo "回滚办法：MODE=deploy CONFIRM=yes SETUP=false IMAGE_TAG=<上面现状列出的旧 tag> 重跑本任务"
+          exit 1
+        fi
+        # status 模式本来就没有 ##IMAGE= 行，这里 grep 无匹配是正常的（pipefail 会把它放大成失败）
+        if [ -f deploy.log ]; then grep -a '##IMAGE=' deploy.log | tail -1 | cut -d= -f2- > .applied_image || true; fi
+        if [ ! -s .applied_image ]; then rm -f .applied_image; fi
+        '''
+        archiveArtifacts artifacts: 'deploy.log, .src, .applied_image', allowEmptyArchive: true, fingerprint: true
+        script {
+          def img = fileExists('.applied_image') ? readFile('.applied_image').trim() : '（未产出镜像信息）'
+          currentBuild.description = "${params.MODE} @ ${env.BUILD_SHA} → ${img}"
+        }
+      }
+    }
+
+    stage('3. 线上验收') {
+      when { expression { params.MODE == 'deploy' && params.VERIFY } }
+      steps {
+        sh '''#!/bin/bash
+        set -uo pipefail
+        echo "== 盯 ${UI}/readyz（编排层 Recreate，滚动完才会有 200）"
+        OK=0
+        for i in $(seq 1 30); do
+          BODY=$(curl -s --noproxy '*' -m 10 "${UI}/readyz" || true)
+          echo "[$i] ${BODY:0:240}"
+          if echo "$BODY" | grep -q '"status":"ready"'; then OK=1; break; fi
+          sleep 10
+        done
+        [ "$OK" = "1" ] || { echo "✗ /readyz 30 次还没 ready（约 5 分钟）"; ${SSH} ${JSD} "kubectl -n ${NS} get pods | head -20"; exit 1; }
+        echo "-- /api/config 的 nodes 段（doc 09 的节点世代与降级位）"
+        curl -s --noproxy '*' -m 10 "${UI}/api/config" | tr ',' '\\n' | grep -E 'nodes_version|nodes_origin|degraded_config' | head -5 || true
+        if curl -s --noproxy '*' -m 10 "${UI}/readyz" | grep -q '"degraded_config":true'; then
+          echo "! degraded_config=true：编排层没读到库里的节点配置，正用镜像内基线跑（功能可用但配置是降级的），去 orchestrator 日志找 degraded_config / config_seed"
+        fi
+        echo "-- 验收：API 列 3 条 case"
+        curl -s --noproxy '*' -m 10 "${UI}/api/cases?limit=3" | head -c 300; echo
+        echo '   本任务到此为止：不提交新 case、不等 12 节点跑完。'
+        echo '   12 个 mode 的 mock agent 不在 k8s 跑，新 case 会停在第一个 stage —— 那是「没人消费队列」，不是编排层挂了。'
+        echo '   要端到端跑单：在本机 jsd 起 8 个 ci-agent-*（连同一个 broker），或临时手动 apply 21-agents.yaml。'
+        echo "UI  ${UI}/ui/"
+        '''
+      }
+    }
+  }
+
+  post {
+    success { echo "✅ ${params.MODE} 完成。真上线后如需回退：MODE=deploy CONFIRM=yes SETUP=false IMAGE_TAG=<旧 tag>（旧 tag 见本次日志开头的「现状」段）" }
+    failure { echo '❌ 失败：看归档 deploy.log。若集群被改到一半，用日志开头记录的旧 tag 回滚：MODE=deploy CONFIRM=yes SETUP=false IMAGE_TAG=<旧 tag>' }
+  }
+}

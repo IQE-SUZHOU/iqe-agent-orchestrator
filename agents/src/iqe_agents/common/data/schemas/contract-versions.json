@@ -1,0 +1,6852 @@
+{
+ "schema": "contract-versions/v1",
+ "generated_by": "tools/stamp_contracts.py",
+ "policy": {
+  "version": "utc-timestamp",
+  "note_required": true,
+  "pin": "full-version",
+  "behind": "warn-if-compatible"
+ },
+ "updated_at": "2026-12-08T07:06:58.808Z",
+ "modes": {
+  "monitor.scan": {
+   "version": "2026.12.02.083203",
+   "digest": "fe1bbf764355",
+   "level": "compatible",
+   "note": "monitor.scan 输入新增可选 jenkins 环境凭据字段（巡检环境分层：编排层按 env_id 注入 base/凭据，agent 每请求级覆盖进程 env；老命令形状不变）",
+   "actor": "cli",
+   "at": "2026-12-02T08:32:03.798Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "dry_run": {
+       "type": "boolean"
+      },
+      "inspection": {
+       "type": "object"
+      },
+      "jenkins": {
+       "type": "object"
+      },
+      "jobs_filter": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "lookback": {
+       "type": "string"
+      },
+      "pipeline": {
+       "type": "string"
+      },
+      "pipeline_url": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "scan_id": {
+       "type": "string"
+      },
+      "source": {
+       "enum": [
+        "jenkins",
+        "mock"
+       ]
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "scan_id",
+      "lookback"
+     ]
+    },
+    "output": {
+     "fields": {
+      "counts": {
+       "type": "object"
+      },
+      "observations": {
+       "type": "array",
+       "items": {
+        "type": "object"
+       }
+      },
+      "pipeline": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "scan_id": {
+       "type": "string"
+      },
+      "scan_window": {
+       "type": "string"
+      },
+      "source": {
+       "enum": [
+        "jenkins",
+        "mock"
+       ]
+      },
+      "source_status": {
+       "type": "array",
+       "items": {
+        "type": "object"
+       }
+      },
+      "task_id": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      }
+     },
+     "required": [
+      "scan_id",
+      "observations",
+      "counts"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.02.054342",
+     "digest": "c3c83de6a117",
+     "level": "compatible",
+     "note": "合并 develop：monitor.scan 巡检计划契约（inspection 上下文）与 Case→task/subtask 重构字段共存，nodes.json 重生成 2026-12.02.2",
+     "actor": "cli",
+     "at": "2026-12-02T05:43:42.674Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "dry_run": {
+         "type": "boolean"
+        },
+        "inspection": {
+         "type": "object"
+        },
+        "jobs_filter": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "lookback": {
+         "type": "string"
+        },
+        "pipeline": {
+         "type": "string"
+        },
+        "pipeline_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "lookback"
+       ]
+      },
+      "output": {
+       "fields": {
+        "counts": {
+         "type": "object"
+        },
+        "observations": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "pipeline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "scan_window": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "source_status": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "task_id": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "scan_id",
+        "observations",
+        "counts"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.12.02.044637",
+     "digest": "8d52d8db8a34",
+     "level": "breaking",
+     "note": "monitor.scan output task_id/pipeline 放宽为可空（demo/手动调用无编排上下文时为 null）",
+     "actor": "cli",
+     "at": "2026-12-02T04:46:37.235Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "dry_run": {
+         "type": "boolean"
+        },
+        "inspection": {
+         "type": "object"
+        },
+        "jobs_filter": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "lookback": {
+         "type": "string"
+        },
+        "pipeline": {
+         "type": "string"
+        },
+        "pipeline_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "lookback"
+       ]
+      },
+      "output": {
+       "fields": {
+        "counts": {
+         "type": "object"
+        },
+        "observations": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "pipeline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "scan_window": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "source_status": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "task_id": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "scan_id",
+        "observations",
+        "counts"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.12.02.034015",
+     "digest": "7a0c2dd239e7",
+     "level": "compatible",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "dry_run": {
+         "type": "boolean"
+        },
+        "jobs_filter": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "lookback": {
+         "type": "string"
+        },
+        "pipeline": {
+         "type": "string"
+        },
+        "pipeline_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "lookback"
+       ]
+      },
+      "output": {
+       "fields": {
+        "counts": {
+         "type": "object"
+        },
+        "observations": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "pipeline": {
+         "type": "string"
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "scan_window": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "source_status": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "observations",
+        "counts"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "a74cd7650755",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "dry_run": {
+         "type": "boolean"
+        },
+        "jobs_filter": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "lookback": {
+         "type": "string"
+        },
+        "scan_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "lookback"
+       ]
+      },
+      "output": {
+       "fields": {
+        "counts": {
+         "type": "object"
+        },
+        "observations": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "scan_window": {
+         "type": "string"
+        },
+        "source_status": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        }
+       },
+       "required": [
+        "scan_id",
+        "observations",
+        "counts"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "regression.bisect": {
+   "version": "2026.12.08.070116",
+   "digest": "11c08aa2efbe",
+   "level": "compatible",
+   "note": "gate2/3 出参去掉 decision（分流语义只属 gate1，历史恒带 none 误导 UI）；check 出参去掉 bisected/guilty_patch、bisect 出参去掉 is_regression（mode 间占位噪声，golden 清洗后不再被观测固化）；regression stage 级 required 相应去掉 is_regression，由 check 观测提升",
+   "actor": "cli",
+   "at": "2026-12-08T07:01:16.044Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "baseline": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "change_window": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "component": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "job": {
+       "type": "string"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "reproduction": {
+       "type": "object"
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "rca",
+      "baseline",
+      "change_window",
+      "component",
+      "key_frames",
+      "reproduction",
+      "signature"
+     ]
+    },
+    "output": {
+     "fields": {
+      "baseline": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "bisected": {
+       "type": "boolean"
+      },
+      "candidates": {
+       "type": "array"
+      },
+      "change_window": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "evidence": {
+       "type": "array"
+      },
+      "guilty_patch": {
+       "type": [
+        "object",
+        "null"
+       ],
+       "nullable": true
+      },
+      "is_regression": {
+       "type": [
+        "boolean",
+        "null"
+       ],
+       "nullable": true
+      },
+      "mode": {
+       "enum": [
+        "check",
+        "bisect"
+       ]
+      },
+      "notes": {
+       "type": "array"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "mode",
+      "baseline",
+      "bisected",
+      "candidates",
+      "change_window",
+      "evidence",
+      "guilty_patch",
+      "notes"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.04.041650",
+     "digest": "51ac43a43456",
+     "level": "compatible",
+     "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+     "actor": "cli",
+     "at": "2026-12-04T04:16:50.093Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "rca",
+        "baseline",
+        "change_window",
+        "component",
+        "key_frames",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "bisected": {
+         "type": "boolean"
+        },
+        "candidates": {
+         "type": "array"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "guilty_patch": {
+         "type": [
+          "object",
+          "null"
+         ],
+         "nullable": true
+        },
+        "is_regression": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "mode": {
+         "enum": [
+          "check",
+          "bisect"
+         ]
+        },
+        "notes": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "mode",
+        "is_regression",
+        "baseline",
+        "bisected",
+        "candidates",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "notes"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.12.02.034015",
+     "digest": "e6b8fe2c17b4",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "rca",
+        "baseline",
+        "change_window",
+        "component",
+        "key_frames",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "bisected": {
+         "type": "boolean"
+        },
+        "candidates": {
+         "type": "array"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "guilty_patch": {
+         "type": [
+          "object",
+          "null"
+         ],
+         "nullable": true
+        },
+        "is_regression": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "mode": {
+         "enum": [
+          "check",
+          "bisect"
+         ]
+        },
+        "notes": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "mode",
+        "is_regression",
+        "baseline",
+        "bisected",
+        "candidates",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "notes"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "fce27faa8619",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "baseline",
+        "change_window",
+        "component",
+        "key_frames",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "bisected": {
+         "type": "boolean"
+        },
+        "candidates": {
+         "type": "array"
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "guilty_patch": {
+         "type": [
+          "object",
+          "null"
+         ],
+         "nullable": true
+        },
+        "is_regression": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "mode": {
+         "enum": [
+          "check",
+          "bisect"
+         ]
+        },
+        "notes": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "mode",
+        "is_regression",
+        "baseline",
+        "bisected",
+        "candidates",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "notes"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "regression.check": {
+   "version": "2026.12.08.070116",
+   "digest": "9c15bc3cf0d0",
+   "level": "compatible",
+   "note": "gate2/3 出参去掉 decision（分流语义只属 gate1，历史恒带 none 误导 UI）；check 出参去掉 bisected/guilty_patch、bisect 出参去掉 is_regression（mode 间占位噪声，golden 清洗后不再被观测固化）；regression stage 级 required 相应去掉 is_regression，由 check 观测提升",
+   "actor": "cli",
+   "at": "2026-12-08T07:01:16.044Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "baseline": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "change_window": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "component": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "job": {
+       "type": "string"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "reproduction": {
+       "type": "object"
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "rca",
+      "component",
+      "key_frames",
+      "reproduction",
+      "signature"
+     ]
+    },
+    "output": {
+     "fields": {
+      "baseline": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "bisected": {
+       "type": "boolean"
+      },
+      "candidates": {
+       "type": "array"
+      },
+      "change_window": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "evidence": {
+       "type": "array"
+      },
+      "guilty_patch": {
+       "type": [
+        "object",
+        "null"
+       ],
+       "nullable": true
+      },
+      "is_regression": {
+       "type": [
+        "boolean",
+        "null"
+       ],
+       "nullable": true
+      },
+      "mode": {
+       "enum": [
+        "check",
+        "bisect"
+       ]
+      },
+      "notes": {
+       "type": "array"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "mode",
+      "baseline",
+      "candidates",
+      "change_window",
+      "evidence",
+      "is_regression",
+      "notes"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.04.041650",
+     "digest": "69303dfb3b41",
+     "level": "compatible",
+     "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+     "actor": "cli",
+     "at": "2026-12-04T04:16:50.093Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "bisected": {
+         "type": "boolean"
+        },
+        "candidates": {
+         "type": "array"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "guilty_patch": {
+         "type": [
+          "object",
+          "null"
+         ],
+         "nullable": true
+        },
+        "is_regression": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "mode": {
+         "enum": [
+          "check",
+          "bisect"
+         ]
+        },
+        "notes": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "mode",
+        "is_regression",
+        "baseline",
+        "bisected",
+        "candidates",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "notes"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.12.02.034015",
+     "digest": "b13086756fbd",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "bisected": {
+         "type": "boolean"
+        },
+        "candidates": {
+         "type": "array"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "guilty_patch": {
+         "type": [
+          "object",
+          "null"
+         ],
+         "nullable": true
+        },
+        "is_regression": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "mode": {
+         "enum": [
+          "check",
+          "bisect"
+         ]
+        },
+        "notes": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "mode",
+        "is_regression",
+        "baseline",
+        "bisected",
+        "candidates",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "notes"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "b6110755cfcf",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "baseline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "bisected": {
+         "type": "boolean"
+        },
+        "candidates": {
+         "type": "array"
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_window": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "guilty_patch": {
+         "type": [
+          "object",
+          "null"
+         ],
+         "nullable": true
+        },
+        "is_regression": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "mode": {
+         "enum": [
+          "check",
+          "bisect"
+         ]
+        },
+        "notes": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "mode",
+        "is_regression",
+        "baseline",
+        "bisected",
+        "candidates",
+        "change_window",
+        "evidence",
+        "guilty_patch",
+        "notes"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "remediation.fix": {
+   "version": "2026.12.04.041650",
+   "digest": "bedd6acdd7b7",
+   "level": "compatible",
+   "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+   "actor": "cli",
+   "at": "2026-12-04T04:16:50.093Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "component": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "job": {
+       "type": "string"
+      },
+      "kb_fix_refs": {
+       "type": "array"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "rca",
+      "component",
+      "kb_fix_refs",
+      "key_frames",
+      "signature"
+     ]
+    },
+    "output": {
+     "fields": {
+      "adopted_from_kb": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "change_type": {
+       "enum": [
+        "script",
+        "config",
+        "test",
+        "data"
+       ]
+      },
+      "diff_summary": {
+       "type": "string"
+      },
+      "evidence": {
+       "type": "array"
+      },
+      "fixed": {
+       "type": "boolean"
+      },
+      "notes": {
+       "type": "array"
+      },
+      "risk": {
+       "enum": [
+        "low",
+        "medium",
+        "high"
+       ]
+      },
+      "target": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      },
+      "work_item_key": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "work_item_url": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      }
+     },
+     "required": [
+      "task_id",
+      "fixed",
+      "change_type",
+      "target",
+      "diff_summary",
+      "adopted_from_kb",
+      "evidence",
+      "notes",
+      "risk",
+      "work_item_key",
+      "work_item_url"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.02.034015",
+     "digest": "4cd1fd93a17f",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "kb_fix_refs": {
+         "type": "array"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "kb_fix_refs",
+        "key_frames",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "adopted_from_kb": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "change_type": {
+         "enum": [
+          "script",
+          "config",
+          "test",
+          "data"
+         ]
+        },
+        "diff_summary": {
+         "type": "string"
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "fixed": {
+         "type": "boolean"
+        },
+        "notes": {
+         "type": "array"
+        },
+        "risk": {
+         "enum": [
+          "low",
+          "medium",
+          "high"
+         ]
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "target": {
+         "type": "string"
+        },
+        "work_item_key": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "work_item_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "task_id",
+        "fixed",
+        "change_type",
+        "target",
+        "diff_summary",
+        "adopted_from_kb",
+        "evidence",
+        "notes",
+        "risk",
+        "work_item_key",
+        "work_item_url"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "557d2fc025a6",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "kb_fix_refs": {
+         "type": "array"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "kb_fix_refs",
+        "key_frames",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "adopted_from_kb": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "change_type": {
+         "enum": [
+          "script",
+          "config",
+          "test",
+          "data"
+         ]
+        },
+        "diff_summary": {
+         "type": "string"
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "fixed": {
+         "type": "boolean"
+        },
+        "notes": {
+         "type": "array"
+        },
+        "risk": {
+         "enum": [
+          "low",
+          "medium",
+          "high"
+         ]
+        },
+        "target": {
+         "type": "string"
+        },
+        "work_item_key": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "work_item_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "case_id",
+        "fixed",
+        "change_type",
+        "target",
+        "diff_summary",
+        "adopted_from_kb",
+        "evidence",
+        "notes",
+        "risk",
+        "work_item_key",
+        "work_item_url"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "reporting.subtask": {
+   "version": "2026.12.04.041650",
+   "digest": "a17cc9db585b",
+   "level": "compatible",
+   "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+   "actor": "cli",
+   "at": "2026-12-04T04:16:50.093Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "day": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "task_id": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      }
+     },
+     "required": []
+    },
+    "output": {
+     "fields": {
+      "day": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "kb_writes": {
+       "type": "array",
+       "items": {
+        "type": "object"
+       }
+      },
+      "metrics": {
+       "type": "object"
+      },
+      "report_md": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      }
+     },
+     "required": [
+      "task_id",
+      "day",
+      "report_md",
+      "metrics",
+      "kb_writes"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.02.034015",
+     "digest": "45b4d648a0bf",
+     "level": "initial",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "day": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "task_id": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": []
+      },
+      "output": {
+       "fields": {
+        "day": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "kb_writes": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "metrics": {
+         "type": "object"
+        },
+        "report_md": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "task_id",
+        "day",
+        "report_md",
+        "metrics",
+        "kb_writes"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "reproduction.evidence": {
+   "version": "2026.12.04.041650",
+   "digest": "81781dcacda8",
+   "level": "compatible",
+   "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+   "actor": "cli",
+   "at": "2026-12-04T04:16:50.093Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "component": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "job": {
+       "type": "string"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "remediation": {
+       "type": "object"
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "rca",
+      "component",
+      "key_frames",
+      "signature"
+     ]
+    },
+    "output": {
+     "fields": {
+      "attempts": {
+       "type": "integer"
+      },
+      "blocked_reason": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "failing_tests": {
+       "type": "array"
+      },
+      "fix_verified": {
+       "type": [
+        "boolean",
+        "null"
+       ],
+       "nullable": true
+      },
+      "log_excerpt": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "matrix": {
+       "type": "array"
+      },
+      "mode": {
+       "enum": [
+        "evidence",
+        "verify"
+       ]
+      },
+      "new_evidence": {
+       "type": "array"
+      },
+      "passing_tests": {
+       "type": "array"
+      },
+      "reproducible": {
+       "enum": [
+        "yes",
+        "no",
+        "flaky",
+        "blocked"
+       ]
+      },
+      "steps_summary": {
+       "type": "array"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "mode",
+      "reproducible",
+      "attempts",
+      "blocked_reason",
+      "failing_tests",
+      "fix_verified",
+      "log_excerpt",
+      "matrix",
+      "new_evidence",
+      "passing_tests",
+      "steps_summary"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.02.034015",
+     "digest": "2d043cebcd07",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "attempts": {
+         "type": "integer"
+        },
+        "blocked_reason": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "failing_tests": {
+         "type": "array"
+        },
+        "fix_verified": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "log_excerpt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "matrix": {
+         "type": "array"
+        },
+        "mode": {
+         "enum": [
+          "evidence",
+          "verify"
+         ]
+        },
+        "new_evidence": {
+         "type": "array"
+        },
+        "passing_tests": {
+         "type": "array"
+        },
+        "reproducible": {
+         "enum": [
+          "yes",
+          "no",
+          "flaky",
+          "blocked"
+         ]
+        },
+        "steps_summary": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "mode",
+        "reproducible",
+        "attempts",
+        "blocked_reason",
+        "failing_tests",
+        "fix_verified",
+        "log_excerpt",
+        "matrix",
+        "new_evidence",
+        "passing_tests",
+        "steps_summary"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "dda0630fb37a",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "attempts": {
+         "type": "integer"
+        },
+        "blocked_reason": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "failing_tests": {
+         "type": "array"
+        },
+        "fix_verified": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "log_excerpt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "matrix": {
+         "type": "array"
+        },
+        "mode": {
+         "enum": [
+          "evidence",
+          "verify"
+         ]
+        },
+        "new_evidence": {
+         "type": "array"
+        },
+        "passing_tests": {
+         "type": "array"
+        },
+        "reproducible": {
+         "enum": [
+          "yes",
+          "no",
+          "flaky",
+          "blocked"
+         ]
+        },
+        "steps_summary": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "mode",
+        "reproducible",
+        "attempts",
+        "blocked_reason",
+        "failing_tests",
+        "fix_verified",
+        "log_excerpt",
+        "matrix",
+        "new_evidence",
+        "passing_tests",
+        "steps_summary"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "reproduction.verify": {
+   "version": "2026.12.04.041650",
+   "digest": "e1e3800be985",
+   "level": "compatible",
+   "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+   "actor": "cli",
+   "at": "2026-12-04T04:16:50.093Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "component": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "job": {
+       "type": "string"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "remediation": {
+       "type": "object"
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "rca",
+      "component",
+      "key_frames",
+      "remediation",
+      "signature"
+     ]
+    },
+    "output": {
+     "fields": {
+      "attempts": {
+       "type": "integer"
+      },
+      "blocked_reason": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "failing_tests": {
+       "type": "array"
+      },
+      "fix_verified": {
+       "type": [
+        "boolean",
+        "null"
+       ],
+       "nullable": true
+      },
+      "log_excerpt": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "matrix": {
+       "type": "array"
+      },
+      "mode": {
+       "enum": [
+        "evidence",
+        "verify"
+       ]
+      },
+      "new_evidence": {
+       "type": "array"
+      },
+      "passing_tests": {
+       "type": "array"
+      },
+      "reproducible": {
+       "enum": [
+        "yes",
+        "no",
+        "flaky",
+        "blocked"
+       ]
+      },
+      "steps_summary": {
+       "type": "array"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "mode",
+      "reproducible",
+      "attempts",
+      "blocked_reason",
+      "failing_tests",
+      "fix_verified",
+      "log_excerpt",
+      "matrix",
+      "new_evidence",
+      "passing_tests",
+      "steps_summary"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.02.034015",
+     "digest": "cd22e8c4cec9",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "remediation",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "attempts": {
+         "type": "integer"
+        },
+        "blocked_reason": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "failing_tests": {
+         "type": "array"
+        },
+        "fix_verified": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "log_excerpt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "matrix": {
+         "type": "array"
+        },
+        "mode": {
+         "enum": [
+          "evidence",
+          "verify"
+         ]
+        },
+        "new_evidence": {
+         "type": "array"
+        },
+        "passing_tests": {
+         "type": "array"
+        },
+        "reproducible": {
+         "enum": [
+          "yes",
+          "no",
+          "flaky",
+          "blocked"
+         ]
+        },
+        "steps_summary": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "mode",
+        "reproducible",
+        "attempts",
+        "blocked_reason",
+        "failing_tests",
+        "fix_verified",
+        "log_excerpt",
+        "matrix",
+        "new_evidence",
+        "passing_tests",
+        "steps_summary"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "ad5d826c15b7",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "rca",
+        "component",
+        "key_frames",
+        "remediation",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "attempts": {
+         "type": "integer"
+        },
+        "blocked_reason": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "failing_tests": {
+         "type": "array"
+        },
+        "fix_verified": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "nullable": true
+        },
+        "log_excerpt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "matrix": {
+         "type": "array"
+        },
+        "mode": {
+         "enum": [
+          "evidence",
+          "verify"
+         ]
+        },
+        "new_evidence": {
+         "type": "array"
+        },
+        "passing_tests": {
+         "type": "array"
+        },
+        "reproducible": {
+         "enum": [
+          "yes",
+          "no",
+          "flaky",
+          "blocked"
+         ]
+        },
+        "steps_summary": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "mode",
+        "reproducible",
+        "attempts",
+        "blocked_reason",
+        "failing_tests",
+        "fix_verified",
+        "log_excerpt",
+        "matrix",
+        "new_evidence",
+        "passing_tests",
+        "steps_summary"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "reviewer.gate1": {
+   "version": "2026.12.08.070658",
+   "digest": "dc3ea5edce98",
+   "level": "compatible",
+   "note": "reviewer reason_code 枚举扩充 mock_observe_only/mock_no_db：no-db mock 的观测放行与 gate2 演示放行原因码",
+   "actor": "cli",
+   "at": "2026-12-08T07:06:58.808Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "component": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "confidence": {
+       "type": [
+        "number",
+        "null"
+       ],
+       "nullable": true
+      },
+      "evidence_count": {
+       "type": "integer"
+      },
+      "job": {
+       "type": "string"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "loop_seq": {
+       "type": "integer"
+      },
+      "path": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "regression": {
+       "type": "object"
+      },
+      "remediation": {
+       "type": "object"
+      },
+      "reproduction": {
+       "type": "object"
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signal": {
+       "enum": [
+        "none",
+        "error"
+       ]
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      },
+      "ticketing": {
+       "type": "object"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "signal",
+      "rca",
+      "component",
+      "confidence",
+      "evidence_count",
+      "key_frames",
+      "path",
+      "signature"
+     ]
+    },
+    "output": {
+     "fields": {
+      "checks": {
+       "type": "array"
+      },
+      "decision": {
+       "enum": [
+        "internal",
+        "external",
+        "none"
+       ]
+      },
+      "gate": {
+       "enum": [
+        "gate1",
+        "gate2",
+        "gate3"
+       ]
+      },
+      "notes": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "quality_scores": {
+       "type": "object"
+      },
+      "reason_code": {
+       "enum": [
+        "ok",
+        "insufficient_evidence",
+        "inconsistent_evidence",
+        "wrong_path",
+        "missing_repro",
+        "fix_not_verified",
+        "missing_ticket_sections",
+        "duplicate_ticket",
+        "wrong_owner",
+        "mock_reject",
+        "mock_observe_only",
+        "mock_no_db",
+        "loop_exhausted"
+       ]
+      },
+      "requested_info": {
+       "type": "array"
+      },
+      "task_id": {
+       "type": "string"
+      },
+      "verdict": {
+       "enum": [
+        "approve",
+        "rework",
+        "needs_info",
+        "reject"
+       ]
+      }
+     },
+     "required": [
+      "task_id",
+      "gate",
+      "verdict",
+      "checks",
+      "decision",
+      "notes",
+      "quality_scores",
+      "reason_code",
+      "requested_info"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.04.041650",
+     "digest": "c3c810cf86a1",
+     "level": "compatible",
+     "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+     "actor": "cli",
+     "at": "2026-12-04T04:16:50.093Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "task_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.12.02.034015",
+     "digest": "5f1e582a74da",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "task_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "0668f3df1eef",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "case_id": {
+         "type": "string"
+        },
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "case_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "reviewer.gate2": {
+   "version": "2026.12.08.070658",
+   "digest": "b71f53f9c782",
+   "level": "compatible",
+   "note": "reviewer reason_code 枚举扩充 mock_observe_only/mock_no_db：no-db mock 的观测放行与 gate2 演示放行原因码",
+   "actor": "cli",
+   "at": "2026-12-08T07:06:58.808Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "component": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "confidence": {
+       "type": [
+        "number",
+        "null"
+       ],
+       "nullable": true
+      },
+      "evidence_count": {
+       "type": "integer"
+      },
+      "job": {
+       "type": "string"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "loop_seq": {
+       "type": "integer"
+      },
+      "path": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "regression": {
+       "type": "object"
+      },
+      "remediation": {
+       "type": "object"
+      },
+      "reproduction": {
+       "type": "object"
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signal": {
+       "enum": [
+        "none",
+        "error"
+       ]
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      },
+      "ticketing": {
+       "type": "object"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "signal",
+      "rca",
+      "component",
+      "confidence",
+      "evidence_count",
+      "key_frames",
+      "path",
+      "remediation",
+      "reproduction",
+      "signature"
+     ]
+    },
+    "output": {
+     "fields": {
+      "checks": {
+       "type": "array"
+      },
+      "decision": {
+       "enum": [
+        "internal",
+        "external",
+        "none"
+       ]
+      },
+      "gate": {
+       "enum": [
+        "gate1",
+        "gate2",
+        "gate3"
+       ]
+      },
+      "notes": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "quality_scores": {
+       "type": "object"
+      },
+      "reason_code": {
+       "enum": [
+        "ok",
+        "insufficient_evidence",
+        "inconsistent_evidence",
+        "wrong_path",
+        "missing_repro",
+        "fix_not_verified",
+        "missing_ticket_sections",
+        "duplicate_ticket",
+        "wrong_owner",
+        "mock_reject",
+        "mock_observe_only",
+        "mock_no_db",
+        "loop_exhausted"
+       ]
+      },
+      "requested_info": {
+       "type": "array"
+      },
+      "task_id": {
+       "type": "string"
+      },
+      "verdict": {
+       "enum": [
+        "approve",
+        "rework",
+        "needs_info",
+        "reject"
+       ]
+      }
+     },
+     "required": [
+      "task_id",
+      "gate",
+      "verdict",
+      "checks",
+      "notes",
+      "quality_scores",
+      "reason_code",
+      "requested_info"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.08.070116",
+     "digest": "279b545b1d70",
+     "level": "compatible",
+     "note": "gate2/3 出参去掉 decision（分流语义只属 gate1，历史恒带 none 误导 UI）；check 出参去掉 bisected/guilty_patch、bisect 出参去掉 is_regression（mode 间占位噪声，golden 清洗后不再被观测固化）；regression stage 级 required 相应去掉 is_regression，由 check 观测提升",
+     "actor": "cli",
+     "at": "2026-12-08T07:01:16.044Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "remediation",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "task_id",
+        "gate",
+        "verdict",
+        "checks",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.12.04.041650",
+     "digest": "aceefd1e2cf4",
+     "level": "compatible",
+     "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+     "actor": "cli",
+     "at": "2026-12-04T04:16:50.093Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "remediation",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "task_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.12.02.034015",
+     "digest": "6d29ea8d68d1",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "remediation",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "task_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "cf9335b4bf2c",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "remediation",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "case_id": {
+         "type": "string"
+        },
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "case_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "reviewer.gate3": {
+   "version": "2026.12.08.070658",
+   "digest": "1827c59098b0",
+   "level": "compatible",
+   "note": "reviewer reason_code 枚举扩充 mock_observe_only/mock_no_db：no-db mock 的观测放行与 gate2 演示放行原因码",
+   "actor": "cli",
+   "at": "2026-12-08T07:06:58.808Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "component": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "confidence": {
+       "type": [
+        "number",
+        "null"
+       ],
+       "nullable": true
+      },
+      "evidence_count": {
+       "type": "integer"
+      },
+      "job": {
+       "type": "string"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "loop_seq": {
+       "type": "integer"
+      },
+      "path": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "regression": {
+       "type": "object"
+      },
+      "remediation": {
+       "type": "object"
+      },
+      "reproduction": {
+       "type": "object"
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signal": {
+       "enum": [
+        "none",
+        "error"
+       ]
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      },
+      "ticketing": {
+       "type": "object"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "signal",
+      "rca",
+      "component",
+      "confidence",
+      "evidence_count",
+      "key_frames",
+      "path",
+      "regression",
+      "reproduction",
+      "signature",
+      "ticketing"
+     ]
+    },
+    "output": {
+     "fields": {
+      "checks": {
+       "type": "array"
+      },
+      "decision": {
+       "enum": [
+        "internal",
+        "external",
+        "none"
+       ]
+      },
+      "gate": {
+       "enum": [
+        "gate1",
+        "gate2",
+        "gate3"
+       ]
+      },
+      "notes": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "quality_scores": {
+       "type": "object"
+      },
+      "reason_code": {
+       "enum": [
+        "ok",
+        "insufficient_evidence",
+        "inconsistent_evidence",
+        "wrong_path",
+        "missing_repro",
+        "fix_not_verified",
+        "missing_ticket_sections",
+        "duplicate_ticket",
+        "wrong_owner",
+        "mock_reject",
+        "mock_observe_only",
+        "mock_no_db",
+        "loop_exhausted"
+       ]
+      },
+      "requested_info": {
+       "type": "array"
+      },
+      "task_id": {
+       "type": "string"
+      },
+      "verdict": {
+       "enum": [
+        "approve",
+        "rework",
+        "needs_info",
+        "reject"
+       ]
+      }
+     },
+     "required": [
+      "task_id",
+      "gate",
+      "verdict",
+      "checks",
+      "notes",
+      "quality_scores",
+      "reason_code",
+      "requested_info"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.08.070116",
+     "digest": "8458cdd596f2",
+     "level": "compatible",
+     "note": "gate2/3 出参去掉 decision（分流语义只属 gate1，历史恒带 none 误导 UI）；check 出参去掉 bisected/guilty_patch、bisect 出参去掉 is_regression（mode 间占位噪声，golden 清洗后不再被观测固化）；regression stage 级 required 相应去掉 is_regression，由 check 观测提升",
+     "actor": "cli",
+     "at": "2026-12-08T07:01:16.044Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "regression",
+        "reproduction",
+        "signature",
+        "ticketing"
+       ]
+      },
+      "output": {
+       "fields": {
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "task_id",
+        "gate",
+        "verdict",
+        "checks",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.12.04.041650",
+     "digest": "c893704a1dc9",
+     "level": "compatible",
+     "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+     "actor": "cli",
+     "at": "2026-12-04T04:16:50.093Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "regression",
+        "reproduction",
+        "signature",
+        "ticketing"
+       ]
+      },
+      "output": {
+       "fields": {
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "task_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.12.02.034015",
+     "digest": "3fea5eceae51",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "regression",
+        "reproduction",
+        "signature",
+        "ticketing"
+       ]
+      },
+      "output": {
+       "fields": {
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "task_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "c0e92943ba67",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "confidence": {
+         "type": [
+          "number",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence_count": {
+         "type": "integer"
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "loop_seq": {
+         "type": "integer"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "remediation": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "ticketing": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "confidence",
+        "evidence_count",
+        "key_frames",
+        "path",
+        "regression",
+        "reproduction",
+        "signature",
+        "ticketing"
+       ]
+      },
+      "output": {
+       "fields": {
+        "case_id": {
+         "type": "string"
+        },
+        "checks": {
+         "type": "array"
+        },
+        "decision": {
+         "enum": [
+          "internal",
+          "external",
+          "none"
+         ]
+        },
+        "gate": {
+         "enum": [
+          "gate1",
+          "gate2",
+          "gate3"
+         ]
+        },
+        "notes": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "quality_scores": {
+         "type": "object"
+        },
+        "reason_code": {
+         "enum": [
+          "ok",
+          "insufficient_evidence",
+          "inconsistent_evidence",
+          "wrong_path",
+          "missing_repro",
+          "fix_not_verified",
+          "missing_ticket_sections",
+          "duplicate_ticket",
+          "wrong_owner",
+          "mock_reject",
+          "loop_exhausted"
+         ]
+        },
+        "requested_info": {
+         "type": "array"
+        },
+        "verdict": {
+         "enum": [
+          "approve",
+          "rework",
+          "needs_info",
+          "reject"
+         ]
+        }
+       },
+       "required": [
+        "case_id",
+        "gate",
+        "verdict",
+        "checks",
+        "decision",
+        "notes",
+        "quality_scores",
+        "reason_code",
+        "requested_info"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "ticketing.create": {
+   "version": "2026.12.04.041650",
+   "digest": "32d865a43a75",
+   "level": "compatible",
+   "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+   "actor": "cli",
+   "at": "2026-12-04T04:16:50.093Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "component": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "duplicate_of": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "job": {
+       "type": "string"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "path": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "regression": {
+       "type": "object"
+      },
+      "reproduction": {
+       "type": "object"
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signal": {
+       "enum": [
+        "none",
+        "error"
+       ]
+      },
+      "signature": {
+       "type": "string"
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "signal",
+      "rca",
+      "component",
+      "duplicate_of",
+      "key_frames",
+      "path",
+      "regression",
+      "reproduction",
+      "signature"
+     ]
+    },
+    "output": {
+     "fields": {
+      "assignee_team": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "audit": {
+       "type": "object"
+      },
+      "backend": {
+       "type": "string"
+      },
+      "duplicate_of": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "external_key": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "linked_patches": {
+       "type": "array"
+      },
+      "priority": {
+       "enum": [
+        "P0",
+        "P1",
+        "P2",
+        "P3"
+       ]
+      },
+      "sections": {
+       "type": "array"
+      },
+      "task_id": {
+       "type": "string"
+      },
+      "ticket_status": {
+       "enum": [
+        "created",
+        "drafted",
+        "linked_duplicate",
+        "failed"
+       ]
+      },
+      "url": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      }
+     },
+     "required": [
+      "task_id",
+      "backend",
+      "ticket_status",
+      "assignee_team",
+      "audit",
+      "duplicate_of",
+      "external_key",
+      "linked_patches",
+      "priority",
+      "sections",
+      "url"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.02.034015",
+     "digest": "adc925317e8d",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "duplicate_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": "string"
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "duplicate_of",
+        "key_frames",
+        "path",
+        "regression",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "assignee_team": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "audit": {
+         "type": "object"
+        },
+        "backend": {
+         "type": "string"
+        },
+        "duplicate_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "external_key": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "linked_patches": {
+         "type": "array"
+        },
+        "priority": {
+         "enum": [
+          "P0",
+          "P1",
+          "P2",
+          "P3"
+         ]
+        },
+        "sections": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "ticket_status": {
+         "enum": [
+          "created",
+          "drafted",
+          "linked_duplicate",
+          "failed"
+         ]
+        },
+        "url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "task_id",
+        "backend",
+        "ticket_status",
+        "assignee_team",
+        "audit",
+        "duplicate_of",
+        "external_key",
+        "linked_patches",
+        "priority",
+        "sections",
+        "url"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "8f5ee073f49a",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "duplicate_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "job": {
+         "type": "string"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "regression": {
+         "type": "object"
+        },
+        "reproduction": {
+         "type": "object"
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": "string"
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "rca",
+        "component",
+        "duplicate_of",
+        "key_frames",
+        "path",
+        "regression",
+        "reproduction",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "assignee_team": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "audit": {
+         "type": "object"
+        },
+        "backend": {
+         "type": "string"
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "duplicate_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "external_key": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "linked_patches": {
+         "type": "array"
+        },
+        "priority": {
+         "enum": [
+          "P0",
+          "P1",
+          "P2",
+          "P3"
+         ]
+        },
+        "sections": {
+         "type": "array"
+        },
+        "ticket_status": {
+         "enum": [
+          "created",
+          "drafted",
+          "linked_duplicate",
+          "failed"
+         ]
+        },
+        "url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "case_id",
+        "backend",
+        "ticket_status",
+        "assignee_team",
+        "audit",
+        "duplicate_of",
+        "external_key",
+        "linked_patches",
+        "priority",
+        "sections",
+        "url"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "triage.classify": {
+   "version": "2026.12.04.041650",
+   "digest": "302c4fc04ca9",
+   "level": "compatible",
+   "note": "取消 subtask 概念：信封 v2 只认 task_id；字段名 subtask_id 全面改 task_id；计划 scope 枚举 subtask→task",
+   "actor": "cli",
+   "at": "2026-12-04T04:16:50.093Z",
+   "spec": {
+    "input": {
+     "fields": {
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "context": {
+       "type": "object"
+      },
+      "evidence_refs": {
+       "type": "array"
+      },
+      "job": {
+       "type": "string"
+      },
+      "log_excerpt": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "requested_focus": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signal": {
+       "enum": [
+        "none",
+        "error"
+       ]
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "source": {
+       "type": "string"
+      },
+      "task_id": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id",
+      "source",
+      "job",
+      "signal",
+      "signature"
+     ]
+    },
+    "output": {
+     "fields": {
+      "component": {
+       "type": "string"
+      },
+      "confidence": {
+       "type": "number"
+      },
+      "duplicate_of": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "evidence": {
+       "type": "array"
+      },
+      "kb_refs": {
+       "type": "array"
+      },
+      "key_frames": {
+       "type": "array"
+      },
+      "llm_calls": {
+       "type": "integer"
+      },
+      "os_stage": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "path": {
+       "enum": [
+        "internal",
+        "external"
+       ]
+      },
+      "rca": {
+       "enum": [
+        "driver",
+        "test",
+        "environment",
+        "infrastructure",
+        "unknown"
+       ]
+      },
+      "routed_reason": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "signature": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
+      },
+      "skill_refs": {
+       "type": "array"
+      },
+      "task_id": {
+       "type": "string"
+      },
+      "triage_notes": {
+       "type": "array"
+      }
+     },
+     "required": [
+      "task_id",
+      "rca",
+      "path",
+      "confidence",
+      "evidence",
+      "component",
+      "duplicate_of",
+      "kb_refs",
+      "key_frames",
+      "llm_calls",
+      "os_stage",
+      "routed_reason",
+      "signature",
+      "skill_refs",
+      "triage_notes"
+     ]
+    }
+   },
+   "history": [
+    {
+     "version": "2026.12.02.034015",
+     "digest": "06bdf40a2c80",
+     "level": "breaking",
+     "note": "Case→task/subtask 重构落账：case_id→subtask_id、reporting case→subtask、monitor.scan pipeline 拆分字段（含 golden 与 modes_detail 派生更新）",
+     "actor": "cli",
+     "at": "2026-12-02T03:40:15.064Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "context": {
+         "type": "object"
+        },
+        "evidence_refs": {
+         "type": "array"
+        },
+        "job": {
+         "type": "string"
+        },
+        "log_excerpt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "task_id",
+        "source",
+        "job",
+        "signal",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "component": {
+         "type": "string"
+        },
+        "confidence": {
+         "type": "number"
+        },
+        "duplicate_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "kb_refs": {
+         "type": "array"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "llm_calls": {
+         "type": "integer"
+        },
+        "os_stage": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "path": {
+         "enum": [
+          "internal",
+          "external"
+         ]
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "routed_reason": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "skill_refs": {
+         "type": "array"
+        },
+        "task_id": {
+         "type": "string"
+        },
+        "triage_notes": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "task_id",
+        "rca",
+        "path",
+        "confidence",
+        "evidence",
+        "component",
+        "duplicate_of",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+       ]
+      }
+     }
+    },
+    {
+     "version": "2026.11.30.031104",
+     "digest": "185be2ec9f22",
+     "level": "initial",
+     "note": "初始版本：按 modes_detail 现有 13 个 mode 建立字段契约基线",
+     "actor": "bootstrap",
+     "at": "2026-11-30T03:11:04.223Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "build": {
+         "type": [
+          "integer",
+          "null"
+         ],
+         "nullable": true
+        },
+        "case_id": {
+         "type": "string"
+        },
+        "context": {
+         "type": "object"
+        },
+        "evidence_refs": {
+         "type": "array"
+        },
+        "job": {
+         "type": "string"
+        },
+        "log_excerpt": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "requested_focus": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signal": {
+         "enum": [
+          "none",
+          "error"
+         ]
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "source": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "case_id",
+        "source",
+        "job",
+        "signal",
+        "signature"
+       ]
+      },
+      "output": {
+       "fields": {
+        "case_id": {
+         "type": "string"
+        },
+        "component": {
+         "type": "string"
+        },
+        "confidence": {
+         "type": "number"
+        },
+        "duplicate_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "evidence": {
+         "type": "array"
+        },
+        "kb_refs": {
+         "type": "array"
+        },
+        "key_frames": {
+         "type": "array"
+        },
+        "llm_calls": {
+         "type": "integer"
+        },
+        "os_stage": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "path": {
+         "enum": [
+          "internal",
+          "external"
+         ]
+        },
+        "rca": {
+         "enum": [
+          "driver",
+          "test",
+          "environment",
+          "infrastructure",
+          "unknown"
+         ]
+        },
+        "routed_reason": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "signature": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "skill_refs": {
+         "type": "array"
+        },
+        "triage_notes": {
+         "type": "array"
+        }
+       },
+       "required": [
+        "case_id",
+        "rca",
+        "path",
+        "confidence",
+        "evidence",
+        "component",
+        "duplicate_of",
+        "kb_refs",
+        "key_frames",
+        "llm_calls",
+        "os_stage",
+        "routed_reason",
+        "signature",
+        "skill_refs",
+        "triage_notes"
+       ]
+      }
+     }
+    }
+   ]
+  }
+ }
+}

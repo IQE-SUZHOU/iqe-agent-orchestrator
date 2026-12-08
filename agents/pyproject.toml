@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "iqe-agents"
-version = "0.2.0"
+version = "0.8.0"
 description = "IQE CI 分诊的 8 个 Mock Agent：monitor / triage / reviewer / remediation / reproduction / regression / ticketing / reporting"
 readme = "README.md"
 requires-python = ">=3.12"

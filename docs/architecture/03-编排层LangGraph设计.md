@@ -2,7 +2,7 @@
 
 ## 1. 职责边界
 
-**做**：定时触发 Monitor / Reporting；接收扫描结果并建 Case；**解析计划来源（workflow 注册表优先，LLM 兜底）**；
+**做**：定时触发 Monitor / Reporting；接收扫描结果并派生 task；**解析计划来源（workflow 注册表优先，LLM 兜底）**；
 按计划逐步投递命令到总线；等待结果、推进 step、分支与回炉；超时重试、回炉上限、终态收敛；
 写业务表与审计；对外提供 HTTP API 与 Web UI。
 
@@ -13,15 +13,15 @@
 
 ```
 orchestrator
- ├── Scheduler        : 定时 publish ci.cmd.monitor.scan（扫描）/ ci.cmd.reporting.daily（日报）
+ ├── Scheduler        : 定时 publish ci.cmd.monitor.scan（扫描）/ 触发日报（编排层汇总，不再经总线）
  ├── ScanRunner       : 等 Monitor 结果 → 抑制噪声 → 每个 signal=error 的观测起一张计划图
  ├── PlanResolver     : 触发信息 → 查 workflow registry → 命中则实例化为 plan
  ├── LLMPlanner       : registry 未命中 → 让模型写同构 plan（失败重试 1 次 → 内置安全网）
- ├── PlanStore        : plans/<case_id>/<plan_id>.yaml（封存 + sha256）；执行器只从这里加载
+ ├── PlanStore        : plans/<task_id>/<plan_id>.yaml（封存 + sha256）；执行器只从这里加载
  ├── validate_plan    : V0–V9 纯函数校验（schema / 白名单 / 形状 / 路由 / 循环 / 防注入 / 闭合）
- ├── CaseEngine       : StateGraph(resolve_plan → validate_plan → step → advance → finalize)
+ ├── TaskEngine       : StateGraph(resolve_plan → validate_plan → step → advance → finalize)
  ├── BusGateway       : Dispatch–Await：唯一的总线写者，按 idempotency_key 配对 in-process Future
- └── FastAPI app      : /healthz /readyz /metrics + /api/* + Web UI（/、/ui/*）
+ └── FastAPI app      : /healthz /readyz /metrics + /api/* + Vue SPA 托管（/ui/*）
 ```
 
 三条不变量：
@@ -42,9 +42,9 @@ orchestrator
 | **LLM 自主编排** | `llm` | registry 未命中 | 模型写同构 YAML，落到同一目录 | 是（仅一次，含 1 次重试） |
 
 两级来源的产物**完全同构**：一个 plan 文档。「人工编排 = 人工预定义 workflow」，
-人在运行时不为单个 Case 拼路径，这样"人参与编排"与"执行确定性"不冲突。
+人在运行时不为单个 task 拼路径，这样"人参与编排"与"执行确定性"不冲突。
 
-### 2.2 命中判定（唯一入口 `CaseEngine._resolve_plan`）
+### 2.2 命中判定（唯一入口 `TaskEngine._resolve_plan`）
 
 ```mermaid
 flowchart TB
@@ -58,7 +58,7 @@ flowchart TB
   OK --> V
   B --> V
   V -- "有违规" --> X["finalize：status=blocked<br/>plan_violations 落 trace"]
-  V -- "通过" --> S["PlanStore.seal → plans/&lt;case&gt;/&lt;plan_id&gt;.yaml<br/>upsert plans 表 → 开始执行"]
+  V -- "通过" --> S["PlanStore.seal → plans/&lt;task_id&gt;/&lt;plan_id&gt;.yaml<br/>upsert plans 表 → 开始执行"]
 ```
 
 `match` 支持的字段（`Workflow.load` + `PlanResolver.match`）：
@@ -75,7 +75,7 @@ flowchart TB
 
 | key | priority | 命中条件 | 形状 |
 |---|---|---|---|
-| `s1_observe_only` | 100 | `signal=none` | `triage:classify → reporting:case`（只观测，不建链路） |
+| `s1_observe_only` | 100 | `signal=none` | `triage:classify → reporting:subtask`（只观测，不建链路） |
 | `s2_full` | 100 | `signal=error` 且 job 不匹配 `llm-plan-demo` | 11 步完整双分支（见下） |
 | `s3_test_no_repro` | 150 | `signal=error` 且签名族 `test:` | external 分支跳过 4b：`gate1 → regression:check → …` |
 
@@ -93,7 +93,7 @@ flowchart TB
 | `b1` | regression:bisect | 顺序 → `k1` |
 | `k1` | ticketing:create | 顺序 → `g3` |
 | `g3` | reviewer:gate3 | `approve → p1` / `needs_info → jump k1` / `reject → end` |
-| `p1` | reporting:case | 终点（`advance` 走到计划末尾 → `closed`） |
+| `p1` | reporting:subtask | 终点（`advance` 走到计划末尾 → `closed`） |
 
 > 每个 step 可写 `timeout_s` 覆盖 `STAGE_TIMEOUT_S`（闸门 20s、修复/复现 60s），也可写 `max_attempts` 覆盖 `STAGE_MAX_ATTEMPTS`。
 
@@ -115,7 +115,7 @@ flowchart TB
                                                                       ▼
                                     PlanStore.seal（落盘 + sha256 + plans 表索引）
                                                                       ▼
-                             CaseEngine：按 cursor 逐步 dispatch，next / jump / end 由计划决定
+                             TaskEngine：按 cursor 逐步 dispatch，next / jump / end 由计划决定
 ```
 
 **为什么统一成 YAML**：① 人和模型写同一种东西，评审/回放看的也是同一种东西；
@@ -135,21 +135,21 @@ START → resolve_plan ─┬─(有 plan_violations)→ finalize → END
 
 * `step`：执行**一个** step（内部完成"发命令 → 等结果 → 超时/重试/blocked → 落库/写证据"）。
 * `advance`：按 `on.<verb>` 决定 `next` / `jump` / `end` / 顺序下一步；回炉在这里清空下游输出。
-* 编译时挂 `AsyncPostgresSaver`，`thread_id = case_id`；崩溃重启后 `_run(resume=True)` 从检查点续跑。
+* 编译时挂 `AsyncPostgresSaver`，`thread_id = {task_id}#{gen}`（[graph.py:266](../../orchestrator/src/iqe_orchestrator/graph.py#L266)）；崩溃重启后 `_run(resume=True)` 从检查点续跑。
 
 ---
 
-## 4. State schema（`CaseState`）
+## 4. State schema（`TaskState`）
 
 | 字段 | 说明 |
 |---|---|
-| `case_id` `run_id` `scan_id` | 主键与溯源；`scan_id` 只对扫描派生的 Case 有值 |
+| `task_id` `run_id` `scan_id` | 主键与溯源：`task_id` 是三段式 taskid（唯一一把尺），`run_id` 是这一轮编排运行号；`scan_id` 只对扫描派生的 task 有值 |
 | `job` `build` `signal` `signature` `payload` | 触发信息与 Monitor 观测（triage 的输入来源） |
 | `plan` `plan_id` `plan_source` `workflow_key` `degraded` | 封存的计划与来源 |
 | `plan_violations` | 非空即拒绝执行，`finalize` 落 `blocked` |
 | `cursor` | 当前 step 下标 |
 | `step_status` | `{step_id: done|blocked}` |
-| `attempts` | `{step_id: 累计尝试次数}`，**Case 生命周期内单调递增**（保证幂等键唯一） |
+| `attempts` | `{step_id: 累计尝试次数}`，**task 生命周期内单调递增**（保证幂等键唯一） |
 | `outputs` | `{step_id: 该步输出}` —— 按 step_id 存，三道闸门互不覆盖 |
 | `completed` | 成功过的 step_id 执行序（`_latest()` 用它取"某 stage 最近一次输出"） |
 | `loops` | `{step_id:verb: 已用回炉次数}` |
@@ -160,7 +160,7 @@ START → resolve_plan ─┬─(有 plan_violations)→ finalize → END
 | `terminated` `blocked_reason` | 终止标志与原因 |
 | `evidence_count` `trace` `gen` | 证据条数、`{at,event}` 轨迹、重放代数 |
 
-所有字段都写进检查点，并在每次 `_persist()` 时投影到 `cases.progress`（JSONB），
+所有字段都写进检查点，并在每次 `_persist()` 时投影到 `tasks.progress`（JSONB），
 Web UI 的"计划 / 实时进度"直接读投影，不去扫检查点。
 
 ---
@@ -201,7 +201,7 @@ verb 未命中且没有 on.done       → None → 判 blocked（"计划没写�
 
 ### 5.4 状态推进（`STATUS_AFTER`）
 
-| step | 成功后 Case 状态 |
+| step | 成功后 task 状态 |
 |---|---|
 | `triage:classify` | `triaged` |
 | `reviewer:gate1` | `triaged`（真实路径写进 `set_status`：`routed_internal` / `routed_external`） |
@@ -213,11 +213,11 @@ verb 未命中且没有 on.done       → None → 判 blocked（"计划没写�
 | `regression:bisect` | `bisected` |
 | `ticketing:create` | `ticketed` |
 | `reviewer:gate3` | `ticket_approved` |
-| `reporting:case\|daily` | `reported` |
+| `reporting:subtask` | `reported` |
 
 路由里的 `set_status` 优先于上表。`finalize` 做终态收敛：
 `blocked` / `closed_rejected` 原样保留，**其它一切活状态折叠为 `closed`**（最后活状态记在 `terminal_from`），
-并发布 `ci.event.case.<status>`。
+并发布 `ci.event.task.<status>`。
 
 ---
 
@@ -232,7 +232,7 @@ JSON Schema 打底，再接 V1–V9 语义规则；**人工计划与 LLM 计划�
 | V1 | 步数在 `[1, MAX_PLAN_STEPS]`（默认 24） | `V1 steps 数量 11 不在 [1,24]` |
 | V2 | stage 白名单（`monitor` 只能由 Scheduler 触发，不得进计划） | `V2 monitor 只能由 Scheduler 触发…` |
 | V3 | mode 必须属于该 stage（`MODE_AUTHORITY`） | `V3 stage=reviewer 的 mode 只能是 ['gate1','gate2','gate3']…` |
-| V4 | 主线形状：error 计划以 triage 开头、必须含 gate1；gate2/3 在 gate1 之后；verify 在 fix 之后；bisect 在 check 之后；create 在 check 之后；`reporting:case` 唯一且最后 | `V4 闸门 3 必须在闸门 1 之后` |
+| V4 | 主线形状：error 计划以 triage 开头、必须含 gate1；gate2/3 在 gate1 之后；verify 在 fix 之后；bisect 在 check 之后；create 在 check 之后；`reporting:subtask` 唯一且最后 | `V4 闸门 3 必须在闸门 1 之后` |
 | V5 | 路由：动词白名单、`jump` 只能后向、`next` 只能前向、`jump` 不得再带 `next/end`、`next/end` 二选一、`set_status` 合法 | `V5 next 只能前向: g1 -> t1（回炉请用 jump）` |
 | V6 | `max_loops` ≤ `MAX_REVIEW_LOOPS`（默认 2） | `V6 max_loops=3 超过上限 2` |
 | V7 | step id 唯一且匹配 `STEP_ID` 正则 | `V7 step id 重复` |
@@ -243,14 +243,14 @@ JSON Schema 打底，再接 V1–V9 语义规则；**人工计划与 LLM 计划�
 其中只有 `needs_info` / `rework` 允许用 `jump`。
 
 > V9 是"计划能不能跑完"的关键：漏一个出口，执行期就会在 `_route_for` 拿到 `None` 而 `blocked`。
-> 与其让 Case 卡在半夜，不如在封存前拒掉。
+> 与其让 task 卡在半夜，不如在封存前拒掉。
 
 ---
 
 ## 7. LLMPlanner
 
 ```python
-prompt = PLAN_PROMPT.format(max_steps=cfg.max_plan_steps, ctx=case_ctx[:cfg.plan_ctx_chars])
+prompt = PLAN_PROMPT.format(max_steps=cfg.max_plan_steps, ctx=task_ctx[:cfg.plan_ctx_chars])
 for attempt in (1, 2):
     raw = load_plan_fixture(...)      # MOCK_LLM_ENABLED=true / 无 endpoint 时读夹具
     raw |= {plan_id, source="llm", signal, model, prompt_hash, ...}
@@ -274,7 +274,7 @@ return None, ["llm 计划两次校验失败"]   # 调用方降级到 builtin_pla
 ```
 命令：ci.cmd.<stage>.<mode>     例：ci.cmd.reviewer.gate2 / ci.cmd.reproduction.evidence
 结果：ci.result.<stage>          例：ci.result.reviewer（结果不区分 mode，靠 correlation_id 配对）
-事件：ci.event.*                 例：ci.event.case.fix_approved
+事件：ci.event.*                 例：ci.event.task.fix_approved
 死信：ci.dlx → q.dlq
 ```
 
@@ -285,7 +285,7 @@ mode 是权威（`schemas/stage-contracts.json` 的 `command_subject`）。
 ### 8.2 一次 `dispatch` 的完整动作
 
 ```
-stage_run_open(idempotency_key, case_id, step_id, stage, mode, attempt)
+stage_run_open(key, task_id, run_id, scan_id, step_id, stage, mode, attempt)   # kwargs，见 db.py:298
 → make_command(stage, action=mode, payload={mode,input}, …)      # 算 idempotency_key
 → pending[key] = Future
 → publish(ci.cmd.<stage>.<mode>, priority)                        # 拿 publisher confirm
@@ -299,10 +299,10 @@ stage_run_open(idempotency_key, case_id, step_id, stage, mode, attempt)
 ### 8.3 幂等键与 attempt 单调
 
 ```
-idempotency_key = sha256(case_id | stage | mode | step_id | attempt | msg_seed)[:32]
+idempotency_key = {task_id 或 run_id}:{step_id}:{attempt}      # 明文可读，不是哈希；见 common/envelope.py
 ```
 
-* `attempt` 由 `CaseState.attempts[step_id]` 决定，在 Case 生命周期内**只增不减**；
+* `attempt` 由 `TaskState.attempts[step_id]` 决定，在 task 生命周期内**只增不减**；
   回炉后再次进入同一步会拿到新的 key，因此 `stage_runs` 能完整保留"第几次尝试"。
 * 重投同一 key（broker redeliver、重放）→ Agent 侧 `msg_dedup` claim 命中 → 直接 ack 不重跑。
 * `publish` 先于 `ack`：Agent 拿到 publisher confirm 才 ack，发布失败不 ack 让 broker 重投。
@@ -323,7 +323,7 @@ UI 上显示原因与 trace；真正的毒消息（schema 不合法 / mode 不�
 ### 8.5 出参校验与落库
 
 拿到 `ok` 后：`validate_stage_contract(stage, "output")` 校验形状 → `_store_artifacts()` 把输出写进对应表
-（`reviews` / `remediations` / `verifications` / `regressions` / `tickets` / `kb_entries` / `cases`），
+（`reviews` / `remediations` / `verifications` / `regressions` / `tickets` / `kb_entries` / `tasks`），
 Agent 自己只写过 `evidence`。写表失败会抛异常，step 判失败，避免"业务表与证据不一致"。
 
 ---
@@ -332,15 +332,15 @@ Agent 自己只写过 `evidence`。写表失败会抛异常，step 判失败，�
 
 | 东西 | 位置 | 用途 |
 |---|---|---|
-| 图检查点 | Postgres（`AsyncPostgresSaver`，`thread_id=case_id`） | 断点续跑 |
-| 封存计划 | `PLANS_DIR/<case_id>/<plan_id>.yaml` + `plans` 表（sha256） | 审计、复现、UI 展示 |
-| 业务表 | Postgres（见 05） | Case 视图、日报、DLQ 对账 |
-| 进度投影 | `cases.progress`（JSONB） | UI 实时进度，不扫检查点 |
+| 图检查点 | Postgres（`AsyncPostgresSaver`，`thread_id={task_id}#{gen}`） | 断点续跑 |
+| 封存计划 | `PLANS_DIR/<task_id>/<plan_id>.yaml` + `plans` 表（sha256） | 审计、复现、UI 展示 |
+| 业务表 | Postgres（见 05） | task 视图、日报、DLQ 对账 |
+| 进度投影 | `tasks.progress`（JSONB） | UI 实时进度，不扫检查点 |
 
-**重放**（`POST /api/cases/{id}/replay`）：
+**重放**（`POST /api/tasks/{task_id}/replay`）：
 
 1. 读 `plans` 表的 `plan_id` → 从 `PLANS_DIR` 读回**原始 YAML**（不重新规划、不调模型）；
-2. 同一 `case_id` 起新检查点（`gen+1`），`attempts` 播种到"比历史最大值更大"，避免与旧幂等键撞车；
+2. 同一 `task_id` 起新检查点（`gen+1`），`attempts` 播种到"比历史最大值更大"，避免与旧幂等键撞车；
 3. 计划里 `set_status` 的路径完全一致 —— 重放的是**同一条计划**，不是"再规划一次"。
 
 ---
@@ -349,10 +349,10 @@ Agent 自己只写过 `evidence`。写表失败会抛异常，step 判失败，�
 
 | 循环 | 周期 | 动作 |
 |---|---|---|
-| 扫描 | `MONITOR_SCAN_INTERVAL_S`（默认 3600s，首次延迟 `SCAN_STARTUP_DELAY_S=30s`） | `dispatch(monitor, scan)` → `ScanRunner` 把观测转 Case |
-| 日报 | 每天 `REPORT_AT`（默认 18:00，`REPORT_TZ=UTC`） | `dispatch(reporting, daily, {case_id: null, day: today})` |
+| 扫描 | `MONITOR_SCAN_INTERVAL_S`（默认 3600s，首次延迟 `SCAN_STARTUP_DELAY_S=30s`） | `dispatch(monitor, scan)` → `ScanRunner` 把观测转 task |
+| 日报 | 每天 `REPORT_AT`（默认 18:00，`REPORT_TZ=UTC`） | `trigger_daily`：编排层读库自汇总写 `daily_reports`，不再经消息总线派单 |
 
-扫描侧的抑制规则在**编排层**生效：`suppressed=true` 的观测不建 Case，只留 Monitor 证据与计数
+扫描侧的抑制规则在**编排层**生效：`suppressed=true` 的观测不建 task，只留 Monitor 证据与计数
 （`ci_observations_suppressed_total`）。同一 `signature` 在抑制窗口内重复出现也只记一次。
 
 ---
@@ -366,15 +366,15 @@ Agent 自己只写过 `evidence`。写表失败会抛异常，step 判失败，�
 | GET | `/api/scans` | 最近扫描批次 |
 | GET | `/api/scenarios` | Mock 场景清单（CI feed / 计划夹具） |
 | POST | `/api/report/daily` · GET `/api/daily-report` | 手动触发日报 / 读取日报 |
-| GET | `/api/cases` · `/api/cases/{id}` · `/api/cases/{id}/trace` | Case 列表 / 详情 / 轨迹 |
-| GET | `/api/cases/{id}/plan` · `/api/cases/{id}/plan.yaml` | 计划视图（JSON / 原始 YAML） |
-| POST | `/api/cases/{id}/replay` | 按封存计划重放 |
-| GET | `/api/cases/{id}/evidence` | 该 Case 的证据流 |
+| GET | `/api/tasks` · `/api/tasks/{task_id}` · `/api/tasks/{task_id}/trace` | task 台账 / 详情 / 轨迹 |
+| GET | `/api/tasks/{task_id}/plan` · `/api/tasks/{task_id}/plan.yaml` | 计划视图（JSON / 原始 YAML） |
+| POST | `/api/tasks/{task_id}/replay` | 按封存计划重放 |
+| GET | `/api/tasks/{task_id}/evidence` | 该 task 的证据流 |
 | GET | `/api/plans` · `/api/workflows` | 计划索引 / registry 内容 |
 | GET | `/api/dlq` | 死信列表（编排层二次判定原因） |
 | GET | `/api/stats` | 计数与耗时 |
 | POST | `/api/ops/inject` | 故障注入（毒消息、超时、重复投递） |
-| GET | `/` `/ui/cases/{id}` `/ui/plans` `/ui/health` | 4 个页面 |
+| GET | `/api/tasks/{task_id}/detail` · `/api/totals` · `/api/counters` · `/api/config` | Vue SPA 专用聚合接口（task 详情一次取齐 / KPI / 计数 / 配置） |
 
 ---
 
@@ -390,7 +390,7 @@ Agent 自己只写过 `evidence`。写表失败会抛异常，step 判失败，�
 | 毒消息 | schema/mode/TTL 不合法 | `nack(requeue=False)` → `ci.dlx` → `q.dlq`，编排层二次判定原因 |
 | broker 抖动 | publish 无 confirm | 不 ack，等 redeliver；ingest 侧靠 `msg_dedup` 去重 |
 | 编排层重启 | 图跑到一半 | 检查点续跑；`stage_runs` 里 `running` 的 key 由超时兜底关闭 |
-| 双实例 | 同一 Case 被跑两次 | V1 明确只部署一个编排实例（`MAX_INFLIGHT_CASES` 限制并发 Case 数） |
+| 双实例 | 同一 task 被跑两次 | V1 明确只部署一个编排实例（`MAX_INFLIGHT_TASKS` 限制并发 task 数） |
 
 ---
 
@@ -403,7 +403,7 @@ Agent 自己只写过 `evidence`。写表失败会抛异常，step 判失败，�
 | `MAX_REVIEW_LOOPS` | `2` | 每个"回炉动词"的轮次上限，也是 V6 的上界 |
 | `RECURSION_LIMIT` | `40` | LangGraph 图递归上限 |
 | `STAGE_TIMEOUT_S` / `STAGE_MAX_ATTEMPTS` | `30` / `2` | 单步等待与重试 |
-| `MAX_INFLIGHT_CASES` | `4` | 同时在跑的 Case 数（信号量） |
+| `MAX_INFLIGHT_TASKS` | `4` | 同时在跑的 task 数（信号量） |
 | `ORCH_PREFETCH` | `64` | `q.orch.results` 的 prefetch |
 | `TTL_MS` | `900000` | 消息 TTL，超期进 DLQ |
 | `PLAN_MOCK_SCENARIO` | `internal_ok` | LLM 夹具场景（`internal_ok` / `external_ok` / `invalid_*`） |

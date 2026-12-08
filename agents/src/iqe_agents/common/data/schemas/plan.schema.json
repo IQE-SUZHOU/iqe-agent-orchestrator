@@ -8,11 +8,11 @@
   "properties": {
     "plan_id": { "type": "string", "pattern": "^[0-9A-Z]{26}$" },
     "version": { "const": 1 },
-    "source": { "enum": ["workflow", "llm"] },
+    "source": { "enum": ["workflow", "llm", "canvas"] },
     "workflow_key": { "type": ["string", "null"], "maxLength": 64 },
     "degraded": { "type": "boolean", "default": false },
     "created_at": { "type": "string", "format": "date-time" },
-    "scope": { "enum": ["case", "scan", "daily"], "default": "case" },
+    "scope": { "enum": ["task", "scan", "daily"], "default": "task" },
     "signal": { "enum": ["none", "error", "unknown"], "default": "unknown" },
     "rationale": { "type": ["string", "null"], "maxLength": 500 },
     "model": { "type": ["string", "null"], "maxLength": 128 },
@@ -21,7 +21,7 @@
     "steps": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 12,
+      "maxItems": 24,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -34,7 +34,7 @@
           },
           "mode": {
             "enum": ["classify", "gate1", "gate2", "gate3", "fix", "evidence", "verify",
-                     "check", "bisect", "create", "case", "daily"],
+                     "check", "bisect", "create", "subtask", "daily"],
             "description": "stage-contracts 的 x-mode-authority 为权威：mode 与 stage 必须匹配"
           },
           "max_attempts": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
@@ -53,6 +53,16 @@
               "not_regression": { "$ref": "#/$defs/route" },
               "done": { "$ref": "#/$defs/route" },
               "blocked": { "$ref": "#/$defs/route" }
+            }
+          },
+          "contract_pin": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "digest"],
+            "description": "编译期钉住的契约版本（系统生成的时间戳 + 内容指纹）；agent 删字段即 output_contract_drift",
+            "properties": {
+              "version": { "type": "string", "pattern": "^[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}\\.[0-9]{6}$" },
+              "digest": { "type": "string", "pattern": "^[0-9a-f]{12}$" }
             }
           }
         }
@@ -98,7 +108,7 @@
         { "id": "t1", "stage": "triage", "mode": "classify" },
         { "id": "r1", "stage": "remediation", "mode": "fix" },
         { "id": "v1", "stage": "reproduction", "mode": "verify" },
-        { "id": "p1", "stage": "reporting", "mode": "case" }
+        { "id": "p1", "stage": "reporting", "mode": "subtask" }
       ],
       "validator": "plan-validator/v1"
     }

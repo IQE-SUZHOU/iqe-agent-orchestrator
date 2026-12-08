@@ -1,6 +1,6 @@
-# 04 Mock Agent 设计（8 个消费者 × 13 个 mode）
+# 04 Mock Agent 设计（8 个消费者 × 12 个 mode）
 
-图中的 12 个阶段由 **8 个部署单元 × 13 个执行单元（stage:mode）** 承载：
+图中的 12 个阶段由 **8 个部署单元 × 12 个执行单元（stage:mode）** 承载：
 
 | 阶段 | 承载 | 阶段 | 承载 |
 |---|---|---|---|
@@ -8,8 +8,8 @@
 | 2 分诊 | `triage:classify` | 6c 补丁定位 | `regression:bisect` |
 | 3 分流闸门 | `reviewer:gate1` | 7b 建单 | `ticketing:create` |
 | 4a 自动修复 | `remediation:fix` | 8b 工单闸门 | `reviewer:gate3` |
-| 4b 受控复现 | `reproduction:evidence` | 9 报告 | `reporting:case` |
-| 5a 修复验证 | `reproduction:verify` | 9 日报 | `reporting:daily` |
+| 4b 受控复现 | `reproduction:evidence` | 9 报告 | `reporting:subtask` |
+| 5a 修复验证 | `reproduction:verify` | 9 日报 | 编排层汇总（不再是 agent mode） |
 | 5b 回归判定 | `regression:check` | | |
 
 ---
@@ -22,7 +22,7 @@
    `ctx.kb`，不直接碰总线；因此可以脱离 MQ/DB 单测（`ci-selfcheck` 就是这么跑的）。
 3. **业务是 Mock，骨架是真的**：消息拓扑、契约校验、四层幂等、超时重试、回炉、DLQ、证据落库都是真实代码；
    只有"结论从哪来"换成了确定性夹具。
-4. **写权最小化**：Agent 只写 `evidence` 与 `msg_dedup`；业务表（cases / reviews / tickets / kb_entries …）
+4. **写权最小化**：Agent 只写 `evidence` 与 `msg_dedup`；业务表（tasks / reviews / tickets / kb_entries …）
    由编排层收到 result 后写。Reporting 想把经验写进知识库，只能放进输出的 `kb_writes`。
 5. **结论词优先于夹具**：闸门的机械预检不过时恒为 `needs_info` / `rework`；夹具只能在"机械结论为 approve"时
    把结论改严（或 `force=true` 强制覆盖），**不能把该拒绝的改成通过**。
@@ -75,7 +75,7 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 场景文件缺失                → Blocked(source_unavailable)（只有 scenario=default 才允许回落 default.json）
 ```
 
-`counts` 里固定带 `total/success/error/suppressed/promoted`，编排层用它判断"这轮要不要建 Case"。
+`counts` 里固定带 `total/success/error/suppressed/promoted`，编排层用它判断"这轮要不要建 task"。
 
 ### 3.2 triage（阶段 2）
 
@@ -192,7 +192,7 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 
 规则：
 
-1. `TICKET_AUTOCREATE=false` → `ticket_status=drafted`，`external_key=DRAFT-<case前6位>`。
+1. `TICKET_AUTOCREATE=false` → `ticket_status=drafted`，`external_key=DRAFT-<task_id 前 6 位>`。
 2. 夹具或上游 `duplicate_of` 非空 → `linked_duplicate`，不另建单。
 3. 优先级：回归且有 guilty patch → `P1`；driver + 可复现 → `P1`；test/environment + 可复现 → `P2`；
    不可复现或 flaky → `P3`；其余 → `P2`。
@@ -202,10 +202,12 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 
 | 项 | 内容 |
 |---|---|
-| 命令 / 结果 | `ci.cmd.reporting.case\|daily` / `ci.result.reporting` |
-| 输入 | `case`：`case_id`；`daily`：`day` |
-| 输出 | `case`：`report_md` `metrics` `kb_writes[]`；`daily`：`report_md` `metrics` |
-| 数据源 | 全部是 Postgres（cases / stage_runs / evidence / scans / daily_reports），剧本不做推理 |
+| 命令 / 结果 | `ci.cmd.reporting.subtask` / `ci.result.reporting` |
+| 输入 | `subtask`：`task_id` |
+| 输出 | `subtask`：`report_md` `metrics` `kb_writes[]` |
+| 数据源 | 全部是 Postgres（tasks / stage_runs / evidence / scans），剧本不做推理 |
+
+> 日报不再是本 Agent 的 mode：由编排层汇总生成（`orchestrator/reporting.py::trigger_daily`），不再经消息总线派单。
 
 `kb_writes` 的生成条件（Agent 只出清单，编排层落 `kb_entries`）：
 
@@ -222,7 +224,7 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 | 谁 | 写什么 | 表 |
 |---|---|---|
 | Agent | 动作证据、幂等 claim、阻塞原因 | `evidence`、`msg_dedup` |
-| 编排层 | Case、阶段运行、闸门结论、修复、验证、回归、工单、知识库条目 | `cases` `stage_runs` `reviews` `remediations` `verifications` `regressions` `tickets` `kb_entries` |
+| 编排层 | task、阶段运行、闸门结论、修复、验证、回归、工单、知识库条目 | `tasks` `stage_runs` `reviews` `remediations` `verifications` `regressions` `tickets` `kb_entries` |
 
 证据 `kind`：`scan` / `triage` / `review` / `fix` / `repro_plan` / `repro_log` / `regression` / `ticket` / `report` / `blocked`。
 一条动作一条证据，`payload` 里带夹具场景名，便于"这条结论是哪份夹具出的"。
@@ -263,16 +265,16 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 
 ## 7. 离线自检（`ci-selfcheck`）
 
-不连 MQ/DB，用 `MemoryDB` + `Fixtures` 直接构造 `Ctx`，对 13 个 mode 逐一断言：
+不连 MQ/DB，用 `MemoryDB` + `Fixtures` 直接构造 `Ctx`，对 12 个 mode 逐一断言：
 
 ```
-13 个 mode × 场景（默认 + 每个分支夹具）→ 输出形状 / 结论词 / 证据条数 / 阻塞码
+12 个 mode × 场景（默认 + 每个分支夹具）→ 输出形状 / 结论词 / 证据条数 / 阻塞码
 19 份 CI feed                         → 观测条数、抑制原因、promoted_reason
 计划契约与语义                        → V0–V9、workflow 命中、LLM 夹具、degraded 安全网
 ```
 
 `selfcheck` 的 `MOCK_DELAY_MS` 固定为 `"0:0"`（只能是 `lo:hi` 形式，写成 `0-0` 会静默回落到默认 `150:500`），
-所以 144 项断言总耗时 < 1s；超时用例靠夹具里的 `sleep_s=45` 制造真实超时。
+所以 145 项断言总耗时 < 1s；超时用例靠夹具里的 `sleep_s=45` 制造真实超时。
 
 ---
 
@@ -312,3 +314,20 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 
 相关文档：[01 架构总览](01-架构总览.md) · [02 消息总线与消息契约](02-消息总线与消息契约.md) ·
 [03 编排层设计](03-编排层LangGraph设计.md) · [05 数据模型与部署演示](05-数据模型与部署演示.md)
+
+---
+
+## 追加记（2026-12-08，feature/jsd_debug）：mock 只连 MQ（AGENT_NO_DB 默认开）
+
+用户裁决推翻本文旧的「agent 直连台账库」口径：mock agent 进程**不再连 PG**。
+
+- `AGENT_NO_DB` 默认 1：runtime 不起 DB 连接池；库内 claim/has_result 幂等层跳过，
+  迟到/重复结果由编排层 `stage_run_mark_late` 兜底。显式 `AGENT_NO_DB=0` 回到旧行为
+  （真实团队业务 agent 若要多消费者抢锁防重复，仍可用 DB 模式）。
+- evidence 不再由 agent 落表：正文（≤16KB，带 scan_id）随 `evidence_refs` 内联回传；
+  **evidence 表对纯 MQ agent 断供**是已知代价（登记在知识草稿 74392bf5，未由编排层代写）。
+- `reporting.subtask` 剧本原本直读台账（get_task/trace/stage_outputs），无库时走降级
+  结案报告（契约形状完整，聚合归编排层台账 API）。
+- 消费闭环的验收责任移到 `deploy/verify_agents_local.sh`：每次部署后本机起 12 个 mock
+  连线上 broker 跑通「挂载 12 → 扫描 → 全部 closed」；整线脚本对无消费者常态的台账判据
+  改为 done 或 blocked+timeout 二选一（2026-12-08 实测 blocked+timeout(30s) 为正常终态）。

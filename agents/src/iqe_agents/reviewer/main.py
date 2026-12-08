@@ -1,23 +1,19 @@
-"""reviewer Agent 入口（Mock）。运行方式：ci-agent-reviewer（console script）或 python -m iqe_agents.reviewer.main"""
+"""reviewer Agent 入口（Mock）。
+
+**一个 mode 一个进程**：``AGENT_MODE=gate1 | gate2 | gate3 python -m iqe_agents.reviewer.main``。
+队列名、绑定键、账号、端口都按 ``common/data/bus-queues.json`` 的 modes 表走，
+不在这里写死（docs/architecture/12-队列按mode拆分与跨团队强制边界.md）。
+"""
 
 from __future__ import annotations
 
-import asyncio
-import logging
-
-from iqe_agents.common.config import cfg
-from iqe_agents.runtime import AgentRuntime
+from iqe_agents.runtime import run_agent
 
 from .playbook import handler
 
-log = logging.getLogger("agent.reviewer")
-
 
 def main() -> int:
-    cfg.svc = cfg.svc if cfg.svc != "unknown" else "agent-reviewer"
-    log.info("agent_main stage=reviewer svc=" + cfg.svc)
-    asyncio.run(AgentRuntime("reviewer", handler).run())
-    return 0
+    return run_agent("reviewer", handler)
 
 
 if __name__ == "__main__":

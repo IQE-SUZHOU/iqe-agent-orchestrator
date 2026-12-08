@@ -1,0 +1,425 @@
+{
+  "key": "orchestration",
+  "title": "唯一 workflow：分流（闸门 1）→ 内部修复/外部建单 → 复核（闸门 2/3）→ 报告",
+  "nodes": [
+    {
+      "id": "a1",
+      "mode": "monitor.scan",
+      "seq": 0,
+      "x": 40,
+      "y": 270,
+      "branches": [
+        {
+          "id": "ba1",
+          "verb": "done",
+          "when": {
+            "field": "",
+            "op": "exists"
+          },
+          "to": "t1"
+        }
+      ]
+    },
+    {
+      "id": "t1",
+      "mode": "triage.classify",
+      "seq": 1,
+      "x": 300,
+      "y": 420,
+      "branches": [
+        {
+          "id": "bt11",
+          "verb": "done",
+          "when": {
+            "field": "",
+            "op": "exists"
+          },
+          "to": "g1"
+        }
+      ]
+    },
+    {
+      "id": "g1",
+      "mode": "reviewer.gate1",
+      "seq": 2,
+      "x": 560,
+      "y": 420,
+      "branches": [
+        {
+          "id": "bg11",
+          "verb": "internal",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "internal"
+          },
+          "to": "r1",
+          "set_status": "routed_internal"
+        },
+        {
+          "id": "bg12",
+          "verb": "external",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "external"
+          },
+          "to": "e1",
+          "set_status": "routed_external"
+        },
+        {
+          "id": "bg13",
+          "verb": "approve",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "approve"
+          },
+          "to": "r1"
+        },
+        {
+          "id": "bg14",
+          "verb": "needs_info",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "needs_info"
+          },
+          "jump_to": "t1",
+          "set_status": "triaged",
+          "max_loops": 2
+        },
+        {
+          "id": "bg15",
+          "verb": "reject",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "reject"
+          },
+          "end": true,
+          "set_status": "closed_rejected"
+        }
+      ],
+      "timeout_s": 20
+    },
+    {
+      "id": "r1",
+      "mode": "remediation.fix",
+      "seq": 3,
+      "x": 820,
+      "y": 60,
+      "branches": [
+        {
+          "id": "br11",
+          "verb": "done",
+          "when": {
+            "field": "",
+            "op": "exists"
+          },
+          "to": "v1"
+        }
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "v1",
+      "mode": "reproduction.verify",
+      "seq": 4,
+      "x": 1080,
+      "y": 60,
+      "branches": [
+        {
+          "id": "bv11",
+          "verb": "done",
+          "when": {
+            "field": "",
+            "op": "exists"
+          },
+          "to": "g2"
+        }
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "g2",
+      "mode": "reviewer.gate2",
+      "seq": 5,
+      "x": 1340,
+      "y": 60,
+      "branches": [
+        {
+          "id": "bg21",
+          "verb": "approve",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "approve"
+          },
+          "to": "p1",
+          "set_status": "fix_approved"
+        },
+        {
+          "id": "bg22",
+          "verb": "rework",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "rework"
+          },
+          "jump_to": "r1",
+          "set_status": "remediated",
+          "max_loops": 2
+        },
+        {
+          "id": "bg23",
+          "verb": "reject",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "reject"
+          },
+          "end": true,
+          "set_status": "closed_rejected"
+        }
+      ],
+      "timeout_s": 20
+    },
+    {
+      "id": "e1",
+      "mode": "reproduction.evidence",
+      "seq": 6,
+      "x": 1600,
+      "y": 420,
+      "branches": [
+        {
+          "id": "be11",
+          "verb": "done",
+          "when": {
+            "field": "",
+            "op": "exists"
+          },
+          "to": "c1"
+        }
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "c1",
+      "mode": "regression.check",
+      "seq": 7,
+      "x": 1860,
+      "y": 420,
+      "branches": [
+        {
+          "id": "bc11",
+          "verb": "regression",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "regression"
+          },
+          "to": "b1",
+          "set_status": "regression_checked"
+        },
+        {
+          "id": "bc12",
+          "verb": "not_regression",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "not_regression"
+          },
+          "to": "k1",
+          "set_status": "reproduced"
+        }
+      ],
+      "timeout_s": 30
+    },
+    {
+      "id": "b1",
+      "mode": "regression.bisect",
+      "seq": 8,
+      "x": 2120,
+      "y": 420,
+      "branches": [
+        {
+          "id": "bb11",
+          "verb": "done",
+          "when": {
+            "field": "",
+            "op": "exists"
+          },
+          "to": "k1"
+        }
+      ],
+      "timeout_s": 90
+    },
+    {
+      "id": "k1",
+      "mode": "ticketing.create",
+      "seq": 9,
+      "x": 2380,
+      "y": 420,
+      "branches": [
+        {
+          "id": "bk11",
+          "verb": "done",
+          "when": {
+            "field": "",
+            "op": "exists"
+          },
+          "to": "g3"
+        }
+      ],
+      "timeout_s": 20
+    },
+    {
+      "id": "g3",
+      "mode": "reviewer.gate3",
+      "seq": 10,
+      "x": 2640,
+      "y": 420,
+      "branches": [
+        {
+          "id": "bg31",
+          "verb": "approve",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "approve"
+          },
+          "to": "p1",
+          "set_status": "ticket_approved"
+        },
+        {
+          "id": "bg32",
+          "verb": "needs_info",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "needs_info"
+          },
+          "jump_to": "k1",
+          "set_status": "ticketed",
+          "max_loops": 2
+        },
+        {
+          "id": "bg33",
+          "verb": "reject",
+          "when": {
+            "field": "__verb",
+            "op": "==",
+            "value": "reject"
+          },
+          "end": true,
+          "set_status": "closed_rejected"
+        }
+      ],
+      "timeout_s": 20
+    },
+    {
+      "id": "p1",
+      "mode": "reporting.subtask",
+      "seq": 11,
+      "x": 2900,
+      "y": 420,
+      "branches": [
+        {
+          "id": "bp11",
+          "verb": "done",
+          "when": {
+            "field": "",
+            "op": "exists"
+          },
+          "end": true
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "e0",
+      "from": "a1",
+      "branch": "ba1",
+      "to": "t1",
+      "kind": "forward"
+    },
+    {
+      "id": "eg11",
+      "from": "g1",
+      "branch": "bg11",
+      "to": "r1",
+      "kind": "forward"
+    },
+    {
+      "id": "eg12",
+      "from": "g1",
+      "branch": "bg12",
+      "to": "e1",
+      "kind": "forward"
+    },
+    {
+      "id": "eg13",
+      "from": "g1",
+      "branch": "bg13",
+      "to": "r1",
+      "kind": "forward"
+    },
+    {
+      "id": "eg14",
+      "from": "g1",
+      "branch": "bg14",
+      "to": "t1",
+      "kind": "jump"
+    },
+    {
+      "id": "eg21",
+      "from": "g2",
+      "branch": "bg21",
+      "to": "p1",
+      "kind": "forward"
+    },
+    {
+      "id": "eg22",
+      "from": "g2",
+      "branch": "bg22",
+      "to": "r1",
+      "kind": "jump"
+    },
+    {
+      "id": "ec11",
+      "from": "c1",
+      "branch": "bc11",
+      "to": "b1",
+      "kind": "forward"
+    },
+    {
+      "id": "ec12",
+      "from": "c1",
+      "branch": "bc12",
+      "to": "k1",
+      "kind": "forward"
+    },
+    {
+      "id": "eg31",
+      "from": "g3",
+      "branch": "bg31",
+      "to": "p1",
+      "kind": "forward"
+    },
+    {
+      "id": "eg32",
+      "from": "g3",
+      "branch": "bg32",
+      "to": "k1",
+      "kind": "jump"
+    }
+  ],
+  "notes": [
+    "这份画布是唯一 workflow 的种子源（迁移 006 + tools/publish_workflow.py）。",
+    "语义与今天的 workflows/s2_full.yaml 等价（11 步、三闸门、两处回炉），由 s2_full 反向导出而成。",
+    "jump_to 是回炉：画布禁的是前向环，回炉边不参与禁环（否则闸门 2 打回修复无法表达）。",
+    "verb 字段是当前执行层的路由动词；when 字段条件是目标形态（P4 起执行层按 when 判断）。"
+  ]
+}

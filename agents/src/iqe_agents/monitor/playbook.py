@@ -1,11 +1,17 @@
-"""Monitor 剧本：读 Mock CI 流水 → 逐 build 签名 → 去噪/合并 → observations + counts。
+"""Monitor 剧本：双数据源（Jenkins REST / mock feed）→ 逐 build 签名 → 去噪/合并 → observations + counts。
 
-替换点（真实实现）：`_load_feed` → Jenkins REST（builds/wfapi + JUnit）轮询；签名算法保持一致。
+数据源（input.source，编排层拆分 pipeline 后逐条命令传入）：
+- jenkins：凭据来自 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN env（未配置 → Blocked(source_unavailable)）。
+  pipeline 是完整 URL（手填，不校验合法性，按配置拼接直接请求）或仅名字（按 JENKINS_URL 拼 job 路径）；
+  命中 folder/视图（返回 jobs）时逐子 job 展开——同一 pipeline 返回多个 job，每个 job 的 build
+  拉取最近 20 个，失败 build 取 consoleText 尾部 8KB；超出 lookback 窗口的 build 丢弃。
+- mock：读 ci_feed/<scenario>.json；input.pipeline 存在时按 job 名过滤（feed 不含该 job → 空
+  observations 而非 blocked）。
 
 剧本规则（确定性，同一输入同一输出）：
 1. SUCCESS            → signal=none，signature=null，不占用下游。
 2. FAILURE/UNSTABLE/ABORTED → signal=error，然后按序判抑制：
-   a) 签名族命中 fixtures/known_issues.json 且 noise_score >= 0.85 → 抑制（known_issue_noise）；
+   a) 签名族命中 fixtures/known_issues.json 且 noise_score >= 0.85 →  抑制（known_issue_noise）；
    b) 同一次扫描内同签名族已有一条未抑制的 error → 保留 build 号最大者，其余抑制
       （duplicate_signature_merge）；
    c) 其余为未抑制 error（promoted），UNSTABLE/ABORTED 的 promoted_reason=unstable_result。
@@ -14,12 +20,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
+import re
+from datetime import datetime, UTC
 from typing import Any
 
 from iqe_agents.common.config import cfg
 from iqe_agents.common.tools.fingerprint import component_of, signature_family, signature_of
 from iqe_agents.runtime import Blocked, Ctx
+
 
 log = logging.getLogger("agent.monitor.playbook")
 
@@ -29,6 +40,11 @@ MAX_EXCERPT = 1500  # 主观测里携带的日志截断长度（证据表存全�
 NOISE_SUPPRESS = 0.85  # 已知噪声抑制阈值
 ERROR_RESULTS = ("FAILURE", "UNSTABLE", "ABORTED")
 MERGE_KEEP = "max_build"  # 同签名族保留 build 号最大的一条
+
+JENKINS_TREE = "name,builds[number,result,timestamp,duration,url]{0,20},jobs[name,url]{0,40}"
+SUB_TREE = "name,builds[number,result,timestamp,duration,url]{0,20}"
+CONSOLE_TAIL = 8192  # Jenkins consoleText 取尾部 8KB 作 log_excerpt
+SOURCE_JENKINS = "jenkins-rest"
 
 
 def _feed_file(ctx: Ctx, scenario: str) -> str:
@@ -85,16 +101,195 @@ def _job_allowed(job: str, jobs_filter: list[str]) -> bool:
     return False
 
 
+# --------------------------------------------------------------------------- Jenkins REST 模式
+def _lookback_seconds(lookback: str) -> float | None:
+    m = re.match(r"^(\d+)\s*([smhd])?$", str(lookback or "").strip().lower())
+    if not m:
+        return None
+    mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}.get(m.group(2) or "s", 1)
+    return int(m.group(1)) * mult
+
+
+def _iso_ms(ts_ms) -> str | None:
+    if not ts_ms:
+        return None
+    return datetime.fromtimestamp(ts_ms / 1000, tz=UTC).isoformat()
+
+
+# URL 里的 userinfo 段（http://user:pass@host）在日志与 Blocked 消息里一律打码
+_REDACT_RE = re.compile(r"(https?://)[^/@\s]+@", re.I)
+
+
+def _redact(text: str) -> str:
+    """脱敏一段文本里所有 URL 的 userinfo（token 可能随异常回显进消息）。"""
+    return _REDACT_RE.sub(r"\1***@", str(text))
+
+
+def _jenkins_session(jenkins_env: dict | None = None):
+    """Jenkins REST 会话：命令里的 ``input.jenkins``（环境分层）优先于进程 env。
+
+    jenkins_env 由编排层下发时按 env_id 实时解析（{base_url, username, token}），
+    每请求级生效；没带环境时才退回 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN。
+    """
+    import requests
+
+    base = str((jenkins_env or {}).get("base_url") or "").rstrip("/")
+    user = str((jenkins_env or {}).get("username") or "")
+    token = str((jenkins_env or {}).get("token") or "")
+    if not base:
+        base = (os.environ.get("JENKINS_URL") or "").rstrip("/")
+        user, token = os.environ.get("JENKINS_USER") or "", os.environ.get("JENKINS_TOKEN") or ""
+    if not base:
+        raise Blocked(
+            "source_unavailable",
+            "Jenkins 未配置：命令未携带环境凭据，且无 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN 环境变量",
+        )
+    sess = requests.Session()
+    if user:
+        sess.auth = (user, token)
+    return sess, base
+
+
+def _pipeline_api(base: str, pipeline: str | None, pipeline_url: str | None) -> str:
+    """pipeline 的 api/json 地址：手填 URL 原样拼接（不校验合法性）；仅名字按 JENKINS_URL 拼 job 路径。
+
+    pipeline 字段本身是完整 URL 时也直接当地址用：旧巡检计划把 URL 存进了名字
+    字段（scan._normalize_pipeline 已修，这里是 agent 侧双保险），按名字拼会产出
+    {base}/job/http:/... 这种坏地址。
+    """
+    if pipeline_url:
+        return f"{pipeline_url.rstrip('/')}/api/json"
+    if re.match(r"^https?://", str(pipeline or ""), re.I):
+        return f"{str(pipeline).rstrip('/')}/api/json"
+    segs = [s for s in str(pipeline or "").split("/") if s and s.lower() != "job"]
+    if not segs:
+        raise Blocked("source_unavailable", f"pipeline 标识不可用: {pipeline!r}")
+    return f"{base}/job/" + "/job/".join(segs) + "/api/json"
+
+
+def _console_tail(sess, build_url, number: Any) -> str:
+    if not build_url:
+        return ""
+    try:
+        resp = sess.get(f"{str(build_url).rstrip('/')}/consoleText", timeout=20)
+        resp.raise_for_status()
+        return resp.text[-CONSOLE_TAIL:]
+    except Exception as exc:
+        log.warning(
+            "jenkins_console_failed", extra={"ctx": {"build": number, "err": _redact(exc)[:200]}}
+        )
+        return ""
+
+
+def _build_rows_from(doc: dict, job_hint: str, sess, *, depth: int = 0) -> list[dict[str, Any]]:
+    """api/json 响应归一成与 mock feed 相同的 builds 行；folder（含 jobs）逐层展开（最多 2 层）。"""
+    rows: list[dict[str, Any]] = []
+    sub_jobs = doc.get("jobs") or []
+    if sub_jobs and depth < 2:  # folder/视图：同一 pipeline 返回多个 job，逐个展开
+        for j in sub_jobs:
+            url = (j.get("url") or "").rstrip("/")
+            try:
+                resp = sess.get(f"{url}/api/json", params={"tree": SUB_TREE}, timeout=15)
+                resp.raise_for_status()
+            except Blocked:
+                raise
+            except Exception as exc:
+                raise Blocked(
+                    "source_unavailable", _redact(f"Jenkins 子 job 请求失败 {j.get('name')}: {exc}")
+                ) from exc
+            rows.extend(_build_rows_from(resp.json(), str(j.get("name") or ""), sess, depth=depth + 1))
+        return rows
+    for b in doc.get("builds") or []:
+        number = b.get("number")
+        result = str(b.get("result") or "UNKNOWN")
+        log_excerpt = ""
+        if result in ERROR_RESULTS:  # 只对失败 build 拉控制台尾部
+            log_excerpt = _console_tail(sess, b.get("url"), number)
+        rows.append(
+            {
+                "job": job_hint,
+                "build": number,
+                "result": result,
+                "branch": None,
+                "duration_s": (b.get("duration") or 0) / 1000.0,
+                "started_at": _iso_ms(b.get("timestamp")),
+                "log_excerpt": log_excerpt,
+                "context": {},
+            }
+        )
+    return rows
+
+
+def _fetch_jenkins_builds(
+    pipeline: str | None,
+    pipeline_url: str | None,
+    lookback: str,
+    jenkins_env: dict | None = None,
+) -> list[dict[str, Any]]:
+    """Jenkins REST 拉最近 builds，归一成 feed 兼容行；请求失败走 Blocked(source_unavailable)。"""
+    sess, base = _jenkins_session(jenkins_env)
+    api = _pipeline_api(base, pipeline, pipeline_url)
+    try:
+        resp = sess.get(api, params={"tree": JENKINS_TREE}, timeout=15)
+        resp.raise_for_status()
+        doc = resp.json()
+    except Exception as exc:
+        if isinstance(exc, Blocked):
+            raise
+        raise Blocked("source_unavailable", _redact(f"Jenkins 请求失败 {api}: {exc}")) from exc
+    job_hint = str(doc.get("name") or pipeline or "jenkins")
+    rows = _build_rows_from(doc, job_hint, sess)
+    seconds = _lookback_seconds(lookback)
+    if seconds is not None:
+        cutoff = datetime.now(UTC).timestamp() - seconds
+        rows = [r for r in rows if not r.get("started_at") or _row_epoch(r) >= cutoff]
+    for r in rows:  # 补 pipeline 定位上下文（下游分诊/证据可见）
+        r["context"].update(
+            {
+                "pipeline": pipeline,
+                "pipeline_url": pipeline_url or api[: -len("/api/json")],
+                "source": "jenkins",
+            }
+        )
+    log.info(
+        "jenkins_builds_fetched",
+        extra={"ctx": {"pipeline": pipeline, "rows": len(rows), "lookback": lookback}},
+    )
+    return rows
+
+
+def _row_epoch(row: dict) -> float:
+    try:
+        return datetime.fromisoformat(str(row.get("started_at"))).timestamp()
+    except Exception:
+        return 0.0
+
+
 async def handler(ctx: Ctx) -> dict[str, Any]:
     payload = ctx.env.get("payload", {}) or {}
     src = payload.get("input", {}) or {}
     scan_id = src.get("scan_id") or ctx.env.get("run_id") or "scan-unknown"
     lookback = src.get("lookback") or "15m"
     jobs_filter = list(src.get("jobs_filter") or [])
+    task_id = src.get("task_id")
+    pipeline = src.get("pipeline")
+    pipeline_url = src.get("pipeline_url")
+    source = src.get("source") or ("jenkins" if (pipeline or pipeline_url) else "mock")
+    jenkins_env = src.get("jenkins") if isinstance(src.get("jenkins"), dict) else None
 
-    feed = _load_feed(ctx)
-    builds = list(feed.get("builds") or [])
-    job_default = feed.get("job_default") or SOURCE_NAME
+    if source == "jenkins":  # 真实 Jenkins 巡检：REST 拉取（阻塞 REST 放线程池，不卡事件循环）
+        builds = await asyncio.to_thread(
+            _fetch_jenkins_builds, pipeline, pipeline_url, lookback, jenkins_env
+        )
+        feed_name = pipeline or pipeline_url or "jenkins"
+        job_default = str(pipeline) if pipeline else SOURCE_NAME
+    else:
+        feed = _load_feed(ctx)
+        builds = list(feed.get("builds") or [])
+        if pipeline:  # mock 兑底：按 pipeline(job 名) 过滤；feed 不含该 job → 空观测而非 blocked
+            builds = [b for b in builds if str(b.get("job")) == pipeline]
+        feed_name = _feed_file(ctx, ctx.scenario or "default")
+        job_default = feed.get("job_default") or SOURCE_NAME
     known = _known_families(ctx)
     threshold = float(getattr(cfg, "noise_threshold", NOISE_SUPPRESS) or NOISE_SUPPRESS)
 
@@ -248,15 +443,22 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     )
     return {
         "scan_id": scan_id,
+        "task_id": task_id,
+        "pipeline": pipeline,
+        "source": source,
         "observations": rows,
         "counts": counts,
         "scan_window": lookback,
         "source_status": [
             {
-                "name": SOURCE_NAME,
+                "name": SOURCE_JENKINS if source == "jenkins" else SOURCE_NAME,
                 "ok": True,
-                "feed": _feed_file(ctx, ctx.scenario or "default"),
+                "feed": feed_name,
                 "job_default": job_default,
+                "task_id": task_id,
+                "pipeline": pipeline,
+                "pipeline_url": pipeline_url,
+                "source": source,
             }
         ],
     }

@@ -2,6 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ci-triage/schemas/stage-contracts.json",
   "title": "八段 Stage 输入/输出契约（权威定义：mode 与 payload 以本文件为准）",
+  "x-payload-format": {
+    "version": "orchestrator_agent.v1",
+    "input": "payload.input = {orchestrator:{task_id(唯一硬校验，须与信封一致), run_id?, step_id?, attempt?, scenario_hint?}, agent:{业务字段，按需填写}}",
+    "output": "payload.output = {orchestrator:{回显 task_id/step_id/attempt/produced_by/duration_ms，编排层硬比对}, agent:{结论字段，出参契约继续硬校验}}",
+    "note": "两段式只存在于 MQ 消息上；包/拆各一个边界单点（common/envelope.py 的 wrap_input/unwrap_input/wrap_output/unwrap_output），进程内部与台账保持扁平。"
+  },
   "x-mode-authority": {
     "monitor": [
       "scan"
@@ -29,8 +35,7 @@
       "create"
     ],
     "reporting": [
-      "case",
-      "daily"
+      "subtask"
     ]
   },
   "$defs": {
@@ -75,17 +80,16 @@
         "check",
         "bisect",
         "create",
-        "case",
-        "daily"
+        "subtask"
       ]
     },
-    "case_ref": {
+    "task_ref": {
       "type": "object",
       "required": [
-        "case_id"
+        "task_id"
       ],
       "properties": {
-        "case_id": {
+        "task_id": {
           "type": "string"
         }
       }
@@ -124,12 +128,97 @@
               "jobs_filter": {
                 "type": "array",
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 128
                 },
-                "maxItems": 20
+                "maxItems": 20,
+                "description": "要巡检哪些 pipeline（Jenkins job 全名，可含文件夹路径）。巡检计划到点下发时，这里就是计划选中的 pipeline 列表。"
               },
               "dry_run": {
                 "type": "boolean"
+              },
+              "task_id": {
+                "type": "string",
+                "description": "本命令对应的 pipeline 级巡检任务 id（task_<ts32>_<rand16>）"
+              },
+              "pipeline": {
+                "type": "string",
+                "description": "pipeline 名（Jenkins job 路径）或完整 URL，原样透传不校验"
+              },
+              "pipeline_url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "完整 Jenkins pipeline URL；仅名字时为 null，agent 按 JENKINS_URL 拼接"
+              },
+              "source": {
+                "enum": [
+                  "jenkins",
+                  "mock"
+                ],
+                "description": "数据源：jenkins=Jenkins REST；mock=mock feed 按 pipeline 过滤"
+              },
+              "inspection": {
+                "type": "object",
+                "required": [
+                  "plan_id",
+                  "strategy"
+                ],
+                "properties": {
+                  "plan_id": {
+                    "type": "string"
+                  },
+                  "plan_name": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "strategy": {
+                    "enum": [
+                      "once",
+                      "at",
+                      "interval",
+                      "daily",
+                      "cron"
+                    ],
+                    "description": "这条计划为什么现在跑：一次 / 定时一次 / 循环 / 每天 / cron。Monitor 不照它做决策，只照它判断「这轮要真去 Jenkins 取数」。"
+                  },
+                  "params": {
+                    "type": "object"
+                  },
+                  "exec_id": {
+                    "type": "string"
+                  },
+                  "fire_reason": {
+                    "enum": [
+                      "schedule",
+                      "manual"
+                    ]
+                  }
+                },
+                "description": "巡检计划的上下文。出现这个键 = 这轮是计划驱动的巡检，jobs_filter 里的 pipeline 必须真去 Jenkins 读；读不到就 Blocked，不回落夹具。缺这个键 = 手工扫描/场景演示，走夹具并标 source=mock-jenkins。"
+              },
+              "jenkins": {
+                "type": "object",
+                "description": "Jenkins 环境凭据（可选，巡检环境分层）：编排层下发时按 pipeline 条目的 env_id 实时解析出 {name, base_url, username, token} 注入；agent 每请求级优先用它，缺省退回进程 env（JENKINS_URL/JENKINS_USER/JENKINS_TOKEN）。token 只在命令载荷内，日志与 Blocked 消息脱敏。",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "base_url": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "username": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "token": {
+                    "type": "string",
+                    "maxLength": 512
+                  }
+                }
               }
             }
           }
@@ -255,6 +344,27 @@
             "items": {
               "type": "object"
             }
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "所属 pipeline 级巡检任务 id（demo/手动调用无编排上下文时为 null）"
+          },
+          "pipeline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "pipeline 名或 URL 原样回显（demo/手动调用无编排上下文时为 null）"
+          },
+          "source": {
+            "enum": [
+              "jenkins",
+              "mock"
+            ],
+            "description": "实际使用的数据源"
           }
         }
       }
@@ -277,13 +387,13 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "task_id",
               "source",
               "job",
               "signal"
             ],
             "properties": {
-              "case_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -333,14 +443,14 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "task_id",
           "rca",
           "path",
           "confidence",
           "evidence"
         ],
         "properties": {
-          "case_id": {
+          "task_id": {
             "type": "string"
           },
           "rca": {
@@ -436,14 +546,14 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "task_id",
               "source",
               "job",
               "signal",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -526,12 +636,12 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "task_id",
           "gate",
           "verdict"
         ],
         "properties": {
-          "case_id": {
+          "task_id": {
             "type": "string"
           },
           "gate": {
@@ -568,6 +678,8 @@
               "duplicate_ticket",
               "wrong_owner",
               "mock_reject",
+              "mock_observe_only",
+              "mock_no_db",
               "loop_exhausted"
             ]
           },
@@ -610,13 +722,13 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "task_id",
               "source",
               "job",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -667,14 +779,14 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "task_id",
           "fixed",
           "change_type",
           "target",
           "diff_summary"
         ],
         "properties": {
-          "case_id": {
+          "task_id": {
             "type": "string"
           },
           "fixed": {
@@ -757,13 +869,13 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "task_id",
               "source",
               "job",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -813,12 +925,12 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "task_id",
           "mode",
           "reproducible"
         ],
         "properties": {
-          "case_id": {
+          "task_id": {
             "type": "string"
           },
           "mode": {
@@ -899,13 +1011,13 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "task_id",
               "source",
               "job",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -965,12 +1077,11 @@
       },
       "output": {
         "required": [
-          "case_id",
-          "mode",
-          "is_regression"
+          "task_id",
+          "mode"
         ],
         "properties": {
-          "case_id": {
+          "task_id": {
             "type": "string"
           },
           "mode": {
@@ -1073,14 +1184,14 @@
           "input": {
             "type": "object",
             "required": [
-              "case_id",
+              "task_id",
               "source",
               "job",
               "signal",
               "rca"
             ],
             "properties": {
-              "case_id": {
+              "task_id": {
                 "type": "string"
               },
               "build": {
@@ -1139,12 +1250,12 @@
       },
       "output": {
         "required": [
-          "case_id",
+          "task_id",
           "backend",
           "ticket_status"
         ],
         "properties": {
-          "case_id": {
+          "task_id": {
             "type": "string"
           },
           "backend": {
@@ -1209,11 +1320,10 @@
       }
     },
     "reporting": {
-      "command_subject": "ci.cmd.reporting.{case|daily}",
+      "command_subject": "ci.cmd.reporting.subtask",
       "result_subject": "ci.result.reporting",
       "modes": [
-        "case",
-        "daily"
+        "subtask"
       ],
       "input": {
         "required": [
@@ -1222,15 +1332,12 @@
         ],
         "properties": {
           "mode": {
-            "enum": [
-              "case",
-              "daily"
-            ]
+            "const": "subtask"
           },
           "input": {
             "type": "object",
             "properties": {
-              "case_id": {
+              "task_id": {
                 "type": [
                   "string",
                   "null"
@@ -1247,8 +1354,15 @@
         }
       },
       "output": {
+        "required": [
+          "task_id",
+          "day",
+          "report_md",
+          "metrics",
+          "kb_writes"
+        ],
         "properties": {
-          "case_id": {
+          "task_id": {
             "type": [
               "string",
               "null"
@@ -1302,7 +1416,7 @@
                   "type": "string",
                   "maxLength": 500
                 },
-                "case_id": {
+                "task_id": {
                   "type": [
                     "string",
                     "null"
@@ -1315,10 +1429,1941 @@
       }
     }
   },
+  "modes_detail": {
+    "monitor": {
+      "scan": {
+        "x-observed": false,
+        "x-note": "无 golden 覆盖（该 mode 由调度触发，不在 task 计划内），沿用 stage 级契约",
+        "input": {
+          "type": "object",
+          "required": [
+            "scan_id",
+            "lookback"
+          ],
+          "properties": {
+            "scan_id": {
+              "type": "string"
+            },
+            "lookback": {
+              "type": "string",
+              "maxLength": 16
+            },
+            "jobs_filter": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "maxItems": 20,
+              "description": "要巡检哪些 pipeline（Jenkins job 全名，可含文件夹路径）。巡检计划到点下发时，这里就是计划选中的 pipeline 列表。"
+            },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "task_id": {
+              "type": "string",
+              "description": "本命令对应的 pipeline 级巡检任务 id（task_<ts32>_<rand16>）"
+            },
+            "pipeline": {
+              "type": "string",
+              "description": "pipeline 名（Jenkins job 路径）或完整 URL，原样透传不校验"
+            },
+            "pipeline_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "完整 Jenkins pipeline URL；仅名字时为 null，agent 按 JENKINS_URL 拼接"
+            },
+            "source": {
+              "enum": [
+                "jenkins",
+                "mock"
+              ],
+              "description": "数据源：jenkins=Jenkins REST；mock=mock feed 按 pipeline 过滤"
+            },
+            "inspection": {
+              "type": "object",
+              "required": [
+                "plan_id",
+                "strategy"
+              ],
+              "properties": {
+                "plan_id": {
+                  "type": "string"
+                },
+                "plan_name": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "strategy": {
+                  "enum": [
+                    "once",
+                    "at",
+                    "interval",
+                    "daily",
+                    "cron"
+                  ],
+                  "description": "这条计划为什么现在跑：一次 / 定时一次 / 循环 / 每天 / cron。Monitor 不照它做决策，只照它判断「这轮要真去 Jenkins 取数」。"
+                },
+                "params": {
+                  "type": "object"
+                },
+                "exec_id": {
+                  "type": "string"
+                },
+                "fire_reason": {
+                  "enum": [
+                    "schedule",
+                    "manual"
+                  ]
+                }
+              },
+              "description": "巡检计划的上下文。出现这个键 = 这轮是计划驱动的巡检，jobs_filter 里的 pipeline 必须真去 Jenkins 读；读不到就 Blocked，不回落夹具。缺这个键 = 手工扫描/场景演示，走夹具并标 source=mock-jenkins。"
+            },
+            "jenkins": {
+              "type": "object",
+              "description": "Jenkins 环境凭据（可选，巡检环境分层）：编排层下发时按 pipeline 条目的 env_id 实时解析出 {name, base_url, username, token} 注入；agent 每请求级优先用它，缺省退回进程 env（JENKINS_URL/JENKINS_USER/JENKINS_TOKEN）。token 只在命令载荷内，日志与 Blocked 消息脱敏。",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "base_url": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "username": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "token": {
+                  "type": "string",
+                  "maxLength": 512
+                }
+              }
+            }
+          }
+        },
+        "output": {
+          "required": [
+            "scan_id",
+            "observations",
+            "counts"
+          ],
+          "properties": {
+            "scan_id": {
+              "type": "string"
+            },
+            "observations": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "object",
+                "required": [
+                  "source",
+                  "job",
+                  "build",
+                  "result",
+                  "signal"
+                ],
+                "properties": {
+                  "obs_id": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string",
+                    "maxLength": 32
+                  },
+                  "job": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "build": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "result": {
+                    "type": "string",
+                    "maxLength": 32
+                  },
+                  "signal": {
+                    "$ref": "#/$defs/signal"
+                  },
+                  "signature": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "noise_score": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "known_issue_ref": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "promoted_reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "suppressed": {
+                    "type": "boolean"
+                  },
+                  "log_excerpt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 4000
+                  },
+                  "evidence_refs": {
+                    "type": "array",
+                    "maxItems": 20
+                  },
+                  "context": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "counts": {
+              "type": "object",
+              "required": [
+                "observed",
+                "promoted",
+                "suppressed"
+              ],
+              "properties": {
+                "observed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "promoted": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "suppressed": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "scan_window": {
+              "type": "string"
+            },
+            "source_status": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "task_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "所属 pipeline 级巡检任务 id（demo/手动调用无编排上下文时为 null）"
+            },
+            "pipeline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "pipeline 名或 URL 原样回显（demo/手动调用无编排上下文时为 null）"
+            },
+            "source": {
+              "enum": [
+                "jenkins",
+                "mock"
+              ],
+              "description": "实际使用的数据源"
+            }
+          }
+        }
+      }
+    },
+    "triage": {
+      "classify": {
+        "x-observed": true,
+        "x-observed-runs": 9,
+        "x-source": [
+          "s1_observe_only",
+          "s2_full",
+          "s2_full:jumped",
+          "s3_test_no_repro",
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "context": {
+              "type": "object"
+            },
+            "evidence_refs": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "job": {
+              "type": "string"
+            },
+            "log_excerpt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "job",
+            "signal",
+            "signature",
+            "source",
+            "task_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "component": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "duplicate_of": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "kb_refs": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "llm_calls": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "os_stage": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "path": {
+              "$ref": "#/$defs/path"
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "routed_reason": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 300
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "skill_refs": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "triage_notes": {
+              "type": "array",
+              "maxItems": 10
+            }
+          },
+          "required": [
+            "component",
+            "confidence",
+            "duplicate_of",
+            "evidence",
+            "kb_refs",
+            "key_frames",
+            "llm_calls",
+            "os_stage",
+            "path",
+            "rca",
+            "routed_reason",
+            "signature",
+            "skill_refs",
+            "task_id",
+            "triage_notes"
+          ]
+        }
+      }
+    },
+    "reviewer": {
+      "gate1": {
+        "x-observed": true,
+        "x-observed-runs": 8,
+        "x-source": [
+          "s2_full",
+          "s2_full:jumped",
+          "s3_test_no_repro",
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "confidence": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "evidence_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "loop_seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "component",
+            "confidence",
+            "evidence_count",
+            "job",
+            "key_frames",
+            "path",
+            "rca",
+            "signal",
+            "signature",
+            "source",
+            "task_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "checks": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "decision": {
+              "enum": [
+                "internal",
+                "external",
+                "none"
+              ]
+            },
+            "gate": {
+              "enum": [
+                "gate1",
+                "gate2",
+                "gate3"
+              ]
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 1000
+            },
+            "quality_scores": {
+              "type": "object"
+            },
+            "reason_code": {
+              "enum": [
+                "ok",
+                "insufficient_evidence",
+                "inconsistent_evidence",
+                "wrong_path",
+                "missing_repro",
+                "fix_not_verified",
+                "missing_ticket_sections",
+                "duplicate_ticket",
+                "wrong_owner",
+                "mock_reject",
+                "mock_observe_only",
+                "mock_no_db",
+                "loop_exhausted"
+              ]
+            },
+            "requested_info": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "verdict": {
+              "enum": [
+                "approve",
+                "rework",
+                "needs_info",
+                "reject"
+              ]
+            }
+          },
+          "required": [
+            "checks",
+            "decision",
+            "gate",
+            "notes",
+            "quality_scores",
+            "reason_code",
+            "requested_info",
+            "task_id",
+            "verdict"
+          ]
+        }
+      },
+      "gate2": {
+        "x-observed": true,
+        "x-observed-runs": 3,
+        "x-source": [
+          "s3_test_no_repro",
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "confidence": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "evidence_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "loop_seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "remediation": {
+              "type": "object"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "component",
+            "confidence",
+            "evidence_count",
+            "job",
+            "key_frames",
+            "path",
+            "rca",
+            "remediation",
+            "reproduction",
+            "signal",
+            "signature",
+            "source",
+            "task_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "checks": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "gate": {
+              "enum": [
+                "gate1",
+                "gate2",
+                "gate3"
+              ]
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 1000
+            },
+            "quality_scores": {
+              "type": "object"
+            },
+            "reason_code": {
+              "enum": [
+                "ok",
+                "insufficient_evidence",
+                "inconsistent_evidence",
+                "wrong_path",
+                "missing_repro",
+                "fix_not_verified",
+                "missing_ticket_sections",
+                "duplicate_ticket",
+                "wrong_owner",
+                "mock_reject",
+                "mock_observe_only",
+                "mock_no_db",
+                "loop_exhausted"
+              ]
+            },
+            "requested_info": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "verdict": {
+              "enum": [
+                "approve",
+                "rework",
+                "needs_info",
+                "reject"
+              ]
+            }
+          },
+          "required": [
+            "checks",
+            "gate",
+            "notes",
+            "quality_scores",
+            "reason_code",
+            "requested_info",
+            "task_id",
+            "verdict"
+          ]
+        }
+      },
+      "gate3": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "confidence": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "evidence_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "loop_seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "regression": {
+              "type": "object"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "ticketing": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "component",
+            "confidence",
+            "evidence_count",
+            "job",
+            "key_frames",
+            "path",
+            "rca",
+            "regression",
+            "reproduction",
+            "signal",
+            "signature",
+            "source",
+            "task_id",
+            "ticketing"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "checks": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "gate": {
+              "enum": [
+                "gate1",
+                "gate2",
+                "gate3"
+              ]
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 1000
+            },
+            "quality_scores": {
+              "type": "object"
+            },
+            "reason_code": {
+              "enum": [
+                "ok",
+                "insufficient_evidence",
+                "inconsistent_evidence",
+                "wrong_path",
+                "missing_repro",
+                "fix_not_verified",
+                "missing_ticket_sections",
+                "duplicate_ticket",
+                "wrong_owner",
+                "mock_reject",
+                "mock_observe_only",
+                "mock_no_db",
+                "loop_exhausted"
+              ]
+            },
+            "requested_info": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "verdict": {
+              "enum": [
+                "approve",
+                "rework",
+                "needs_info",
+                "reject"
+              ]
+            }
+          },
+          "required": [
+            "checks",
+            "gate",
+            "notes",
+            "quality_scores",
+            "reason_code",
+            "requested_info",
+            "task_id",
+            "verdict"
+          ]
+        }
+      }
+    },
+    "remediation": {
+      "fix": {
+        "x-observed": true,
+        "x-observed-runs": 3,
+        "x-source": [
+          "s3_test_no_repro",
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "kb_fix_refs": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "component",
+            "job",
+            "kb_fix_refs",
+            "key_frames",
+            "rca",
+            "signature",
+            "source",
+            "task_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "adopted_from_kb": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "change_type": {
+              "enum": [
+                "script",
+                "config",
+                "test",
+                "data"
+              ]
+            },
+            "diff_summary": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "fixed": {
+              "type": "boolean"
+            },
+            "notes": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "risk": {
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            "target": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "work_item_key": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "work_item_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "adopted_from_kb",
+            "change_type",
+            "diff_summary",
+            "evidence",
+            "fixed",
+            "notes",
+            "risk",
+            "target",
+            "task_id",
+            "work_item_key",
+            "work_item_url"
+          ]
+        }
+      }
+    },
+    "reproduction": {
+      "evidence": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "component",
+            "job",
+            "key_frames",
+            "rca",
+            "signature",
+            "source",
+            "task_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "attempts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "blocked_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "failing_tests": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "fix_verified": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "log_excerpt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "matrix": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "mode": {
+              "enum": [
+                "evidence",
+                "verify"
+              ]
+            },
+            "new_evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "passing_tests": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "reproducible": {
+              "$ref": "#/$defs/reproducible"
+            },
+            "steps_summary": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "attempts",
+            "blocked_reason",
+            "failing_tests",
+            "fix_verified",
+            "log_excerpt",
+            "matrix",
+            "mode",
+            "new_evidence",
+            "passing_tests",
+            "reproducible",
+            "steps_summary",
+            "task_id"
+          ]
+        }
+      },
+      "verify": {
+        "x-observed": true,
+        "x-observed-runs": 3,
+        "x-source": [
+          "s3_test_no_repro",
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "remediation": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "component",
+            "job",
+            "key_frames",
+            "rca",
+            "remediation",
+            "signature",
+            "source",
+            "task_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "attempts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "blocked_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "failing_tests": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "fix_verified": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "log_excerpt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "matrix": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "mode": {
+              "enum": [
+                "evidence",
+                "verify"
+              ]
+            },
+            "new_evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "passing_tests": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "reproducible": {
+              "$ref": "#/$defs/reproducible"
+            },
+            "steps_summary": {
+              "type": "array",
+              "maxItems": 12
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "attempts",
+            "blocked_reason",
+            "failing_tests",
+            "fix_verified",
+            "log_excerpt",
+            "matrix",
+            "mode",
+            "new_evidence",
+            "passing_tests",
+            "reproducible",
+            "steps_summary",
+            "task_id"
+          ]
+        }
+      }
+    },
+    "regression": {
+      "check": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array"
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "component",
+            "job",
+            "key_frames",
+            "rca",
+            "reproduction",
+            "signature",
+            "source",
+            "task_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "baseline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "candidates": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "change_window": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "is_regression": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "check",
+                "bisect"
+              ]
+            },
+            "notes": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "baseline",
+            "candidates",
+            "change_window",
+            "evidence",
+            "is_regression",
+            "mode",
+            "notes",
+            "task_id"
+          ]
+        }
+      },
+      "bisect": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "baseline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "change_window": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array"
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "baseline",
+            "change_window",
+            "component",
+            "job",
+            "key_frames",
+            "rca",
+            "reproduction",
+            "signature",
+            "source",
+            "task_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "baseline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "bisected": {
+              "type": "boolean"
+            },
+            "candidates": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "change_window": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "evidence": {
+              "type": "array",
+              "maxItems": 30
+            },
+            "guilty_patch": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "commit": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "pr": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 64
+                },
+                "author": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 64
+                },
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "rationale": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 500
+                }
+              }
+            },
+            "mode": {
+              "enum": [
+                "check",
+                "bisect"
+              ]
+            },
+            "notes": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "baseline",
+            "bisected",
+            "candidates",
+            "change_window",
+            "evidence",
+            "guilty_patch",
+            "mode",
+            "notes",
+            "task_id"
+          ]
+        }
+      }
+    },
+    "ticketing": {
+      "create": {
+        "x-observed": true,
+        "x-observed-runs": 2,
+        "x-source": [
+          "s2_full"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "duplicate_of": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "job": {
+              "type": "string"
+            },
+            "key_frames": {
+              "type": "array"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rca": {
+              "$ref": "#/$defs/rca"
+            },
+            "regression": {
+              "type": "object"
+            },
+            "reproduction": {
+              "type": "object"
+            },
+            "requested_focus": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 500
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "signature": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "component",
+            "duplicate_of",
+            "job",
+            "key_frames",
+            "path",
+            "rca",
+            "regression",
+            "reproduction",
+            "signal",
+            "signature",
+            "source",
+            "task_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "assignee_team": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "audit": {
+              "type": "object"
+            },
+            "backend": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "duplicate_of": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "external_key": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "linked_patches": {
+              "type": "array",
+              "maxItems": 10
+            },
+            "priority": {
+              "enum": [
+                "P0",
+                "P1",
+                "P2",
+                "P3"
+              ]
+            },
+            "sections": {
+              "type": "array",
+              "maxItems": 20
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "ticket_status": {
+              "enum": [
+                "created",
+                "drafted",
+                "linked_duplicate",
+                "failed"
+              ]
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "assignee_team",
+            "audit",
+            "backend",
+            "duplicate_of",
+            "external_key",
+            "linked_patches",
+            "priority",
+            "sections",
+            "task_id",
+            "ticket_status",
+            "url"
+          ]
+        }
+      }
+    },
+    "reporting": {
+      "subtask": {
+        "x-observed": true,
+        "x-observed-runs": 6,
+        "x-source": [
+          "s1_observe_only",
+          "s2_full",
+          "s3_test_no_repro",
+          "task-MSQS26J0",
+          "task-RAV0QYZR"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "day": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": []
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "day": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kb_writes": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "component",
+                  "summary"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "failure",
+                      "fix",
+                      "regression",
+                      "guilty_patch",
+                      "best_practice"
+                    ]
+                  },
+                  "component": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "signature": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 200
+                  },
+                  "summary": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "task_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            },
+            "metrics": {
+              "type": "object"
+            },
+            "report_md": {
+              "type": "string",
+              "maxLength": 20000
+            },
+            "task_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "day",
+            "kb_writes",
+            "metrics",
+            "report_md",
+            "task_id"
+          ]
+        }
+      }
+    }
+  },
   "x-path-matrix": {
     "s1_observe_only": [
       "triage:classify",
-      "reporting:case"
+      "reporting:subtask"
     ],
     "s2_full_internal": [
       "triage:classify",
@@ -1326,7 +3371,7 @@
       "remediation:fix",
       "reproduction:verify",
       "reviewer:gate2",
-      "reporting:case"
+      "reporting:subtask"
     ],
     "s2_full_external_regression": [
       "triage:classify",
@@ -1336,7 +3381,7 @@
       "regression:bisect",
       "ticketing:create",
       "reviewer:gate3",
-      "reporting:case"
+      "reporting:subtask"
     ],
     "s2_full_external_no_regression": [
       "triage:classify",
@@ -1345,7 +3390,7 @@
       "regression:check",
       "ticketing:create",
       "reviewer:gate3",
-      "reporting:case"
+      "reporting:subtask"
     ],
     "s3_test_no_repro": [
       "triage:classify",
@@ -1353,7 +3398,7 @@
       "regression:check",
       "ticketing:create",
       "reviewer:gate3",
-      "reporting:case"
+      "reporting:subtask"
     ]
   }
 }

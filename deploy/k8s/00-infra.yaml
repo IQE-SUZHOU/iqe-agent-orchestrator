@@ -37,8 +37,22 @@ data:
   MAX_PLAN_STEPS: "24"
   MAX_INFLIGHT_CASES: "4"
   RECURSION_LIMIT: "40"
-  MONITOR_SCAN_INTERVAL_S: "3600"
-  SCHEDULER_ENABLED: "true"
+  # 旧的「全局定时扫描」：0 = 停用。巡检改由计划驱动（/ui/scans 建计划：选 pipeline + 定策略）。
+  # 这条旧循环读的是演示夹具（观测标 mock-jenkins），留着只会让"看起来有数据"和真巡检混在一起。
+  # 演示用的 all-in-one（30-allinone.yaml）仍显式开着它，好让开箱即有演示数据。
+  MONITOR_SCAN_INTERVAL_S: "0"
+  # 2026-11-30：mock agent 已下线（后续由业务自主对接），定时扫描没人接活，
+  # 每小时只会产出必然失败的 case，所以关掉。业务接入后自行改回 "true"
+  # 或直接调 POST /api/scan 触发。下面两个间隔值保留，便于回滚。
+  # 这一项同时门控巡检计划的自动下发：false 时巡检计划照建、照查、能手动「立即跑一轮」，
+  # 但不会被到点触发（/ui/scans 页面会把这句话写在上面）。Monitor 部署起来后改回 "true"。
+  SCHEDULER_ENABLED: "false"
+  # 巡检计划：到点检查间隔（只决定"到点后最多晚多久下发"，不改计划自己的时刻）与单轮上限
+  INSPECTION_TICK_S: "15"
+  INSPECTION_MAX_PER_TICK: "5"
+  # 巡检读 Jenkins（只读，不触发构建）。没配 URL 时巡检到点会明确 blocked，不会拿夹具冒充真值。
+  # JENKINS_URL 写这里；JENKINS_USER / JENKINS_TOKEN 走 Secret（deploy.sh 从 secrets.env 整份导入）
+  # JENKINS_URL: "http://172.31.0.3:30080"
   REPORT_AT: "18:00"
   REPORT_TZ: UTC                 # 日报的日界（与 Postgres now() 一致，跨时区不会漏统计）
   SCAN_STARTUP_DELAY_S: "30"     # 编排层就绪后到第一次定时扫描的宽限期

@@ -1,0 +1,1472 @@
+{
+  "$schema": "./nodes.schema.json",
+  "meta": {
+    "version": "2026-12-07.1",
+    "source": "gen:tools/gen_nodes_v1.py",
+    "sha": "fda195eff2582e39c5cea9049a5e89055169184d385ec108a1f260f570f9274a"
+  },
+  "kernel": {
+    "name": "orch-kernel",
+    "version": 1
+  },
+  "state": {
+    "task_id": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "run_id": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "scan_id": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "job": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "build": {
+      "type": "integer",
+      "default": null,
+      "persist": true
+    },
+    "signal": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "signature": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "scenario_hint": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "payload": {
+      "type": "object",
+      "default": null,
+      "persist": true
+    },
+    "plan": {
+      "type": "object",
+      "default": null,
+      "persist": true
+    },
+    "plan_id": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "plan_source": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "workflow_key": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "plan_branches": {
+      "type": "object",
+      "default": null,
+      "persist": true
+    },
+    "workflow_version": {
+      "type": "integer",
+      "default": null,
+      "persist": true
+    },
+    "degraded": {
+      "type": "boolean",
+      "default": null,
+      "persist": true
+    },
+    "plan_violations": {
+      "type": "array",
+      "default": [],
+      "persist": true
+    },
+    "cursor": {
+      "type": "integer",
+      "default": 0,
+      "persist": true
+    },
+    "step_status": {
+      "type": "object",
+      "default": {},
+      "persist": true,
+      "invalidate_on_jump": true
+    },
+    "attempts": {
+      "type": "object",
+      "default": {},
+      "persist": true
+    },
+    "outputs": {
+      "type": "object",
+      "default": {},
+      "persist": true,
+      "invalidate_on_jump": true
+    },
+    "completed": {
+      "type": "array",
+      "default": [],
+      "persist": true,
+      "invalidate_on_jump": true
+    },
+    "loops": {
+      "type": "object",
+      "default": {},
+      "persist": true
+    },
+    "pending_verb": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "pending_route": {
+      "type": "object",
+      "default": null,
+      "persist": true
+    },
+    "loop_count": {
+      "type": "integer",
+      "default": 0,
+      "persist": true
+    },
+    "review_loop_seq": {
+      "type": "integer",
+      "default": 0,
+      "persist": true
+    },
+    "jump_count": {
+      "type": "integer",
+      "default": 0,
+      "persist": true
+    },
+    "requested_focus": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "evidence_count": {
+      "type": "integer",
+      "default": 0,
+      "persist": true
+    },
+    "status": {
+      "type": "string",
+      "default": "created",
+      "persist": true
+    },
+    "terminated": {
+      "type": "boolean",
+      "default": false,
+      "persist": true
+    },
+    "blocked_reason": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "trace": {
+      "type": "array",
+      "default": [],
+      "persist": true
+    },
+    "gen": {
+      "type": "integer",
+      "default": 1,
+      "persist": true
+    },
+    "nodes_version": {
+      "type": "string",
+      "default": null,
+      "persist": true
+    },
+    "plan_pinned": {
+      "type": "boolean",
+      "default": null,
+      "persist": true
+    }
+  },
+  "verbs": [
+    "approve",
+    "blocked",
+    "done",
+    "external",
+    "internal",
+    "needs_info",
+    "not_regression",
+    "regression",
+    "reject",
+    "rework"
+  ],
+  "jump_verbs": [
+    "needs_info",
+    "rework"
+  ],
+  "statuses": [
+    "bisected",
+    "blocked",
+    "closed",
+    "closed_rejected",
+    "created",
+    "fix_approved",
+    "fix_verified",
+    "regression_checked",
+    "remediated",
+    "reported",
+    "reproduced",
+    "routed_external",
+    "routed_internal",
+    "ticket_approved",
+    "ticketed",
+    "triaged"
+  ],
+  "terminal_statuses": [
+    "blocked",
+    "closed",
+    "closed_rejected"
+  ],
+  "providers": [
+    "const",
+    "state",
+    "observation",
+    "latest_output",
+    "db_evidence_count",
+    "builtin_today"
+  ],
+  "verb_policies": [
+    "const",
+    "field",
+    "gate1_decision",
+    "bool_map"
+  ],
+  "artifact_writers": [
+    "review",
+    "remediation",
+    "verification",
+    "regression",
+    "ticket",
+    "kb_write",
+    "task_report"
+  ],
+  "nodes": {
+    "triage.classify": {
+      "kind": "agent_step",
+      "stage": "triage",
+      "mode": "classify",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/triage/classify/input",
+        "output": "stage-contracts#/modes_detail/triage/classify/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "signal": {
+            "from": "state",
+            "key": "signal"
+          },
+          "signature": {
+            "from": "state",
+            "key": "signature"
+          },
+          "log_excerpt": {
+            "from": "observation",
+            "key": "log_excerpt"
+          },
+          "context": {
+            "from": "observation",
+            "key": "context",
+            "or_default": {}
+          },
+          "evidence_refs": {
+            "from": "observation",
+            "key": "evidence_refs",
+            "or_default": []
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          }
+        }
+      },
+      "verb": {
+        "policy": "const",
+        "value": "done"
+      },
+      "status_on_success": "triaged",
+      "artifacts": [],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "triage:classify"
+      }
+    },
+    "reviewer.gate1": {
+      "kind": "agent_step",
+      "stage": "reviewer",
+      "mode": "gate1",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/reviewer/gate1/input",
+        "output": "stage-contracts#/modes_detail/reviewer/gate1/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "rca": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "rca",
+            "or_default": "unknown"
+          },
+          "component": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "component"
+          },
+          "signature": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "signature",
+            "fallback": {
+              "from": "state",
+              "key": "signature"
+            }
+          },
+          "key_frames": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "key_frames",
+            "or_default": []
+          },
+          "signal": {
+            "from": "state",
+            "key": "signal"
+          },
+          "path": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "path"
+          },
+          "confidence": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "confidence"
+          },
+          "evidence_count": {
+            "from": "db_evidence_count"
+          },
+          "loop_seq": {
+            "from": "state",
+            "key": "review_loop_seq",
+            "op": "add_clamp",
+            "add": 1,
+            "max": 5
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          }
+        }
+      },
+      "verb": {
+        "policy": "field",
+        "source": "output.verdict",
+        "default": "approve",
+        "overrides": [
+          {
+            "when": {
+              "verdict": "approve"
+            },
+            "policy": "gate1_decision",
+            "source": "output.decision",
+            "default": "external"
+          }
+        ]
+      },
+      "status_on_success": "triaged",
+      "artifacts": [
+        {
+          "writer": "review",
+          "args": {
+            "gate": "node.mode",
+            "loop_seq": {
+              "from": "state",
+              "key": "review_loop_seq",
+              "op": "add",
+              "add": 1
+            }
+          }
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "reviewer:gate1"
+      }
+    },
+    "remediation.fix": {
+      "kind": "agent_step",
+      "stage": "remediation",
+      "mode": "fix",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/remediation/fix/input",
+        "output": "stage-contracts#/modes_detail/remediation/fix/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "rca": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "rca",
+            "or_default": "unknown"
+          },
+          "component": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "component"
+          },
+          "signature": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "signature",
+            "fallback": {
+              "from": "state",
+              "key": "signature"
+            }
+          },
+          "key_frames": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "key_frames",
+            "or_default": []
+          },
+          "kb_fix_refs": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "kb_refs",
+            "or_default": []
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          }
+        }
+      },
+      "verb": {
+        "policy": "const",
+        "value": "done"
+      },
+      "status_on_success": "remediated",
+      "artifacts": [
+        {
+          "writer": "remediation"
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "remediation:fix"
+      }
+    },
+    "reproduction.evidence": {
+      "kind": "agent_step",
+      "stage": "reproduction",
+      "mode": "evidence",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/reproduction/evidence/input",
+        "output": "stage-contracts#/modes_detail/reproduction/evidence/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "rca": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "rca",
+            "or_default": "unknown"
+          },
+          "component": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "component"
+          },
+          "signature": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "signature",
+            "fallback": {
+              "from": "state",
+              "key": "signature"
+            }
+          },
+          "key_frames": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "key_frames",
+            "or_default": []
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          }
+        }
+      },
+      "verb": {
+        "policy": "const",
+        "value": "done"
+      },
+      "status_on_success": "reproduced",
+      "artifacts": [
+        {
+          "writer": "verification"
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "reproduction:evidence"
+      }
+    },
+    "reproduction.verify": {
+      "kind": "agent_step",
+      "stage": "reproduction",
+      "mode": "verify",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/reproduction/verify/input",
+        "output": "stage-contracts#/modes_detail/reproduction/verify/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "rca": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "rca",
+            "or_default": "unknown"
+          },
+          "component": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "component"
+          },
+          "signature": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "signature",
+            "fallback": {
+              "from": "state",
+              "key": "signature"
+            }
+          },
+          "key_frames": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "key_frames",
+            "or_default": []
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          },
+          "remediation": {
+            "from": "latest_output",
+            "stage": "remediation"
+          }
+        }
+      },
+      "verb": {
+        "policy": "const",
+        "value": "done"
+      },
+      "status_on_success": "fix_verified",
+      "artifacts": [
+        {
+          "writer": "verification"
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "reproduction:verify"
+      }
+    },
+    "regression.check": {
+      "kind": "agent_step",
+      "stage": "regression",
+      "mode": "check",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/regression/check/input",
+        "output": "stage-contracts#/modes_detail/regression/check/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "rca": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "rca",
+            "or_default": "unknown"
+          },
+          "component": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "component"
+          },
+          "signature": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "signature",
+            "fallback": {
+              "from": "state",
+              "key": "signature"
+            }
+          },
+          "key_frames": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "key_frames",
+            "or_default": []
+          },
+          "reproduction": {
+            "from": "latest_output",
+            "stage": "reproduction",
+            "mode": "evidence"
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          }
+        }
+      },
+      "verb": {
+        "policy": "bool_map",
+        "source": "output.is_regression",
+        "map": {
+          "true": "regression",
+          "false": "not_regression"
+        }
+      },
+      "status_on_success": "regression_checked",
+      "artifacts": [
+        {
+          "writer": "regression"
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "regression:check"
+      }
+    },
+    "regression.bisect": {
+      "kind": "agent_step",
+      "stage": "regression",
+      "mode": "bisect",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/regression/bisect/input",
+        "output": "stage-contracts#/modes_detail/regression/bisect/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "rca": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "rca",
+            "or_default": "unknown"
+          },
+          "component": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "component"
+          },
+          "signature": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "signature",
+            "fallback": {
+              "from": "state",
+              "key": "signature"
+            }
+          },
+          "key_frames": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "key_frames",
+            "or_default": []
+          },
+          "reproduction": {
+            "from": "latest_output",
+            "stage": "reproduction",
+            "mode": "evidence"
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          },
+          "baseline": {
+            "from": "latest_output",
+            "stage": "regression",
+            "mode": "check",
+            "key": "baseline"
+          },
+          "change_window": {
+            "from": "latest_output",
+            "stage": "regression",
+            "mode": "check",
+            "key": "change_window"
+          }
+        }
+      },
+      "verb": {
+        "policy": "const",
+        "value": "done"
+      },
+      "status_on_success": "bisected",
+      "artifacts": [
+        {
+          "writer": "regression"
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "regression:bisect"
+      }
+    },
+    "ticketing.create": {
+      "kind": "agent_step",
+      "stage": "ticketing",
+      "mode": "create",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/ticketing/create/input",
+        "output": "stage-contracts#/modes_detail/ticketing/create/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "rca": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "rca",
+            "or_default": "unknown"
+          },
+          "component": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "component"
+          },
+          "signature": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "signature",
+            "fallback": {
+              "from": "state",
+              "key": "signature"
+            }
+          },
+          "key_frames": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "key_frames",
+            "or_default": []
+          },
+          "signal": {
+            "from": "state",
+            "key": "signal"
+          },
+          "path": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "path"
+          },
+          "reproduction": {
+            "from": "latest_output",
+            "stage": "reproduction",
+            "mode": "evidence"
+          },
+          "regression": {
+            "from": "latest_output",
+            "stage": "regression"
+          },
+          "duplicate_of": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "duplicate_of"
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          }
+        }
+      },
+      "verb": {
+        "policy": "const",
+        "value": "done"
+      },
+      "status_on_success": "ticketed",
+      "artifacts": [
+        {
+          "writer": "ticket",
+          "when": {
+            "field": "ticket_status",
+            "present": true
+          }
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "ticketing:create"
+      }
+    },
+    "reviewer.gate2": {
+      "kind": "agent_step",
+      "stage": "reviewer",
+      "mode": "gate2",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/reviewer/gate2/input",
+        "output": "stage-contracts#/modes_detail/reviewer/gate2/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "rca": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "rca",
+            "or_default": "unknown"
+          },
+          "component": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "component"
+          },
+          "signature": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "signature",
+            "fallback": {
+              "from": "state",
+              "key": "signature"
+            }
+          },
+          "key_frames": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "key_frames",
+            "or_default": []
+          },
+          "signal": {
+            "from": "state",
+            "key": "signal"
+          },
+          "path": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "path"
+          },
+          "confidence": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "confidence"
+          },
+          "evidence_count": {
+            "from": "db_evidence_count"
+          },
+          "loop_seq": {
+            "from": "state",
+            "key": "review_loop_seq",
+            "op": "add_clamp",
+            "add": 1,
+            "max": 5
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          },
+          "remediation": {
+            "from": "latest_output",
+            "stage": "remediation"
+          },
+          "reproduction": {
+            "from": "latest_output",
+            "stage": "reproduction",
+            "mode": "verify"
+          }
+        }
+      },
+      "verb": {
+        "policy": "field",
+        "source": "output.verdict",
+        "default": "approve"
+      },
+      "status_on_success": "fix_approved",
+      "artifacts": [
+        {
+          "writer": "review",
+          "args": {
+            "gate": "node.mode",
+            "loop_seq": {
+              "from": "state",
+              "key": "review_loop_seq",
+              "op": "add",
+              "add": 1
+            }
+          }
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "reviewer:gate2"
+      }
+    },
+    "reviewer.gate3": {
+      "kind": "agent_step",
+      "stage": "reviewer",
+      "mode": "gate3",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/reviewer/gate3/input",
+        "output": "stage-contracts#/modes_detail/reviewer/gate3/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "build": {
+            "from": "state",
+            "key": "build"
+          },
+          "source": {
+            "from": "observation",
+            "key": "source",
+            "default": "mock"
+          },
+          "job": {
+            "from": "state",
+            "key": "job",
+            "required": true
+          },
+          "rca": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "rca",
+            "or_default": "unknown"
+          },
+          "component": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "component"
+          },
+          "signature": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "signature",
+            "fallback": {
+              "from": "state",
+              "key": "signature"
+            }
+          },
+          "key_frames": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "key_frames",
+            "or_default": []
+          },
+          "signal": {
+            "from": "state",
+            "key": "signal"
+          },
+          "path": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "path"
+          },
+          "confidence": {
+            "from": "latest_output",
+            "stage": "triage",
+            "key": "confidence"
+          },
+          "evidence_count": {
+            "from": "db_evidence_count"
+          },
+          "loop_seq": {
+            "from": "state",
+            "key": "review_loop_seq",
+            "op": "add_clamp",
+            "add": 1,
+            "max": 5
+          },
+          "requested_focus": {
+            "from": "state",
+            "key": "requested_focus"
+          },
+          "reproduction": {
+            "from": "latest_output",
+            "stage": "reproduction",
+            "mode": "evidence"
+          },
+          "regression": {
+            "from": "latest_output",
+            "stage": "regression"
+          },
+          "ticketing": {
+            "from": "latest_output",
+            "stage": "ticketing"
+          }
+        }
+      },
+      "verb": {
+        "policy": "field",
+        "source": "output.verdict",
+        "default": "approve"
+      },
+      "status_on_success": "ticket_approved",
+      "artifacts": [
+        {
+          "writer": "review",
+          "args": {
+            "gate": "node.mode",
+            "loop_seq": {
+              "from": "state",
+              "key": "review_loop_seq",
+              "op": "add",
+              "add": 1
+            }
+          }
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "reviewer:gate3"
+      }
+    },
+    "reporting.subtask": {
+      "kind": "agent_step",
+      "stage": "reporting",
+      "mode": "subtask",
+      "enabled": true,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/reporting/subtask/input",
+        "output": "stage-contracts#/modes_detail/reporting/subtask/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {
+          "task_id": {
+            "from": "state",
+            "key": "task_id",
+            "required": true
+          },
+          "day": {
+            "from": "const",
+            "value": null
+          }
+        }
+      },
+      "verb": {
+        "policy": "const",
+        "value": "done"
+      },
+      "status_on_success": "reported",
+      "artifacts": [
+        {
+          "writer": "kb_write"
+        },
+        {
+          "writer": "task_report",
+          "args": {
+            "truncate": 4000,
+            "also_set_task_status": true
+          }
+        }
+      ],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "reporting:subtask"
+      }
+    },
+    "monitor.scan": {
+      "kind": "agent_step",
+      "stage": "monitor",
+      "mode": "scan",
+      "enabled": false,
+      "contract": {
+        "input": "stage-contracts#/modes_detail/monitor/scan/input",
+        "output": "stage-contracts#/modes_detail/monitor/scan/output",
+        "input_check": "hard",
+        "output_check": "warn"
+      },
+      "dispatch": {
+        "action": "mode",
+        "timeout_s": null,
+        "max_attempts": null
+      },
+      "input": {
+        "allow_extra": false,
+        "fields": {}
+      },
+      "verb": {
+        "policy": "const",
+        "value": "done"
+      },
+      "status_on_success": null,
+      "artifacts": [],
+      "advance": {
+        "on_missing_route": "block",
+        "invalidate_on_jump": [
+          "outputs",
+          "step_status",
+          "completed"
+        ]
+      },
+      "observability": {
+        "trace_prefix": "monitor:scan"
+      }
+    }
+  }
+}

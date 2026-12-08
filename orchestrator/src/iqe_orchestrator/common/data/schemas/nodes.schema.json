@@ -1,0 +1,354 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://iqe.example/schemas/nodes.schema.json",
+  "title": "编排层节点注册表（nodes.json，见 docs/architecture/09）",
+  "description": "只描述节点语义，不描述拓扑（拓扑在 workflows/*.yaml 与计划里）。字符串值禁止出现 topic / queue / URL（黑名单见 plan.BANNED，由 NodeRegistry 装载时检查，JSON Schema 表达不了）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "meta",
+    "kernel",
+    "state",
+    "verbs",
+    "jump_verbs",
+    "statuses",
+    "terminal_statuses",
+    "providers",
+    "verb_policies",
+    "artifact_writers",
+    "nodes"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "source"],
+      "properties": {
+        "version": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}\\.[0-9]+$" },
+        "source": { "type": "string", "minLength": 1 },
+        "sha": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "generated_at": { "type": "string" }
+      }
+    },
+    "kernel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "state": {
+      "type": "object",
+      "minProperties": 33,
+      "patternProperties": {
+        "^[a-z][a-z0-9_]*$": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "default", "persist"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["string", "integer", "number", "boolean", "object", "array", "any"]
+            },
+            "default": {
+              "type": ["string", "integer", "number", "boolean", "object", "array", "null"]
+            },
+            "persist": { "type": "boolean" },
+            "invalidate_on_jump": { "type": "boolean" }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "verbs": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "jump_verbs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "statuses": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "terminal_statuses": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string" }
+    },
+    "providers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "const",
+          "state",
+          "observation",
+          "latest_output",
+          "db_evidence_count",
+          "builtin_today"
+        ]
+      }
+    },
+    "verb_policies": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["const", "field", "gate1_decision", "bool_map"]
+      }
+    },
+    "artifact_writers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "review",
+          "remediation",
+          "verification",
+          "regression",
+          "ticket",
+          "kb_write",
+          "task_report"
+        ]
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "minProperties": 12,
+      "patternProperties": {
+        "^[a-z]+\\.[a-z][a-z0-9_]*$": { "$ref": "#/definitions/node" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "definitions": {
+    "sourceRef": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "value"],
+          "properties": {
+            "from": { "const": "const" },
+            "value": { "type": ["string", "integer", "number", "boolean", "object", "array", "null"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "key"],
+          "properties": {
+            "from": { "const": "state" },
+            "key": { "type": "string" },
+            "required": { "type": "boolean" },
+            "op": { "type": "string", "enum": ["add", "add_clamp"] },
+            "add": { "type": "integer" },
+            "max": { "type": "integer" },
+            "default": { "type": ["string", "integer", "number", "boolean", "object", "array", "null"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "key"],
+          "properties": {
+            "from": { "const": "observation" },
+            "key": { "type": "string" },
+            "default": { "type": ["string", "integer", "number", "boolean", "object", "array", "null"] },
+            "or_default": { "type": ["string", "integer", "number", "boolean", "object", "array", "null"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "stage"],
+          "properties": {
+            "from": { "const": "latest_output" },
+            "stage": { "type": "string" },
+            "mode": { "type": "string" },
+            "key": { "type": "string" },
+            "default": { "type": ["string", "integer", "number", "boolean", "object", "array", "null"] },
+            "or_default": { "type": ["string", "integer", "number", "boolean", "object", "array", "null"] },
+            "fallback": { "$ref": "#/definitions/sourceRef" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from"],
+          "properties": { "from": { "const": "db_evidence_count" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from"],
+          "properties": { "from": { "const": "builtin_today" } }
+        }
+      ]
+    },
+    "when": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field"],
+      "properties": {
+        "field": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "present": { "type": "boolean" },
+        "equals": { "type": ["string", "integer", "number", "boolean", "null"] }
+      }
+    },
+    "verb": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy"],
+      "properties": {
+        "policy": { "type": "string", "enum": ["const", "field", "gate1_decision", "bool_map"] },
+        "value": { "type": "string" },
+        "default": { "type": "string" },
+        "source": { "type": "string", "pattern": "^output\\.[a-z][a-z0-9_]*$" },
+        "map": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["true", "false"],
+          "properties": {
+            "true": { "type": "string" },
+            "false": { "type": "string" }
+          }
+        },
+        "when": {
+          "type": "object",
+          "patternProperties": { "^[a-z][a-z0-9_]*$": { "type": ["string", "null"] } },
+          "additionalProperties": false
+        },
+        "overrides": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/verb" }
+        }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["writer"],
+      "properties": {
+        "writer": {
+          "type": "string",
+          "enum": [
+            "review",
+            "remediation",
+            "verification",
+            "regression",
+            "ticket",
+            "daily_report",
+            "kb_write",
+            "task_report"
+          ]
+        },
+        "args": { "type": "object" },
+        "when": { "$ref": "#/definitions/when" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "stage",
+        "mode",
+        "enabled",
+        "contract",
+        "dispatch",
+        "input",
+        "verb",
+        "status_on_success",
+        "artifacts",
+        "advance",
+        "observability"
+      ],
+      "properties": {
+        "kind": { "const": "agent_step" },
+        "stage": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "minLength": 1 },
+        "enabled": { "type": "boolean" },
+        "contract": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input", "output", "input_check", "output_check"],
+          "properties": {
+            "input": { "type": "string", "pattern": "^stage-contracts#/" },
+            "output": { "type": "string", "pattern": "^stage-contracts#/" },
+            "input_check": { "type": "string", "enum": ["hard", "soft", "off"] },
+            "output_check": { "type": "string", "enum": ["hard", "warn", "off"] }
+          }
+        },
+        "dispatch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "timeout_s", "max_attempts"],
+          "properties": {
+            "action": { "const": "mode" },
+            "timeout_s": { "type": ["number", "null"] },
+            "max_attempts": { "type": ["integer", "null"] }
+          }
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["allow_extra", "fields"],
+          "properties": {
+            "allow_extra": { "type": "boolean" },
+            "fields": {
+              "type": "object",
+              "patternProperties": {
+                "^[a-z][a-z0-9_]*$": { "$ref": "#/definitions/sourceRef" }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "verb": { "$ref": "#/definitions/verb" },
+        "status_on_success": { "type": ["string", "null"] },
+        "artifacts": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/artifact" }
+        },
+        "advance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["on_missing_route", "invalidate_on_jump"],
+          "properties": {
+            "on_missing_route": { "type": "string", "enum": ["block", "advance"] },
+            "invalidate_on_jump": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": ["outputs", "step_status", "completed", "attempts", "loops"]
+              }
+            }
+          }
+        },
+        "observability": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["trace_prefix"],
+          "properties": { "trace_prefix": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

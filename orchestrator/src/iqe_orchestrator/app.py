@@ -1,38 +1,62 @@
-"""编排层服务入口：LangGraph 引擎 + 总线网关 + Admin API + Web UI。"""
+"""编排层服务入口：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 托管）。"""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+import re
 from contextlib import asynccontextmanager
-from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
-from fastapi.templating import Jinja2Templates
+import jsonschema
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse, PlainTextResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
 from iqe_orchestrator.common import bus as bus_mod
+from iqe_orchestrator.common import contract_versions as contract_ver
+from iqe_orchestrator.common import jenkins
 from iqe_orchestrator.common.config import cfg
-from iqe_orchestrator.common.contracts import MODE_AUTHORITY, path_matrix
+from iqe_orchestrator.common.contracts import (
+    STAGES,
+    agent_input_schema,
+    is_valid_mode,
+    is_wire_input,
+    mode_authority,
+    path_matrix,
+    stage_modes,
+)
 from iqe_orchestrator.common.db import DB
+from iqe_orchestrator.common.dates import now
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
+from iqe_orchestrator.common.ids import (
+    dispatch_id_of,
+    new_dispatch_task_id,
+    new_task_id,
+    trigger_rand,
+)
 from iqe_orchestrator.common.logs import counters, log_with, setup_logging
 from iqe_orchestrator.common.mock import Fixtures
 
-from .dispatch import BusGateway
-from .graph import CaseEngine
-from .plan import LLMPlanner, PlanResolver, PlanStore
+from . import agents_catalog
+from . import bigscreen
+from . import bigscreen_hub
+from . import buildinfo
+from . import bus_api
+from . import jenkins_env_api
+from . import workflow_compile as wc
+from .dispatch import BusGateway, UnroutableCommand
+from .graph import TaskEngine
+from .inspection import InspectionRunner, StrategyError, STRATEGIES
+from .plan import LLMPlanner, PlanResolver, PlanStore, resolve_start_cursor
 from .reporting import trigger_daily
 from .scan import ScanRunner
 from .scheduler import Scheduler
+from .web import mount_bigscreen3d, mount_web_ui
 
 log = logging.getLogger("orchestrator.app")
-UI_DIR = Path(__file__).resolve().parent / "ui"
 
 #: UI/运维面板展示夹具时用的目录（一个 Agent 一个目录，里面按场景分文件）。
 AGENT_FIXTURES = (
@@ -54,18 +78,92 @@ class ScanRequest(BaseModel):
     scenario: str | None = None
     lookback: str = "24h"
     jobs_filter: list[str] | None = None
+    pipelines: list[dict] | None = None  # [{name, url?}]：手填完整 Jenkins pipeline URL 或名字，不校验合法性
     wait: bool = True
+
+
+class WorkflowRunRequest(BaseModel):
+    """手动触发一条 workflow：从首节点或指定中间节点一路跑到末节点。
+
+    这是「试跑」而不是新调度入口：task 照常落库，命令信封照常带 task_id，
+    链路与调度器触发时完全一致。
+
+    任务标识只有一把尺：taskid 三段式（见 common/ids.py）。手动触发没有 monitor
+    下发，编排层自己造一次下发（``new_dispatch_task_id()``），再按「只回一个 job」
+    生成 ``task_<ts32>_<rand16>_0`` 落 tasks 表；调用方也可以直接指定完整 taskid。
+    """
+
+    #: 调用方指定的任务唯一标识（三段式 taskid）；缺省由编排层生成
+    task_id: str | None = None
+    #: 起始节点：step id / stage / stage.mode；缺省从计划第一步开始
+    from_step: str | None = None
+    job: str | None = None
+    build: int | None = None
+    signal: str = "error"  # none | error
+    #: 染色/夹具场景：写进 observation.context.mock_scenario
+    scenario: str | None = None
+    wait: bool = False
+    timeout_s: float = 900.0
+
+
+class InspectionPlanRequest(BaseModel):
+    """建一条巡检计划：选哪些 pipeline + 用什么策略跑。"""
+
+    name: str
+    # 对象数组 [{env_id, name, url}] 为三层新形状；旧字符串元素读取侧兼容
+    pipelines: list[str | dict]
+    strategy: str
+    params: dict | None = None
+    lookback: str = "24h"
+    scenario: str | None = None
+    enabled: bool = True
+
+
+class InspectionPlanPatch(BaseModel):
+    """改计划：只改传上来的字段（启停就是把 enabled 传进来）。"""
+
+    name: str | None = None
+    pipelines: list[str | dict] | None = None
+    strategy: str | None = None
+    params: dict | None = None
+    lookback: str | None = None
+    scenario: str | None = None
+    enabled: bool | None = None
 
 
 class DailyRequest(BaseModel):
     day: str | None = None
 
 
+class AgentContractBody(BaseModel):
+    """面板保存的一份契约：``content`` 就是编辑器里的 JSON 对象。"""
+
+    content: dict
+    note: str | None = None
+
+
+class AgentContractValidateBody(BaseModel):
+    mode_key: str
+    direction: str
+    content: dict
+
+
+class WorkflowDraftBody(BaseModel):
+    nodes: list[dict]
+    edges: list[dict]
+    title: str | None = None
+
+
+class WorkflowPublishBody(BaseModel):
+    note: str | None = None
+    actor: str | None = None
+
+
 class InjectRequest(BaseModel):
-    kind: str  # bad_command | duplicate_command
+    kind: str  # bad_command | bad_payload | duplicate_command
     stage: str = "triage"
     mode: str = "classify"
-    case_id: str | None = None
+    task_id: str | None = None
     step_id: str = "x1"
     attempt: int = 1
     publish_times: int = 2
@@ -79,25 +177,46 @@ class Runtime:
         self.resolver: PlanResolver | None = None
         self.planner: LLMPlanner | None = None
         self.store: PlanStore | None = None
-        self.engine: CaseEngine | None = None
+        self.engine: TaskEngine | None = None
         self.runner: ScanRunner | None = None
+        self.inspections: InspectionRunner | None = None
         self.scheduler: Scheduler | None = None
         self.saver: AsyncPostgresSaver | None = None
         self.ckpt_pool: AsyncConnectionPool | None = None
         self.started_at = now_iso()
+        #: hotreload.startup() 的结果：生效的节点配置世代摘要。
+        self.nodes_config: dict[str, object] = {}
+
+    @property
+    def insp(self) -> InspectionRunner:
+        """巡检路由的统一取法。
+
+        ``inspections`` 在 startup 里才建起来，直接 ``RT.inspections.xxx()`` 有两个毛病：
+        mypy 只能看到 ``InspectionRunner | None``；更早的请求会拿到 AttributeError →
+        一个没头没尾的 500。这里给 503 + 一句话，前端能直接显示。
+        """
+        if self.inspections is None:
+            raise HTTPException(status_code=503, detail="巡检执行器还没就绪（编排层正在启动）")
+        return self.inspections
 
 
 RT = Runtime()
+
+#: 手动触发的 task 收口协程：持住引用，避免被 GC 提前回收（RUF006）
+_BG_TASKS: set[asyncio.Task] = set()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
+    from . import hotreload
     from .migrate import ensure_ready
 
     RT.db = await DB.create()
     await RT.db.init_schema()
     await ensure_ready(RT.db)
+    # 节点配置世代：库里 published 的那一版换掉镜像内基线（PG 不可用则退回基线并标 degraded）。
+    RT.nodes_config = await hotreload.startup(RT.db)
     await bus_mod.wait_ready(timeout=90)
     RT.bus = await bus_mod.connect(declare=True, prefetch=cfg.orch_prefetch)
     RT.gw = BusGateway(RT.bus, RT.db)
@@ -129,10 +248,26 @@ async def lifespan(app: FastAPI):
     await RT.ckpt_pool.open(wait=True, timeout=30)
     RT.saver = AsyncPostgresSaver(RT.ckpt_pool)
     await RT.saver.setup()
-    RT.engine = CaseEngine(RT.db, RT.gw, RT.resolver, RT.planner, RT.store, RT.saver)
+    RT.engine = TaskEngine(RT.db, RT.gw, RT.resolver, RT.planner, RT.store, RT.saver)
     RT.runner = ScanRunner(RT.db, RT.gw, RT.engine)
-    RT.scheduler = Scheduler(RT.runner, RT.db)
+    RT.inspections = InspectionRunner(RT.db, RT.runner)
+    RT.scheduler = Scheduler(RT.runner, RT.db, RT.inspections)
     await RT.scheduler.start()
+    # 大屏冷启动：库里还挂在 ``dispatched`` 的 step 就是「此刻正在跑」的活。不灌这一份，
+    # 重启后办公室要等到下一个事件才亮灯，而画面上一秒前还亮着——看起来像丢了数据。
+    try:
+        async with RT.db.pool.acquire() as conn:
+            # task_id 一起带上：大屏的帧要标「这一跳属于哪个 task」，而 task 只在编排层
+            # 落库时生成、信封里没有，所以只能从 tasks 表 join 出来（004 迁移后 tasks.task_id 可空，
+            # legacy 行给 null，前端显示「未归属」而不是拿 task 号顶替）。
+            rows = await conn.fetch(
+                "select r.stage, r.mode, r.task_id, r.started_at, s.task_id"
+                " from stage_runs r left join tasks s on s.task_id = r.task_id"
+                " where r.status = 'dispatched'"
+            )
+        bigscreen_hub.HUB.prime_processing([dict(r) for r in rows])
+    except Exception:
+        log.warning("bigscreen_prime_failed", exc_info=True)
     RT.ready = True  # /readyz 的门闩：k8s readinessProbe 打的就是 /readyz
     log_with(
         log,
@@ -142,9 +277,15 @@ async def lifespan(app: FastAPI):
         plan_mode=cfg.plan_mode,
         pg=cfg.pg_dsn.split("@")[-1],
         amqp=cfg.amqp_url.split("@")[-1],
+        mq_mgmt=cfg.mq_mgmt_url,
     )
+    # 大屏「不同机器看到的队列数不一样」的第一嫌疑就是管理口指到了另一个 broker：
+    # 环境里有三个 RabbitMQ（本机 dev 容器 / 集群 allinone 内嵌 / 第三方旁路 port-forward），
+    # 而 15672 恰好是 port-forward 最爱占的端口。启动时自证一次，比事后翻聊天记录猜便宜得多。
+    await _mq_mgmt_selfcheck()
     yield
     await RT.scheduler.stop_all()
+    await bigscreen_hub.HUB.stop()
     await RT.engine.drain()
     await RT.gw.stop()
     await RT.bus.close()
@@ -152,8 +293,22 @@ async def lifespan(app: FastAPI):
     await RT.db.close()
 
 
-app = FastAPI(title="CI Triage Orchestrator", lifespan=lifespan)
-templates = Jinja2Templates(directory=str(UI_DIR / "templates"))
+app = FastAPI(
+    title="CI Triage Orchestrator",
+    # version 来自仓库根的 VERSION（镜像里则由 build_info.json / 环境变量指认）：
+    # /openapi.json 的 info.version 与设置页「关于」读的是同一个数，不是另写死的字符串。
+    version=buildinfo.version(),
+    lifespan=lifespan,
+)
+
+# Event Bus 配置页（GET /api/bus/topology · PUT /api/bus/agents/{stage} …）单独一个模块，
+# 它要读 RabbitMQ 管理 API，与主编排链路互不相干。见 bus_api.py 头部说明。
+app.include_router(bus_api.router)
+# Jenkins 环境 CRUD + 连通性测试（巡检三层的第一层），见 jenkins_env_api.py。
+app.include_router(jenkins_env_api.router)
+# 大屏实时通道 ``WS /ws/bigscreen`` + 一次性快照 ``GET /api/bigscreen/snapshot``（2D/3D 共用）。
+# 同样必须排在 ``mount_web_ui`` 之前：静态托管带 SPA 回落，会把没注册的路径当前端路由回 HTML。
+app.include_router(bigscreen.router)
 
 
 # --------------------------------------------------------------------------- 健康
@@ -188,6 +343,9 @@ async def readyz():
         "svc": "orchestrator",
         "workflows": await RT.db.count_workflows(),
         "plan_mode": cfg.plan_mode,
+        # 生效的节点配置世代（doc 09 §6.1）：degraded_config=true 说明跑的是镜像基线，不是库里的版本。
+        "nodes_version": RT.nodes_config.get("nodes_version"),
+        "degraded_config": bool(RT.nodes_config.get("degraded_config")),
     }
 
 
@@ -203,7 +361,8 @@ async def api_scan(req: ScanRequest):
         scenario=req.scenario,
         lookback=req.lookback,
         jobs_filter=req.jobs_filter,
-        wait_cases=req.wait,
+        pipelines=req.pipelines,
+        wait_tasks=req.wait,
     )
     return res
 
@@ -211,6 +370,141 @@ async def api_scan(req: ScanRequest):
 @app.get("/api/scans")
 async def api_scans(limit: int = 30):
     return {"items": await RT.db.list_scans(limit)}
+
+
+# --------------------------------------------------------------------------- 巡检计划（到点把 JSON 任务推给 Monitor）
+def _plan_public(plan: dict) -> dict:
+    """计划出到 UI 的形状，外加一句人话说明「按这个策略下一次什么时候跑」。"""
+    strategy = plan.get("strategy") or ""
+    params = plan.get("params") or {}
+    tzname = params.get("tz") or cfg.report_tz
+    if strategy == "once":
+        text = "跑一轮就停（不会自动再跑）"
+    elif strategy == "at":
+        text = f"只在 {params.get('at')} 跑一轮（{tzname}）"
+    elif strategy == "interval":
+        secs = int(params.get("interval_s") or 0)
+        mins, hrs = secs // 60, secs // 3600
+        unit = (
+            f"{hrs} 小时"
+            if hrs >= 1 and secs % 3600 == 0
+            else (f"{mins} 分钟" if mins >= 1 else f"{secs} 秒")
+        )
+        text = f"每 {unit}一轮"
+    elif strategy == "daily":
+        text = f"每天 {params.get('daily_at')}（{tzname}）"
+    elif strategy == "cron":
+        text = f"cron {params.get('cron')}（{tzname}）"
+    else:
+        text = strategy
+    return {
+        "plan_id": plan["plan_id"],
+        "name": plan["name"],
+        "pipelines": plan.get("pipelines") or [],
+        "strategy": strategy,
+        "params": params,
+        "strategy_text": text,
+        "lookback": plan["lookback"],
+        "scenario": plan.get("scenario"),
+        "enabled": bool(plan["enabled"]),
+        "next_run_at": plan.get("next_run_at"),
+        "last_run_at": plan.get("last_run_at"),
+        "last_scan_id": plan.get("last_scan_id"),
+        "last_error": plan.get("last_error"),
+        "run_count": int(plan.get("run_count") or 0),
+        "created_at": plan.get("created_at"),
+    }
+
+
+@app.get("/api/inspections")
+async def api_inspections(limit: int = 50):
+    """巡检计划列表。Jenkins 的可达性走 /api/jenkins/status，这里不顺手查（列表要便宜）。"""
+    plans = await RT.insp.list_plans(limit)
+    return {
+        "items": [_plan_public(p) for p in plans],
+        "strategies": list(STRATEGIES),
+        "inspection_tick_s": cfg.inspection_tick_s,
+        "scheduler_enabled": cfg.scheduler_enabled,
+    }
+
+
+@app.post("/api/inspections", status_code=201)
+async def api_inspection_create(req: InspectionPlanRequest):
+    try:
+        plan = await RT.insp.create_plan(
+            name=req.name,
+            pipelines=req.pipelines,
+            strategy=req.strategy,
+            params=req.params,
+            lookback=req.lookback,
+            scenario=req.scenario,
+            enabled=req.enabled,
+        )
+    except StrategyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    log_with(
+        log,
+        "info",
+        "inspection_plan_created",
+        plan_id=plan["plan_id"],
+        plan_name=plan["name"],
+        strategy=plan["strategy"],
+        pipelines=len(plan.get("pipelines") or []),
+    )
+    return _plan_public(plan)
+
+
+@app.put("/api/inspections/{plan_id}")
+async def api_inspection_update(plan_id: str, req: InspectionPlanPatch):
+    fields = {k: v for k, v in req.model_dump().items() if k in req.model_fields_set}
+    if not fields:
+        raise HTTPException(status_code=422, detail="没有任何要改的字段")
+    try:
+        plan = await RT.insp.update_plan(plan_id, **fields)
+    except StrategyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if plan is None:
+        raise HTTPException(status_code=404, detail=f"没有这条巡检计划：{plan_id}")
+    return _plan_public(plan)
+
+
+@app.delete("/api/inspections/{plan_id}")
+async def api_inspection_delete(plan_id: str):
+    if not await RT.insp.delete_plan(plan_id):
+        raise HTTPException(status_code=404, detail=f"没有这条巡检计划：{plan_id}")
+    log_with(log, "info", "inspection_plan_deleted", plan_id=plan_id)
+    return {"deleted": plan_id}
+
+
+@app.post("/api/inspections/{plan_id}/run")
+async def api_inspection_run(plan_id: str, wait: bool = False):
+    """立即执行一条计划（人工触发）。它不挪计划自己的下次时刻——按点跑的是策略，不是这个按钮。"""
+    plan = await RT.insp.get_plan(plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail=f"没有这条巡检计划：{plan_id}")
+    try:
+        res = await RT.insp.run_plan(plan, fire_reason="manual", reschedule=False, wait=wait)
+    except StrategyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return res
+
+
+@app.get("/api/inspections/{plan_id}/execs")
+async def api_inspection_execs(plan_id: str, limit: int = 20):
+    return {"items": await RT.db.list_inspection_execs(plan_id, limit)}
+
+
+@app.get("/api/inspection-executions")
+async def api_inspection_execs_all(limit: int = 30):
+    """跨计划的巡检执行台账（巡检页下面的「最近执行」用）。"""
+    return {"items": await RT.db.list_inspection_execs(None, limit)}
+
+
+# --------------------------------------------------------------------------- Jenkins（巡检的对象）
+@app.get("/api/jenkins/status")
+async def api_jenkins_status():
+    """Jenkins 到底配了没、连得上没。读不到就说读不到，不拿夹具冒充。"""
+    return await jenkins.status()
 
 
 @app.get("/api/scenarios")
@@ -243,62 +537,215 @@ async def api_daily_get(day: str | None = None):
     return row
 
 
-# --------------------------------------------------------------------------- Case 查询
-@app.get("/api/cases")
-async def api_cases(
+# --------------------------------------------------------------------------- 下发（dispatch）/ 触发反查
+@app.get("/api/dispatches")
+async def api_dispatches(limit: int = 50):
+    """一次「下发给 monitor 的触发」的聚合台账（旧 pipeline 级 task 由这里承接）。
+
+    下发 id 本身不占 tasks 行，聚合来自它派生出的 task：``trigger_rand``（16 位随机段）、
+    ``dispatch_task_id``、``task_count``、``closed_count``、``first_at``、``last_at``。
+    """
+    items = await RT.db.list_dispatches(limit)
+    return {"items": items, "count": len(items)}
+
+
+@app.get("/api/trigger/{rand16}")
+async def api_trigger_rand(rand16: str):
+    """「只记得 taskid 最后 16 位」时的反查：回到当时触发的下发 id 与它派生的 task。
+
+    SQL 侧走表达式索引 ``idx_tasks_trigger on tasks ((split_part(task_id, '_', 3)))``。
+    """
+    if not re.fullmatch(r"[0-9a-f]{16}", rand16 or ""):
+        raise HTTPException(422, "rand16 需要 16 位十六进制小写")
+    rows = await RT.db.find_by_trigger_rand(rand16)
+    if not rows:
+        raise HTTPException(404, "trigger_rand_not_found")
+    return {
+        "trigger_rand": rand16,
+        "dispatch_task_id": dispatch_id_of(rows[0]["task_id"]),
+        "task_count": len(rows),
+        "items": rows,
+    }
+
+
+@app.get("/api/scans/{scan_id}")
+async def api_scan_detail(scan_id: str):
+    """一次巡检批次：scans 行 + 它的 dispatch_task_ids + 这批 dispatch 派生出的 task。
+
+    dispatch 段的权威来源是 tasks 表（下发不占行）；scans.dispatch_task_ids 是 007 之后
+    补的列，有值就一并给出，便于对账。
+    """
+    async with RT.db.pool.acquire() as conn:
+        row = await conn.fetchrow("select * from scans where scan_id=$1", scan_id)
+        derived = [
+            dict(r)
+            for r in await conn.fetch(
+                "select distinct dispatch_task_id from tasks where scan_id=$1"
+                " and dispatch_task_id is not null order by dispatch_task_id",
+                scan_id,
+            )
+        ]
+    if row is None:
+        raise HTTPException(404, "scan_not_found")
+    scan = dict(row)
+    stored = [str(x) for x in (scan.get("dispatch_task_ids") or [])]
+    tasks = await RT.db.list_tasks(scan_id=scan_id, limit=200)
+    for t in tasks:
+        t["progress"] = t.get("progress") or {}
+    dispatch_ids = stored or [d["dispatch_task_id"] for d in derived]
+    return {
+        "scan": scan,
+        "dispatch_task_ids": dispatch_ids,
+        "trigger_rands": [trigger_rand(d) for d in dispatch_ids],
+        "tasks": tasks,
+        "count": len(tasks),
+    }
+
+
+@app.get("/api/jenkins/pipelines")
+async def api_jenkins_pipelines(limit: int = 300, env_id: str | None = None):
+    """从 Jenkins 拉 pipeline（job）清单供前端选择：folders 展开两层。
+
+    带 ``env_id`` 时用该 Jenkins 环境的库内凭据（见 jenkins_env_api）；不带时
+    保持旧行为——凭据只来自环境变量（JENKINS_URL/JENKINS_USER/JENKINS_TOKEN），
+    未配置返回 configured=false，老前端不受影响。手填 URL 与拉取列表共用
+    POST /api/scan 的 pipelines 参数，走同一编排逻辑。
+    """
+    import os
+
+    if env_id:
+        env = await RT.db.jenkins_env_get(env_id)
+        if env is None:
+            raise HTTPException(404, f"没有这个 Jenkins 环境：{env_id}")
+        try:
+            items = await asyncio.to_thread(
+                jenkins_env_api.fetch_job_tree,
+                env["base_url"],
+                env.get("username") or "",
+                env.get("token") or "",
+            )
+        except jenkins_env_api.JenkinsEnvFetchError as exc:
+            return {"configured": True, "env_id": env_id, "items": [], "error": str(exc)}
+        items = items[: max(1, min(int(limit), 300))]
+        return {"configured": True, "env_id": env_id, "items": items, "count": len(items)}
+
+    base = (os.environ.get("JENKINS_URL") or "").rstrip("/")
+    user, token = os.environ.get("JENKINS_USER") or "", os.environ.get("JENKINS_TOKEN") or ""
+    if not base:
+        return {
+            "configured": False,
+            "message": "未配置 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN，请直接手填 pipeline URL",
+            "items": [],
+        }
+
+    def _fetch() -> list[dict]:
+        import requests
+
+        resp = requests.get(
+            f"{base}/api/json",
+            params={"tree": "jobs[name,url,color,jobs[name,url,color]]"},
+            auth=(user, token) if user else None,
+            timeout=10,
+        )
+        resp.raise_for_status()
+        items: list[dict] = []
+        for job in resp.json().get("jobs") or []:
+            if job.get("jobs"):  # folder：子 job 以 Jenkins 路径名展开一层
+                for sub in job["jobs"] or []:
+                    items.append(
+                        {
+                            "name": f"{job['name']}/{sub['name']}",
+                            "url": sub.get("url"),
+                            "color": sub.get("color"),
+                        }
+                    )
+            else:
+                items.append({"name": job["name"], "url": job.get("url"), "color": job.get("color")})
+        return items
+
+    try:
+        items = await asyncio.to_thread(_fetch)
+    except Exception as exc:
+        return {"configured": True, "items": [], "error": f"拉取 Jenkins job 树失败: {exc}"}
+    items = items[: max(1, min(int(limit), 300))]
+    return {"configured": True, "items": items, "count": len(items)}
+
+
+@app.get("/api/tasks")
+async def api_tasks(
     status: str | None = None,
     signal: str | None = None,
     plan_source: str | None = None,
+    scan_id: str | None = None,
+    dispatch_task_id: str | None = None,
     limit: int = 100,
 ):
-    items = await RT.db.list_cases(
-        status=status, signal=signal, plan_source=plan_source, limit=limit
+    """唯一 task 台账：库里 tasks 表只有 job 级这一级，一行就是一条任务。
+
+    按下发对账用 ``dispatch_task_id=task_<ts32>_<rand16>``；按批次对账用 ``scan_id``。
+    """
+    items = await RT.db.list_tasks(
+        status=status,
+        signal=signal,
+        plan_source=plan_source,
+        scan_id=scan_id,
+        dispatch_task_id=dispatch_task_id,
+        limit=limit,
     )
     for c in items:
         c["progress"] = c.get("progress") or {}
     return {"items": items, "count": len(items)}
 
 
-@app.get("/api/cases/{case_id}")
-async def api_case(case_id: str):
-    case = await RT.db.get_case(case_id)
-    if not case:
-        raise HTTPException(404, "case_not_found")
-    plan = await RT.db.get_plan(case_id)
-    trace = await RT.db.trace(case_id)
-    ev = await RT.db.evidence(case_id)
-    return {"case": case, "plan": plan, "trace": trace, "evidence": ev}
+@app.get("/api/tasks/{task_id}")
+async def api_task(task_id: str):
+    """单条 task：行 + progress + trace（不再挂二级清单——只有一把 taskid）。"""
+    task = await RT.db.get_task(task_id)
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    task["progress"] = task.get("progress") or {}
+    plan = await RT.db.get_plan(task_id)
+    trace = await RT.db.trace(task_id)
+    ev = await RT.db.evidence(task_id)
+    return {
+        "task": task,
+        "dispatch_task_id": task.get("dispatch_task_id"),
+        "trigger_rand": trigger_rand(task_id),
+        "plan": plan,
+        "trace": trace,
+        "evidence": ev,
+    }
 
 
-@app.get("/api/cases/{case_id}/trace")
-async def api_case_trace(case_id: str):
-    if not await RT.db.get_case(case_id):
-        raise HTTPException(404, "case_not_found")
-    return {"items": await RT.db.trace(case_id)}
+@app.get("/api/tasks/{task_id}/trace")
+async def api_task_trace(task_id: str):
+    if not await RT.db.get_task(task_id):
+        raise HTTPException(404, "task_not_found")
+    return {"items": await RT.db.trace(task_id)}
 
 
-@app.get("/api/cases/{case_id}/plan")
-async def api_case_plan(case_id: str):
-    row = await RT.db.get_plan(case_id)
+@app.get("/api/tasks/{task_id}/plan")
+async def api_task_plan(task_id: str):
+    row = await RT.db.get_plan(task_id)
     if not row:
         raise HTTPException(404, "plan_not_found")
     return row
 
 
-@app.get("/api/cases/{case_id}/plan.yaml", response_class=PlainTextResponse)
-async def api_case_plan_yaml(case_id: str):
-    row = await RT.db.get_plan(case_id)
+@app.get("/api/tasks/{task_id}/plan.yaml", response_class=PlainTextResponse)
+async def api_task_plan_yaml(task_id: str):
+    row = await RT.db.get_plan(task_id)
     if not row:
         raise HTTPException(404, "plan_not_found")
-    text = RT.store.read(case_id, row["plan_id"])
+    text = RT.store.read(task_id, row["plan_id"])
     if text is None:
         raise HTTPException(404, "plan_file_missing")
     return PlainTextResponse(text, media_type="application/yaml")
 
 
-@app.post("/api/cases/{case_id}/replay")
-async def api_case_replay(case_id: str):
-    res = await RT.engine.replay_case(case_id)
+@app.post("/api/tasks/{task_id}/replay")
+async def api_task_replay(task_id: str):
+    res = await RT.engine.replay_task(task_id)
     if not res.get("ok"):
         raise HTTPException(404, res.get("reason", "replay_failed"))
     await asyncio.sleep(0.2)
@@ -306,9 +753,9 @@ async def api_case_replay(case_id: str):
     return res
 
 
-@app.get("/api/cases/{case_id}/evidence")
-async def api_case_evidence(case_id: str):
-    return {"items": await RT.db.evidence(case_id)}
+@app.get("/api/tasks/{task_id}/evidence")
+async def api_task_evidence(task_id: str):
+    return {"items": await RT.db.evidence(task_id)}
 
 
 # --------------------------------------------------------------------------- 计划 / workflow / DLQ
@@ -322,8 +769,328 @@ async def api_workflows():
     return {
         "items": await RT.db.list_workflows(),
         "registry_dir": cfg.workflows_dir,
-        "mode_rules": {stage: list(modes) for stage, modes in MODE_AUTHORITY.items()},
+        "mode_rules": {stage: list(modes) for stage, modes in mode_authority().items()},
         "path_matrix": path_matrix(),
+    }
+
+
+async def _watch_manual_task(task_id: str) -> None:
+    """手动触发的 task 没有 scan 收口，这里跟着 task 终态补一笔。
+
+    巡检链路由 scan 汇总后写 task 状态；手动触发只有一条 task，
+    不补的话 task 台账会一直停在 running。
+    """
+    for _ in range(1800):  # 最多盯 1 小时（2s 一次）
+        row = await RT.db.get_task(task_id)
+        if row and row.get("status") in ("closed", "closed_rejected", "blocked"):
+            await RT.db.set_task_status(
+                task_id,
+                "done" if row["status"] == "closed" else row["status"],
+                counts={"tasks_created": 1},
+            )
+            return
+        await asyncio.sleep(2)
+
+
+@app.post("/api/workflows/{key}/run")
+async def api_workflow_run(key: str, req: WorkflowRunRequest):
+    """手动触发一条已注册 workflow：显式起始节点 + 可选 task_id，跑到末节点。
+
+    与 ``/api/scan`` 的分工：scan 从调度器视角推 monitor（首节点）；
+    本接口直接在计划层起跑，用于「从中间节点验证剩余链路」。
+
+    id 口径与巡检一致：调用方没给 task_id 时，先造一次下发 id（``task_<ts32>_<rand16>``，
+    不占 tasks 行），手动触发只会产出一条 task，所以第三段固定 ``0``。调用方给了就照用，
+    归属从这把 id 自己算；形状不是三段式时 ``dispatch_task_id`` 为 null —— 凭空造一个下发 id
+    等于给这条任务安上一次没有发生过的 monitor 触发。
+    """
+    if RT.engine is None or RT.db is None or RT.resolver is None:
+        raise HTTPException(503, "编排层尚未就绪（计划层/引擎未初始化）")
+    if req.signal not in ("none", "error"):
+        raise HTTPException(422, "signal 只能是 none 或 error")
+    plan = RT.resolver.plan_by_key(key, signal=req.signal)
+    if plan is None:
+        raise HTTPException(404, f"没有可运行的 workflow：{key}")
+    try:
+        start_cursor = resolve_start_cursor(plan, req.from_step)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    caller_task_id = (req.task_id or "").strip()
+    dispatch_id = dispatch_id_of(caller_task_id) if caller_task_id else new_dispatch_task_id()
+    task_id = caller_task_id or new_task_id(dispatch_id, single_job=True)
+    run_id = ulid()
+    obs = {
+        "job": (req.job or f"{key}-manual").strip(),
+        "build": req.build,
+        "signal": req.signal,
+        "source": "manual",
+        "signature": f"{key}:{task_id[-8:]}",
+        "context": {"mock_scenario": req.scenario} if req.scenario else {},
+    }
+    sid = await RT.engine.start_task(
+        obs=obs,
+        run_id=run_id,
+        scan_id=None,
+        task_id=task_id,
+        dispatch_task_id=dispatch_id,
+        pipeline=f"workflow:{key}",
+        pipeline_url=None,
+        plan_key=key,
+        start_step=req.from_step,
+    )
+    watcher = asyncio.create_task(_watch_manual_task(sid))
+    _BG_TASKS.add(watcher)
+    watcher.add_done_callback(_BG_TASKS.discard)
+    log_with(
+        log,
+        "info",
+        "workflow_run_triggered",
+        workflow_key=key,
+        task_id=sid,
+        dispatch_task_id=dispatch_id,
+        from_step=req.from_step or "",
+        start_step_id=plan.steps[start_cursor].id,
+        start_cursor=start_cursor,
+    )
+    result = {
+        "ok": True,
+        "workflow_key": key,
+        "task_id": sid,
+        "dispatch_task_id": dispatch_id,
+        "trigger_rand": trigger_rand(sid),
+        "run_id": run_id,
+        "from_step": req.from_step,
+        "start_cursor": start_cursor,
+        "start_step_id": plan.steps[start_cursor].id,
+        "status": "started",
+    }
+    if req.wait:
+        try:
+            await asyncio.wait_for(RT.engine.drain(), timeout=max(float(req.timeout_s), 1.0))
+        except TimeoutError:
+            result["status"] = "running"
+            result["detail"] = f"等待超过 {req.timeout_s:.0f}s，任务仍在跑；请轮询 /api/tasks/{sid}"
+            return result
+        row = await RT.db.get_task(sid) or {}
+        result["status"] = row.get("status") or "unknown"
+        result["trace"] = await RT.db.trace(sid)
+    return result
+
+
+# --------------------------------------------------------------------------- Agent 契约 / 编排草稿
+async def _agent_overrides() -> dict:
+    """面板保存过的定制（没有 PG 或还没存过 → 空，页面照常显示默认字段）。"""
+    if RT.db is None:
+        return {}
+    row = await RT.db.config_published(agents_catalog.AGENT_CONFIG_KIND)
+    return ((row or {}).get("doc") or {}).get("overrides") or {}
+
+
+@app.get("/api/agents/contracts")
+async def api_agent_contracts():
+    """12 个 agent 的默认输入/输出字段：契约字段表 + demos 样例 + 面板定制。
+
+    字段清单来自 stage-contracts.json，字段来源来自 nodes.json 的 input 声明，
+    职责与编号来自 agents_catalog.AGENT_SPECS —— 三处都不在这里手写。
+    """
+    data = agents_catalog.build_contracts(await _agent_overrides())
+    # PG 没起来时默认值照样能看，只是存不住；前端据 storage 把保存按钮降级成只读
+    data["storage"] = "config_revisions" if RT.db else "none"
+    return data
+
+
+@app.put("/api/agents/contracts/{mode_key}/{direction}")
+async def api_agent_contract_put(mode_key: str, direction: str, body: AgentContractBody):
+    """保存某个 mode 某个方向的契约。硬校验（两段式结构 + orchestrator.task_id）不过返回 422；
+    业务字段偏离不拦保存，随 200 返回 ``advisory_warnings``（运行时仍按 stage-contracts.json 检测）。"""
+    hard, advisory = agents_catalog.validate_content(mode_key, direction, body.content)
+    if hard:
+        return JSONResponse(status_code=422, content={"ok": False, "errors": hard})
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    at = now_iso()
+    kind = agents_catalog.AGENT_CONFIG_KIND
+    prev = await RT.db.config_published(kind)
+    version = contract_ver.now_version((prev or {}).get("version"))
+    merged = agents_catalog.merge_override(
+        await _agent_overrides(), mode_key, direction, body.content, at
+    )
+    saved = await RT.db.config_patch(
+        kind=kind,
+        version=version,
+        patch=lambda doc: doc.update({"overrides": merged}),
+        note=body.note,
+        actor="web",
+    )
+    return {
+        "ok": True,
+        "mode_key": mode_key,
+        "direction": direction,
+        "updated_at": at,
+        "version": saved["version"],
+        "sha256": saved["sha256"],
+        "advisory_warnings": advisory,
+    }
+
+
+@app.post("/api/agents/contracts/validate")
+async def api_agent_contract_validate(body: AgentContractValidateBody):
+    """干跑保存门：返回 {ok, errors, advisory_warnings}（ok 只看 hard 错误）。"""
+    hard, advisory = agents_catalog.validate_content(body.mode_key, body.direction, body.content)
+    return {"ok": not hard, "errors": hard, "advisory_warnings": advisory}
+
+
+@app.get("/api/workflows/modes")
+async def api_workflow_modes():
+    """编排画布的 palette：12 个 mode、各自输出端口与建议分支 + 内置默认流程。"""
+    return agents_catalog.modes_payload()
+
+
+@app.get("/api/workflows/drafts/{key}")
+async def api_workflow_draft(key: str):
+    """读草稿；``default`` 是内置的图片流程（只读，不在库里）。"""
+    if key == agents_catalog.DEFAULT_DRAFT_KEY:
+        return agents_catalog.default_flow()
+    if RT.db is None:
+        raise HTTPException(404, "draft_not_found")
+    row = await RT.db.config_revision(agents_catalog.DRAFT_CONFIG_KIND, key)
+    if not row:
+        raise HTTPException(404, "draft_not_found")
+    doc = dict(row.get("doc") or {})
+    doc.update({"key": key, "source": "db", "saved_at": row.get("published_at")})
+    return doc
+
+
+@app.put("/api/workflows/drafts/{key}")
+async def api_workflow_draft_put(key: str, body: WorkflowDraftBody):
+    """保存草稿：服务端复核环/引用/分支唯一，不信任前端已校验过的结论。"""
+    if key == agents_catalog.DEFAULT_DRAFT_KEY:
+        raise HTTPException(403, "builtin_draft_readonly")
+    draft = {"title": body.title, "nodes": body.nodes, "edges": body.edges}
+    errors = agents_catalog.validate_draft(draft)
+    if errors:
+        return JSONResponse(status_code=422, content={"ok": False, "errors": errors})
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    doc = agents_catalog.normalize_draft(draft, key=key, source="db")
+    saved = await RT.db.config_put(
+        kind=agents_catalog.DRAFT_CONFIG_KIND, key=key, doc=doc, actor="web"
+    )
+    return {"ok": True, "key": key, "sha256": saved["sha256"], "draft": doc}
+
+
+# --------------------------------------------------------------------------- 画布接管执行（doc 03）
+
+
+@app.post("/api/workflows/drafts/{key}/publish")
+async def api_workflow_draft_publish(key: str, body: WorkflowPublishBody):
+    """发布草稿为新的 workflow 版本，并立即接管执行（此后新任务钉住这一版）。
+
+    版本号由库内序列自增；同时生成时间戳版本名 ``vYYYYMMDD-HHMMSS-<version>``
+    （版本号保证同秒发布也不撞名）。内置 default 画布也可直接发布（等价基线灰度用）。
+    编译不过（画布级 + plan V0–V12 双重违规）→ 422 逐条回显，不落库。
+    """
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    if key == agents_catalog.DEFAULT_DRAFT_KEY:
+        canvas_doc = agents_catalog.default_flow()
+    else:
+        row = await RT.db.config_revision(agents_catalog.DRAFT_CONFIG_KIND, key)
+        if not row:
+            raise HTTPException(404, "draft_not_found")
+        canvas_doc = dict(row.get("doc") or {})
+    compiled_canvas = wc.canvas_from_draft(canvas_doc)
+    result = wc.compile_canvas(compiled_canvas, key=wc.WORKFLOW_KEY, canvas_exempt=True)
+    if not result["ok"]:
+        errors = [
+            *result["canvas_violations"],
+            *[{"path": "$.plan", "message": v} for v in result["violations"]],
+        ]
+        return JSONResponse(status_code=422, content={"ok": False, "errors": errors})
+    stamp = now().strftime("%Y%m%d-%H%M%S")
+    actor = body.actor or "web"
+    saved = await RT.db.workflow_revision_put(
+        key=wc.WORKFLOW_KEY,
+        canvas=result["canvas"],
+        steps=result["steps"],
+        branch_map=wc.branch_map_from_canvas(compiled_canvas),
+        title=result["title"],
+        validator="publish/web",
+        note=body.note or f"publish@{stamp}",
+        actor=actor,
+    )
+    await RT.db.workflow_publish(key=wc.WORKFLOW_KEY, version=saved["version"], actor=actor)
+    version_name = f"v{stamp}-{saved['version']}"
+    log_with(
+        log,
+        "info",
+        "workflow_published",
+        key=wc.WORKFLOW_KEY,
+        version=saved["version"],
+        version_name=version_name,
+        steps=result["step_count"],
+        sha=str(saved["sha256"])[:12],
+        actor=actor,
+    )
+    counters.inc("ci_workflow_publish_total")
+    return {
+        "ok": True,
+        "key": wc.WORKFLOW_KEY,
+        "version": saved["version"],
+        "version_name": version_name,
+        "sha256": saved["sha256"],
+        "step_count": result["step_count"],
+        "active": True,
+    }
+
+
+@app.get("/api/workflows/versions")
+async def api_workflow_versions(limit: int = 50):
+    """版本清单（含 active 标记与接管开关状态）。"""
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    rows = await RT.db.workflow_history(wc.WORKFLOW_KEY, limit=limit)
+    return {"key": wc.WORKFLOW_KEY, "takeover": cfg.canvas_takeover, "items": rows}
+
+
+@app.post("/api/workflows/versions/{version}/activate")
+async def api_workflow_activate(version: int, body: WorkflowPublishBody | None = None):
+    """把历史版本重新置为生效（回滚）：此后新任务钉住这一版。"""
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    try:
+        pub = await RT.db.workflow_publish(
+            key=wc.WORKFLOW_KEY, version=version, actor=(body.actor if body else None) or "web"
+        )
+    except LookupError:
+        raise HTTPException(404, "version_not_found") from None
+    log_with(log, "info", "workflow_activated", key=wc.WORKFLOW_KEY, version=version)
+    return {"ok": True, "key": wc.WORKFLOW_KEY, "version": pub["version"], "active": True}
+
+
+@app.post("/api/workflows/deactivate")
+async def api_workflow_deactivate():
+    """撤下画布接管：新任务回落 registry/builtin 链路（版本保留，可再激活）。"""
+    if RT.db is None:
+        raise HTTPException(503, "db_not_ready")
+    retired = await RT.db.workflow_deactivate(key=wc.WORKFLOW_KEY, actor="web")
+    log_with(log, "info", "workflow_deactivated", key=wc.WORKFLOW_KEY, retired_version=retired)
+    return {"ok": True, "retired_version": retired}
+
+
+@app.get("/api/workflows/active")
+async def api_workflow_active():
+    """当前接管状态（WorkflowPage 徽标与任务详情核对的数据源）。"""
+    row = await RT.db.workflow_active(wc.WORKFLOW_KEY) if RT.db is not None else None
+    return {
+        "takeover": cfg.canvas_takeover,
+        "key": wc.WORKFLOW_KEY,
+        "version": (row or {}).get("version"),
+        "sha256": (row or {}).get("sha256"),
+        "title": (row or {}).get("title"),
+        "step_count": (row or {}).get("step_count"),
+        "published_at": (row or {}).get("published_at"),
     }
 
 
@@ -331,7 +1098,7 @@ async def api_workflows():
 async def api_dlq(limit: int = 20):
     async with RT.db.pool.acquire() as conn:
         rows = await conn.fetch(
-            "select id, stage, idempotency_key, case_id, reason, left(body,600) as body,"
+            "select id, stage, idempotency_key, task_id, reason, left(body,600) as body,"
             " created_at from dlq order by id desc limit $1",
             limit,
         )
@@ -341,8 +1108,8 @@ async def api_dlq(limit: int = 20):
 @app.get("/api/stats")
 async def api_stats():
     async with RT.db.pool.acquire() as conn:
-        cases = await conn.fetch(
-            "select status, signal, plan_source, count(*) n from cases group by 1,2,3"
+        tasks = await conn.fetch(
+            "select status, signal, plan_source, count(*) n from tasks group by 1,2,3"
         )
         stages = await conn.fetch(
             "select stage, status, count(*) n, avg(latency_ms) avg_ms from stage_runs"
@@ -357,7 +1124,7 @@ async def api_stats():
         )
         kb = await conn.fetch("select kind, count(*) n from kb_entries group by 1")
     return {
-        "cases": [dict(r) for r in cases],
+        "tasks": [dict(r) for r in tasks],
         "stages": [dict(r) for r in stages],
         "tickets": [dict(r) for r in tickets],
         "reviews": [dict(r) for r in reviews],
@@ -372,26 +1139,55 @@ async def api_stats():
 # --------------------------------------------------------------------------- 故障注入（演示幂等与 DLQ）
 @app.post("/api/ops/inject")
 async def api_inject(req: InjectRequest):
-    case_id = req.case_id or f"inject-{ulid()[:12]}"
+    task_id = req.task_id or f"inject-{ulid()[:12]}"
+    # 三种注入各有去向，拆开是因为**队列按 mode 拆了之后**（docs/architecture/12 D5）：
+    #
+    # * ``bad_command``：mode 不存在 → broker 无绑定可路由 → Basic.Return，编排层补死信行
+    #   （``reason=unroutable_command``）。消息**不会**进 q.dlq，这是 L1。
+    # * ``bad_payload``：mode 真实存在、input 给成 orchestrator.task_id 故意不一致的两段式
+    #   → agent 侧硬拒收（防串线条款，方案 §6.3）→ nacked → q.dlq
+    #   （``reason=orchestrator_task_mismatch``）。v3 起业务字段是 advisory，
+    #   空对象不再进死信——演练必须用硬类，这条继续演 L3。
+    # * ``duplicate_command``：真 mode + 完整 input，同 ``idempotency_key`` 投多次，演幂等。
+    bad_payload = req.kind == "bad_payload"
+    mode = (
+        (
+            req.mode
+            if is_valid_mode(req.stage, req.mode)
+            else (stage_modes(req.stage) or ["unknown"])[0]
+        )
+        if bad_payload
+        else (req.mode if req.kind == "duplicate_command" else "bogus_mode")
+    )
     payload = {
-        "mode": req.mode if req.kind == "duplicate_command" else "bogus_mode",
-        "input": {
-            "case_id": case_id,
-            "source": "mock",
-            "job": "inject-job",
-            "signal": "error",
-            "rca": "test",
-            "confidence": 0.7,
-            "key_frames": ["frame-1"],
-            "repro_attempted": False,
-            "evidence_count": 1,
-            "loop_seq": 1,
-        },
+        "mode": mode,
+        "input": (
+            {"orchestrator": {"task_id": f"mismatch-{task_id[-6:]}"}, "agent": {}}
+            if bad_payload
+            else {
+                "task_id": task_id,
+                "source": "mock",
+                "job": "inject-job",
+                "signal": "error",
+                "rca": "test",
+                "confidence": 0.7,
+                "key_frames": ["frame-1"],
+                # reviewer.gate1 的 hint 契约里有这三个「上游产物」字段（值可空，但键要给齐）。
+                # v3 起缺键不再拒收，但剧本会拿 garbage 当输入、出参契约告警，
+                # 「必然被拒收」就测不到幂等了——duplicate_command 演练要保证字段完整。
+                "component": "driver",
+                "path": "/var/log/kern.log",
+                "signature": f"driver:crash:{task_id[-6:]}",
+                "repro_attempted": False,
+                "evidence_count": 1,
+                "loop_seq": 1,
+            }
+        ),
     }
     env = make_command(
         stage=req.stage,
         action=payload["mode"],
-        case_id=case_id,
+        task_id=task_id,
         run_id=f"inject-{ulid()[:8]}",
         step_id=req.step_id,
         attempt=req.attempt,
@@ -399,150 +1195,377 @@ async def api_inject(req: InjectRequest):
         mode=payload["mode"],
         scenario_hint="default",
     )
-    env["idempotency_key"] = f"{case_id}:{req.step_id}:{req.attempt}"
-    await RT.gw.publish_command_only(env)
+    env["idempotency_key"] = f"{task_id}:{req.step_id}:{req.attempt}"
     times = req.publish_times if req.kind == "duplicate_command" else 1
-    for _ in range(times - 1):
+    try:
         await RT.gw.publish_command_only(env)
+        for _ in range(times - 1):
+            await RT.gw.publish_command_only(env)
+    except UnroutableCommand as exc:
+        # L1：broker 把消息直接退给生产者（Basic.Return），它不会进 q.dlq；
+        # 死信台账那一行由编排层在 _archive_unroutable 里补，所以这里照样查得到 dlq_rows。
+        # 回 200 而不是 500：这条接口本来就是「故意投坏消息」，投不出去正是预期结果。
+        async with RT.db.pool.acquire() as conn:
+            dlq0 = await conn.fetchval(
+                "select count(*) from dlq where idempotency_key=$1", env["idempotency_key"]
+            )
+        return {
+            "status": "unroutable",
+            "idempotency_key": env["idempotency_key"],
+            "task_id": task_id,
+            "published": 0,
+            "routing_key": exc.routing_key,
+            "mode_key": exc.mode_key,
+            "reason": str(exc)[:300],
+            "evidence_rows": 0,
+            "dlq_rows": dlq0,
+        }
     await asyncio.sleep(2.5)
     async with RT.db.pool.acquire() as conn:
-        ev = await conn.fetchval("select count(*) from evidence where case_id=$1", case_id)
+        ev = await conn.fetchval("select count(*) from evidence where task_id=$1", task_id)
         dlq = await conn.fetchval(
             "select count(*) from dlq where idempotency_key=$1", env["idempotency_key"]
         )
     return {
+        "status": "published",
         "idempotency_key": env["idempotency_key"],
-        "case_id": case_id,
+        "task_id": task_id,
         "published": times,
         "evidence_rows": ev,
         "dlq_rows": dlq,
     }
 
 
-# --------------------------------------------------------------------------- Web UI
-@app.get("/", response_class=HTMLResponse)
-async def ui_index(request: Request):
-    cases = await RT.db.list_cases(limit=120)
-    scans = await RT.db.list_scans(8)
-    workflows = await RT.db.list_workflows()
-    async with RT.db.pool.acquire() as conn:
-        plans_n = await conn.fetchval("select count(*) from plans")
-        dlq_n = await conn.fetchval("select count(*) from dlq")
-        ev_n = await conn.fetchval("select count(*) from evidence")
-        runs_n = await conn.fetchval("select count(*) from stage_runs")
-    scenarios = sorted(p.stem for p in Fixtures().path("ci_feed").glob("*.json"))
-    return templates.TemplateResponse(
-        request,
-        "index.html",
-        {
-            "request": request,
-            "cases": cases,
-            "scans": scans,
-            "workflows": workflows,
-            "stats": {
-                "plans": plans_n,
-                "dlq": dlq_n,
-                "evidence": ev_n,
-                "stage_runs": runs_n,
-                "cases": len(cases),
-            },
-            "scenarios": scenarios,
-            "cfg": {
-                "plan_mode": cfg.plan_mode,
-                "scan_interval": cfg.monitor_scan_interval_s,
-                "repro_enabled": cfg.repro_enabled,
-                "ticket_autocreate": cfg.ticket_autocreate,
-            },
+# --------------------------------------------------------------------------- 模拟投递（「点我试试」页）
+class MockSendRequest(BaseModel):
+    """调用方自己指定一条模拟数据投给某个 agent（契约：web-ui/docs/debug-send-api.md）。"""
+
+    mode: str  # 模式短名（scan / classify / gate1…），全名 monitor.scan 会被契约拒收
+    input: dict | None = None
+    task_id: str | None = None
+    scenario: str | None = None
+    #: true = 跳过 advisory 业务对照（硬类——mode 归属/契约可用性——不受豁免）
+    skip_validation: bool = False
+    #: 等 agent 回结果的上限（秒）；被拒收时不会等满（见 dispatch.send_probe）
+    timeout_s: float | None = None
+
+
+def _mock_contract_problems(stage: str, mode: str, data: dict) -> tuple[list[dict], list[dict]]:
+    """v3 预检分两类：返回 ``(hard, advisory)``，形状都是前端用的 ``{path, message}``。
+
+    * hard（→ 422，一条都不发）：mode 归属、契约文档不可用——这是「连投给谁都不知道」
+      的错误，投递出去只会变成 unroutable/DLQ 噪声；``skip_validation`` 也不救这类。
+    * advisory（→ 200，照常投递）：业务区形状偏差——v3 起业务字段按需填写，
+      服务端不再替 agent 拒收，只把问题回显给页面标黄。
+      两段式 input（含 orchestrator/agent 区）只校验其 agent 区；orchestrator 区原样透传，
+      可以故意与信封不一致，演练 agent 侧硬拒收（进 DLQ 的合法路径，见 inject）。
+
+    ``agent_input_schema`` 给的是 wire ``input.agent`` 业务区的 schema（原 stage/mode
+    input 契约剥掉 ``{mode, input}`` 信封那一层），``$defs`` 已带上，``$ref`` 可解析。
+    """
+    if not is_valid_mode(stage, mode):
+        return (
+            [
+                {
+                    "path": "mode",
+                    "message": f"{stage} 没有 {mode or '（空）'} 这个模式，可用：{'、'.join(stage_modes(stage))}",
+                }
+            ],
+            [],
+        )
+    try:
+        schema = agent_input_schema(stage, mode)
+    except Exception as exc:  # 契约文档本身出问题（stage 不存在 / 文档坏了）
+        return [{"path": "mode", "message": f"取不到 {stage}.{mode} 的 input 契约：{str(exc)[:200]}"}], []
+    business = (data.get("agent") or {}) if is_wire_input(data) else data
+    validator = jsonschema.validators.validator_for(schema)(schema)
+    advisories = []
+    for err in sorted(validator.iter_errors(business), key=lambda e: list(e.absolute_path))[:8]:
+        path = ".".join(str(p) for p in err.absolute_path) or "input"
+        advisories.append({"path": path, "message": str(err.message)[:300]})
+    return [], advisories
+
+
+@app.post("/api/dev/agents/{stage}/send")
+async def api_mock_send(stage: str, req: MockSendRequest):
+    """发一条调用方指定的模拟数据给某个 agent，并把这一趟的产出读回来。
+
+    与 ``/api/ops/inject`` 的分工（别混用）：inject 是「故意发坏消息，演练 DLQ 与幂等」，
+    payload 由后端写死；本接口是「发一条**你给的**合法数据，看 agent 接不接、接了产出什么」。
+    两者互不影响，inject 的回归测试不受这里牵连。
+
+    只由页面点击触发，不接进 PlanResolver / 调度器 —— 它不是编排的一部分。
+    """
+    if stage not in STAGES:
+        raise HTTPException(404, f"未知的 stage：{stage}（可用：{'、'.join(STAGES)}）")
+    data = req.input or {}
+    hard, advisories = _mock_contract_problems(stage, req.mode, data)
+    if hard:
+        # 硬类不过一条都不发：mode 归属错误投出去只会变成 unroutable/DLQ 噪声。
+        # 业务字段（agent 区）v3 起不再拦——advisory 只回显，页面标黄。
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "硬校验未通过，未投递", "contract_errors": hard},
+        )
+    if req.skip_validation:
+        advisories = []  # 跳过的是 advisory 对照；硬类不受 skip_validation 豁免
+    if RT.gw is None or RT.bus is None:
+        raise HTTPException(503, "编排层尚未连上消息总线，无法投递（/readyz 现在应该也是未通过）")
+    if RT.db is None:
+        raise HTTPException(503, "数据库未连接：mock task 与证据回读都不可用")
+
+    task_id = req.task_id or f"mock-{ulid()[:12]}"
+    run_id = f"mock-run-{ulid()[:8]}"
+    # stage_runs.task_id 有外键指向 tasks：不先落一行 tasks，这条投递记录根本写不进去，
+    # 台账也搜不到这次点击。signal 的 CHECK 只允许 none|error；status 用 mock
+    # 让这些演示数据在按状态过滤时天然分在一堆（task_id 也统一 mock- 前缀，方便批量清）。
+    await RT.db.create_task(
+        task_id=task_id,
+        run_id=run_id,
+        source="mock",
+        job=f"mock-{stage}",
+        build=None,
+        signal="error",
+        status="mock",
+        scenario_hint=req.scenario or "default",
+        payload={
+            "mode": req.mode,
+            "input": data,
+            "via": "dev_send",
+            "skip_validation": req.skip_validation,
         },
     )
+    env = make_command(
+        stage=stage,
+        action=req.mode,
+        task_id=task_id,
+        run_id=run_id,
+        step_id="s1",
+        attempt=1,
+        payload={"mode": req.mode, "input": data},
+        mode=req.mode,
+        scenario_hint=req.scenario or "default",
+    )
+    try:
+        probe = await RT.gw.send_probe(env, timeout_s=min(max(req.timeout_s or 20.0, 1.0), 120.0))
+    except Exception as exc:
+        log_with(log, "error", "mock_send_failed", stage=stage, task_id=task_id, err=str(exc)[:300])
+        raise HTTPException(502, f"投递失败：{str(exc)[:300]}") from exc
+
+    evidence_rows = await RT.db.evidence(task_id)
+    trace = [
+        r for r in await RT.db.trace(task_id) if r.get("idempotency_key") == env["idempotency_key"]
+    ]
+    status = probe["status"]
+    await RT.db.set_task_status(
+        task_id,
+        (
+            "mock_done"
+            if status == "ok"
+            else "mock_rejected" if status == "rejected" else "mock_timeout"
+        ),
+        progress={
+            "via": "dev_send",
+            "mode": req.mode,
+            "status": status,
+            "latency_ms": probe["latency_ms"],
+            "evidence_rows": len(evidence_rows),
+        },
+    )
+    return {
+        "task_id": task_id,
+        "idempotency_key": env["idempotency_key"],
+        "stage": stage,
+        "mode": req.mode,
+        "published": 1,
+        "status": status,
+        "latency_ms": probe["latency_ms"],
+        "evidence_rows": len(evidence_rows),
+        "evidence": [
+            {
+                "id": e["id"],
+                "stage": e["stage"],
+                "kind": e["kind"],
+                "excerpt": (e.get("excerpt") or "")[:200],
+            }
+            for e in evidence_rows[:10]
+        ],
+        "dlq_rows": probe["dlq_rows"],
+        "dlq_reason": probe["dlq_reason"],
+        # v3：业务字段按需填写——这里回显 advisory（agent 侧也计同样的数），页面标黄不拦
+        "advisory_warnings": advisories,
+        "stage_runs": [
+            {
+                "stage": r.get("stage") or stage,
+                "mode": r.get("mode") or req.mode,
+                "status": r.get("status") or status,
+                "detail": (
+                    (r.get("error") or {}).get("detail")
+                    if isinstance(r.get("error"), dict)
+                    else None
+                ),
+            }
+            for r in trace
+        ],
+        "output": probe["output"],
+    }
 
 
-@app.get("/ui/cases/{case_id}", response_class=HTMLResponse)
-async def ui_case(request: Request, case_id: str):
-    case = await RT.db.get_case(case_id)
-    if not case:
-        raise HTTPException(404, "case_not_found")
-    plan = await RT.db.get_plan(case_id)
-    trace = await RT.db.trace(case_id)
-    ev = await RT.db.evidence(case_id)
+# --------------------------------------------------------------------------- 聚合查询（Vue SPA 专用）
+@app.get("/api/tasks/{task_id}/detail")
+async def api_task_detail(task_id: str):
+    """Task 详情页一次取齐的聚合视图（旧 Jinja 详情页的服务端拼装搬进 JSON API）。"""
+    task = await RT.db.get_task(task_id)
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    plan = await RT.db.get_plan(task_id)
+    trace = await RT.db.trace(task_id)
+    ev = await RT.db.evidence(task_id)
     async with RT.db.pool.acquire() as conn:
         tickets = [
-            dict(r) for r in await conn.fetch("select * from tickets where case_id=$1", case_id)
+            dict(r) for r in await conn.fetch("select * from tickets where task_id=$1", task_id)
         ]
         reviews = [
             dict(r)
-            for r in await conn.fetch("select * from reviews where case_id=$1 order by id", case_id)
+            for r in await conn.fetch("select * from reviews where task_id=$1 order by id", task_id)
         ]
-        fixes = [
+        remediations = [
             dict(r)
-            for r in await conn.fetch("select * from remediations where case_id=$1", case_id)
+            for r in await conn.fetch("select * from remediations where task_id=$1", task_id)
         ]
-        vers = [
+        verifications = [
             dict(r)
-            for r in await conn.fetch("select * from verifications where case_id=$1", case_id)
+            for r in await conn.fetch("select * from verifications where task_id=$1", task_id)
         ]
-        regs = [
-            dict(r) for r in await conn.fetch("select * from regressions where case_id=$1", case_id)
+        regressions = [
+            dict(r) for r in await conn.fetch("select * from regressions where task_id=$1", task_id)
         ]
-        kb = [
+        kb_entries = [
             dict(r)
             for r in await conn.fetch(
-                "select * from kb_entries where case_id=$1 order by id desc", case_id
+                "select * from kb_entries where task_id=$1 order by id desc", task_id
             )
         ]
-    plan_yaml = RT.store.read(case_id, plan["plan_id"]) if plan else None
-    steps = (plan or {}).get("steps") or []
-    step_status = (case.get("progress") or {}).get("step_status") or {}
-    attempts = (case.get("progress") or {}).get("attempts") or {}
-    return templates.TemplateResponse(
-        request,
-        "case.html",
-        {
-            "request": request,
-            "case": case,
-            "plan": plan,
-            "plan_yaml": plan_yaml,
-            "trace": trace,
-            "evidence": ev,
-            "tickets": tickets,
-            "reviews": reviews,
-            "fixes": fixes,
-            "vers": vers,
-            "regs": regs,
-            "kb": kb,
-            "steps": steps,
-            "step_status": step_status,
-            "attempts": attempts,
-            "json": json.dumps,
-        },
+    plan_yaml = RT.store.read(task_id, plan["plan_id"]) if plan else None
+    return {
+        "task": task,
+        "plan": plan,
+        "plan_yaml": plan_yaml,
+        "trace": trace,
+        "evidence": ev,
+        "tickets": tickets,
+        "reviews": reviews,
+        "remediations": remediations,
+        "verifications": verifications,
+        "regressions": regressions,
+        "kb_entries": kb_entries,
+    }
+
+
+async def _mq_mgmt_selfcheck() -> None:
+    """启动时回显「队列数据到底从哪个 broker 读」，并把与拓扑表不符的部分点名。
+
+    只打日志、不拦启动：管理口挂了 / 指错了，业务投递（AMQP 口）照样能跑，
+    这时把进程拉起来反而会把一个「页面数字不对」升级成「服务起不来」。
+    """
+    from .broker_mgmt import BrokerError, MgmtClient, summarize_queues
+
+    client = MgmtClient()
+    try:
+        rows = await client.queues()
+        ident = await client.identity()
+    except BrokerError as exc:
+        log_with(
+            log, "warn", "mq_mgmt_unreachable", mgmt=client.base, kind=exc.kind, err=str(exc)[:160]
+        )
+        return
+    except Exception:
+        log.warning("mq_mgmt_selfcheck_failed", exc_info=True)
+        return
+    counts = summarize_queues([r.get("name") for r in rows if r.get("name")])
+    level = "info" if counts["consistency"] in ("ok", "partial") else "warn"
+    log_with(
+        log,
+        level,
+        "mq_mgmt_selfcheck",
+        mgmt=client.base,
+        node=ident.get("node"),
+        cluster=ident.get("cluster_name"),
+        amqp=cfg.amqp_url.split("@")[-1],
+        queues=counts["total"],
+        expected=f'{counts["expected"]}/{counts["expected_total"]}',
+        stale=len(counts["unexpected"]),
+        consistency=counts["consistency"],
     )
+    if counts["unexpected"]:
+        log_with(
+            log, "info", "mq_mgmt_stale_queues",
+            names=",".join(counts["unexpected"][:12]), more=max(0, len(counts["unexpected"]) - 12),
+        )
 
 
-@app.get("/ui/plans", response_class=HTMLResponse)
-async def ui_plans(request: Request):
-    return templates.TemplateResponse(
-        request,
-        "plans.html",
-        {
-            "request": request,
-            "plans": await RT.db.list_plans(60),
-            "workflows": await RT.db.list_workflows(),
-        },
-    )
+@app.get("/api/totals")
+async def api_totals():
+    """首页 KPI 计数。
 
+    ``e2e_avg_ms`` / ``e2e_n`` 是给大屏顶栏的端到端平均时延：案件从建行（``created_at``）到
+    最后一次状态更新（``updated_at``，关单那次就是它）的毫秒均值。口径两条：
 
-@app.get("/ui/health", response_class=HTMLResponse)
-async def ui_health(request: Request):
+    * 只统计 ``closed`` 与 ``closed_rejected``——``blocked`` 的案件是**停在人工/等资源门口**，
+      挂几个小时甚至几天，算进平均值会把「系统跑多久」变成「人多久回来」。
+    * 没有关单子任务时给 ``null``，不给 0：大屏要把「还没数据」和「快到 0 毫秒」分开显示。
+    """
     async with RT.db.pool.acquire() as conn:
-        rows = [
-            dict(r)
-            for r in await conn.fetch(
-                "select stage, status, count(*) n, round(avg(latency_ms)) avg_ms, max(latency_ms) max_ms"
-                " from stage_runs group by 1,2 order by 1,2"
-            )
-        ]
-    return templates.TemplateResponse(
-        request,
-        "health.html",
-        {"request": request, "rows": rows, "counters": counters.render(), "dlq": await api_dlq(10)},
-    )
+        tasks_n = await conn.fetchval("select count(*) from tasks")
+        runs_n = await conn.fetchval("select count(*) from stage_runs")
+        plans_n = await conn.fetchval("select count(*) from plans")
+        ev_n = await conn.fetchval("select count(*) from evidence")
+        dlq_n = await conn.fetchval("select count(*) from dlq")
+        e2e = await conn.fetchrow(
+            "select round(avg(extract(epoch from (updated_at - created_at)) * 1000)) as avg_ms,"
+            " count(*) as n from tasks where status in ('closed','closed_rejected')"
+        )
+    avg_ms = e2e["avg_ms"] if e2e else None
+    return {
+        # 键名保持大屏 wire 契约的 "cases"（backend-api.md §2.4）；数据源已是 tasks 表，
+        # 只有一级 task，所以 cases 与 tasks 同值：老前端继续读 cases，新读者读 tasks。
+        "cases": tasks_n,
+        "tasks": tasks_n,
+        "stage_runs": runs_n,
+        "plans": plans_n,
+        "evidence": ev_n,
+        "dlq": dlq_n,
+        "e2e_avg_ms": int(avg_ms) if avg_ms is not None else None,
+        "e2e_n": int(e2e["n"]) if e2e else 0,
+    }
+
+
+@app.get("/api/counters", response_class=PlainTextResponse)
+async def api_counters():
+    """进程内计数器（Prometheus 文本的独立取用口，运行状态页用）。"""
+    return PlainTextResponse(counters.render())
+
+
+@app.get("/api/config")
+async def api_config():
+    """UI 面板只读配置快照（含「我是哪一版、哪一次构建」的自述，设置页「关于」用）。"""
+    from . import hotreload
+
+    return {
+        "plan_mode": cfg.plan_mode,
+        "scan_interval_s": cfg.monitor_scan_interval_s,
+        "inspection_tick_s": cfg.inspection_tick_s,
+        "jenkins_configured": bool(cfg.jenkins_url),
+        "repro_enabled": cfg.repro_enabled,
+        "ticket_autocreate": cfg.ticket_autocreate,
+        "nodes": hotreload.status(),
+        # 构建指纹：version 手动维护（仓库根 VERSION），build_number 就是那次构建的镜像 tag
+        # 去掉 v<version>- 之后那一段，所以拿它去 Harbor 按 tag 搜就能定位镜像。
+        "build": buildinfo.snapshot(),
+    }
+
+
+# --------------------------------------------------------------------------- Web UI（Vue SPA 托管）
+# 必须最后注册：/api/* 与探活端点先匹配，其余 /ui/* 由静态文件 + SPA 回落接管。
+mount_bigscreen3d(app)  # 大屏 = IQE 同源子路径 /bigscreen3d/（SPA 挂载仍然最后注册）
+mount_web_ui(app)

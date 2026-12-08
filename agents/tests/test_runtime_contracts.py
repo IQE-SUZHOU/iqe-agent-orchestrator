@@ -9,7 +9,7 @@ import jsonschema
 import pytest
 
 from iqe_agents.common.config import cfg
-from iqe_agents.common.contracts import MODE_AUTHORITY, STAGES, is_valid_mode
+from iqe_agents.common.contracts import STAGES, is_valid_mode, mode_authority
 from iqe_agents.common.mock import Fixtures
 from iqe_agents.runtime import validate_stage_contract
 
@@ -34,17 +34,18 @@ def test_every_stage_contract_compiles(stage):
 @pytest.mark.parametrize("stage", ALL_STAGES)
 def test_stage_declares_its_modes(stage):
     """8 个 Agent × mode：每个 stage 至少一个 mode，且都能在 x-mode-authority 里查到。"""
-    assert MODE_AUTHORITY[stage], f"{stage} 没有声明 mode"
+    authority = mode_authority()
+    assert authority[stage], f"{stage} 没有声明 mode"
     schema = validate_stage_contract(stage, "input")
     modes = schema["properties"]["mode"]
     if "const" in modes:
-        assert MODE_AUTHORITY[stage] == (modes["const"],)
+        assert authority[stage] == (modes["const"],)
     else:
-        assert set(modes["enum"]) == set(MODE_AUTHORITY[stage])
+        assert set(modes["enum"]) == set(authority[stage])
 
 
 def test_mode_authority_is_consistent_with_is_valid_mode():
-    for stage, modes in MODE_AUTHORITY.items():
+    for stage, modes in mode_authority().items():
         for mode in modes:
             assert is_valid_mode(stage, mode)
         assert not is_valid_mode(stage, "nope")
@@ -80,3 +81,77 @@ def test_multi_mode_stage_rejects_a_mode_from_another_stage(stage, mode):
     assert is_valid_mode(stage, mode)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(instance={"mode": foreign, "input": {}}, schema=schema)
+
+
+# --------------------------------------------------------------------------- v3 入参校验（硬/advisory）
+
+
+def _runtime(stage: str, mode: str):
+    from iqe_agents.runtime import AgentRuntime
+
+    rt = AgentRuntime.__new__(AgentRuntime)  # 只测校验逻辑，不起进程
+    rt.stage, rt.mode = stage, mode
+    return rt
+
+
+def _command(stage: str, mode: str, input_part, task_id: str = "task-1") -> dict:
+    from iqe_agents.common.envelope import make_command
+
+    env = make_command(
+        stage=stage,
+        action=mode,
+        task_id=task_id,
+        run_id="run-1",
+        step_id="s2",
+        attempt=1,
+        payload={"mode": mode, "input": input_part},
+        mode=mode,
+    )
+    return env
+
+
+def test_orchestrator_task_mismatch_is_hard_reject():
+    """回显与信封不一致 = 串线：硬拒（nack 进 DLQ 的入口就是这条 ValueError）。"""
+    rt = _runtime("triage", "classify")
+    env = _command("triage", "classify", {"orchestrator": {"task_id": "other-task"}, "agent": {}})
+    with pytest.raises(ValueError, match="不一致"):
+        rt._validate_input(env, "classify")
+
+
+def test_non_dict_input_is_hard_reject():
+    rt = _runtime("triage", "classify")
+    env = _command("triage", "classify", "not-an-object")
+    with pytest.raises(ValueError, match="对象"):
+        rt._validate_input(env, "classify")
+
+
+def test_missing_business_fields_are_advisory_not_reject():
+    """v3：缺 hint 必填只计 advisory，_validate_input 正常返回拆好的业务区。"""
+    rt = _runtime("triage", "classify")
+    env = _command("triage", "classify", {"job": "j"})  # 缺 task_id/source/signal 等 hint 必填
+    business = rt._validate_input(env, "classify")
+    assert business == {"job": "j"}
+
+
+def test_wire_roundtrip_returns_business_layer():
+    from iqe_agents.common.contracts import agent_input_schema
+    import jsonschema
+
+    rt = _runtime("triage", "classify")
+    good = {"task_id": "task-1", "source": "mock", "job": "j", "signal": "error", "signature": "j:x:1"}
+    env = _command("triage", "classify", {"orchestrator": {"task_id": "task-1"}, "agent": good})
+    business = rt._validate_input(env, "classify")
+    assert business == good
+    # 业务区正是 agent_input_schema 的形状：完整数据应零 advisory
+    assert not list(
+        jsonschema.Draft202012Validator(agent_input_schema("triage", "classify")).iter_errors(business)
+    )
+
+
+def test_legacy_flat_input_is_accepted_with_count():
+    """旧形状（切换窗口在途消息）：整包当业务区，不做一致性比对。"""
+    rt = _runtime("triage", "classify")
+    env = _command("triage", "classify", {"job": "j"})
+    env["payload"]["input"] = {"task_id": "task-1", "source": "mock", "job": "j", "signal": "error"}
+    business = rt._validate_input(env, "classify")
+    assert business["job"] == "j"

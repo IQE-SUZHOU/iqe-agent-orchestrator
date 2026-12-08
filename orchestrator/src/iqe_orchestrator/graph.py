@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
@@ -23,41 +23,38 @@ from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.contracts import validate_stage_contract
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import now_iso, ulid
+from iqe_orchestrator.common.ids import new_task_id
 from iqe_orchestrator.common.kb import normalize_write
 from iqe_orchestrator.common.logs import counters, log_with
+from iqe_orchestrator.common import contract_versions as contract_ver
+from iqe_orchestrator.common import node_registry as node_reg
 
 from .dispatch import BusGateway
+from . import workflow_compile as wc
+from . import workflow_runtime as wf_rt
 from .plan import (
     LLMPlanner,
+    Plan,
     PlanResolver,
     PlanStore,
     builtin_key,
     builtin_plan,
     plan_from_dict,
+    resolve_start_cursor,
     validate_plan,
 )
 
 log = logging.getLogger("orchestrator.graph")
 
-#: 某一步成功后 Case 应该落在哪个状态（路由里的 set_status 优先）。
-STATUS_AFTER: dict[tuple[str, str], str] = {
-    ("triage", "classify"): "triaged",
-    ("reviewer", "gate1"): "triaged",
-    ("remediation", "fix"): "remediated",
-    ("reproduction", "verify"): "fix_verified",
-    ("reviewer", "gate2"): "fix_approved",
-    ("reproduction", "evidence"): "reproduced",
-    ("regression", "check"): "regression_checked",
-    ("regression", "bisect"): "bisected",
-    ("ticketing", "create"): "ticketed",
-    ("reviewer", "gate3"): "ticket_approved",
-    ("reporting", "case"): "reported",
-    ("reporting", "daily"): "reported",
-}
+#: 终态词表（_finalize 用；nodes.json 的 terminal_statuses 由此生成，见 doc 09 §3.1）。
+#: 这是**内核**语义不是节点语义：图走到头怎么收口，与有几个节点无关。
+TERMINAL_STATUSES: tuple[str, ...] = ("blocked", "closed", "closed_rejected")
 
 
-class CaseState(TypedDict, total=False):
-    case_id: str
+class TaskState(TypedDict, total=False):
+    task_id: str
+    #: 所属的 pipeline 级巡检任务（taskid，巡检拆分时生成）；手工注入/老数据可为 None
+    task_id: str | None
     run_id: str
     scan_id: str | None
     job: str
@@ -70,6 +67,10 @@ class CaseState(TypedDict, total=False):
     plan_id: str
     plan_source: str
     workflow_key: str | None
+    #: 画布接管（doc 03）：钉住版本的 {step_id: [归一化分支...]}；非画布计划为 None/缺省。
+    plan_branches: dict[str, list[dict]]
+    #: 画布接管：钉住的 workflow_revisions.version（观察与排障用）。
+    workflow_version: int | None
     degraded: bool
     plan_violations: list[str]
     cursor: int
@@ -90,9 +91,13 @@ class CaseState(TypedDict, total=False):
     blocked_reason: str | None
     trace: list[dict]
     gen: int
+    #: 本轮 task 钉住的节点世代（doc 09 决策 D2）：整轮只认这一版配置。
+    nodes_version: str
+    #: true = 计划由手动触发显式钉住（workflow + 起始节点），_resolve_plan 不再重新匹配。
+    plan_pinned: bool
 
 
-class CaseEngine:
+class TaskEngine:
     def __init__(
         self,
         db: DB,
@@ -108,16 +113,64 @@ class CaseEngine:
         self.planner = planner
         self.store = store
         self.saver = saver
-        self.sem = asyncio.Semaphore(cfg.max_inflight_cases)
+        self.sem = asyncio.Semaphore(cfg.max_inflight_tasks)
         self.graph = self._build_graph().compile(checkpointer=saver)
         self.tasks: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------- 对外入口
-    async def start_case(self, *, obs: dict, run_id: str, scan_id: str | None) -> str:
-        case_id = ulid()
+    async def start_task(
+        self,
+        *,
+        obs: dict,
+        run_id: str,
+        scan_id: str | None,
+        task_id: str | None = None,
+        dispatch_task_id: str | None = None,
+        pipeline: str | None = None,
+        pipeline_url: str | None = None,
+        plan_key: str | None = None,
+        start_step: str | None = None,
+    ) -> str:
+        # taskid 三段式（见 common/ids.py）：巡检链路传入 task_<ts32>_<rand16>_<0|rand16>；未走巡检的入口（注入/冒烟）
+        # 退回 ULID，保持 legacy 兼容。
+        if not task_id:  # 没走巡检的入口（手动/工具）退回 ULID，legacy 兼容
+            task_id = new_task_id(dispatch_task_id, single_job=True) if dispatch_task_id else ulid()
         signal = obs["signal"]
-        await self.db.create_case(
-            case_id=case_id,
+        # 手动触发：显式钉住 workflow 与起始节点（origin_step）。不钉的话 _resolve_plan
+        # 会按 signal 重新 match，把「从中间节点起跑」演成整链重跑。
+        pinned_plan: Plan | None = None
+        pinned_branches: dict[str, list[dict]] = {}
+        pinned_version: int | None = None
+        pinned_source = "workflow"
+        start_cursor = 0
+        if plan_key:
+            # 手动触发画布：钉当下 active 的画布编译版本（与自动链路口径一致）
+            canvas_row = await self._active_canvas() if plan_key == wc.WORKFLOW_KEY else None
+            if canvas_row:
+                pinned_plan = plan_from_dict(
+                    {
+                        "plan_id": ulid(),
+                        "source": "canvas",
+                        "workflow_key": canvas_row["key"],
+                        "steps": canvas_row["steps"],
+                        "signal": signal,
+                        "rationale": f"manual canvas v{canvas_row['version']}",
+                        "created_at": now_iso(),
+                    }
+                )
+                pinned_branches = canvas_row.get("branch_map") or {}
+                pinned_version = canvas_row["version"]
+                pinned_source = "canvas"
+            else:
+                pinned_plan = self.resolver.plan_by_key(plan_key, signal=signal)
+            if pinned_plan is None:
+                raise ValueError(f"workflow 不存在或已停用：{plan_key}")
+            start_cursor = resolve_start_cursor(pinned_plan, start_step)
+        await self.db.create_task(
+            task_id=task_id,
+            dispatch_task_id=dispatch_task_id,
+            pipeline=pipeline,
+            pipeline_url=pipeline_url,
             run_id=run_id,
             scan_id=scan_id,
             source=obs.get("source", "mock"),
@@ -130,8 +183,8 @@ class CaseEngine:
             scenario_hint=(obs.get("context") or {}).get("mock_scenario"),
             payload={"observation": obs},
         )
-        state: CaseState = {
-            "case_id": case_id,
+        state: TaskState = {
+            "task_id": task_id,
             "run_id": run_id,
             "scan_id": scan_id,
             "job": obs["job"],
@@ -155,37 +208,63 @@ class CaseEngine:
             "trace": [],
             "gen": 1,
             "plan_violations": [],
+            **(
+                {
+                    "plan": pinned_plan.to_dict(),
+                    "plan_id": pinned_plan.plan_id,
+                    "plan_source": pinned_source,
+                    "workflow_key": pinned_plan.workflow_key,
+                    "plan_branches": pinned_branches,
+                    "workflow_version": pinned_version,
+                    "degraded": False,
+                    "plan_pinned": True,
+                    "cursor": start_cursor,
+                }
+                if pinned_plan
+                else {}
+            ),
         }
-        task = asyncio.create_task(self._run(case_id, state, resume=False))
+        if pinned_plan:
+            log_with(
+                log,
+                "info",
+                "workflow_manual_start",
+                task_id=task_id,
+                workflow_key=plan_key,
+                from_step=start_step or "",
+                start_step_id=pinned_plan.steps[start_cursor].id,
+                start_cursor=start_cursor,
+            )
+        task = asyncio.create_task(self._run(task_id, state, resume=False))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
-        return case_id
+        return task_id
 
-    async def replay_case(self, case_id: str) -> dict:
-        case = await self.db.get_case(case_id)
-        if not case:
-            return {"ok": False, "reason": "case_not_found"}
-        progress = case["progress"] or {}
+    async def replay_task(self, task_id: str) -> dict:
+        row = await self.db.get_task(task_id)
+        if not row:
+            return {"ok": False, "reason": "task_not_found"}
+        progress = row["progress"] or {}
         gen = int(progress.get("gen", 1)) + 1
-        payload = case["payload"] or {}
+        payload = row["payload"] or {}
         obs = payload.get("observation") or {
-            "job": case["job"],
-            "build": case["build"],
-            "signal": case["signal"],
-            "signature": case["signature"],
-            "source": case["source"],
+            "job": row["job"],
+            "build": row["build"],
+            "signal": row["signal"],
+            "signature": row["signature"],
+            "source": row["source"],
             "context": {},
         }
-        seeded_attempts = await self.db.max_attempt_by_step(case_id)
-        state: CaseState = {
-            "case_id": case_id,
-            "run_id": case["run_id"],
-            "scan_id": case["scan_id"],
-            "job": case["job"],
-            "build": case["build"],
-            "signal": case["signal"],
-            "signature": case["signature"],
-            "scenario_hint": case["scenario_hint"],
+        seeded_attempts = await self.db.max_attempt_by_step(task_id)
+        state: TaskState = {
+            "task_id": task_id,
+            "run_id": row["run_id"],
+            "scan_id": row["scan_id"],
+            "job": row["job"],
+            "build": row["build"],
+            "signal": row["signal"],
+            "signature": row["signature"],
+            "scenario_hint": row["scenario_hint"],
             "payload": obs,
             "cursor": 0,
             "step_status": {},
@@ -203,22 +282,26 @@ class CaseEngine:
             "gen": gen,
             "plan_violations": [],
         }
-        await self.db.set_case_status(
-            case_id, "created", progress={"gen": gen, "replayed_at": now_iso()}, blocked_reason=None
+        await self.db.set_task_status(
+            task_id, "created", progress={"gen": gen, "replayed_at": now_iso()}, blocked_reason=None
         )
-        task = asyncio.create_task(self._run(case_id, state, resume=False))
+        task = asyncio.create_task(self._run(task_id, state, resume=False))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
-        return {"ok": True, "case_id": case_id, "gen": gen}
+        return {"ok": True, "task_id": task_id, "gen": gen}
 
-    async def _run(self, case_id: str, state: CaseState, *, resume: bool) -> dict:
+    async def _run(self, task_id: str, state: TaskState, *, resume: bool) -> dict:
         async with self.sem:
-            thread = f"{case_id}#{state.get('gen', 1)}"
+            thread = f"{task_id}#{state.get('gen', 1)}"
+            # task 级 pin（doc 09 D2）：整轮只认这一代节点配置。中途发布新版本只影响
+            # 之后新起的 task；replay 是新一轮，所以会钉上当下生效的那一版。
+            if not state.get("nodes_version"):
+                state["nodes_version"] = node_reg.current().version
             log_with(
                 log,
                 "info",
                 "case_graph_start",
-                case_id=case_id,
+                task_id=task_id,
                 signal=state["signal"],
                 thread=thread,
             )
@@ -232,9 +315,9 @@ class CaseEngine:
                 )
             except Exception as exc:
                 counters.inc("ci_case_graph_crashes_total")
-                log_with(log, "error", "case_graph_crash", case_id=case_id, err=repr(exc)[:400])
-                await self.db.set_case_status(
-                    case_id, "blocked", blocked_reason=f"graph_crash: {exc}"[:300]
+                log_with(log, "error", "case_graph_crash", task_id=task_id, err=repr(exc)[:400])
+                await self.db.set_task_status(
+                    task_id, "blocked", blocked_reason=f"graph_crash: {exc}"[:300]
                 )
                 return {"status": "blocked"}
             plan_dict = final.get("plan") or {}
@@ -259,12 +342,14 @@ class CaseEngine:
                 "plan_id": final.get("plan_id"),
                 "plan_source": final.get("plan_source"),
                 "workflow_key": final.get("workflow_key"),
+                "workflow_version": final.get("workflow_version"),
                 "degraded": final.get("degraded", False),
                 "terminal_from": final.get("terminal_from"),
+                "nodes_version": final.get("nodes_version") or node_reg.current().version,
                 "finished_at": now_iso(),
             }
-            await self.db.set_case_status(
-                case_id,
+            await self.db.set_task_status(
+                task_id,
                 final.get("status", "closed"),
                 progress=progress,
                 blocked_reason=final.get("blocked_reason"),
@@ -273,16 +358,16 @@ class CaseEngine:
                 log,
                 "info",
                 "case_graph_done",
-                case_id=case_id,
+                task_id=task_id,
                 status=final.get("status"),
                 steps=len(final.get("trace", [])),
             )
-            counters.inc("ci_cases_finished_total", status=final.get("status", "unknown"))
+            counters.inc("ci_tasks_finished_total", status=final.get("status", "unknown"))
             return final
 
     # ------------------------------------------------------------- 图
     def _build_graph(self) -> StateGraph:
-        b = StateGraph(CaseState)
+        b = StateGraph(TaskState)
         b.add_node("resolve_plan", self._resolve_plan)
         b.add_node("validate_plan", self._validate_plan)
         b.add_node("step", self._step)
@@ -309,8 +394,67 @@ class CaseEngine:
         return b
 
     # ------------------------------------------------------------- 节点
-    async def _resolve_plan(self, s: CaseState) -> dict:
+    async def _active_canvas(self) -> dict | None:
+        """当下生效的画布编译版本（workflow_revisions）。没库/没 active 版本 → None。
+
+        查询失败只降级不炸：画布接管是计划来源之一，不是链路的前提条件。
+        """
+        if self.db is None:
+            return None
+        try:
+            row = await self.db.workflow_active(wc.WORKFLOW_KEY)
+        except Exception as exc:
+            log.warning("workflow_active_query_failed err=%s", str(exc)[:200])
+            return None
+        return row if row and row.get("steps") else None
+
+    async def _resolve_plan(self, s: TaskState) -> dict:
+        if s.get("plan_pinned") and s.get("plan"):
+            # 手动触发显式钉住的计划：起始节点由调用方指定，这里不再按 signal 重新匹配
+            log_with(
+                log,
+                "info",
+                "plan_pinned_skip",
+                task_id=s["task_id"],
+                workflow_key=s.get("workflow_key"),
+                cursor=s.get("cursor", 0),
+            )
+            return {}
         signal, job, sig = s["signal"], s["job"], s.get("signature")
+        # 画布接管（doc 03）：任务创建时钉住当下 active 的画布编译版本；此后发布/回滚
+        # 只影响之后新建的 case（本任务在内存里跑完自己钉的那一版）。
+        canvas_row = await self._active_canvas() if cfg.canvas_takeover else None
+        if canvas_row:
+            plan = plan_from_dict(
+                {
+                    "plan_id": ulid(),
+                    "source": "canvas",
+                    "workflow_key": canvas_row["key"],
+                    "steps": canvas_row["steps"],
+                    "signal": signal,
+                    "rationale": f"canvas active v{canvas_row['version']}",
+                    "created_at": now_iso(),
+                }
+            )
+            log_with(
+                log,
+                "info",
+                "plan_resolved",
+                task_id=s["task_id"],
+                source="canvas",
+                workflow_key=canvas_row["key"],
+                workflow_version=canvas_row["version"],
+                steps=[x.id for x in plan.steps],
+            )
+            return {
+                "plan": plan.to_dict(),
+                "plan_id": plan.plan_id,
+                "plan_source": "canvas",
+                "workflow_key": canvas_row["key"],
+                "workflow_version": canvas_row["version"],
+                "plan_branches": canvas_row.get("branch_map") or {},
+                "degraded": False,
+            }
         wf = self.resolver.match(signal=signal, job=job, signature=sig)
         if wf and cfg.plan_mode != "llm_only":
             plan = self.resolver.plan_for(signal=signal, job=job, signature=sig)
@@ -318,7 +462,7 @@ class CaseEngine:
                 log,
                 "info",
                 "plan_resolved",
-                case_id=s["case_id"],
+                task_id=s["task_id"],
                 source="workflow",
                 workflow_key=wf.key,
                 steps=[x["id"] for x in wf.steps],
@@ -333,7 +477,7 @@ class CaseEngine:
         if cfg.plan_mode == "strict":
             key = builtin_key(signal)
             plan = builtin_plan(key, signal)
-            log_with(log, "warn", "plan_degraded_strict", case_id=s["case_id"], builtin=key)
+            log_with(log, "warn", "plan_degraded_strict", task_id=s["task_id"], builtin=key)
             return {
                 "plan": plan.to_dict(),
                 "plan_id": plan.plan_id,
@@ -351,7 +495,7 @@ class CaseEngine:
                 log,
                 "warn",
                 "plan_degraded_llm",
-                case_id=s["case_id"],
+                task_id=s["task_id"],
                 builtin=key,
                 violations="; ".join(violations)[:200],
             )
@@ -370,7 +514,7 @@ class CaseEngine:
             log,
             "info",
             "plan_llm_generated",
-            case_id=s["case_id"],
+            task_id=s["task_id"],
             steps=[x.id for x in plan.steps],
             model=plan.model,
             rationale=(plan.rationale or "")[:120],
@@ -383,24 +527,25 @@ class CaseEngine:
             "degraded": False,
         }
 
-    async def _validate_plan(self, s: CaseState) -> dict:
+    async def _validate_plan(self, s: TaskState) -> dict:
         plan_dict = s["plan"]
-        violations = validate_plan(plan_dict)
+        # 画布计划：运行期与编译期同一豁免口径（V4/V9 设计规则不吃 on 表，执行吃 branch_map）
+        violations = validate_plan(plan_dict, canvas_exempt=s.get("plan_source") == "canvas")
         if violations:
             counters.inc("ci_plan_rejected_total")
             log_with(
                 log,
                 "error",
                 "plan_validation_failed",
-                case_id=s["case_id"],
+                task_id=s["task_id"],
                 violations="; ".join(violations)[:400],
             )
             return {"plan_violations": violations}
         plan = plan_from_dict(plan_dict)
-        self.store.seal(plan, s["case_id"])
+        self.store.seal(plan, s["task_id"])
         await self.db.upsert_plan(
             plan_id=plan.plan_id,
-            case_id=s["case_id"],
+            task_id=s["task_id"],
             source=plan.source,
             workflow_key=plan.workflow_key,
             degraded=plan.degraded,
@@ -411,8 +556,8 @@ class CaseEngine:
             rationale=plan.rationale,
             model=plan.model,
         )
-        await self.db.set_case_status(
-            s["case_id"],
+        await self.db.set_task_status(
+            s["task_id"],
             s["status"],
             workflow_key=plan.workflow_key,
             plan_id=plan.plan_id,
@@ -433,7 +578,7 @@ class CaseEngine:
             log,
             "info",
             "plan_sealed",
-            case_id=s["case_id"],
+            task_id=s["task_id"],
             plan_id=plan.plan_id,
             source=plan.source,
             file=plan.file_path,
@@ -452,17 +597,35 @@ class CaseEngine:
             ],
         }
 
-    async def _step(self, s: CaseState) -> dict:
+    async def _step(self, s: TaskState) -> dict:
         plan = s["plan"]
         idx = s["cursor"]
         if idx >= len(plan["steps"]):
             return {"terminated": True}
         raw = plan["steps"][idx]
         step_id, stage, mode = raw["id"], raw["stage"], raw["mode"]
+        # 节点语义全部来自注册表（doc 09 P3）：这里只拿声明，不解释 stage/mode。
+        node = self._nodes(s).must_node(stage, mode)
+        if not node.get("enabled", True):
+            return {
+                "terminated": True,
+                "status": "blocked",
+                "cursor": idx,
+                "blocked_reason": f"{stage}:{mode} 已在节点配置中停用（enabled=false）",
+                "pending_verb": None,
+                "pending_route": None,
+            }
         # attempt 在 Case 生命周期内单调递增（保证幂等键唯一）；
         # max_attempts 只限制“本次访问”内的重试次数（回炉后会再次进入同一步）。
         attempt_prev = int(s.get("attempts", {}).get(step_id, 0))
-        max_attempts = int(raw.get("max_attempts", cfg.stage_max_attempts))
+        max_attempts = int(
+            self._dispatch_param(
+                raw,
+                "max_attempts",
+                (node["dispatch"] or {}).get("max_attempts"),
+                cfg.stage_max_attempts,
+            )
+        )
         outputs = dict(s.get("outputs", {}))
         attempts = dict(s.get("attempts", {}))
         trace = list(s.get("trace", []))
@@ -472,7 +635,7 @@ class CaseEngine:
 
         for attempt in range(attempt_prev + 1, attempt_prev + max_attempts + 1):
             attempts[step_id] = attempt
-            payload = await self._build_input(s, raw)
+            payload = await self._build_input(s, node)
             res = await self.gw.dispatch(
                 stage=stage,
                 mode=mode,
@@ -480,10 +643,15 @@ class CaseEngine:
                 run_id=s["run_id"],
                 step_id=step_id,
                 attempt=attempt,
-                case_id=s["case_id"],
+                task_id=s["task_id"],
                 scan_id=s.get("scan_id"),
                 scenario_hint=s.get("scenario_hint"),
-                timeout_s=float(raw.get("timeout_s", cfg.stage_timeout_s)),
+                # signal 不进命令信封（schema 没这个字段），只给大屏埋点染色用：
+                # 驿使的包裹按案件信号上色，值域与 cases.signal 一致（none|error）。
+                signal=s.get("signal"),
+                timeout_s=self._dispatch_param(
+                    raw, "timeout_s", (node["dispatch"] or {}).get("timeout_s"), cfg.stage_timeout_s
+                ),
             )
             trace.append(
                 {
@@ -493,22 +661,77 @@ class CaseEngine:
             )
             if res.status == "ok":
                 outputs[step_id] = res.output
-                self._check_output(stage, mode, res.output, s["case_id"])
-                verb = self._verb_for(stage, mode, res.output)
+                self._check_output(stage, mode, res.output, s["task_id"])
+                drift = self._pin_guard(raw, stage, mode, res.output, s["task_id"])
+                if drift:
+                    # 契约漂移：这一步的产物不再可信（agent 可能删了路由字段）。
+                    # 直接阻断，既不重试也不回落 default —— 回落会把漂移演成「走错分支」。
+                    step_status[step_id] = "blocked"
+                    counters.inc("ci_steps_blocked_total", stage=stage, mode=mode)
+                    merged = {
+                        **self._progress(s, outputs, attempts, step_status, trace),
+                        "terminated": True,
+                        "status": "blocked",
+                        "cursor": idx,
+                        "blocked_reason": drift[:300],
+                        "pending_verb": None,
+                        "pending_route": None,
+                    }
+                    await self._persist({**dict(s), **merged})
+                    return merged
+                verb = node_reg.resolve_verb(node, res.output)
                 step_status[step_id] = "done"
-                route = self._route_for(raw, verb)
-                status = (
-                    (route or {}).get("set_status")
-                    or STATUS_AFTER.get((stage, mode))
-                    or s["status"]
-                )
+                if s.get("plan_source") == "canvas":
+                    # 画布接管模式（doc 03）：按钉住版本的 branch_map 求值，产出与
+                    # on 查表同形的 route；jump/回炉/invalidation 全走 _advance 原机制。
+                    branches = (s.get("plan_branches") or {}).get(step_id)
+                    if branches:
+                        branch, eval_notes = wf_rt.pick_branch(branches, res.output, verb)
+                        for n in eval_notes:
+                            trace.append(
+                                {
+                                    "at": now_iso(),
+                                    "event": f"canvas_eval:{step_id}:{n['branch']}:{n['note']}",
+                                }
+                            )
+                        if branch is None:
+                            # 出参合法但没有 when 命中且无 fallback：阻断（不进 DLQ 不重试）
+                            step_status[step_id] = "blocked"
+                            counters.inc("ci_canvas_branch_unmatched_total", stage=stage, mode=mode)
+                            counters.inc("ci_steps_blocked_total", stage=stage, mode=mode)
+                            merged = {
+                                **self._progress(s, outputs, attempts, step_status, trace),
+                                "terminated": True,
+                                "status": "blocked",
+                                "cursor": idx,
+                                "blocked_reason": f"画布分支没有命中 step={step_id}（{mode} 出参"
+                                "不满足任何 when 条件，也没有 fallback 分支）"[:300],
+                                "pending_verb": None,
+                                "pending_route": None,
+                            }
+                            await self._persist({**dict(s), **merged})
+                            return merged
+                        route = wf_rt.route_from_branch(branch) or {}
+                        trace.append(
+                            {
+                                "at": now_iso(),
+                                "event": f"canvas_route:{step_id}:{branch.get('id') or 'uncond'}",
+                            }
+                        )
+                        # 同一步多条分支的回炉预算要可区分：动词缺失时用分支 id 顶位
+                        verb = verb or str(branch.get("id") or "canvas")
+                    else:
+                        route = {}  # 画布线性步：顺序前进（_advance 的 cursor+1 支路）
+                else:
+                    route = self._route_for(raw, verb)
+                status = (route or {}).get("set_status") or node["status_on_success"] or s["status"]
                 break
             if res.status in ("retryable", "timeout") and attempt < max_attempts:
                 log_with(
                     log,
                     "warn",
                     "step_retry",
-                    case_id=s["case_id"],
+                    task_id=s["task_id"],
                     stage=stage,
                     mode=mode,
                     step_id=step_id,
@@ -531,20 +754,21 @@ class CaseEngine:
             await self._persist({**dict(s), **merged})
             return merged
 
-        evidence_count = len(await self.db.evidence(s["case_id"]))
-        await self._store_artifacts(s, step_id, stage, mode, outputs.get(step_id) or {}, status)
+        evidence_count = len(await self.db.evidence(s["task_id"]))
+        await self._store_artifacts(s, node, outputs.get(step_id) or {}, status)
         completed = [sid for sid in s.get("completed", []) if sid != step_id] + [step_id]
         await self.gw.publish_event(
-            rk=f"ci.event.case.{status}",
-            correlation_id=s["case_id"],
+            rk=f"ci.event.task.{status}",
+            correlation_id=s["task_id"],
             data={"stage": stage, "mode": mode, "step_id": step_id, "verb": verb},
         )
-        route = self._route_for(raw, verb or "")
+        if s.get("plan_source") != "canvas":
+            route = self._route_for(raw, verb or "")
         log_with(
             log,
             "info",
             "step_ok",
-            case_id=s["case_id"],
+            task_id=s["task_id"],
             stage=stage,
             mode=mode,
             step_id=step_id,
@@ -572,7 +796,7 @@ class CaseEngine:
         await self._persist({**dict(s), **merged})
         return merged
 
-    async def _advance(self, s: CaseState) -> dict:
+    async def _advance(self, s: TaskState) -> dict:
         if s.get("terminated"):
             # _step 已经把本步判为 blocked（或已终止）：保持终态，不再前进
             return {
@@ -636,7 +860,7 @@ class CaseEngine:
                 log,
                 "info",
                 "plan_jump",
-                case_id=s["case_id"],
+                task_id=s["task_id"],
                 target=target,
                 loop_key=key,
                 loop_seq=loops[key],
@@ -697,7 +921,7 @@ class CaseEngine:
         await self._persist({**dict(s), **merged})
         return merged
 
-    async def _persist(self, s: CaseState, **extra) -> None:
+    async def _persist(self, s: TaskState, **extra) -> None:
         plan = s.get("plan") or {}
         progress = {
             "cursor": s.get("cursor", 0),
@@ -716,13 +940,14 @@ class CaseEngine:
             "plan_id": s.get("plan_id"),
             "plan_source": s.get("plan_source"),
             "workflow_key": s.get("workflow_key"),
+            "workflow_version": s.get("workflow_version"),
             "degraded": s.get("degraded", False),
             "updated_at": now_iso(),
         }
         progress.update(extra)
-        await self.db.set_case_status(s["case_id"], s.get("status", "created"), progress=progress)
+        await self.db.set_task_status(s["task_id"], s.get("status", "created"), progress=progress)
 
-    async def _finalize(self, s: CaseState) -> dict:
+    async def _finalize(self, s: TaskState) -> dict:
         live = s.get("status") or "closed"
         reason = s.get("blocked_reason")
         violations = s.get("plan_violations") or []
@@ -732,15 +957,15 @@ class CaseEngine:
         status = live if live in ("blocked", "closed", "closed_rejected") else "closed"
         trace = [*list(s.get("trace", [])), {"at": now_iso(), "event": f"finalize:{status}:{live}"}]
         await self.gw.publish_event(
-            rk=f"ci.event.case.{status}",
-            correlation_id=s["case_id"],
+            rk=f"ci.event.task.{status}",
+            correlation_id=s["task_id"],
             data={"status": status, "terminal_from": live, "blocked_reason": reason},
         )
         log_with(
             log,
             "info",
             "case_finalize",
-            case_id=s["case_id"],
+            task_id=s["task_id"],
             status=status,
             terminal_from=live,
             blocked_reason=(reason or "")[:200],
@@ -755,63 +980,77 @@ class CaseEngine:
 
     # ------------------------------------------------------------- 落库
     async def _store_artifacts(
-        self, s: CaseState, step_id: str, stage: str, mode: str, output: dict, status: str
+        self, s: TaskState, node: dict, output: dict, status: str
     ) -> None:
-        """把 Agent 的输出写进它对应的表：Agent 只写 evidence，业务表归编排层。"""
-        case_id = s["case_id"]
-        if stage == "reviewer":
-            await self.db.save_review(
-                case_id=case_id,
-                output=output,
-                loop_seq=int(s.get("review_loop_seq", 0)) + 1,
-                gate=mode,
-            )
-        elif stage == "remediation":
-            await self.db.save_remediation(case_id=case_id, output=output)
-        elif stage == "reproduction":
-            await self.db.save_verification(case_id=case_id, output=output)
-        elif stage == "regression":
-            await self.db.save_regression(case_id=case_id, output=output)
-        elif stage == "ticketing":
-            if output.get("ticket_status"):
+        """按节点声明落库：Agent 只写 evidence，业务表归编排层。
+
+        声明只说「这一步要落哪张表、参数从哪来」（nodes.json 的 artifacts）；
+        每种 writer 具体怎么调 DB 仍然是内核能力，写在下面这个分派表里。
+        """
+        task_id = s["task_id"]
+        ctx = self._resolve_ctx(s)
+        for art in node_reg.enabled_artifacts(node, output):
+            writer = art["writer"]
+            args = {
+                name: node_reg.resolve_artifact_arg(ref, node, ctx)
+                for name, ref in (art.get("args") or {}).items()
+            }
+            if writer == "review":
+                await self.db.save_review(
+                    task_id=task_id,
+                    output=output,
+                    loop_seq=int(args["loop_seq"]),
+                    gate=str(args["gate"]),
+                )
+            elif writer == "remediation":
+                await self.db.save_remediation(task_id=task_id, output=output)
+            elif writer == "verification":
+                await self.db.save_verification(task_id=task_id, output=output)
+            elif writer == "regression":
+                await self.db.save_regression(task_id=task_id, output=output)
+            elif writer == "ticket":
                 await self.db.save_ticket(
-                    case_id=case_id,
+                    task_id=task_id,
                     backend=str(output.get("backend") or cfg.ticket_backend),
                     output=output,
                 )
-        elif stage == "reporting":
-            if mode == "daily":
-                day = output.get("day") or _today()
+            elif writer == "daily_report":
                 metrics = output.get("metrics") or {}
                 await self.db.save_daily_report(
-                    day=day,
+                    day=output.get("day") or _today(),
                     report_md=output.get("report_md") or "",
                     metrics=metrics,
-                    cases=metrics.get("cases") or [],
+                    tasks=metrics.get("tasks") or [],
                 )
-            else:
+            elif writer == "kb_write":
                 # 阶段 9 把结论回写共享知识库（写权仍在编排层）
                 for raw in output.get("kb_writes") or []:
                     await self.db.kb_write(
-                        normalize_write({**raw, "case_id": raw.get("case_id") or case_id})
+                        normalize_write({**raw, "task_id": raw.get("task_id") or task_id})
                     )
-                await self.db.set_case_status(
-                    case_id,
+            elif writer == "task_report":
+                limit = int(args.get("truncate") or 4000)
+                await self.db.set_task_status(
+                    task_id,
                     status,
-                    case_report={
-                        "report_md": (output.get("report_md") or "")[:4000],
+                    task_report={
+                        "report_md": (output.get("report_md") or "")[:limit],
                         "written_at": now_iso(),
                     },
                 )
+            else:  # 装载期已按白名单拦过，这里只防运行期换入脏世代
+                counters.inc(
+                    "ci_artifact_writer_unknown_total", stage=node["stage"], mode=node["mode"]
+                )
 
     @staticmethod
-    def _check_output(stage: str, mode: str, output: dict, case_id: str) -> None:
+    def _check_output(stage: str, mode: str, output: dict, task_id: str) -> None:
         """出参软校验：不合契约只告警（Agent 侧已经校验过，这里防的是版本漂移）。"""
         try:
             import jsonschema
 
             jsonschema.validate(
-                instance=dict(output), schema=validate_stage_contract(stage, "output")
+                instance=dict(output), schema=validate_stage_contract(stage, "output", mode)
             )
         except Exception as exc:
             counters.inc("ci_stage_output_violations_total", stage=stage, mode=mode)
@@ -819,15 +1058,83 @@ class CaseEngine:
                 log,
                 "warn",
                 "stage_output_contract_violation",
-                case_id=case_id,
+                task_id=task_id,
                 stage=stage,
                 mode=mode,
                 err=str(exc)[:300],
             )
 
+    @staticmethod
+    def _pin_guard(raw: dict, stage: str, mode: str, output: dict, task_id: str) -> str | None:
+        """契约 pin 校验：返回阻断原因，``None`` = 放行（落后但兼容只告警）。
+
+        「agent 删字段 → workflow 静默走错分支」的硬闸（doc 10 §3.2/§3.3），两层：
+
+        1. **契约层**：pin 的版本到现在有没有 breaking 变更（契约文件被改）——
+           ``drift`` 阻断、``minor_behind`` 只告警、没 pin 只计数（推荐但不强制）；
+        2. **出参层**：拿 pin 时的字段定义查这次 output（agent 实现漂了但契约没改）——
+           缺必填 / 类型不符 / 枚举越界都算 ``output_contract_drift``。
+
+        绝不因为校验失败而回落 default 分支：回落会把「漂移」演成「走错分支」。
+        """
+        pin = raw.get("contract_pin") or None
+        verdict = contract_ver.check_pin(pin, stage, mode)
+        status = verdict["status"]
+        if status in (contract_ver.PIN_UNPINNED, contract_ver.PIN_UNVERSIONED):
+            counters.inc(f"ci_contract_{status}_total", stage=stage, mode=mode)
+            return None
+        if status == contract_ver.PIN_MINOR_BEHIND:
+            counters.inc("ci_contract_minor_behind_total", stage=stage, mode=mode)
+            log_with(
+                log,
+                "warn",
+                "contract_minor_behind",
+                task_id=task_id,
+                stage=stage,
+                mode=mode,
+                pinned=verdict.get("pinned"),
+                current=verdict.get("version"),
+                detail=verdict.get("detail"),
+            )
+        elif status == contract_ver.PIN_DRIFT:
+            counters.inc("ci_contract_drift_total", stage=stage, mode=mode)
+            log_with(
+                log,
+                "error",
+                "contract_drift",
+                task_id=task_id,
+                stage=stage,
+                mode=mode,
+                pinned=verdict.get("pinned"),
+                current=verdict.get("version"),
+                reason=verdict.get("reason"),
+                detail=verdict.get("detail"),
+            )
+            return (
+                f"{stage}:{mode} 契约漂移（output_contract_drift）：pin {verdict.get('pinned')} -> "
+                f"当前 {verdict.get('version')}，{verdict.get('detail')}"
+            )
+
+        bad = contract_ver.check_output(pin, stage, mode, output or {})
+        if bad:
+            counters.inc("ci_contract_output_drift_total", stage=stage, mode=mode)
+            log_with(
+                log,
+                "error",
+                "stage_output_drift",
+                task_id=task_id,
+                stage=stage,
+                mode=mode,
+                pin=(pin or {}).get("version"),
+                violations=bad[:5],
+            )
+            detail = "；".join(f"{b['field']} {b['kind']}: {b['detail']}" for b in bad[:4])
+            return f"{stage}:{mode} 出参与 pin 契约不符（output_contract_drift）：{detail}"
+        return None
+
     # ------------------------------------------------------------- 辅助
     @staticmethod
-    def _progress(s: CaseState, outputs, attempts, step_status, trace) -> dict:
+    def _progress(s: TaskState, outputs, attempts, step_status, trace) -> dict:
         return {
             "outputs": outputs,
             "attempts": attempts,
@@ -838,17 +1145,55 @@ class CaseEngine:
             "jump_count": int(s.get("jump_count", 0)),
         }
 
+    # ------------------------------------------------- 节点注册表接入
     @staticmethod
-    def _verb_for(stage: str, mode: str, output: dict) -> str:
-        """把 Agent 输出翻成计划里的路由动词（计划只认这几个词）。"""
-        if stage == "reviewer":
-            verdict = str(output.get("verdict") or "approve")
-            if mode == "gate1" and verdict == "approve":
-                return str(output.get("decision") or "external")
-            return verdict
-        if stage == "regression" and mode == "check":
-            return "regression" if output.get("is_regression") else "not_regression"
-        return "done"
+    def _nodes(s: TaskState) -> node_reg.Snapshot:
+        """取这一轮 task 钉住的节点世代。
+
+        正常路径一定命中（`_run` 开头就钉了，快照也留在进程内的历史里）。
+        只有「进程重启 + 那一版已被裁掉」才会落空——这时用当前生效世代继续跑，
+        比把 task 卡死好，但必须留下计数，否则排障时分不清跑的是哪一版。
+        """
+        want = str(s.get("nodes_version") or "")
+        if not want:
+            return node_reg.current()
+        snap = node_reg.by_version(want)
+        if snap is None:
+            counters.inc("ci_nodes_pin_fallback_total", want=want)
+            return node_reg.current()
+        return snap
+
+    @staticmethod
+    def _dispatch_param(raw: dict, key: str, node_value: Any, default: float) -> float:
+        """分派参数的三层优先级：计划显式写了 > 节点声明 > 全局默认。
+
+        plan.parse 会把计划里没写的字段预先填成全局默认，所以「值等于默认」
+        就当它没写——这时节点声明才轮得上。
+        """
+        plan_value = raw.get(key)
+        if plan_value is not None and float(plan_value) != float(default):
+            return float(plan_value)
+        if node_value is not None:
+            return float(node_value)
+        return float(default)
+
+    def _resolve_ctx(self, s: TaskState) -> node_reg.ResolveContext:
+        """给 provider 求值用的上下文：state / 上游产物 / 证据条数 / 今天。"""
+        task_id = s["task_id"]
+        state: dict[str, Any] = dict(s)
+
+        async def _evidence_count() -> int:
+            return len(await self.db.evidence(task_id))
+
+        def _latest(stage: str, mode: str | None = None) -> dict[str, Any]:
+            return self._latest(s, stage, mode)
+
+        return node_reg.ResolveContext(
+            state=state,
+            latest=_latest,
+            evidence_count=_evidence_count,
+            today=_today,
+        )
 
     @staticmethod
     def _route_for(raw: dict, verb: str) -> dict | None:
@@ -863,7 +1208,7 @@ class CaseEngine:
         return None
 
     @staticmethod
-    def _latest(s: CaseState, stage: str, mode: str | None = None) -> dict:
+    def _latest(s: TaskState, stage: str, mode: str | None = None) -> dict:
         """按执行顺序取某个 stage（可指定 mode）最近一次成功的输出。"""
         steps = {st["id"]: st for st in (s.get("plan") or {}).get("steps", [])}
         outputs = s.get("outputs") or {}
@@ -878,91 +1223,13 @@ class CaseEngine:
                 return dict(out)
         return {}
 
-    async def _build_input(self, s: CaseState, raw: dict) -> dict:
-        stage, mode = raw["stage"], raw["mode"]
-        obs = s.get("payload") or {}
-        base = {
-            "case_id": s["case_id"],
-            "build": s.get("build"),
-            "source": obs.get("source", "mock"),
-            "job": s["job"],
-        }
-        if stage == "reporting":
-            if mode == "case":
-                return {"case_id": s["case_id"], "day": None}
-            return {"case_id": None, "day": _today()}
+    async def _build_input(self, s: TaskState, node: dict) -> dict:
+        """按节点声明拼 Agent 的 input：字段清单与兜底语义都在 nodes.json 里。
 
-        triage = self._latest(s, "triage")
-        if stage == "triage":
-            return {
-                **base,
-                "signal": s["signal"],
-                "signature": s.get("signature"),
-                "log_excerpt": obs.get("log_excerpt"),
-                "context": obs.get("context") or {},
-                "evidence_refs": obs.get("evidence_refs") or [],
-                "requested_focus": s.get("requested_focus"),
-            }
-
-        # 其余阶段都以分诊结论为前提（2 号阶段）
-        common = {
-            **base,
-            "rca": triage.get("rca") or "unknown",
-            "component": triage.get("component"),
-            "signature": triage.get("signature") or s.get("signature"),
-            "key_frames": triage.get("key_frames") or [],
-        }
-        if stage == "reviewer":
-            payload = {
-                **common,
-                "signal": s["signal"],
-                "path": triage.get("path"),
-                "confidence": triage.get("confidence"),
-                "evidence_count": len(await self.db.evidence(s["case_id"])),
-                "loop_seq": min(int(s.get("review_loop_seq", 0)) + 1, 5),
-                "requested_focus": s.get("requested_focus"),
-            }
-            if mode == "gate2":
-                payload["remediation"] = self._latest(s, "remediation")
-                payload["reproduction"] = self._latest(s, "reproduction", "verify")
-            elif mode == "gate3":
-                payload["reproduction"] = self._latest(s, "reproduction", "evidence")
-                payload["regression"] = self._latest(s, "regression")
-                payload["ticketing"] = self._latest(s, "ticketing")
-            return payload
-        if stage == "remediation":
-            return {
-                **common,
-                "kb_fix_refs": list(triage.get("kb_refs") or []),
-                "requested_focus": s.get("requested_focus"),
-            }
-        if stage == "reproduction":
-            payload = {**common, "requested_focus": s.get("requested_focus")}
-            if mode == "verify":
-                payload["remediation"] = self._latest(s, "remediation")
-            return payload
-        if stage == "regression":
-            check = self._latest(s, "regression", "check")
-            payload = {
-                **common,
-                "reproduction": self._latest(s, "reproduction", "evidence"),
-                "requested_focus": s.get("requested_focus"),
-            }
-            if mode == "bisect":
-                payload["baseline"] = check.get("baseline")
-                payload["change_window"] = check.get("change_window")
-            return payload
-        if stage == "ticketing":
-            return {
-                **common,
-                "signal": s["signal"],
-                "path": triage.get("path"),
-                "reproduction": self._latest(s, "reproduction", "evidence"),
-                "regression": self._latest(s, "regression"),
-                "duplicate_of": triage.get("duplicate_of"),
-                "requested_focus": s.get("requested_focus"),
-            }
-        raise ValueError(f"未知 stage: {stage}")
+        这里不再认识 stage/mode，只提供三样东西——当前状态、上游产物、证据条数
+        （见 _resolve_ctx），剩下交给 node_registry.resolve_input。
+        """
+        return await node_reg.resolve_input(node, self._resolve_ctx(s))
 
     async def drain(self) -> None:
         if self.tasks:

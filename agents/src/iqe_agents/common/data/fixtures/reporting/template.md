@@ -7,6 +7,6 @@
 {{rca_table}}
 
 ## 未解决项
-{{open_cases}}
+{{open_tasks}}
 
-> 由 Reporting Agent（Mock）生成；数据源为 Postgres cases / stage_runs / reviews / tickets。
+> 由 Reporting Agent（Mock）生成；数据源为 Postgres tasks / stage_runs / reviews / tickets。
