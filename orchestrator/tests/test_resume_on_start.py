@@ -56,6 +56,10 @@ class FakeDB:
     async def max_attempt_by_step(self, task_id: str) -> dict:
         return {}
 
+    async def get_pause(self, pause_id: str) -> dict | None:
+        # 无暂停台账：review-pauses 存量守卫（§11）每步必查，返回 None 即 no-op
+        return None
+
     async def upsert_plan(self, *a: Any, **kw: Any) -> None:
         pass
 
