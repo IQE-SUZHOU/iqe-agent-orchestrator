@@ -81,8 +81,11 @@ def _branch_view(branch: dict[str, Any]) -> dict[str, Any]:
             "op": when.get("op") or "exists",
             **({"value": when.get("value")} if "value" in when else {}),
         }
-    elif branch.get("verb"):
-        # 只写了 verb 的分支：when 补成 `__verb == <verb>`，执行层就一套判断
+    elif branch.get("verb") and not branch.get("fallback"):
+        # 只写了 verb 的分支：when 补成 `__verb == <verb>`，执行层就一套判断。
+        # fallback 分支不补——兜底必须无条件命中（对齐 YAML ``default:``）。画布链路的 verb
+        # 多是 canvas_from_draft 为满足校验合成的，拿它当兜底条件会把「default」变成
+        # 「verb 恰好等于 done 才走」，实测把 decision=none 的 gate1 卡成 blocked。
         out["when"] = {"field": VERB_FIELD, "op": "==", "value": branch["verb"]}
     for key in (_FORWARD, _JUMP):
         if branch.get(key):

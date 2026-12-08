@@ -18,7 +18,7 @@ ck() { if [[ "$2" == "$3"* ]]; then echo "  ✓ $1 → ${2:0:110}"; pass=$((pass
 echo "== 1. 存活与线上代码版本（$BASE）"
 ck "GET /healthz"  "$(Q $BASE/healthz)"                 '{"status":"ok"'
 ck "GET /readyz"   "$(Q $BASE/readyz | head -c 60)"     '{"status":"ready"'
-ck "nodes_version" "$(Q $BASE/api/config | grep -o '"nodes_version":"[^"]*"' | head -1)" '"nodes_version":"2026-12-01.2"'
+ck "nodes_version" "$(Q $BASE/api/config | grep -o '"nodes_version":"[^"]*"' | head -1)" '"nodes_version":"2026-12-07.1"'
 
 echo "== 2. 前端 / 3D 大屏是否真在镜像里（漏装就 404）"
 ck "/ui/"                    "$(code $BASE/ui/)"                       "200"
@@ -131,6 +131,11 @@ hit = [c for c in its if c.get("source") == "jenkins" and (c.get("job") in sel o
 print("jenkins" if hit else ("none/" + str(len(its))))' "$PIPESEL" 2>/dev/null)" 'jenkins'
   ck "台账 manual 轮" "$(Q "$BASE/api/inspections/$ID/execs" | grep -o '"fire_reason":"[a-z_]*"' | head -1)" '"fire_reason":"manual"'
 fi
+
+echo "== 画布接管面（v1.3.0 批次；只读，不发布不撤下）"
+ck "GET /api/workflows/active"   "$(Q $BASE/api/workflows/active)"                          '{"takeover":'
+ck "GET /api/workflows/versions" "$(Q $BASE/api/workflows/versions | head -c 40)"          '{"key":"orchestration"'
+ck "snapshot 带 workflow 键"     "$(Q $BASE/api/bigscreen/snapshot | grep -o '"workflow":' | head -1)" '"workflow":'
 
 echo
 echo "通过 $pass 项 / 失败 $fail 项"

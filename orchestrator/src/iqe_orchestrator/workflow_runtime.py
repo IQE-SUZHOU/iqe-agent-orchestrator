@@ -93,6 +93,10 @@ def pick_branch(
     ]
     notes: list[dict[str, str]] = []
     for br in ordered:
+        if br.get("fallback"):
+            # 兜底 = 无条件命中（YAML ``default:`` 语义），不再求值它的 when——
+            # 旧版编译曾把合成 verb 变成 ``__verb ==`` 挂在 fallback 上，这里对已发布的旧行同样无条件。
+            return br, notes
         when = br.get("when")
         if not when:
             # 归一化后的分支必有 when 或 verb；走到这里说明是无条件兜底（防御式接受）

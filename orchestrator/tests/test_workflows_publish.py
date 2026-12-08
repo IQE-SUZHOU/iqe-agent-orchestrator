@@ -230,3 +230,25 @@ def test_endpoints_need_db(monkeypatch) -> None:
     assert client.get("/api/workflows/versions").status_code == 503
     assert client.post("/api/workflows/versions/1/activate").status_code == 503
     assert client.post("/api/workflows/deactivate").status_code == 503
+
+
+def test_fallback_branch_stays_unconditional(db: FakeDB) -> None:
+    """回归：合成 verb 曾把 fallback 分支变成 `__verb == done` 条件分支，
+    线上 gate1 出 `decision=none` 被卡成「画布分支没有命中」。兜底必须无条件兜。"""
+    from iqe_orchestrator import workflow_runtime as wr
+
+    res = client.post("/api/workflows/drafts/default/publish", json={})
+    assert res.status_code == 200
+    brs = db.revs[-1]["branch_map"]["a3"]
+    fb = next(b for b in brs if b.get("fallback"))
+    assert "when" not in fb, "fallback 分支不该带合成条件"
+    out = {"decision": "none", "verdict": "needs_info", "reason_code": "insufficient_evidence"}
+    hit, _ = wr.pick_branch(brs, out, verb="needs_info")
+    assert hit and hit["id"] == fb["id"]
+    # 对已发布的旧行兼容：fallback 上挂着旧合成 when 也要无条件命中
+    legacy = [
+        {**b, **({"when": {"field": "__verb", "op": "==", "value": "done"}} if b.get("fallback") else {})}
+        for b in brs
+    ]
+    hit2, _ = wr.pick_branch(legacy, out, verb="needs_info")
+    assert hit2 and hit2["id"] == fb["id"]
