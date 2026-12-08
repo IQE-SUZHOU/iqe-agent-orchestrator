@@ -48,6 +48,16 @@ def test_gate1_decision_when_path_invalid_is_random_but_legal():
     assert decisions == {"internal", "external"}, f"24 次只出现 {decisions}（随机失效？）"
 
 
+def test_gate1_none_signal_randomizes_even_with_default_path():
+    """线上第二轮实测：triage 对成功构建的 path 恒为缺省 external——只按「路径非法」
+    随机不够，signal=none 本身就必须触发随机，否则 4a 具名线永远轮不到。"""
+    decisions = {
+        asyncio.run(rev.handler(_ctx("reviewer", "gate1", {**_GATE1_SRC, "path": "external"})))["decision"]
+        for _ in range(24)
+    }
+    assert decisions == {"internal", "external"}, f"24 次只出现 {decisions}"
+
+
 def test_gate1_decision_keeps_legal_triage_path():
     for legal in ("internal", "external"):
         src = {**_GATE1_SRC, "path": legal, "signal": "error", "rca": "driver: crash", "confidence": 0.8}

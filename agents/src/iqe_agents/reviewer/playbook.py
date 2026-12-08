@@ -255,11 +255,12 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         checks, verdict, reason_code = _gate1(
             {**src, "evidence_count": evidence_count}, loop_seq, loop_max
         )
-        # 2026-12-08（jsd_debug）：分诊没给出可用路径时（signal=none 的 path="none" 等），
-        # decision 随机 internal/external——画布的两条具名线都能被演练到；
-        # 分诊给了合法路径则照用（error 场景保持确定性）。夹具 gate1.decision 覆盖不变。
+        # 2026-12-08（jsd_debug）：signal=none 的 path 只是 triage 的缺省兜底（恒 external），
+        # 不是真实分流信号——成功构建一律随机 internal/external，画布两条具名线都被演练；
+        # signal=error 时分诊给了合法路径照用（真实语义与 e2e 确定性不变），路径非法也随机。
+        # 夹具 gate1.decision 覆盖（approve 时）不变。
         decision = str(src.get("path") or "")
-        if decision not in ("internal", "external"):
+        if str(src.get("signal") or "") == "none" or decision not in ("internal", "external"):
             decision = random.choice(("internal", "external"))
     elif gate == "gate2":
         checks, verdict, reason_code = _gate2(
