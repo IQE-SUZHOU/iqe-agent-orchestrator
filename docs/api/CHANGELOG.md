@@ -172,6 +172,7 @@
 | A2 | 🆕 `GET /api/chat/health` | 助手可用性探针：200 带 `provider/model/max_concurrent`，503 带 `{"ok":false,"error":"…"}`。页面挂载时探一次，据此决定真助手还是本地演练 | 必须运行时探测：`dist` 是构建期产物，靠重新打镜像开关不现实 |
 | A3 | 📝 `chat-contract.md` 的 `case_id` 纠偏 | 契约文档 §4 的示例还写 `case_id`，代码里早就是 `subtask_id`（命名换代后的历史字段名） | 已在文档里改齐；自研脚本照文档写的会拿到 422 |
 | A4 | 📝 助手能力由环境变量决定，默认关闭 | `DSH_BASE` 空 = 助手未启用：`POST /api/chat` 仍返回 200 + 一句「助手未启用」的 error 帧，`GET /api/chat/health` 返回 503 | 页面必须把「未启用」显示出来并退回本地演练，不许静默假装有助手 |
+| A5 | 📝 撤掉 `tools/api_doc_audit.py` 里 `/api/chat` 的 PLANNED 登记 | 后端实现之前它挂在 `PLANNED_CALLS`（意思是「契约已定、后端未实现」）。现在这一族改由索引表 + §13 正文记账，并且这两行的前端行号改拿 `web-ui/src/api/chat.ts` 校验（聊天页有自己的适配器，不走 `client.ts`，拿 client.ts 校验必然对不上） | 不用改代码。`make api-audit` 对这一族的口径从「PLANNED 提示」变成「🆕 路径新增」，待办数不变 |
 
 ### ⚠️ 前端要防御的两件事
 

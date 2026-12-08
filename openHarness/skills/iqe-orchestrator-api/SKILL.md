@@ -74,6 +74,8 @@ user-invocable: true
 - **`GET /api/workflows`** — 注册表里有哪些可跑的 workflow。参数：无。返回：`items[]`（`key, title, enabled, priority, match{}, steps[], source, version, updated_at, active_version, canvas{}, step_count`）、`registry_dir`、`mode_rules{stage:[mode…]}`、`path_matrix{}`。注意：当前可跑的就是包内注册的那几条（`s1_observe_only` / `s2_full` / `s3_test_no_repro`）。`mode_rules` 是回答"这个 stage 允许哪些 mode"的**权威出口**，别背。
 - **`GET /api/workflows/modes`** — 12 个 mode 的画布 palette（比 `/api/agents/contracts` 轻得多，问 mode 相关字段优先用它）。参数：无。返回：`version, count(12), items[{mode_key, agent, mode, name, label, role, order, icon, lane, summary, duties, output_fields[{name,type,enum?}], branch_hints, required_input[]}], default_flow{}`。注意：`output_fields` 给出枚举取值，这比猜状态词可靠。
 - **`GET /api/workflows/drafts/{key}`** — 读画布草稿。参数：路径 `key`（`draft` 或自定义 key；`default` 是内置只读图流程，不在库里）。返回：`{key, title, nodes[], edges[], notes[], source, saved_at}`；`key=default` 时返回内置 `default_flow`。注意：404 `draft_not_found`（含 PG 没连上时）。**草稿只是草稿**：读它不能证明某条 workflow 能跑；能跑的要在 `/api/workflows` 里出现。
+- **`GET /api/workflows/versions`** — 画布版本列表（新→旧）。参数：query `limit`（默认 50）。返回：`{key, takeover(bool), items[{version,status,active,title,sha256,note,step_count}]}`。注意：PG 没连上 → 503 `db_not_ready`；**回答「现在跑的是哪一版」要靠它加下一条，不要从 `/api/workflows` 的 `active_version` 猜**。
+- **`GET /api/workflows/active`** — 当前接管状态与生效版本（页面徽标与大屏共用那个）。参数：无。返回：`{takeover,key,version,sha256,title,step_count,published_at}`；没接管时 `takeover:false`。**这是「画布有没有在接管执行」的唯一权威出口**。
 - **`GET /api/agents/contracts`** — 12 个 agent 的契约字段表 + 样例 + 面板定制。参数：无（**没有按 mode 过滤的参数**）。返回：`{version, count(12), items[…含 input/output/sample_input/sample_output/custom_input/custom_output/required_input/required_output/fields/contract/source_kind/updated_at], config_kind, storage}`。注意：**响应可达 100 KB 量级，一次回答最多取一次**；`storage:"none"` 表示 PG 没连上、契约存不住（只读能看、保存会失败）。要单个 mode 的字段，先看 `/api/workflows/modes`。
 
 ### 2.6 GET — 巡检与 Jenkins
@@ -118,7 +120,19 @@ user-invocable: true
 - **`POST /api/inspections/{plan_id}/run`** — 立即执行一条计划。参数：query `wait`（**默认 false**）。返回：`{exec_id, scan_id, status, counts{…含 plan_id}, error{}}`。注意：404 `没有这条巡检计划：<plan_id>`；**它不挪计划自己的下次时刻**（按点跑的是策略）。
 - **`POST /api/jenkins/envs/{env_id}/test`** — 连通性测试（只读性质，但方法是 POST）。请求体：无。返回：`{ok, jobs, names[], error}`；失败也是 200 带 `ok:false`。注意：404 `没有这个 Jenkins 环境：<env_id>`。
 
-### 2.11 G2 — 永久禁止（不要试图越界，也不要换写法绕过）
+### 2.11 画布接管这一族的写口子（默认拒绝，但**不是** G2）
+
+编排层新加了「画布发布即接管执行」这一族。**读的那两条在上面已放行**；写的这三条**不在 G1 白名单里，
+按「不在名单里的写」拒绝**——要放行必须由人显式加进 profile 的 `allowWrites`，不是你换个写法就能过：
+
+- `POST /api/workflows/drafts/{key}/publish` — 草稿编译成版本并立即 active。422 回 `{ok:false,errors:[{path,message}]}`（`$.canvas` / `$.plan` 两类违规）。
+- `POST /api/workflows/versions/{version}/activate` — 切换/回滚生效版本；版本不存在 404。
+- `POST /api/workflows/deactivate` — 撤下接管，新任务回落内置链路；PG 没连上 503 `db_not_ready`。
+
+被问到这三条时的正确动作：**说明它属于「改线上执行链路」，默认不由你出手**，把动作交回人（并给出人该怎么走：
+先在画布上核对草稿 → 发布 → 用 `GET /api/workflows/active` 自证生效的是哪一版）。
+
+### 2.12 G2 — 永久禁止（不要试图越界，也不要换写法绕过）
 
 以下接口**永远不由你出手**（写配置、动 broker、删数据、直投消息都会改变线上状态）：
 
@@ -133,7 +147,7 @@ user-invocable: true
 
 被护栏拒绝时：**不要换写法重试**（改 URL 大小写、改成 query、拆成两步都不行）。直接告诉用户"这条被宿主策略禁止（G2）"，并给出只读的替代观察路径。
 
-### 2.12 非 `/api` 的路（知道就行，别调）
+### 2.13 非 `/api` 的路（知道就行，别调）
 
 `GET /` → 302 `/ui/`；SPA 挂在 `/ui/*` 且带回落；`GET /bigscreen3d` → 重定向 + 静态挂载；`WS /ws/bigscreen`。**这些都不是数据接口**：拿到 HTML 说明你的 API 路径写错了。
 
@@ -204,7 +218,7 @@ GET <BASE>/api/tasks/<task_id>/plan.yaml # 这条任务实际钉的那一版
   - **G0**：`GET` / `HEAD` 默认放行。
   - **G1**：白名单逐条匹配 `method + path 正则`，就是 §2.10 那七条；每次放行都在 harness 侧留一行审计（`ALLOW … G1 <reason>`）。
   - **G2**：`denyAlways` 永久拒绝（含 `PUT /api/agents/contracts/`、`PUT /api/workflows/drafts/`、`PUT /api/bus/agents/`、`POST /api/ops/inject`、`POST /api/dev/agents/`、`PUT /api/inspections/`、**`DELETE` 任意路径**），连逃生开关也不给。
-  - **不在名单里的写**：按「不在 G1 白名单」拒绝。（§2.9 那条 validate 在名单里，因为它不落盘。）
+  - **不在名单里的写**：按「不在 G1 白名单」拒绝。（§2.9 那条 validate 在名单里，因为它不落盘；§2.11 那三条画布发布 / 切版本 / 撤下接管走的就是这一档——**默认拒绝但可以被人显式放行**，与 G2 不同。）
   - **问数虚拟主机 `http://db/` 上任何非 GET/HEAD 一律拒**（"问数通道只读"）。
 - 拒绝消息里自带一句原话，照它行事：**"不要换写法绕过（换大小写、把路径藏进 query、先 GET 再 PUT 都不会改变判定）……要做的不是找别的写法，而是把这个动作交回人。"**
 - **闸门只判定"能不能写"，判定不了"有没有确认过"。** G1 的"先复述、等确认、后验收"完全靠你自己在回答里做到（技能 `iqe-ops-actions`）。不要把"闸门放行了"读成"已经和用户确认过了"。
