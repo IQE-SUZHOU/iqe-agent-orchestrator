@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 构建并推送「全自包含镜像」：前端 dist + 编排层 + Agent 代码 + Postgres + RabbitMQ 同一镜像。
-# Agent 代码装了但默认不起进程（entrypoint 的 RUN_MOCK_AGENTS=0），演示时设 1 才起 12 个 mock。
+# 构建并推送「全自包含镜像」：前端 dist + 编排层 + Postgres + RabbitMQ 同一镜像。
+# 2026-12-08 收口：agents 代码不再打入镜像，RUN_MOCK_AGENTS 开关已删——消费端属于外部服务。
 #
 # 用法：
 #   bash deploy/build_allinone.sh              # 构建 + 推送（tag 与 latest）

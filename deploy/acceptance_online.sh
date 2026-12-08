@@ -120,7 +120,7 @@ except Exception: print(-1)' 2>/dev/null)
     echo "  ✓ observed=$OBS（窗口内真 Jenkins 构建条数）"; pass=$((pass+1))
   else
     echo "  ✗ observed=$OBS：窗口内没抓到构建。status=blocked + error=timeout 的经典成因是"
-    echo "    **没人消费 q.agent.monitor.***（RUN_MOCK_AGENTS=0），不是 Jenkins 慢"; fail=$((fail+1))
+    echo "    **没人消费 q.agent.monitor.***（消费端是外部服务，2026-12-08 起不在编排层容器里），不是 Jenkins 慢"; fail=$((fail+1))
   fi
   # run 的响应里**没有** source 字段（只有 exec_id/scan_id/status/counts/error）；
   # 「数据是不是真 Jenkins」要看落库案件的 source，别在 run 响应上找——踩过一次。

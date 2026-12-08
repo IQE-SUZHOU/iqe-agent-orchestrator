@@ -34,6 +34,9 @@
 - **默认无变化**：没发布过画布版本前，新建任务仍走内置/registry 链路；开关 `CI_CANVAS_TAKEOVER`（默认开）关掉即整链回落。
 - 画布任务的分支没命中 → 任务 `blocked`（`画布分支没有命中 step=…`），不做内置兜底；回炉耗尽 → `blocked`（`{key} 回炉超过 {n} 轮`）。
 - `validate_plan` 新增关键字参数 `canvas_exempt`（仅画布链路传 True，豁免 V4/V9；V5/V6 照常）；外部调用方不传 = 行为不变。
+- **部署口径追加（2026-12-08）：消费端不再打入编排层镜像**。两个编排层镜像（根与 allinone）不再安装 `agents`，
+  allinone 的 `RUN_MOCK_AGENTS` 开关删除——k8s 里 `q.agent.*` 的消费者数从 12 变 0，案件在外部 agent 接入前
+  停在 `blocked`（等待补料）。API 形状不变；`/api/bus/topology`、`/api/bus/queues` 的 consumers 字段成为第一排障入口。
 
 ### 📝 DOCS（同批）
 

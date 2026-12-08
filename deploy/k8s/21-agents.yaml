@@ -28,6 +28,8 @@
 #   既不 apply 本文件，也不滚动 / 删除集群里现存的 agent-* Deployment。
 #   这份清单留作**参考实现**（协议 / 队列 / 账号划分的样例），不要 apply 到线上：
 #   apply 会把 12 个 mock agent 重新拉起来，与业务自己的实现抢同一批队列。
+#   ⚠ 2026-12-08 起编排层镜像不再含 agents：本清单里的 image 行只是占位样式，
+#   真要 apply 必须换成自己构建的 agents 镜像（agents/ 目录独立打包）。
 #   本地开发仍可用（scripts/run_local.sh，连同一个 broker）。
 ---
 apiVersion: apps/v1

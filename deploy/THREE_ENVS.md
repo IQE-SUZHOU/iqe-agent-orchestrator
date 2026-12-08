@@ -1,9 +1,10 @@
 # 三环境 all-in-one 部署（dev / dev_red / dev_blue）
 
-编排层以 **all-in-one 形态**（一个容器 = PostgreSQL + RabbitMQ + orchestrator + 8 个 mock agent）
+编排层以 **all-in-one 形态**（一个容器 = PostgreSQL + RabbitMQ + orchestrator）
 跑在集群里，对外暴露 UI/API、AMQP 和 MQ 管理台，供业务侧自行对接某个 stage。
-mock agent 已不再单独部署到集群（业务自主对接后不需要），编排层容器内的 mock agent（默认不起，`RUN_MOCK_AGENTS=1` 才起 12 个 mode 进程）
-只用于把链路跑通、给业务当参考实现。
+**2026-12-08 收口**：mock agent 不再打入镜像、也不再起进程（RUN_MOCK_AGENTS 开关已删）——
+消费端属于外部服务；没接入时案件停在 blocked（等待补料）。参考实现仍在仓库 `agents/`，
+要跑消费闭环就单独构建部署它，连各环境的 AMQP NodePort 即可。
 
 ## 环境与命名矩阵
 

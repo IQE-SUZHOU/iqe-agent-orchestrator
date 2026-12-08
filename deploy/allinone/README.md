@@ -1,7 +1,8 @@
-# ci-triage 全自包含演示镜像（编排层 + RabbitMQ + Postgres + 12 个 Agent）
+# ci-triage 全自包含演示镜像（编排层 + RabbitMQ + Postgres）
 
-一个镜像里装齐整条流水线所需的全部中间件与进程，`docker run` 一条命令即可演示
-「12 阶段 / 两条分支 / 三道闸门」。**这是演示件，不是生产部署件**：
+一个镜像里装齐编排层所需的全部中间件，`docker run` 一条命令即可跑起台账 / UI / 大屏。
+**2026-12-08 收口：agents 不再打入镜像**——消费端（mock 或真实）属于外部服务，
+要闭环跑链路就把仓库 `agents/` 单独构建后连本镜像的 AMQP。**这是演示件，不是生产部署件**：
 生产口径仍是根目录 `Dockerfile`（无状态进程）+ 集群 `infra-database` 的 PG / RabbitMQ。
 
 ## 1. 镜像内容
@@ -11,7 +12,7 @@
 | Postgres | 容器内 `127.0.0.1:5432`，库 `ci_triage`，启动时自动建库 + 迁移。装的是 Debian 的 `postgresql` 元包，版本随 base 走（当前实测 17，数据目录 `/var/lib/postgresql/17/main`） |
 | RabbitMQ + management | `127.0.0.1:5672`，vhost `/ci`，管理台 `:15672`（guest/guest） |
 | 编排层 | `iqe_orchestrator.main`，API/UI `:8080`，启动时声明 4 exchange + 27 队列 |
-| 12 个 Agent 进程 | 代码装在镜像里；按 `AGENT_MODE=<mode>` 起 12 个进程，健康检查 `:8101..8112`。**`docker run` 默认不起（`RUN_MOCK_AGENTS=0`），k8s 那份 `30-allinone.yaml` 显式写 `1`** |
+| 消费端 | **不在本镜像**（2026-12-08 收口）。`q.agent.*` 等外部 agent 服务消费（仓库 `agents/` 单独构建）；没接入时案件停在 `blocked`（等待补料） |
 
 RabbitMQ 账号沿用星型权限模型：`ci_orch` + `ci_agent_<stage>_<mode>` 共 13 个，
 口令统一由 `CI_DEMO_PASS` 派生（默认 `ci-demo-pass`），Agent 账号对 `ci.cmd` 无写权限。
@@ -33,17 +34,16 @@ PUSH=0 TAG=local-dev bash deploy/build_allinone.sh
 
 ```bash
 docker run -d --name ci-allinone \
-  -e RUN_MOCK_AGENTS=1 \
   -p 18080:8080 -p 15672:15672 \
   172.31.0.3:7777/iqe-agent-orchestrator/iqe-agent-orchestrator-allinone:latest
 
-# 就绪（默认：编排层 1 个进程 + 迁移完成；起 12 个 Agent 时共 13 个）
+# 就绪（编排层 1 个进程 + 迁移完成）
 curl -s localhost:18080/readyz
 
-# 跑一次完整外部分支（网关 1 → 4b → 5b → 6c → 7b → 8b → 9）
+# 跑一次扫描：出案件与台账；任务等外部 agent 消费（本机闭环用仓库 scripts/run_local.sh 起 agent）
 curl -s -XPOST localhost:18080/api/scan \
   -H 'content-type: application/json' \
-  -d '{"scenario":"new_failure","wait":true}' | head -c 400
+  -d '{}' | head -c 400
 
 # 观察链路与闸门结论
 curl -s localhost:18080/api/cases | head -c 400
@@ -62,17 +62,14 @@ docker run -d --name ci-allinone -e CI_DEMO_PASS='my-demo-pass' -p 18080:8080 <i
 
 ```bash
 docker exec ci-allinone tail -n 80 /var/log/ci-triage/orchestrator.log
-docker exec ci-allinone ls /var/log/ci-triage          # setup_broker.log / agent-<stage>_<mode>.log（12 份）
+docker exec ci-allinone ls /var/log/ci-triage          # setup_broker.log / orchestrator.log
 docker exec ci-allinone rabbitmqctl list_queues -p ci name messages consumers
 docker exec ci-allinone psql -U postgres -d ci_triage -c 'select status,count(*) from cases group by 1'
 ```
 
-启动顺序由 `entrypoint.sh` 保证：PG → RabbitMQ → vhost/账号 → 编排层 `/readyz`
-→ 12 个 Agent 进程（**仅当 `RUN_MOCK_AGENTS=1`**；mode 清单与端口 8101..8112 都取自
-镜像里的 `bus-queues.json`，与 `scripts/run_local.sh` 同源，不再各写一份）。
+启动顺序由 `entrypoint.sh` 保证：PG → RabbitMQ → vhost/账号（13 个，星型权限）→ 编排层 `/readyz`。
 任何一步失败会打印相关日志尾部并以非 0 退出（容器不会「假活」）。
-`RUN_MOCK_AGENTS=0`（默认）时最后一步整段跳过，日志里会明说「Agent 未启动（默认），
-案件停在 blocked」，而不是悄悄少起 12 个进程。
+消费端不在本镜像（见第 1 节表格）；`q.agent.*` 的 consumers 列在排障时永远先看——为 0 时先怪没人消费，别怪 Jenkins 慢。
 
 ## 5. 已知取舍
 
@@ -81,14 +78,12 @@ docker exec ci-allinone psql -U postgres -d ci_triage -c 'select status,count(*)
 * 数据：**裸 `docker run` 不加 volume 时数据在容器内**，`docker rm` 即清空；k8s 清单
   （`30-allinone.yaml` + `32-allinone-pv.yaml`）已把 `/var/lib/postgresql`、
   `/var/lib/rabbitmq`、`/var/lib/ci-triage`（plans）挂到 NFS 的 PVC 上，重启不丢。
-* 起不起 mock Agent 由 `RUN_MOCK_AGENTS` 决定，**两个口径都要记住**：
-  * `docker run` 裸起：默认 `0`，只有编排层在跑（`develop` 的「去 Agent 打包」语义——
-    演示镜像不该冒充各工程自己的 Agent）。这时案件发出去没人消费，停在 `blocked`。
-  * k8s 的 `30-allinone.yaml`：显式 `1`。因为这个形态是"自包含演示环境"，
-    **巡检也一样依赖消费者**（巡检到点是往 `q.agent.monitor.*` 投命令，真 Jenkins 的读取
-    发生在 monitor Agent 里），没人消费就只能拿到 `blocked` + `timeout`。
-    这里起 mock 不会抢真实团队的命令：allinone 自带容器内 RabbitMQ，
-    真实团队的 Agent 连的是形态 A 那套 `infra-database` broker，不是一个 broker。
+* 消费端口径（2026-12-08 收口，用户拍板）：**mock agent 不打入编排层服务，也不在 k8s 起进程**。
+  此前 `30-allinone.yaml` 显式 `RUN_MOCK_AGENTS=1` 的口径作废（当时的动机——巡检到点往
+  `q.agent.monitor.*` 投命令、没人消费就 blocked——依然成立，只是现在的结论是接受它：
+  编排层演示台账 + 外部消费闭环，各归各位）。
+  要集群内闭环：拿仓库 `agents/` 单独构建一个 agent 服务，用 `ci_agent_<stage>_<mode>` 账号
+  连对应环境的 AMQP NodePort（dev 是 30672），星型权限已配好。
 * 演示口令是明文默认值，只用于本地/评审环境。k8s 里口令走 Secret
   `allinone-credentials`（`allinone_env.sh` 部署时若不存在会自动生成随机值，不回显）。
 * 镜像体积约 700MB–1GB（erlang + postgres + python 依赖）。

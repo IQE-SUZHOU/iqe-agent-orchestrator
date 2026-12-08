@@ -101,9 +101,9 @@ docker build \
 echo "== 3) 镜像内自检（校验装进镜像的那份代码与依赖）"
 # --entrypoint 覆盖 CMD（镜像默认起编排进程）；-w /tmp + HOME=/tmp：镜像里跑的是 UID 10001，
 # /build 不可写，selfcheck 万一要落临时文件会莫名其妙失败。
-docker run --rm --entrypoint python -w /tmp -e HOME=/tmp "$IMAGE" -m iqe_agents.tools.selfcheck
+# 2026-12-08 收口：镜像不再含 agents，iqe_agents.tools.selfcheck 那行随打包口径一起退场。
 docker run --rm --entrypoint python -w /tmp -e HOME=/tmp "$IMAGE" \
-  -c "import iqe_orchestrator.app, iqe_orchestrator.graph, iqe_agents.runtime; print('import OK')"
+  -c "import iqe_orchestrator.app, iqe_orchestrator.graph, iqe_orchestrator.main, iqe_orchestrator.common.bus_config as b; assert b.mode_keys(); print('import OK', len(b.mode_keys()), 'modes')"
 
 if [ "$PUSH" = "1" ]; then
   : "${HARBOR_USER:?缺少 HARBOR_USER：本机 cp deploy/secrets.env.example deploy/secrets.env，干净克隆/Jenkins 工作区放 ~/.secrets/iqe-agent-orchestrator.env}"
