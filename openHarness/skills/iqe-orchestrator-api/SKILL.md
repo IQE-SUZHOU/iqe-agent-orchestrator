@@ -39,6 +39,9 @@ user-invocable: true
 - **`GET /api/counters`** — 进程内计数器（Prometheus 文本的独立取用口）。参数：无。返回：**text/plain**。注意：不是 JSON。常见计数 `ci_dispatch_total`、`ci_results_inbound_total`、`ci_events_published_total`、`ci_plan_rejected_total`、`ci_dispatch_wait_seconds_{avg,count,max}`、`ci_nodes_config_degraded_total`。
 - **`GET /metrics`** — 同一份计数器的 Prometheus 口。参数：无。返回：**text/plain**。注意：与 `/api/counters` 同源，别两个都取。
 
+- **`GET /api/llm/config`** — 当前生效的**那一代 LLM 配置**（base_url / model / 温度等，`api_key` 恒打码成 `"***"`）。参数：query `agent=<mode_key>` 时额外回 `effective`（这条 mode 实际解析到的值：本代 → `defaults` → 出厂默认）。没发布过 → 404 `not_published`。**回答「现在 agent 用的是哪个模型/哪一代配置」就靠它**。
+- **`GET /api/llm/config/history`** — 发布历史（新→旧）。参数：query `limit`（1~100，越界 422）。返回里每版带 `version/actor/published_at`，`api_key` 同样打码。
+
 ### 2.2 GET — 台账与聚合
 
 - **`GET /api/totals`** — 首页 KPI 计数，**问"现在总共多少/跑得快不快"首选它**。参数：无。返回：`cases, tasks(与 cases 同值的 wire 别名), stage_runs, plans, evidence, dlq, e2e_avg_ms, e2e_n`。注意：**只有一级任务**，`cases` 与 `tasks` 同值，别把它解释成两级概念；`e2e_avg_ms` 只统计 `closed`/`closed_rejected`（`blocked` 是停在门口等人，算进去会把"系统跑多久"变成"人多久回来"）；**没有关单时是 `null`，不是 0**。
@@ -128,6 +131,8 @@ user-invocable: true
 - `POST /api/workflows/drafts/{key}/publish` — 草稿编译成版本并立即 active。422 回 `{ok:false,errors:[{path,message}]}`（`$.canvas` / `$.plan` 两类违规）。
 - `POST /api/workflows/versions/{version}/activate` — 切换/回滚生效版本；版本不存在 404。
 - `POST /api/workflows/deactivate` — 撤下接管，新任务回落内置链路；PG 没连上 503 `db_not_ready`。
+- `POST /api/llm/config` — 发布一代 LLM 配置：落库 + 物化 12 个 agent 的配置文件 + 逐 mode 推总线，**当场改掉线上 agent 用的模型**。
+- `POST /api/llm/config/rollback` — 把历史某版作为**新世代**重发（不是翻指针）；库里没有 404。
 
 被问到这三条时的正确动作：**说明它属于「改线上执行链路」，默认不由你出手**，把动作交回人（并给出人该怎么走：
 先在画布上核对草稿 → 发布 → 用 `GET /api/workflows/active` 自证生效的是哪一版）。
