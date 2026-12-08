@@ -37,6 +37,9 @@
 - **部署口径追加（2026-12-08）：消费端不再打入编排层镜像**。两个编排层镜像（根与 allinone）不再安装 `agents`，
   allinone 的 `RUN_MOCK_AGENTS` 开关删除——k8s 里 `q.agent.*` 的消费者数从 12 变 0，案件在外部 agent 接入前
   停在 `blocked`（等待补料）。API 形状不变；`/api/bus/topology`、`/api/bus/queues` 的 consumers 字段成为第一排障入口。
+- **mock agent 只连 MQ（2026-12-08 同日追加，feature/jsd_debug）**：`AGENT_NO_DB` 默认开——agent 进程不连 PG，
+  库内幂等改由编排层 `mark_late` 兜底。结果信封的 `evidence_refs[]` 条目新增可选 `body`/`truncated`/`scan_id`
+  （无库模式下正文内联回传；有库模式不变）。巡检台账在无消费者线上的正常终态为 `blocked`+`error.code=timeout`。
 
 ### 📝 DOCS（同批）
 

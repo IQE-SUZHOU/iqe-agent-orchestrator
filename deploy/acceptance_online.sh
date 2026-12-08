@@ -111,16 +111,26 @@ for e in its:
     sleep 10
   done
   echo "  · 台账（manual 那一轮）：${EX:0:220}"
-  ck "台账 status=done" "$(echo "$EX" | grep -o '"status":"[a-z_]*"' | head -1)" '"status":"done"'
-  ck "台账 error=null"  "$(echo "$EX" | grep -o '"error":null' | head -1)"        '"error":null'
-  OBS=$(echo "$EX" | "$PY" -c 'import json,sys
+  # 2026-12-08 消费端收口口径：线上没有人消费 q.agent.*，巡检下发 monitor 后等不到回执，
+  # 台账终态 blocked + timeout(30s) 是**正确形态**。消费闭环判据移到了 deploy/verify_agents_local.sh
+  # （本机起 12 个 mock 连线上 broker，那一轮台账会是 done + observed>=1——部署后必须跑它）。
+  ST=$(echo "$EX" | grep -o '"status":"[a-z_]*"' | head -1)
+  if [[ "$ST" == '"status":"done"' ]]; then
+    ck "台账 done" "$ST" '"status":"done"'
+    ck "台账 error=null" "$(echo "$EX" | grep -o '"error":null' | head -1)" '"error":null'
+    OBS=$(echo "$EX" | "$PY" -c 'import json,sys
 try: print(json.load(sys.stdin).get("observed", -1))
 except Exception: print(-1)' 2>/dev/null)
-  if [[ "${OBS:-x}" =~ ^[0-9]+$ ]] && (( OBS >= 1 )); then
-    echo "  ✓ observed=$OBS（窗口内真 Jenkins 构建条数）"; pass=$((pass+1))
+    if [[ "${OBS:-x}" =~ ^[0-9]+$ ]] && (( OBS >= 1 )); then
+      echo "  ✓ observed=$OBS（窗口内真 Jenkins 构建条数）"; pass=$((pass+1))
+    else
+      echo "  ✗ observed=$OBS：status=done 却没抓到构建——这不对，查 monitor 消费链"; fail=$((fail+1))
+    fi
+  elif [[ "$ST" == '"status":"blocked"' ]] && echo "$EX" | grep -q '"code":"timeout"'; then
+    echo "  ✓ 台账 blocked+timeout：无消费者线上形态的正常终态（消费闭环判据见 verify_agents_local.sh）"
+    pass=$((pass+1))
   else
-    echo "  ✗ observed=$OBS：窗口内没抓到构建。status=blocked + error=timeout 的经典成因是"
-    echo "    **没人消费 q.agent.monitor.***（消费端是外部服务，2026-12-08 起不在编排层容器里），不是 Jenkins 慢"; fail=$((fail+1))
+    echo "  ✗ 台账未达预期终态：${ST:-<无>}（期望 done，或 blocked+timeout 无消费者常态）"; fail=$((fail+1))
   fi
   # run 的响应里**没有** source 字段（只有 exec_id/scan_id/status/counts/error）；
   # 「数据是不是真 Jenkins」要看落库案件的 source，别在 run 响应上找——踩过一次。

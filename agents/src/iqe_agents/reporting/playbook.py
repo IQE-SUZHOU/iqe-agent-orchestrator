@@ -165,7 +165,39 @@ def _kb_writes(task: dict, outputs: dict[str, list[dict]], reports: dict[str, di
 
 
 # --------------------------------------------------------------------------- mode=subtask
+async def _task_report_no_db(ctx: Ctx, task_id: str) -> dict[str, Any]:
+    """AGENT_NO_DB 模式（mock 只连 MQ，2026-12-08 裁决）：读不到台账，出降级但契约完整的报告。
+
+    聚合项（trace/evidence/stage outputs）是台账侧能力；完整结案视图走编排层
+    GET /api/tasks/{task_id} 与大屏。这里只保形状与闭环。"""
+    src = (ctx.env.get("payload") or {}).get("input") or {}
+    day = src.get("day") or _today()
+    md = "\n".join(
+        [
+            f"# Case 结案报告（降级版） {task_id}",
+            "",
+            "- 生成方：mock agent（AGENT_NO_DB 模式，只连 MQ，不读台账库）",
+            "- 历史/trace/证据聚合省略——完整台账见编排层 GET /api/tasks/{task_id} 与大屏快照",
+            "- 本报告保持 subtask 契约形状（day/kb_writes/metrics/report_md/task_id），保证链路闭环",
+        ]
+    )
+    await ctx.evidence(
+        "report_md",
+        md,
+        {"task_id": task_id, "mode": "subtask", "note": "降级结案报告（agent_no_db）"},
+    )
+    return {
+        "task_id": task_id,
+        "day": day,
+        "report_md": md,
+        "metrics": {"task_id": task_id, "degraded": "agent_no_db"},
+        "kb_writes": [],
+    }
+
+
 async def _task_report(ctx: Ctx, task_id: str) -> dict[str, Any]:
+    if ctx.db is None:
+        return await _task_report_no_db(ctx, task_id)
     task = await ctx.db.get_task(task_id)
     if task is None:
         raise Blocked("schema_invalid", f"tasks 表里没有 {task_id}，无法出结案报告")

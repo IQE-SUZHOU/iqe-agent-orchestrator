@@ -59,7 +59,7 @@ class Ctx:
     stage: str
     env: dict
     scenario: str
-    db: DB
+    db: DB | None
     fixtures: Fixtures
     refs: list[dict] = field(default_factory=list)
     extra: dict = field(default_factory=dict)
@@ -69,6 +69,22 @@ class Ctx:
         return str((self.env.get("payload") or {}).get("mode") or "")
 
     async def evidence(self, kind: str, body: str, meta: dict | None = None) -> str:
+        if self.db is None:
+            # AGENT_NO_DB 模式（默认，2026-12-08 裁决）：不落库。正文（≤16KB）随
+            # evidence_refs 内联回传——只连 MQ 的口径；编排层不消费 body，
+            # evidence 表对纯 MQ agent 断供（已知代价，见知识草稿 74392bf5）。
+            uri = f"inline:{kind}"
+            self.refs.append(
+                {
+                    "kind": kind,
+                    "uri": uri,
+                    "body": body[:16384],
+                    "truncated": len(body) > 16384,
+                    "scan_id": ((self.env.get("payload") or {}).get("input") or {}).get("scan_id"),
+                    "note": (meta or {}).get("note", "")[:200],
+                }
+            )
+            return uri
         uri = await self.db.save_evidence(
             task_id=self.env.get("task_id"),
             stage=self.stage,
@@ -113,7 +129,8 @@ class AgentRuntime:
         # 队列名 / 绑定键 / 并发度读 bus-queues.json 的 modes 表（与编排层同一份配置）
         qname, bind, prefetch = bus_config.mode_queue(mode_key)
         await bus_mod.wait_ready(timeout=60)
-        self.db = await DB.create()
+        # AGENT_NO_DB（默认开，2026-12-08 裁决）：mock agent 只连 MQ，不起 DB 连接池
+        self.db = None if cfg.agent_no_db else await DB.create()
         self.bus = await bus_mod.connect(declare=False, prefetch=prefetch)
         # passive 声明只为在启动时校验队列已存在（不存在会立刻抛错）
         await self.bus.channel.declare_queue(qname, durable=True, passive=True)
@@ -262,18 +279,22 @@ class AgentRuntime:
             await message.ack()
             return
 
-        # 幂等层 2：该 key 已有 done 结果
-        if await self.db.has_result(key):
-            counters.inc("ci_dedup_skip_total", stage=self.stage, layer="result")
-            log_with(log, "info", "dedup_skip", stage=self.stage, key=key, layer="result")
-            await message.ack()
-            return
-        # 幂等层 1：抢锁
-        if not await self.db.claim(key, self.stage):
-            counters.inc("ci_dedup_skip_total", stage=self.stage, layer="claim")
-            log_with(log, "info", "dedup_skip", stage=self.stage, key=key, layer="claim")
-            await message.ack()
-            return
+        # 库内幂等只在 DB 模式生效。AGENT_NO_DB 模式（默认）没有库内 claim/has_result：
+        # 迟到/重复结果由编排层兜底（dispatch.stage_run_mark_late）；
+        # 真实团队多消费者同队列消费时请 AGENT_NO_DB=0 恢复库内抢锁。
+        if self.db is not None:
+            # 幂等层 2：该 key 已有 done 结果
+            if await self.db.has_result(key):
+                counters.inc("ci_dedup_skip_total", stage=self.stage, layer="result")
+                log_with(log, "info", "dedup_skip", stage=self.stage, key=key, layer="result")
+                await message.ack()
+                return
+            # 幂等层 1：抢锁
+            if not await self.db.claim(key, self.stage):
+                counters.inc("ci_dedup_skip_total", stage=self.stage, layer="claim")
+                log_with(log, "info", "dedup_skip", stage=self.stage, key=key, layer="claim")
+                await message.ack()
+                return
 
         # 入参契约校验（v3：mode 归属 + input 形状 + orchestrator 一致性为硬，业务字段 advisory）
         try:

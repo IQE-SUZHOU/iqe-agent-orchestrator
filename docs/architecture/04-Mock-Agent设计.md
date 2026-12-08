@@ -314,3 +314,20 @@ FAILURE/UNSTABLE/ABORTED    → signal=error，然后：
 
 相关文档：[01 架构总览](01-架构总览.md) · [02 消息总线与消息契约](02-消息总线与消息契约.md) ·
 [03 编排层设计](03-编排层LangGraph设计.md) · [05 数据模型与部署演示](05-数据模型与部署演示.md)
+
+---
+
+## 追加记（2026-12-08，feature/jsd_debug）：mock 只连 MQ（AGENT_NO_DB 默认开）
+
+用户裁决推翻本文旧的「agent 直连台账库」口径：mock agent 进程**不再连 PG**。
+
+- `AGENT_NO_DB` 默认 1：runtime 不起 DB 连接池；库内 claim/has_result 幂等层跳过，
+  迟到/重复结果由编排层 `stage_run_mark_late` 兜底。显式 `AGENT_NO_DB=0` 回到旧行为
+  （真实团队业务 agent 若要多消费者抢锁防重复，仍可用 DB 模式）。
+- evidence 不再由 agent 落表：正文（≤16KB，带 scan_id）随 `evidence_refs` 内联回传；
+  **evidence 表对纯 MQ agent 断供**是已知代价（登记在知识草稿 74392bf5，未由编排层代写）。
+- `reporting.subtask` 剧本原本直读台账（get_task/trace/stage_outputs），无库时走降级
+  结案报告（契约形状完整，聚合归编排层台账 API）。
+- 消费闭环的验收责任移到 `deploy/verify_agents_local.sh`：每次部署后本机起 12 个 mock
+  连线上 broker 跑通「挂载 12 → 扫描 → 全部 closed」；整线脚本对无消费者常态的台账判据
+  改为 done 或 blocked+timeout 二选一（2026-12-08 实测 blocked+timeout(30s) 为正常终态）。
