@@ -8,6 +8,7 @@ import type {
   BusTopologyResponse,
 } from "../api/types";
 import { clearAllDrafts, fmtMs, readDrafts, type BusDrafts } from "../utils/busDrafts";
+import { localizeSource } from "../data/backendText";
 import BusQueueDialog from "../components/BusQueueDialog.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import PageHeader from "../components/ui/PageHeader.vue";
@@ -107,6 +108,8 @@ const brokerIdText = computed(() => {
   if (b.account) bits.push(`${t("bus.accountLabel")} ${b.account}`);
   return bits.join(" · ");
 });
+const sourceText = computed(() => (live.value?.source ? localizeSource(live.value.source) : ""));
+
 const brokerWarn = computed(() => {
   const b = queues.value?.broker;
   return b && b.same_host_as_amqp === false ? t("bus.brokerWarn") : "";
@@ -187,7 +190,7 @@ function fmtTime(iso?: string) {
         </span>
         <button class="btn-mini refresh" type="button" @click="load">{{ t("common.refresh") }}</button>
       </div>
-      <p v-if="live.source" class="source aux">{{ live.source }}</p>
+      <p v-if="live.source" class="source aux">{{ sourceText }}</p>
 
       <!-- broker 自证横幅：数字对不上时先看这里——两台机器读数不同，多半是读的根本不是同一个 broker -->
       <div v-if="queues?.broker" class="broker-banner">

@@ -27,9 +27,9 @@ import aio_pika
 from .common import bus as bus_mod
 from .common import bus_config
 from .common.config import cfg
-from .common.contracts import is_valid_mode, stage_modes, validate_stage_contract
+from .common.contracts import agent_input_schema, is_valid_mode, stage_modes, validate_stage_contract
 from .common.db import DB
-from .common.envelope import age_ms, has_task_ref, load, make_result
+from .common.envelope import age_ms, has_task_ref, load, make_result, unwrap_input, wrap_output
 from .common.logs import counters, log_io, log_with, setup_logging
 from .common.mock import Fixtures, jitter, pick_scenario, should_fail
 
@@ -287,9 +287,9 @@ class AgentRuntime:
                 return
             log_with(log, "warn", "dedup_stale_reexec", stage=self.stage, key=key)
 
-        # 入参契约校验（stage-contracts 为权威：mode 归属 + payload 形状）
+        # 入参契约校验（v3：mode 归属 + input 形状 + orchestrator 一致性为硬，业务字段 advisory）
         try:
-            self._validate_input(env, mode)
+            business = self._validate_input(env, mode)
         except ValueError as exc:
             counters.inc("ci_stage_results_total", stage=self.stage, status="rejected")
             log_with(
@@ -303,6 +303,8 @@ class AgentRuntime:
             )
             await bus_mod.nack_to_dlq(message)
             return
+        # 边界归一化：拆包之后 Ctx/handler/剧本只看到扁平业务区（两段式止步于 MQ）
+        env["payload"]["input"] = business
 
         self._inflight.add(key)
         try:
@@ -319,11 +321,12 @@ class AgentRuntime:
                 output = await self.handler(ctx)
                 if output is None:
                     output = {}
+                # 出参契约继续硬校验：校验对象是扁平结论（包装前的形状），闸门/路由全靠它
                 self._check_output(output, task_id, mode)
                 result = make_result(
                     command=env,
                     status="ok",
-                    output=output,
+                    output=wrap_output(output, command=env),
                     evidence_refs=ctx.refs,
                     produced_by=self.stage,
                 )
@@ -457,21 +460,59 @@ class AgentRuntime:
                 err=str(exc.message)[:300],
             )
 
-    def _validate_input(self, env: dict, mode: str) -> None:
+    def _validate_input(self, env: dict, mode: str) -> dict:
+        """入参校验（v3 两段式）：硬校验只剩信封类 + orchestrator 一致性，业务字段 advisory。
+
+        返回拆好的**业务区**；调用方把它写回 ``payload["input"]``——Ctx/handler 对两段式
+        完全无感（方案 §6.2 边界归一化）。旧形状（无 orchestrator/agent 区）的在途消息
+        宽松接受并计数——切换窗口兼容。
+        """
         if not is_valid_mode(self.stage, mode):
             raise ValueError(
                 f"stage={self.stage} 不接受 mode={mode!r}（允许 {list(stage_modes(self.stage))}）"
             )
-        import jsonschema
-
-        try:
-            jsonschema.validate(
-                instance=dict(env["payload"]),
-                # mode 必须传：不传就只校验 stage 级并集，mode 粒度的收紧完全不生效（doc 10 §1）
-                schema=validate_stage_contract(self.stage, "input", mode),
+        raw = (env.get("payload") or {}).get("input")
+        if raw is not None and not isinstance(raw, dict):
+            raise ValueError(
+                f"stage={self.stage} mode={mode}: input 必须是对象（实际是 {type(raw).__name__}）"
             )
-        except jsonschema.ValidationError as exc:
-            raise ValueError(f"stage={self.stage} mode={mode}: {exc.message}") from exc
+        business, orch = unwrap_input(raw)
+        if isinstance(raw, dict) and ("orchestrator" in raw or "agent" in raw):
+            expected = env.get("task_id")
+            got = (orch or {}).get("task_id")
+            if orch is None or got != expected:
+                raise ValueError(
+                    f"stage={self.stage} mode={mode}: orchestrator.task_id={got!r} "
+                    f"与信封 task_id={expected!r} 不一致（防串线，方案 §6.3）"
+                )
+        else:
+            counters.inc("ci_payload_legacy_input_total", stage=self.stage, mode=mode)
+
+        # hint/advisory：业务区按原 stage/mode input 契约对照——只计数与告警，不再拒收。
+        try:
+            import jsonschema
+
+            errors = sorted(
+                jsonschema.Draft202012Validator(agent_input_schema(self.stage, mode)).iter_errors(business),
+                key=lambda e: list(e.absolute_path),
+            )[:3]
+        except Exception:  # 契约文档本身出问题不拦主流程（硬校验不受它牵连）
+            errors = []
+        if errors:
+            counters.inc("ci_input_contract_advisories_total", stage=self.stage, mode=mode)
+            log_with(
+                log,
+                "warn",
+                "input_contract_advisory",
+                stage=self.stage,
+                mode=mode,
+                key=env.get("idempotency_key"),
+                task_id=env.get("task_id"),
+                problems="; ".join(
+                    f"{'/'.join(map(str, e.absolute_path)) or '$'}: {e.message[:120]}" for e in errors
+                ),
+            )
+        return business
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<AgentRuntime mode_key={self.mode_key or self.stage + '.<未指定>'}>"

@@ -94,40 +94,91 @@ def test_required_fields_are_declared():
             assert set(item[f"required_{direction}"]) <= names
 
 
+def test_samples_are_full_wire_messages():
+    """v3 样例口径：12 对样例本体就是完整 MQ 报文（两段式），页面上所见即线上形状。"""
+    body = client.get("/api/agents/contracts").json()
+    for item in body["items"]:
+        for direction in ("input", "output"):
+            sample = item[f"sample_{direction}"]
+            orch = sample.get("orchestrator")
+            agent = sample.get("agent")
+            assert isinstance(orch, dict) and isinstance(orch.get("task_id"), str) and orch["task_id"], f"{item['mode_key']} {direction} 缺 orchestrator.task_id"
+            assert isinstance(agent, dict) and agent, f"{item['mode_key']} {direction} 缺 agent 区"
+            if direction == "output":
+                assert orch.get("produced_by") == item["agent"], f"{item['mode_key']} 回显区缺 produced_by"
+                assert isinstance(orch.get("duration_ms"), int), f"{item['mode_key']} 回显区缺 duration_ms"
+
+
+def test_validate_content_hard_only_structure_and_task_id():
+    """保存门口径：硬杠只有两条——两段式结构 + orchestrator.task_id；其余全 advisory。"""
+    # 两段式样例：两清单都干净
+    for mode_key in ("monitor.scan", "reporting.subtask"):
+        assert cat.validate_content(mode_key, "input", cat.sample(mode_key, "input")) == ([], [])
+        assert cat.validate_content(mode_key, "output", cat.sample(mode_key, "output")) == ([], [])
+    full_agent = cat.sample("monitor.scan", "input")["agent"]
+    # 半壳（有 orchestrator 没 agent）→ 硬拒
+    hard, adv = cat.validate_content("monitor.scan", "input", {"orchestrator": {"task_id": "t"}})
+    assert hard and adv == [] and any(e["path"] == "$.agent" for e in hard)
+    # orchestrator 区缺 task_id → 硬拒，路径点名
+    hard, adv = cat.validate_content("monitor.scan", "input", {"orchestrator": {}, "agent": full_agent})
+    assert any(e["path"] == "$.orchestrator.task_id" for e in hard)
+    # 扁平形状 → 硬拒（保存必须两段式；库里旧扁平 custom 仍可读）
+    hard, adv = cat.validate_content("monitor.scan", "input", dict(full_agent))
+    assert any("缺两段式结构" in e["message"] for e in hard)
+    # agent 区缺必填/未知/枚举/类型 → 只 advisory，不拦保存
+    hard, adv = cat.validate_content("monitor.scan", "input", {"orchestrator": {"task_id": "t"}, "agent": {"lookback": "15m"}})
+    assert hard == [] and any(e["path"] == "$.agent.scan_id" and "必填字段缺失" in e["message"] for e in adv)
+    hard, adv = cat.validate_content("reviewer.gate1", "output", {"orchestrator": {"task_id": "t"}, "agent": {"decision": "no_such_path"}})
+    assert hard == [] and any(e["path"] == "$.agent.decision" and "取值必须在" in e["message"] for e in adv)
+    # orchestrator 区未知键 → advisory（上下文键透传，无运行时影响）
+    hard, adv = cat.validate_content("monitor.scan", "input", {"orchestrator": {"task_id": "t", "debug_flag": 1}, "agent": full_agent})
+    assert hard == [] and any(e["path"] == "$.orchestrator.debug_flag" for e in adv)
+
+
 def test_validate_rejects_unknown_type_enum_and_missing():
-    # 未知字段
-    errs = cat.validate_content("reviewer.gate1", "output", {"decision": "internal", "bogus": 1})
-    assert any("契约里没有这个字段" in e["message"] for e in errs)
-    # 枚举越界
-    errs = cat.validate_content("reviewer.gate1", "output", {"decision": "no_such_path"})
-    assert any("取值必须在" in e["message"] for e in errs)
-    # 语法/类型：is_regression 是 boolean | null
-    errs = cat.validate_content("regression.check", "output", {"is_regression": "true"})
-    assert any("类型应为" in e["message"] for e in errs)
+    # 未知字段 / 枚举越界 / 类型不符：全部落在 advisory（agent 区语义，路径带前缀）
+    hard, adv = cat.validate_content("reviewer.gate1", "output", {"orchestrator": {"task_id": "t"}, "agent": {"decision": "internal", "bogus": 1}})
+    assert any("契约里没有这个字段" in e["message"] for e in adv)
+    hard, adv = cat.validate_content("reviewer.gate1", "output", {"orchestrator": {"task_id": "t"}, "agent": {"decision": "no_such_path"}})
+    assert hard == [] and any("取值必须在" in e["message"] for e in adv)
+    hard, adv = cat.validate_content("regression.check", "output", {"orchestrator": {"task_id": "t"}, "agent": {"is_regression": "true"}})
+    assert hard == [] and any("类型应为" in e["message"] for e in adv)
 
 
 def test_validate_endpoint_and_put_guard():
     ok = client.post(
         "/api/agents/contracts/validate",
         json={"mode_key": "regression.check", "direction": "output",
-              "content": {"task_id": "c1", "mode": "check", "is_regression": True,
-                          "baseline": None, "change_window": None, "bisected": False,
-                          "guilty_patch": None, "candidates": [], "evidence": [], "notes": []}},
+              "content": {"orchestrator": {"task_id": "c1"},
+                          "agent": {"task_id": "c1", "mode": "check", "is_regression": True,
+                                    "baseline": None, "change_window": None, "bisected": False,
+                                    "guilty_patch": None, "candidates": [], "evidence": [], "notes": []}}},
     )
     assert ok.status_code == 200 and ok.json()["ok"] is True
+    assert ok.json()["advisory_warnings"] == []
 
+    # 两段式但业务区偏离 → ok True + advisory 点名
+    adv_res = client.post(
+        "/api/agents/contracts/validate",
+        json={"mode_key": "regression.check", "direction": "output",
+              "content": {"orchestrator": {"task_id": "c1"}, "agent": {"task_id": "c1", "is_regression": "true"}}},
+    )
+    body = adv_res.json()
+    assert body["ok"] is True and body["errors"] == []
+    assert any(e["path"] == "$.agent.is_regression" for e in body["advisory_warnings"])
+    assert any(e["path"].startswith("$.agent.") and "必填字段缺失" in e["message"] for e in body["advisory_warnings"])
+
+    # 扁平 content → 硬拒（ok False）
     bad = client.post(
         "/api/agents/contracts/validate",
         json={"mode_key": "regression.check", "direction": "output", "content": {}},
     )
     assert bad.json()["ok"] is False and bad.json()["errors"]
 
-    # 校验通过后才会走到「没库」这一步 → 503 而不是 422
+    # 硬校验通过后才会走到「没库」这一步 → 503 而不是 422（业务偏离不拦保存）
     put = client.put(
         "/api/agents/contracts/regression.check/output",
-        json={"content": {"task_id": "c1", "mode": "check", "is_regression": True,
-                          "baseline": None, "change_window": None, "bisected": False,
-                          "guilty_patch": None, "candidates": [], "evidence": [], "notes": []}},
+        json={"content": {"orchestrator": {"task_id": "c1"}, "agent": {"task_id": "c1", "is_regression": "true"}}},
     )
     assert put.status_code == 503
 

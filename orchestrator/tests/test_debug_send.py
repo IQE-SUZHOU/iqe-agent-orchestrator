@@ -1,7 +1,7 @@
-"""「点我试试」的模拟投递接口：先校验后投递、DLQ 原因回显、台账落点。
+"""「点我试试」的模拟投递接口：硬校验先行、advisory 回显（v3）、DLQ 原因回显、台账落点。
 
 不连 PG 也不连总线：``RT.db`` / ``RT.gw`` 换成记账假对象。
-这里要守住的是几条**行为**约定（前端契约 + 不把 DLQ 灌垃圾），
+这里要守住的是几条**行为**约定（前端契约 + 不把 DLQ 灌垃圾的口径 = 只拦硬类），
 真跑通一次留给 ``make ui-check`` 与手工冒烟。
 """
 
@@ -99,7 +99,7 @@ def test_happy_path_returns_counts_and_case(rt):
         assert key in body, f"前端契约缺 {key}"
     assert body["evidence_rows"] == 1
     assert body["dlq_rows"] == 0 and body["dlq_reason"] is None
-    assert body["contract_errors"] == []
+    assert body["advisory_warnings"] == []
     assert body["stage_runs"] == [{"stage": "monitor", "mode": "scan", "status": "done", "detail": None}]
     # 台账里好认：task_id 统一 mock- 前缀，idempotency_key 与之同源
     assert body["task_id"].startswith("mock-")
@@ -119,13 +119,20 @@ def test_foreign_trace_rows_are_not_echoed(rt):
 
 
 def test_envelope_carries_short_mode(rt):
-    """``payload.mode`` 是短名（scan），不是 monitor.scan —— 全名会被 agent 契约拒收。"""
+    """``payload.mode`` 是短名（scan），不是 monitor.scan —— 全名会被 agent 契约拒收。
+
+    v3：``payload.input`` 在 wire 上是两段式——orchestrator 区由 make_command 注入
+    （task_id 与信封同源），agent 区就是调用方给的业务 input 原样。
+    """
     _, gw = rt
     client.post("/api/dev/agents/monitor/send", json=OK_SCAN)
     env = gw.sent[0]
     assert env["payload"]["mode"] == "scan"
     assert env["stage"] == "monitor"
-    assert env["payload"]["input"] == OK_SCAN["input"]
+    wire = env["payload"]["input"]
+    assert wire["agent"] == OK_SCAN["input"]
+    assert wire["orchestrator"]["task_id"] == env["task_id"]
+    assert wire["orchestrator"]["step_id"] == "s1" and wire["orchestrator"]["attempt"] == 1
     assert env["task_id"] == env["correlation_id"]
 
 
@@ -144,32 +151,53 @@ def test_wrong_mode_422_and_nothing_published(rt, mode):
     body = res.json()
     assert body["detail"]
     assert any(e["path"] == "mode" for e in body["contract_errors"])
-    assert gw.sent == [], "校验不过就不能投递，否则往 DLQ 灌垃圾"
+    assert gw.sent == [], "硬校验不过就不能投递，否则往 DLQ 灌垃圾"
     assert db.tasks == []
 
 
-def test_missing_required_input_422(rt):
+def test_missing_required_input_is_advisory_and_publishes(rt):
+    """v3：缺 hint 必填不再 422——照常投递 + advisory 回显（agent 侧也计同样的数）。"""
     _, gw = rt
     res = client.post(
         "/api/dev/agents/monitor/send",
         json={"mode": "scan", "input": {"lookback": "24h"}},  # 缺 scan_id
     )
-    assert res.status_code == 422
-    errors = res.json()["contract_errors"]
-    assert any("scan_id" in e["message"] for e in errors), errors
-    assert gw.sent == []
+    assert res.status_code == 200, res.text
+    warnings = res.json()["advisory_warnings"]
+    assert any("scan_id" in e["message"] for e in warnings), warnings
+    assert len(gw.sent) == 1
 
 
-def test_skip_validation_publishes_anyway_and_echoes_errors(rt):
+def test_wire_input_passthrough_for_hard_reject_drill(rt):
+    """两段式 input 原样透传：orchestrator 区故意给错 task_id 就能演练 agent 硬拒收。
+
+    服务端不做一致性修正也不拦（一致性是 agent 侧的硬项）；advisory 只校验 agent 区。
+    """
+    _db, gw = rt
+    res = client.post(
+        "/api/dev/agents/monitor/send",
+        json={"mode": "scan", "input": {"orchestrator": {"task_id": "wrong-task"}, "agent": {}}},
+    )
+    assert res.status_code == 200, res.text
+    wire = gw.sent[0]["payload"]["input"]
+    assert wire["orchestrator"]["task_id"] == "wrong-task", "透传 = 不被服务端改成正确值"
+    assert any("scan_id" in e["message"] for e in res.json()["advisory_warnings"])
+
+
+def test_skip_validation_silences_advisories_but_hard_still_bites(rt):
     _db, gw = rt
     res = client.post(
         "/api/dev/agents/monitor/send",
         json={"mode": "scan", "input": {}, "skip_validation": True},
     )
     assert res.status_code == 200, res.text
-    assert len(gw.sent) == 1, "跳过校验就是要真投一次，用来演练 DLQ"
-    body = res.json()
-    assert body["contract_errors"], "把服务端本会拦下的问题回显，页面才能解释死信原因"
+    assert len(gw.sent) == 1, "跳过 advisory 就是要真投一次，用来演练 agent 侧行为"
+    assert res.json()["advisory_warnings"] == [], "skip 之后连对照都不做"
+    res2 = client.post(
+        "/api/dev/agents/monitor/send",
+        json={"mode": "bogus", "input": {}, "skip_validation": True},
+    )
+    assert res2.status_code == 422, "硬类不受 skip_validation 豁免"
 
 
 def test_rejected_send_reports_dlq_reason(rt):

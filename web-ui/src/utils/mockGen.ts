@@ -91,6 +91,44 @@ export function generateMockInput(fields: MockField[], includeOptional = false):
   return out;
 }
 
+/**
+ * v3 样例口径：input 是「完整 MQ 报文」两段式 {orchestrator, agent}。
+ * 以下三个 helper 让页面既能编辑两段式，也让「试投」永远带着本次信封的 task_id。
+ */
+
+/** 两段式形状判定：出现任一区键即视为 wire（agent 区缺失时由 prepareWireInput 兜底补齐） */
+export function isWireInputShape(v: Record<string, unknown>): boolean {
+  return "agent" in v || "orchestrator" in v;
+}
+
+/** 取业务区：wire 取 agent 区，扁平原样返回——本机预校验对业务区做，壳不参与 */
+export function businessOf(input: Record<string, unknown>): Record<string, unknown> {
+  if (!isWireInputShape(input)) return input;
+  const a = input.agent;
+  return a && typeof a === "object" && !Array.isArray(a) ? (a as Record<string, unknown>) : {};
+}
+
+/**
+ * 试投前整理：统一成两段式，并把 orchestrator.task_id 换成本次投递的信封 task_id
+ * （样例里的 task_id 只是示范值，不一致会被 agent 侧硬拒收进 DLQ——那是演练通道，
+ * 不是试投该有的下场）。业务区若也带 task_id（链路字段），一并对齐信封。
+ */
+export function prepareWireInput(input: Record<string, unknown>, taskId: string): Record<string, unknown> {
+  const business = businessOf(input);
+  const o = input.orchestrator;
+  const hadOrch = Boolean(o && typeof o === "object" && !Array.isArray(o));
+  let aligned = business;
+  const bizTid = business.task_id;
+  // 只对齐「没人动过」的 task_id：样例默认两区同值，或全新按契约造的数据；
+  // 用户手改的业务 task_id（如 reporting 试投指真实台账任务）保留原值。
+  if (typeof bizTid === "string" && (!hadOrch || bizTid === (o as Record<string, unknown>).task_id)) {
+    aligned = { ...business, task_id: taskId };
+  }
+  const orch: Record<string, unknown> = hadOrch ? { ...(o as Record<string, unknown>) } : {};
+  orch.task_id = taskId;
+  return { orchestrator: orch, agent: aligned };
+}
+
 function typeMatches(value: unknown, type: string): boolean {
   switch (type) {
     case "string":
@@ -112,8 +150,9 @@ function typeMatches(value: unknown, type: string): boolean {
 }
 
 /**
- * 本机预校验：必填、类型、枚举、可空、const 固定值，以及「契约里没有的字段」。
- * 后端接口补齐后这套规则仍然有用——先在本机报错，省一次被拒的往返。
+ * 本机预校验（v3：advisory 口径）：必填、类型、枚举、可空、const 固定值，以及「契约里没有的字段」。
+ * 全部只出 warn——v3 起业务 input 字段按需填写，服务端与 agent 都不因这些拒收；
+ * 这里的提示与后端回执里的 ``advisory_warnings`` 是同一件事的本机预览。
  */
 export function validateMockInput(
   input: Record<string, unknown>,
@@ -125,24 +164,24 @@ export function validateMockInput(
   for (const f of fields) {
     const has = Object.prototype.hasOwnProperty.call(input, f.name);
     if (!has) {
-      if (f.required) issues.push({ field: f.name, message: t("util.mockRequiredMissing"), level: "error" });
+      if (f.required) issues.push({ field: f.name, message: t("util.mockRequiredMissing"), level: "warn" });
       continue;
     }
     const v = input[f.name];
     if (v === null) {
       if (f.nullable === false)
-        issues.push({ field: f.name, message: t("util.mockNullNotAllowed"), level: "error" });
+        issues.push({ field: f.name, message: t("util.mockNullNotAllowed"), level: "warn" });
       continue;
     }
     if (!typeMatches(v, f.type)) {
-      issues.push({ field: f.name, message: t("util.mockWrongType", { type: f.type }), level: "error" });
+      issues.push({ field: f.name, message: t("util.mockWrongType", { type: f.type }), level: "warn" });
       continue;
     }
     if (f.enum && f.enum.length && !f.enum.some((e) => e === v)) {
       issues.push({
         field: f.name,
         message: t("util.mockEnumOnly", { values: f.enum.map((e) => JSON.stringify(e)).join(" / ") }),
-        level: "error",
+        level: "warn",
       });
       continue;
     }

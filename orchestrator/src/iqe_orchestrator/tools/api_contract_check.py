@@ -24,6 +24,7 @@ import json
 import os
 import sys
 import tempfile
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -236,6 +237,7 @@ MOCK_SEND_KEYS = {
     "published",
     "evidence_rows",
     "dlq_rows",
+    "advisory_warnings",
 }
 
 
@@ -639,34 +641,50 @@ async def _bus_checks() -> None:
             str(changes)[:200],
         )
 
-        # ---- 调试投递：校验必须先于投递，否则 DLQ 会被垃圾消息灌满
+        # ---- 调试投递：硬校验必须先于投递，否则 DLQ 会被垃圾消息灌满
         bad_mode = await A.api_mock_send("monitor", MockSendRequest(mode="monitor.scan", input={}))
         check(
             "POST /api/dev/agents/{stage}/send 非法 mode → 422（不是 404：404 在前端等于没接口）",
             _status(bad_mode) == 422 and bool(_body(bad_mode).get("contract_errors")),
             f"({_status(bad_mode)}) {str(_body(bad_mode))[:160]}",
         )
-        miss = await A.api_mock_send(
-            "monitor", MockSendRequest(mode="scan", input={"lookback": "24h"})
-        )
-        check(
-            "send 缺必填 input → 422 且点名缺哪个字段",
-            _status(miss) == 422
-            and any(
-                "scan_id" in e.get("message", "") for e in _body(miss).get("contract_errors") or []
-            ),
-            str(_body(miss))[:200],
-        )
         if A.RT.bus is None or A.RT.gw is None:
+            skip("send 缺 hint 必填 → 200 + advisory_warnings（v3）", "本工具不连总线；见 tests/test_debug_send.py 与页面冒烟")
             skip("send 200 回执含 task_id/evidence_rows/dlq_rows", "本工具不连总线；见 tests/test_debug_send.py 与页面冒烟")
         else:
+            miss = await A.api_mock_send(
+                "monitor", MockSendRequest(mode="scan", input={"lookback": "24h"})
+            )
+            check(
+                "send 缺 hint 必填 → 200 且 advisory_warnings 点名缺哪个字段（v3：按需填写，不拒收）",
+                _status(miss) == 200
+                and any(
+                    "scan_id" in e.get("message", "") for e in _body(miss).get("advisory_warnings") or []
+                ),
+                str(_body(miss))[:200],
+            )
             sent = await A.api_mock_send(
                 "monitor", MockSendRequest(mode="scan", input={"scan_id": "ui-check-1"})
             )
             check(
-                "send 200 回执键齐全",
+                "send 200 回执键齐全（含 advisory_warnings）",
                 _status(sent) == 200 and set(_body(sent)) >= MOCK_SEND_KEYS,
                 str(sorted(_body(sent)))[:200],
+            )
+            # v3 样例口径：两段式 input 直投（orchestrator.task_id 与信封一致 → 不该进 DLQ）
+            wire_tid = f"sample-{uuid.uuid4().hex[:16]}"
+            wire = await A.api_mock_send(
+                "monitor",
+                MockSendRequest(
+                    mode="scan",
+                    task_id=wire_tid,
+                    input={"orchestrator": {"task_id": wire_tid}, "agent": {"scan_id": "ui-check-2"}},
+                ),
+            )
+            check(
+                "send 两段式样例直投 → 200 且 dlq_rows=0（agent 拆包正常处理）",
+                _status(wire) == 200 and _body(wire).get("dlq_rows") == 0,
+                str(_body(wire))[:200],
             )
     finally:
         os.environ.pop("BUS_QUEUES_PATH", None)

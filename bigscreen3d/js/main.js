@@ -11,8 +11,13 @@ import { Sim } from "./sim.js";
 import { Live } from "./live.js";
 import { Hud } from "./hud.js";
 import { SoundKit } from "./audio.js";
+import { applyStatic, t, watchLangReload } from "./i18n.js";
 
 const $ = (id) => document.getElementById(id);
+
+/* 先把静态文案按当前语言铺一遍，再挂上「语言变了就整页重载」 */
+applyStatic();
+watchLangReload();
 
 function fatal(msg) {
   const el = $("fatal");
@@ -24,7 +29,7 @@ let world;
 try {
   world = new World($("stage"));
 } catch (err) {
-  fatal(`WebGL 初始化失败：${err.message}`);
+  fatal(t("fatal.webgl", { err: err.message }));
   throw err;
 }
 
@@ -58,7 +63,7 @@ function selectNode(id) {
 for (let i = 0; i < 3; i++) sim.inject();
 for (let i = 0; i < 150; i++) sim.tick(0.1);
 hud.update(sim, "--");
-hud.setSource({ source: "sim", badge: "演示模拟", note: "", realCounts: false, detail: "后端尚未接上：屏上数字来自 sim.js，不是真数据" });
+hud.setSource({ source: "sim", badge: t("src.sim"), note: "", realCounts: false, detail: t("src.simDetail") });
 
 /* ---------- 数据源切换：连上就换 feed；断了就保留最后一次真值并标出「多久前」 ---------- */
 liveSrc.onSource = (state) => {
@@ -74,7 +79,7 @@ liveSrc.onSource = (state) => {
         ...state,
         source: "sim",
         realCounts: false,
-        badge: state.source === "connecting" ? "演示模拟（正在接后端…）" : "演示模拟（后端未接入）",
+        badge: t(state.source === "connecting" ? "src.simConnecting" : "src.simOffline"),
       };
   hud.setSource(displayed);
   lockLiveOnlyControls();
@@ -89,14 +94,13 @@ function lockLiveOnlyControls() {
     const el = $(id);
     if (!el) continue;
     el.disabled = live;
-    el.title = live
-      ? "实时数据源下不可用：大屏不再造案件。要真注入请走 IQE 工作台的「点我试试」或后端 POST /api/ops/inject"
-      : "";
+    el.title = live ? t("dock.lockTitleLive") : "";
   }
-  $("out-spawn").textContent = live ? "不注入" : `${sim.spawnRate} /分`;
-  $("btn-reset").title = live ? "只清本机动画与事件流；后端的累计计数不受影响" : "重置模拟引擎";
-  $("btn-play").title = live ? "暂停／继续驿使动画（数据仍在接收）" : "暂停／继续模拟";
+  $("out-spawn").textContent = live ? t("dock.noInject") : t("dock.perMin", { n: sim.spawnRate });
+  $("btn-reset").title = t(live ? "dock.resetTitleLive" : "dock.resetTitleSim");
+  $("btn-play").title = t(live ? "dock.pauseTitleLive" : "dock.pauseTitleSim");
 }
+lockLiveOnlyControls();
 
 /* ---------- 深链：?focus=a1 直达某办公室近景，?quality=high 指定画质 ---------- */
 const qs = new URLSearchParams(location.search);
@@ -122,7 +126,7 @@ if (qs.get("view")) {
 /* ---------- 控制台 ---------- */
 $("btn-play").addEventListener("click", () => {
   feed.running = !feed.running;
-  $("btn-play").textContent = feed.running ? "⏸ 暂停" : "▶ 继续";
+  $("btn-play").textContent = t(feed.running ? "dock.pause" : "dock.resume");
   $("btn-play").classList.toggle("primary", feed.running);
 });
 $("btn-inject").addEventListener("click", () => (feed === liveSrc ? liveSrc.inject() : sim.inject()));
@@ -132,11 +136,11 @@ $("ctl-speed").addEventListener("input", (e) => {
   // 速度滑块作用在当前 feed 上：实时模式下只改驿使动画速度，不改数据节奏
   feed.speed = Number(e.target.value);
   sim.speed = feed.speed;
-  $("out-speed").textContent = `${feed.speed}×${feed === liveSrc ? "（只影响动画）" : ""}`;
+  $("out-speed").textContent = feed === liveSrc ? t("dock.speedAnimOnly", { x: feed.speed }) : `${feed.speed}×`;
 });
 $("ctl-spawn").addEventListener("input", (e) => {
   sim.spawnRate = Number(e.target.value);
-  $("out-spawn").textContent = feed === liveSrc ? "不注入" : `${sim.spawnRate} /分`;
+  $("out-spawn").textContent = feed === liveSrc ? t("dock.noInject") : t("dock.perMin", { n: sim.spawnRate });
 });
 $("ctl-bloom").addEventListener("input", (e) => {
   const v = Number(e.target.value);

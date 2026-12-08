@@ -41,9 +41,13 @@ const dict = {
     zh: "语法合法，但缺少契约字段：{fields}",
     en: "Syntax is valid but contract fields are missing: {fields}",
   },
+  "util.jsonIncompleteWire": {
+    zh: "两段式不完整：带 orchestrator/agent 区时，agent 区必须是 JSON 对象",
+    en: "Incomplete two-section shape: when orchestrator/agent keys are present, the agent zone must be a JSON object",
+  },
   "util.jsonOk": {
-    zh: "JSON 合法 · {n} 个顶层字段",
-    en: "Valid JSON · {n} top-level fields",
+    zh: "JSON 合法 · {n} 个业务字段",
+    en: "Valid JSON · {n} business fields",
   },
   // typeName 的返回值拼进上面的句子里
   "util.typeArray": { zh: "数组", en: "an array" },
