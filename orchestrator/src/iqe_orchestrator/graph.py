@@ -18,6 +18,7 @@ from typing import Any, ClassVar, TypedDict, cast
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.contracts import validate_stage_contract
@@ -265,9 +266,17 @@ class TaskEngine:
         self.workers[f"{task_id}#{gen}"] = task
         return {"ok": True, "task_id": task_id, "gen": gen}
 
-    #: 不参与启动恢复扫描的状态：终态 + 恢复失败；waiting_external 是设计内等待而非中断
+    #: 不参与启动恢复扫描的状态：终态 + 恢复失败；waiting_external 是设计内等待而非中断；
+    #: waiting_review 只能由人工放行（resume_review），重启不得自动续跑
     _SCAN_EXCLUDE: ClassVar[frozenset[str]] = frozenset(
-        {"closed", "closed_rejected", "rejected", "recovery_failed", "waiting_external"}
+        {
+            "closed",
+            "closed_rejected",
+            "rejected",
+            "recovery_failed",
+            "waiting_external",
+            "waiting_review",
+        }
     )
 
     async def resume_incomplete(self) -> dict:
@@ -323,7 +332,43 @@ class TaskEngine:
         log_with(log, "info", "resume_scan", **summary)
         return summary
 
-    async def _run(self, task_id: str, state: TaskState, *, resume: bool) -> dict:
+    async def resume_review(self, task_id: str, decision: dict) -> dict:
+        """人工放行入口（设计稿 §6.2）：同 gen 从 checkpoint 断点续跑。
+
+        decision 已由 API 层 claim_pause 原子落库；这里只管 worker 单飞与启动。
+        """
+        row = await self.db.get_task(task_id)
+        if not row:
+            raise RuntimeError("task_not_found")
+        gen = int((row.get("progress") or {}).get("gen", 1))
+        thread = f"{task_id}#{gen}"
+        busy = self.workers.get(thread)
+        if busy is not None and not busy.done():
+            raise RuntimeError("busy")
+        state = cast(TaskState, {
+            "task_id": task_id,
+            "run_id": row.get("run_id"),
+            "scan_id": row.get("scan_id"),
+            "signal": row.get("signal") or "error",
+            "gen": gen,
+        })
+        task = asyncio.create_task(
+            self._run(task_id, state, resume=True, review_decision=decision)
+        )
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        self.workers[thread] = task
+        log_with(log, "info", "review_resume_started", task_id=task_id, thread=thread)
+        return {"ok": True, "thread": thread}
+
+    async def _run(
+        self,
+        task_id: str,
+        state: TaskState,
+        *,
+        resume: bool,
+        review_decision: dict | None = None,
+    ) -> dict:
         async with self.sem:
             thread = f"{task_id}#{state.get('gen', 1)}"
             # task 级 pin（doc 09 D2）：整轮只认这一代节点配置。中途发布新版本只影响
@@ -339,8 +384,14 @@ class TaskEngine:
                 thread=thread,
             )
             try:
+                # 三态输入：人工放行 Command(resume) / 崩溃续跑 None / 首跑初始 state
+                graph_input: Any = (
+                    Command(resume=review_decision)
+                    if review_decision is not None
+                    else (None if resume else dict(state))
+                )
                 final = await self.graph.ainvoke(
-                    None if resume else dict(state),
+                    graph_input,
                     config={
                         "configurable": {"thread_id": thread},
                         "recursion_limit": cfg.recursion_limit,
@@ -380,6 +431,14 @@ class TaskEngine:
                 "nodes_version": final.get("nodes_version") or node_reg.current().version,
                 "finished_at": now_iso(),
             }
+            if "__interrupt__" in final:
+                # 原生 interrupt：暂停态已落 checkpoint；不标终态、不发完成事件
+                progress.pop("finished_at", None)
+                await self.db.set_task_status(
+                    task_id, "waiting_review", progress=progress
+                )
+                log_with(log, "info", "review_paused", task_id=task_id, thread=thread)
+                return {"status": "waiting_review"}
             await self.db.set_task_status(
                 task_id,
                 final.get("status", "closed"),
@@ -695,6 +754,60 @@ class TaskEngine:
             await self._persist({**dict(s), **merged})
             return merged
 
+        # 评审暂停（设计稿 §6）：ok 后、业务写入前；原生 interrupt 存进度下班，
+        # 重入重发 dispatch 由 A1 缓存吸收；开关关或无断点 = 零变化（R0）。
+        pause_id = None
+        decision = None
+        candidate = (
+            f"{s['task_id']}#{s.get('gen', 1)}:{step_id}:{attempts[step_id]}"
+        )
+        existing = await self.db.get_pause(candidate)
+        # 新断点命中受开关管（R0）；存量 waiting/resuming/done+override 不受
+        # 开关影响（§11/R1：中途关开关不得静默丢弃已裁决 decision）。
+        has_bp = cfg.review_pauses_enabled and await self.db.get_breakpoint(
+            s["task_id"], step_id
+        )
+        # 重入守卫：断点已删但 pause 还在 waiting/resuming → 仍须进 interrupt
+        # 才能收到 Command(resume) 的 decision；done+override 的崩溃重入（P7）
+        # 直接复用已落库 decision，不再暂停。
+        if has_bp or (existing and existing["status"] in ("waiting", "resuming")):
+            pause_id = candidate
+            if existing is None:
+                await self.db.create_pause(
+                    pause_id=pause_id,
+                    task_id=s["task_id"],
+                    gen=s.get("gen", 1),
+                    step_id=step_id,
+                    attempt=attempts[step_id],
+                    mode=f"{stage}:{mode}",
+                    agent_output=outputs[step_id],
+                )
+            decision = interrupt(
+                {
+                    "pause_id": pause_id,
+                    "task_id": s["task_id"],
+                    "step_id": step_id,
+                    "agent_output": outputs[step_id],
+                    "verb": verb,
+                }
+            )
+        elif (
+            existing
+            and existing["status"] == "done"
+            and (existing.get("decision") or {}).get("action") == "override"
+        ):
+            decision = existing["decision"]
+        if decision is not None and decision.get("action") == "override":
+            outputs[step_id] = decision["output"]
+            self._check_output(stage, mode, outputs[step_id], s["task_id"])
+            verb = node_reg.resolve_verb(node, outputs[step_id])
+            route = self._route_for(raw, verb)
+            status = (
+                (route or {}).get("set_status")
+                or node["status_on_success"]
+                or s["status"]
+            )
+
         evidence_count = len(await self.db.evidence(s["task_id"]))
         await self._store_artifacts(s, node, outputs.get(step_id) or {}, status)
         completed = [sid for sid in s.get("completed", []) if sid != step_id] + [step_id]
@@ -734,6 +847,8 @@ class TaskEngine:
                 }
             )
         await self._persist({**dict(s), **merged})
+        if pause_id:
+            await self.db.finish_pause(pause_id)
         return merged
 
     async def _advance(self, s: TaskState) -> dict:

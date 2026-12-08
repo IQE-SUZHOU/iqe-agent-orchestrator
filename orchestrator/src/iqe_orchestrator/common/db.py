@@ -316,6 +316,123 @@ class DB:
             )
         return [dict(r) for r in rows]
 
+    # ---------- 评审暂停（per-task 断点 + 暂停台账；见 migrations/008_review_pauses.sql） ----------
+    async def add_breakpoint(self, task_id: str, step_id: str) -> None:
+        """下断点，幂等 upsert。"""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "insert into review_breakpoints(task_id, step_id) values($1,$2) "
+                "on conflict (task_id, step_id) do nothing",
+                task_id,
+                step_id,
+            )
+
+    async def get_breakpoint(self, task_id: str, step_id: str) -> dict | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select * from review_breakpoints where task_id=$1 and step_id=$2",
+                task_id,
+                step_id,
+            )
+        return dict(row) if row else None
+
+    async def list_breakpoints(self, task_id: str | None = None) -> list[dict]:
+        async with self.pool.acquire() as conn:
+            if task_id is None:
+                rows = await conn.fetch(
+                    "select * from review_breakpoints order by created_at"
+                )
+            else:
+                rows = await conn.fetch(
+                    "select * from review_breakpoints where task_id=$1 "
+                    "order by created_at",
+                    task_id,
+                )
+        return [dict(r) for r in rows]
+
+    async def delete_breakpoint(self, task_id: str, step_id: str) -> bool:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "delete from review_breakpoints where task_id=$1 and step_id=$2 "
+                "returning task_id",
+                task_id,
+                step_id,
+            )
+        return row is not None
+
+    async def create_pause(
+        self,
+        *,
+        pause_id: str,
+        task_id: str,
+        gen: int,
+        step_id: str,
+        attempt: int,
+        mode: str,
+        agent_output: dict,
+    ) -> None:
+        """重入不覆盖已有 decision/status（唯一键 task_id,gen,step_id,attempt）。"""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """insert into review_pauses(pause_id, task_id, gen, step_id, attempt,
+                                             mode, agent_output)
+                   values($1,$2,$3,$4,$5,$6,$7::jsonb)
+                   on conflict (task_id, gen, step_id, attempt) do nothing""",
+                pause_id,
+                task_id,
+                gen,
+                step_id,
+                attempt,
+                mode,
+                json.dumps(agent_output, ensure_ascii=False),
+            )
+
+    async def get_pause(self, pause_id: str) -> dict | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select * from review_pauses where pause_id=$1", pause_id
+            )
+        return dict(row) if row else None
+
+    async def list_pauses(
+        self, status: str | None = None, limit: int = 50
+    ) -> list[dict]:
+        async with self.pool.acquire() as conn:
+            if status is None:
+                rows = await conn.fetch(
+                    "select * from review_pauses order by created_at desc "
+                    "limit $1",
+                    limit,
+                )
+            else:
+                rows = await conn.fetch(
+                    "select * from review_pauses where status=$1 "
+                    "order by created_at desc limit $2",
+                    status,
+                    limit,
+                )
+        return [dict(r) for r in rows]
+
+    async def claim_pause(self, pause_id: str, decision: dict) -> bool:
+        """原子 waiting→resuming，decision 落库后不可变；并发只有一个能赢。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "update review_pauses set status='resuming', decision=$2::jsonb, "
+                "decided_at=now() where pause_id=$1 and status='waiting' "
+                "returning pause_id",
+                pause_id,
+                json.dumps(decision, ensure_ascii=False),
+            )
+        return row is not None
+
+    async def finish_pause(self, pause_id: str) -> None:
+        """业务写入完成后 resuming→done。"""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "update review_pauses set status='done' "
+                "where pause_id=$1 and status='resuming'",
+                pause_id,
+            )
 
     # ---------- stage_runs（编排层唯一写者） ----------
     async def stage_run_open(

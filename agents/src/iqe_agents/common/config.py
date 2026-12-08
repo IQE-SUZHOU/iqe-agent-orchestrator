@@ -129,6 +129,10 @@ class Config:
     ttl_ms: int = field(default_factory=lambda: _i("TTL_MS", 900_000))
     # A3 启动恢复扫描（设计稿 §5.2）：默认关闭，开启后重启时续跑有 checkpoint 的非终态 task
     resume_on_start: bool = field(default_factory=lambda: _b("RESUME_ON_START", False))
+    # 评审暂停（设计稿 §6）：per-task 定点断点，默认关；关闭时断点行被忽略（R0）
+    review_pauses_enabled: bool = field(
+        default_factory=lambda: _b("REVIEW_PAUSES_ENABLED", False)
+    )
 
     # --- 计划层 ---
     plan_mode: str = field(default_factory=lambda: _s("PLAN_MODE", "auto"))  # auto|strict|llm_only

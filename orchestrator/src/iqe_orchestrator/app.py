@@ -27,6 +27,7 @@ from iqe_orchestrator.common.contracts import (
     mode_authority,
     path_matrix,
     stage_modes,
+    validate_stage_contract,
 )
 from iqe_orchestrator.common.db import DB
 from iqe_orchestrator.common.envelope import make_command, now_iso, ulid
@@ -160,6 +161,20 @@ class InjectRequest(BaseModel):
     step_id: str = "x1"
     attempt: int = 1
     publish_times: int = 2
+
+
+class ReviewBreakpointRequest(BaseModel):
+    task_id: str
+    step_id: str
+
+
+class ReviewResumeRequest(BaseModel):
+    """人工决定：confirm 确认原输出 / override 覆盖（output 须过 mode 契约）。"""
+
+    action: str
+    output: dict | None = None
+    actor: str
+    reason: str | None = None
 
 
 class Runtime:
@@ -752,6 +767,100 @@ async def api_task_replay(task_id: str):
 @app.get("/api/tasks/{task_id}/evidence")
 async def api_task_evidence(task_id: str):
     return {"items": await RT.db.evidence(task_id)}
+
+
+# --------------------------------------------------------------------------- 评审暂停
+# 设计与状态码矩阵见 app.md「评审暂停 API」节（设计稿 §6/§7）。
+
+
+def _review_ready() -> tuple[DB, TaskEngine]:
+    if RT.db is None or RT.engine is None:
+        raise HTTPException(503, "评审暂停未就绪（编排层正在启动）")
+    return RT.db, RT.engine
+
+
+@app.post("/api/review-breakpoints", status_code=201)
+async def api_add_review_breakpoint(req: ReviewBreakpointRequest):
+    db, _ = _review_ready()
+    task = await db.get_task(req.task_id)
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    if (task.get("status") or "") in TaskEngine._SCAN_EXCLUDE:
+        raise HTTPException(409, f"task 处于 {task['status']}，不再自动推进，不设断点")
+    progress = task.get("progress") or {}
+    if req.step_id not in {st["id"] for st in progress.get("plan_steps", [])}:
+        raise HTTPException(422, "step_not_in_plan")
+    if req.step_id in (progress.get("completed") or []):
+        raise HTTPException(409, "step_already_completed")
+    await db.add_breakpoint(req.task_id, req.step_id)
+    return {"ok": True, "task_id": req.task_id, "step_id": req.step_id}
+
+
+@app.get("/api/review-breakpoints")
+async def api_list_review_breakpoints(task_id: str | None = None):
+    db, _ = _review_ready()
+    return {"items": await db.list_breakpoints(task_id)}
+
+
+@app.delete("/api/review-breakpoints/{task_id}/{step_id}")
+async def api_delete_review_breakpoint(task_id: str, step_id: str):
+    db, _ = _review_ready()
+    if not await db.delete_breakpoint(task_id, step_id):
+        raise HTTPException(404, "breakpoint_not_found")
+    return {"ok": True}
+
+
+@app.get("/api/review-pauses")
+async def api_list_review_pauses(status: str | None = None, limit: int = 50):
+    db, _ = _review_ready()
+    return {"items": await db.list_pauses(status=status, limit=limit)}
+
+
+@app.post("/api/review-pauses/{pause_id}/resume", status_code=202)
+async def api_resume_review(pause_id: str, req: ReviewResumeRequest):
+    db, engine = _review_ready()
+    pause = await db.get_pause(pause_id)
+    if not pause:
+        raise HTTPException(404, "pause_not_found")
+    if req.action not in ("confirm", "override") or not req.actor.strip():
+        raise HTTPException(422, "action 须为 confirm/override 且 actor 非空")
+    if req.action == "override":
+        if not req.output:
+            raise HTTPException(422, "override 必须携带 output")
+        stage, _, mode = pause["mode"].partition(":")
+        try:
+            # 硬校验：_check_output 是软校验只告警，API 门口必须真拦（422）
+            jsonschema.validate(
+                instance=dict(req.output),
+                schema=validate_stage_contract(stage, "output", mode),
+            )
+        except jsonschema.ValidationError as exc:
+            raise HTTPException(
+                422, f"output_schema_violation: {exc.message[:200]}"
+            ) from exc
+    decision: dict = {"action": req.action, "actor": req.actor, "reason": req.reason}
+    if req.action == "override":
+        decision["output"] = req.output
+    if pause["status"] == "resuming":
+        # 幂等重投递（设计稿 §6.3）：claim 后投递中断/崩溃，同 decision 重试
+        # 用已落库 decision 续跑；不同 decision 409（不可变）。
+        if decision != (pause.get("decision") or {}):
+            raise HTTPException(409, "decision 已落库不可变，仅允许同 decision 重试")
+        task = await db.get_task(pause["task_id"])
+        if not task or task.get("status") != "waiting_review":
+            raise HTTPException(409, "task 非 waiting_review，不重投递")
+        try:
+            await engine.resume_review(pause["task_id"], pause["decision"])
+        except RuntimeError as exc:
+            raise HTTPException(409 if str(exc) == "busy" else 404, str(exc)) from exc
+        return {"status": "resuming", "pause_id": pause_id}
+    if not await db.claim_pause(pause_id, decision):
+        raise HTTPException(409, f"pause 非 waiting（{pause['status']}）或并发未获胜")
+    try:
+        await engine.resume_review(pause["task_id"], decision)
+    except RuntimeError as exc:
+        raise HTTPException(409 if str(exc) == "busy" else 404, str(exc)) from exc
+    return {"status": "resuming", "pause_id": pause_id}
 
 
 # --------------------------------------------------------------------------- 计划 / workflow / DLQ
