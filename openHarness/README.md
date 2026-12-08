@@ -338,7 +338,7 @@ Web profile 的工具是「按 preset 挂载」的（`packages/bundle/web-app/pr
 | [profile/package.http-service.json](/home/amd/dsh_ws/2016_10_08/webops-recipe/profile/package.http-service.json) / [profile/cordis.patch.http-service.yml](/home/amd/dsh_ws/2016_10_08/webops-recipe/profile/cordis.patch.http-service.yml) | HTTP 服务档的 package.json + patch 模板 |
 | [profile/sdk-rows.append.yml](/home/amd/dsh_ws/2016_10_08/webops-recipe/profile/sdk-rows.append.yml) / [profile/tiny-removals.append.yml](/home/amd/dsh_ws/2016_10_08/webops-recipe/profile/tiny-removals.append.yml) | 追加到任意 patch 尾部的两段：base-only 开 SDK 服务 / 再砍 11 行 |
 | **问数**（§11） | [profile/siteops-fetch.mjs](/home/amd/dsh_ws/2016_10_08/webops-recipe/profile/siteops-fetch.mjs)（已含 SQLite/Postgres 只读分支）、[skills/db-ask-data/SKILL.md](/home/amd/dsh_ws/2016_10_08/webops-recipe/skills/db-ask-data/SKILL.md)、[demo-data/ops.db](/home/amd/dsh_ws/2016_10_08/demo-data/ops.db)（3 表演示库） |
-| **精简依赖树**（§12.7） | [scripts/make-lean-tree.sh](/home/amd/dsh_ws/2016_10_08/webops-recipe/scripts/make-lean-tree.sh)——给一个 profile，产出"只含用到的插件"的 `node_modules`（实测 536 包/518 MB → **193 包/80 MB**，工具面仍是 `skill` + `web_fetch`）；实验产物在 `lean-copy-test/`（手工版，跑不通的对照组）与 `lean2/`（脚本版，跑通） |
+| **精简依赖树**（§12.7） | [scripts/make-lean-tree.sh](/home/amd/dsh_ws/2016_10_08/webops-recipe/scripts/make-lean-tree.sh)——给一个 profile，产出"只含用到的插件"的 `node_modules`（实测 536 包/518 MB → **193 包/80 MB**，工具面仍是 `skill` + `web_fetch`）；实验产物当时落在 `lean-copy-test/`（手工版，跑不通的对照组）与 `lean2/`（脚本版，跑通）——**这两棵树 2026-12-08 已清理删除**（数字与结论都记在本节，要重跑就跑那个脚本，约 1 分钟） |
 | 生效副本 | `~/.dsh/profiles/webfetch-min/`、`~/.dsh/profiles/webfetch-{svc,svc2,acp,http,tiny}/`、`~/dsh_ws/skills-webops/{webops-url-protocol,db-ask-data}` |
 
 ---
