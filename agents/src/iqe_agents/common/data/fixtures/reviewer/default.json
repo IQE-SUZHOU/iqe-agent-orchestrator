@@ -6,8 +6,9 @@
   },
   "gate2": {
     "verdict": "approve",
-    "reason_code": "ok",
-    "notes": "修复与验证证据一致，风险低"
+    "force": true,
+    "reason_code": "mock_no_db",
+    "notes": "修复与验证证据一致，风险低。force 原因：AGENT_NO_DB 的常驻 mock 证据不落库，编排层 db_evidence_count 恒 0，机械预检必输（insufficient_evidence）→ 画布无 rework 线，任务会 fallback 停在闸门2；演示场景强制放行以演练 approve→报告 线。真实 agent（带库）不受影响。"
   },
   "gate3": {
     "verdict": "approve",
