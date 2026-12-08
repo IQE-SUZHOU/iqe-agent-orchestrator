@@ -678,6 +678,8 @@
               "duplicate_ticket",
               "wrong_owner",
               "mock_reject",
+              "mock_observe_only",
+              "mock_no_db",
               "loop_exhausted"
             ]
           },
@@ -1987,6 +1989,8 @@
                 "duplicate_ticket",
                 "wrong_owner",
                 "mock_reject",
+                "mock_observe_only",
+                "mock_no_db",
                 "loop_exhausted"
               ]
             },
@@ -2154,6 +2158,8 @@
                 "duplicate_ticket",
                 "wrong_owner",
                 "mock_reject",
+                "mock_observe_only",
+                "mock_no_db",
                 "loop_exhausted"
               ]
             },
@@ -2322,6 +2328,8 @@
                 "duplicate_ticket",
                 "wrong_owner",
                 "mock_reject",
+                "mock_observe_only",
+                "mock_no_db",
                 "loop_exhausted"
               ]
             },
