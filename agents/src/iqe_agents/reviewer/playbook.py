@@ -321,7 +321,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
             "task_id": task_id,
             "gate": gate,
             "verdict": verdict,
-            "decision": decision,
+            **({"decision": decision} if gate == "gate1" else {}),
             "reason_code": reason_code,
             "loop_seq": loop_seq,
             "checks_failed": [c["id"] for c in checks if not c["pass"]],
@@ -336,7 +336,7 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
                 "task_id": task_id,
                 "gate": gate,
                 "verdict": verdict,
-                "decision": decision,
+                **({"decision": decision} if gate == "gate1" else {}),
                 "loop_seq": loop_seq,
             }
         },
@@ -346,7 +346,9 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
         "task_id": task_id,
         "gate": gate,
         "verdict": verdict,
-        "decision": decision,
+        # decision 是闸门 1 独有的分流语义（internal/external/none）；
+        # gate2/3 曾经无差别带出恒为 "none" 的该字段，误导 UI 读成「gate1 判了 none」（2026-12-08 修）。
+        **({"decision": decision} if gate == "gate1" else {}),
         "reason_code": reason_code,
         "requested_info": requested[:10],
         "checks": checks[:20],

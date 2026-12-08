@@ -87,8 +87,8 @@ async def _check(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
         "is_regression": bool(is_regression),
         "baseline": baseline,
         "change_window": window,
-        "bisected": False,
-        "guilty_patch": None,
+        # bisected/guilty_patch 属于 6c 二分语义，check 曾带出恒 false/null 的占位值
+        # 被观测统计固化进契约 required（2026-12-08 修，见 golden 清洗与 gen_modes_detail）。
         "candidates": candidates,
         "evidence": list(ctx.refs),
         "notes": notes[:10],
@@ -144,7 +144,7 @@ async def _bisect(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
     return {
         "task_id": task_id,
         "mode": "bisect",
-        "is_regression": True if patch else None,
+        # is_regression 是 5b check 的判定字段；bisect 只回答 guilty_patch（2026-12-08 修）
         "baseline": src.get("baseline"),
         "change_window": src.get("change_window"),
         "bisected": bool(patch),
