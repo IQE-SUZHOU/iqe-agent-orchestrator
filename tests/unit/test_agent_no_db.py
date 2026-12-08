@@ -69,3 +69,21 @@ def test_evidence_still_writes_db_when_db_present():
     assert uri == "ev-1"
     assert db.calls[0]["kind"] == "scan_result" and db.calls[0]["scan_id"] == "sc-1"
     assert "body" not in ctx.refs[0]
+
+
+def test_task_report_degrades_without_db():
+    """线上实测踩过的坑（2026-12-08）：reporting 剧本原本直读 ctx.db——
+    无库时必须走降级路径且输出仍满足 subtask 契约，否则任务停在 blocked。"""
+    from iqe_agents.reporting.playbook import handler
+
+    ctx = Ctx(
+        stage="reporting",
+        env={"task_id": "t-1", "payload": {"mode": "subtask", "input": {"task_id": "t-1", "day": "2026-12-08"}}},
+        scenario="default",
+        db=None,
+        fixtures=Fixtures(),
+    )
+    out = asyncio.run(handler(ctx))
+    assert out["task_id"] == "t-1" and out["day"] == "2026-12-08"
+    assert out["kb_writes"] == [] and isinstance(out["metrics"], dict)
+    assert "AGENT_NO_DB" in out["report_md"] and out["metrics"]["degraded"] == "agent_no_db"

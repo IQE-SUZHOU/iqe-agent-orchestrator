@@ -8,7 +8,7 @@
 #
 # 用法：
 #   bash deploy/verify_agents_local.sh                 # 默认 dev 环境（172.31.0.3）
-#   NS=ci-triage-red AMQP_PORT=30972 BASE=http://172.31.0.3:30980 bash deploy/verify_agents_local.sh
+#   NS=ci-triage-red VERIFY_AMQP_PORT=30972 BASE=http://172.31.0.3:30980 bash deploy/verify_agents_local.sh
 #   SKIP=monitor.scan bash deploy/verify_agents_local.sh    # 只跳个别 mode（联调减面）
 #
 # 安全口径：扫描不带 pipelines 参数 = mock feed，绝不触发 Jenkins 构建。
@@ -23,8 +23,8 @@ export PYTHONPATH="$PYPATH"   # 脚本内所有 python（含 mode 清单读取�
 NODE="${NODE:-172.31.0.3}"
 NS="${NS:-ci-triage}"
 BASE="${BASE:-http://$NODE:30680}"
-AMQP_HOST="${AMQP_HOST:-$NODE}"
-AMQP_PORT="${AMQP_PORT:-30672}"
+VERIFY_AMQP_HOST="${VERIFY_AMQP_HOST:-$NODE}"
+VERIFY_AMQP_PORT="${VERIFY_AMQP_PORT:-30672}"
 VHOST="${VHOST:-ci}"
 CLOSE_TIMEOUT_S="${CLOSE_TIMEOUT_S:-240}"
 SKIP="${SKIP:-}"
@@ -45,7 +45,7 @@ die() { log "FATAL: $*"; exit 1; }
 [[ -x "$PY" ]] || die "找不到 $PY（需要仓库 ../.venv；CI 工作区没有 venv 时在开发机上手动跑）"
 [[ -d "$REPO/agents/src/iqe_agents" ]] || die "仓库里没有 agents 包，验证无从谈起"
 
-log "目标环境：BASE=$BASE AMQP=$AMQP_HOST:$AMQP_PORT vhost=$VHOST ns=$NS（agent 只连 MQ，无 PG）"
+log "目标环境：BASE=$BASE AMQP=$VERIFY_AMQP_HOST:$VERIFY_AMQP_PORT vhost=$VHOST ns=$NS（agent 只连 MQ，无 PG）"
 
 # 1) 编排层活着才值得测消费
 curl -fsS -m 10 --noproxy '*' "$BASE/readyz" >/dev/null 2>&1 || die "$BASE/readyz 不通"
@@ -75,7 +75,7 @@ for line in "${MODE_LINES[@]}"; do
   port=$((18100 + I))   # 本机 18101..：避开 8101..，不和本地 dev_console 栈撞车
   nohup env PYTHONPATH="$PYPATH" AGENT_NO_DB=1 \
     AGENT_MODE="$mode" SVC="verify-$mk" MOCK_SCENARIO=default LOG_LEVEL=info \
-    AMQP_URL="amqp://ci_agent_${stage}_${mode}:${EPASS}@${AMQP_HOST}:${AMQP_PORT}/${VHOST}" \
+    AMQP_URL="amqp://ci_agent_${stage}_${mode}:${EPASS}@${VERIFY_AMQP_HOST}:${VERIFY_AMQP_PORT}/${VHOST}" \
     HTTP_PORT="$port" "$PY" -m "iqe_agents.${stage}.main" >"$RUN_DIR/$mk.log" 2>&1 &
   PIDS+=("$!")
   STARTED+=("$mk")
@@ -102,7 +102,7 @@ log "✓ 消费挂载：线上 q.agent.* 消费者合计 $CSUM"
 
 # 5) 触发一轮 mock feed 扫描（不带 pipelines），等闭环
 SCAN_JSON=$(curl -fsS -m 60 --noproxy '*' -XPOST -H 'content-type: application/json' -d '{}' "$BASE/api/scan")
-CREATED=$(echo "$SCAN_JSON" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("tasks_created", 0))' 2>/dev/null)
+CREATED=$(echo "$SCAN_JSON" | "$PY" -c 'import json,sys; d=json.load(sys.stdin); print((d.get("counts") or {}).get("tasks_created", 0))' 2>/dev/null)
 (( ${CREATED:-0} >= 1 )) || die "扫描没建任务：$SCAN_JSON"
 log "✓ 扫描入队：tasks_created=$CREATED"
 
