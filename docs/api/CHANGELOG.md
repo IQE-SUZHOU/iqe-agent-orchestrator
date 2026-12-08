@@ -7,6 +7,74 @@
 
 ---
 
+## 未发布（MQ 消息 payload 两段式：orchestrator 区 / agent 区）— 目标 `v2.0.0`（与任务标识换代同批发布）
+
+> 分支：`feature/jsd_contract_format_v3`。格式声明的权威真源是 `stage-contracts.json` 顶层 `x-payload-format` 键；
+> 包/拆各一个边界单点：[common/envelope.py](../../orchestrator/src/iqe_orchestrator/common/envelope.py) 的
+> `wrap_input/unwrap_input/wrap_output/unwrap_output`。
+> **一句话**：MQ 上的 `payload.input` / `payload.output` 换成 `{orchestrator:…, agent:…}` 两段式；
+> 进程内部（graph/handler）与台账（`stage_runs.output`、probe 响应）**仍是扁平业务字段**——两段式止步于 MQ。
+> 入参宽进（业务字段按需填写，偏差只回显 advisory），出参严出（出参契约继续硬校验 + 回显一致性硬比对）。
+
+### ⚠️ BREAKING
+
+| # | 变更 | 细节 | 前端/外部动作 |
+|---|---|---|---|
+| B10 | ⚠️ MQ 命令消息 `payload.input` 换两段式 | 形状：`{"mode": …, "input": {"orchestrator": {"task_id"（必填，须与信封一致）, "run_id"?, "step_id"?, "attempt"?, "scenario_hint"?}, "agent": {业务字段，按需}}}`。包装单点在 `make_command`：扁平 input 自动包；显式两段式原样透传；非 dict 的坏 input 不包、留给 agent 硬拒。agent 侧拆包后才交给 handler；切换窗口的旧形状消息宽松接受并计数（`ci_payload_legacy_input_total`） | 自编消息 / 外部探针要按新形状发；页面、台账、graph 不用改 |
+| B11 | ⚠️ MQ 结果消息 `payload.output` 换两段式（带**回显**） | agent 发结果前包成 `{orchestrator:{task_id, step_id, attempt, produced_by, duration_ms}, agent:{结论字段}}`；编排层拆包后落库——`stage_runs.output`、`/api/dev/agents/{stage}/send` 回执的 `output`、graph state 与旧版完全同形。回显 `task_id` 与信封不一致 = 串线：结果被 nack 进 DLQ（台账 reason 走 x-death 定性 `consumer_rejected`，编排日志 `result_echo_mismatch`，计数 `ci_result_echo_mismatch_total`） | 消费 `q.audit.results` 的外部探针要拆包（audit 镜像的是原始 wire 信封） |
+| B12 | ⚠️ `POST /api/dev/agents/{stage}/send` 校验语义收窄 + 200 响应换键 | **422 只剩硬类**：mode 不属于该 stage、契约文档不可用（`contract_errors` 仍只出现在 422）。业务字段（agent 区）与 hint 契约不符**不再拦**：200 照投，回执新增 `advisory_warnings: [{path,message}]`（agent 侧处理同一条数据并计 `ci_input_contract_advisories_total`）。`skip_validation` 新语义：跳过 advisory 对照，**不豁免硬类**。`input` 允许直接给两段式（`orchestrator` 故意写错就能演练 agent 硬拒收） | `MockSendResult.contract_errors` 只可能来自 422；200 读新键 `advisory_warnings`；`DebugPage.vue` 已改（advisory 标黄、本机不再拦截发送） |
+| B13 | ⚠️ `POST /api/ops/inject` 的 `bad_payload` 演练机制换硬类，DLQ 原因文本变 | 旧机制（空 input → 契约拒收 → `reason=contract_violation…`）随入参 advisory 化失效。新机制：投一条 `orchestrator.task_id` 故意与信封不一致的两段式 → agent 硬拒收 → nack → DLQ，`reason=orchestrator_task_mismatch: 下发回显 task_id=… 与信封 task_id=… 不一致`。`bad_command`（unroutable）与 `duplicate_command` 不变 | DLQ 面板 / 演练脚本不要断言旧 reason 前缀 |
+
+### 🆕 ADDED（DLQ reason 新枚举 + 计数）
+
+- DLQ `reason` 新增：`orchestrator_task_mismatch`（下发回显与信封不一致）、`missing_orchestrator`（wire 形状但缺 orchestrator 区）。
+  旧 `contract_violation` 保留给**旧形状在途消息**的定性（切换窗口口径）。
+- 新计数：`ci_input_contract_advisories_total`（agent）、`ci_payload_legacy_input_total` / `ci_payload_legacy_result_total`（切换窗口流量）、
+  `ci_result_echo_mismatch_total` / `ci_result_echo_missing_total`（编排）。
+
+### 📝 DOCS（同批）
+
+- 架构文档 [02-消息总线与消息契约.md](../architecture/02-消息总线与消息契约.md) 增「payload 两段式」节；
+  [07-通信契约总表.md](../architecture/07-通信契约总表.md) 的 input/output 表按新口径重写；
+  [web-ui/docs/debug-send-api.md](../../web-ui/docs/debug-send-api.md) 按 422-硬类/advisory 语义更新。
+- `stage-contracts.json` 新增顶层 `x-payload-format` 声明键。**字段契约本身没动**（业务 input/output 的 schema 原样），
+  所以 `make contract-version` 判定「有效字段契约没有变化，不发新版本」——这是预期结果，不是漏盖戳。
+- **agent 设置页样例数据（包内 `mode_samples/` 12 对 input/output JSON）按当前架构迁移 id 口径**：
+  链路 `task_id` 换三段式、`scan_id` 换裸 ULID、`obs_id` 换 `obs-<scan_id>-<build>`（旧 `demo-task-external` /
+  `scan-demo-*` 全部退役）。当时口径「样例本体保持扁平」已被本批末节 **两段式口径改版** 取代。
+  新增钉子测试 `tests/contract/test_mode_samples.py`，`web-ui/src/data/agent-contracts.ts`
+  离线兜底与 `web-ui/docs/agent-contracts-api.md` 同步（顺带修掉文档里残留的 `case_id` 上上代口径）。
+- `openapi.snapshot.json` 本批刷新（`make api-audit-update`）。
+
+### ♻️ COMPAT（同批追加：agent 设置页样例改「完整 MQ 报文」两段式存储）
+
+- **样例本体口径反转**：包内 `mode_samples/` 12 对 JSON 与前端离线兜底改为两段式——
+  `{"orchestrator": {"task_id"}, "agent": {业务字段}}`（output 的 orchestrator 区多带 `produced_by + duration_ms` 回显）。
+  **字段契约与执行路径没有任何变化**（`stage-contracts.json`、agent 运行时、dispatch 零改动，契约账本继续不盖戳）；
+  变的只是「设置页/接口展示的样例内容」：`GET /api/agents/contracts` 的 `input/output/custom_*/sample_*` 键值随存随取。
+- `POST /api/agents/contracts/validate` 与 `PUT …/{mode_key}/{direction}` 门两段式感知：`orchestrator` 区只硬校验
+  `task_id` 非空字符串（`run_id / step_id / attempt / scenario_hint / produced_by / duration_ms` 出现时核查类型）；
+  `agent` 区按字段表核（错误路径带 `$.agent.` 前缀）；**旧扁平形状的存量定制依旧合法**，无需被迫迁移。
+- 「点我试试」试投补强（纯前端）：发送前把 `orchestrator.task_id` 换成新的 `mock-…` 信封 id（每次真投都换，
+  顺带避开 agent 幂等去重的 timeout 假象）；手改过的业务 `task_id`（如 reporting 指真实台账任务）保留不覆盖。
+- 钉子测试重定义：`tests/contract/test_mode_samples.py` 12 mode × 4 关（样例本身即合法 wire / agent 区 advisory
+  零告警 / output 的 agent 区过硬契约 / 回显区完整且与 input 同链）；`orchestrator/tests/test_agents_api.py`
+  新增两段式与半壳拒收用例。
+
+### ♻️ COMPAT（同批追加：保存门放宽——硬校验只保留两段式 + orchestrator.task_id）
+
+- `POST /api/agents/contracts/validate` 与 `PUT …/{mode_key}/{direction}` 的**保存门**只硬拦两条：
+  ① content 必须两段式（`orchestrator`/`agent` 两区都存在且为对象）；② `orchestrator.task_id` 非空字符串。
+  不过即 422。其余（agent 区缺必填/类型/枚举/未知字段；orchestrator 区上下文键的未知键与类型偏差）
+  全部降为 **advisory**：保存成功，响应回显 `advisory_warnings: [{path, message}]`（validate 响应同时新增该键）。
+- 扁平形状的 content 不能再保存（缺两段式结构 → 422，提示「可点恢复默认」）；**库里旧扁平 custom 仍可读、
+  页面仍兼容显示**，只是再保存要转成两段式。
+- 依据：定制内容不进执行路径（agent 出参校验、路由 verb 策略、画布字段白名单都读 `stage-contracts.json`）。
+  **运行时检测逻辑零改动**——mock-send 预检、agent 出入参硬校验、DLQ 定性口径全部不变。
+- 页面：保存成功但有业务偏离 → 黄条「已保存（v…），但 N 处与契约字段表有出入」；编辑器黄条不变（advisory 提示）。
+
+---
+
 ## 未发布（任务标识换代：取消两级 taskid · 信封 v2）— 目标 `v2.0.0`
 
 > 代码节点：`364b5b8` 「P0.5 任务标识换代：取消 subtask 二级概念，taskid 三段式一把尺」（提交原文里的 subtask 指被取消的历史二级概念；含库内迁移 `migrations/007_single_task_id.sql`），

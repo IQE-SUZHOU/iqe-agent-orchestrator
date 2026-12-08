@@ -23,34 +23,34 @@
     <div class="brand">
       <span class="brand-glyph">◈</span>
       <div class="brand-text">
-        <h1>CI 消息流转 · 星际驿站</h1>
-        <p>12 AGENT · 一收一发 · 实时投递可视化</p>
+        <h1 data-i18n="top.title">CI 消息流转 · 星际驿站</h1>
+        <p data-i18n="top.subtitle">12 AGENT · 一收一发 · 实时投递可视化</p>
       </div>
     </div>
     <div class="top-metrics">
-      <div class="tm"><span class="tm-k">在途</span><span class="tm-v" id="tm-flight">0</span></div>
-      <div class="tm"><span class="tm-k">已投递</span><span class="tm-v" id="tm-done">0</span></div>
-      <div class="tm"><span class="tm-k">死信</span><span class="tm-v danger" id="tm-dlq">0</span></div>
+      <div class="tm"><span class="tm-k" data-i18n="top.inFlight">在途</span><span class="tm-v" id="tm-flight">0</span></div>
+      <div class="tm"><span class="tm-k" data-i18n="top.delivered">已投递</span><span class="tm-v" id="tm-done">0</span></div>
+      <div class="tm"><span class="tm-k" data-i18n="top.dlq">死信</span><span class="tm-v danger" id="tm-dlq">0</span></div>
       <div class="tm"><span class="tm-k">FPS</span><span class="tm-v" id="tm-fps">--</span></div>
     </div>
     <div class="top-actions">
-      <span class="src-badge" id="src-badge">模拟引擎</span>
+      <span class="src-badge" id="src-badge" data-i18n="src.sim">模拟引擎</span>
       <span class="src-note" id="src-note"></span>
       <span class="clock" id="clock">--:--:--</span>
-      <button class="icon-btn" id="btn-sound" title="声音开关" aria-pressed="true">♪</button>
-      <button class="icon-btn" id="btn-fullscreen" title="全屏">⛶</button>
+      <button class="icon-btn" id="btn-sound" data-i18n-title="top.sound" title="声音开关" aria-pressed="true">♪</button>
+      <button class="icon-btn" id="btn-fullscreen" data-i18n-title="top.fullscreen" title="全屏">⛶</button>
     </div>
   </header>
 
   <!-- 左侧：12 个办公室 -->
   <aside id="rail" class="panel">
     <div class="panel-head">
-      <h2>办公室 · 收发队列</h2>
-      <button class="mini-btn" id="btn-rail-toggle" title="收起">‹</button>
+      <h2 data-i18n="rail.title">办公室 · 收发队列</h2>
+      <button class="mini-btn" id="btn-rail-toggle" data-i18n-title="rail.collapse" title="收起">‹</button>
     </div>
     <div class="rail-legend">
-      <span><i class="dot in"></i>收件 q.agent.*</span>
-      <span><i class="dot out"></i>发件 ci.result.*</span>
+      <span><i class="dot in"></i><span data-i18n="rail.legendIn">收件 q.agent.*</span></span>
+      <span><i class="dot out"></i><span data-i18n="rail.legendOut">发件 ci.result.*</span></span>
     </div>
     <div id="agent-list" class="scroll"></div>
   </aside>
@@ -58,14 +58,14 @@
   <!-- 右侧：KPI + 事件流 -->
   <aside id="side" class="panel">
     <div class="panel-head">
-      <h2>流转事件</h2>
-      <button class="mini-btn" id="btn-side-toggle" title="收起">›</button>
+      <h2 data-i18n="side.title">流转事件</h2>
+      <button class="mini-btn" id="btn-side-toggle" data-i18n-title="rail.collapse" title="收起">›</button>
     </div>
     <div class="kpis">
-      <div class="kpi"><span class="kpi-v" id="kpi-rate">0</span><span class="kpi-k">件 / 分钟</span></div>
-      <div class="kpi"><span class="kpi-v" id="kpi-latency">--</span><span class="kpi-k">平均端到端</span></div>
-      <div class="kpi"><span class="kpi-v" id="kpi-tasks">—</span><span class="kpi-k">任务数</span></div>
-      <div class="kpi"><span class="kpi-v" id="kpi-cases">0</span><span class="kpi-k" id="kpi-cases-k">活跃子任务</span></div>
+      <div class="kpi"><span class="kpi-v" id="kpi-rate">0</span><span class="kpi-k" data-i18n="side.rateUnit">件 / 分钟</span></div>
+      <div class="kpi"><span class="kpi-v" id="kpi-latency">--</span><span class="kpi-k" data-i18n="side.avgLatency">平均端到端</span></div>
+      <div class="kpi"><span class="kpi-v" id="kpi-tasks">—</span><span class="kpi-k" data-i18n="side.tasks">任务数</span></div>
+      <div class="kpi"><span class="kpi-v" id="kpi-cases">0</span><span class="kpi-k" id="kpi-cases-k" data-i18n="side.activeSubtasks">活跃子任务</span></div>
     </div>
     <div id="event-log" class="scroll"></div>
   </aside>
@@ -74,38 +74,38 @@
   <div id="drawer" class="hidden">
     <div class="drawer-head">
       <div>
-        <h3 id="drawer-title">办公室</h3>
+        <h3 id="drawer-title" data-i18n="drawer.title">办公室</h3>
         <p id="drawer-sub">--</p>
       </div>
       <button class="mini-btn" id="btn-drawer-close">✕</button>
     </div>
     <div class="drawer-body">
       <div class="queue-card in">
-        <span class="q-label">收件室</span>
+        <span class="q-label" data-i18n="drawer.inRoom">收件室</span>
         <code id="drawer-qin">q.agent.--</code>
-        <span class="q-depth" id="drawer-in-depth">0 件等待</span>
+        <span class="q-depth" id="drawer-in-depth" data-i18n="drawer.inDepthZero">0 件等待</span>
       </div>
       <div class="queue-card out">
-        <span class="q-label">发件室</span>
+        <span class="q-label" data-i18n="drawer.outRoom">发件室</span>
         <code id="drawer-qout">q.reply.--</code>
-        <span class="q-depth" id="drawer-out-depth">0 件已发</span>
+        <span class="q-depth" id="drawer-out-depth" data-i18n="drawer.outDepthZero">0 件已发</span>
       </div>
       <div class="queue-card broker">
-        <span class="q-label">Broker 真值</span>
-        <code id="drawer-broker">未接入</code>
-        <span class="q-depth" id="drawer-broker-note">后端没给 broker 数据时这里不会编数</span>
+        <span class="q-label" data-i18n="drawer.broker">Broker 真值</span>
+        <code id="drawer-broker" data-i18n="drawer.notWired">未接入</code>
+        <span class="q-depth" id="drawer-broker-note" data-i18n="drawer.brokerNote">后端没给 broker 数据时这里不会编数</span>
       </div>
       <div class="queue-card ids">
-        <span class="q-label">在办归属</span>
-        <code id="drawer-task-row">任务 --</code>
-        <span class="q-depth" id="drawer-batch">批次 legacy</span>
+        <span class="q-label" data-i18n="drawer.ownership">在办归属</span>
+        <code id="drawer-task-row" data-i18n="drawer.taskZero">任务 --</code>
+        <span class="q-depth" id="drawer-batch" data-i18n="drawer.batch">批次 legacy</span>
       </div>
       <div class="drawer-stats">
-        <div><span id="drawer-processed">0</span><em>已处理</em></div>
-        <div><span id="drawer-status">空闲</span><em>状态</em></div>
+        <div><span id="drawer-processed">0</span><em data-i18n="drawer.statsProcessed">已处理</em></div>
+        <div><span id="drawer-status" data-i18n="st.idle">空闲</span><em data-i18n="drawer.statsStatus">状态</em></div>
         <div><span id="drawer-mode">--</span><em>mode</em></div>
       </div>
-      <h4>最近动态</h4>
+      <h4 data-i18n="drawer.recent">最近动态</h4>
       <div id="drawer-events" class="scroll"></div>
     </div>
   </div>
@@ -113,77 +113,90 @@
   <!-- 底部控制台 -->
   <footer id="dock">
     <div class="dock-group">
-      <button class="dock-btn primary" id="btn-play">⏸ 暂停</button>
-      <button class="dock-btn" id="btn-inject">✚ 注入案件</button>
-      <button class="dock-btn danger" id="btn-poison">☠ 毒消息</button>
+      <button class="dock-btn primary" id="btn-play" data-i18n="dock.pause">⏸ 暂停</button>
+      <button class="dock-btn" id="btn-inject" data-i18n="dock.inject">✚ 注入案件</button>
+      <button class="dock-btn danger" id="btn-poison" data-i18n="dock.poison">☠ 毒消息</button>
     </div>
     <div class="dock-group">
-      <label class="dock-ctl">速度
+      <label class="dock-ctl"><span data-i18n="dock.speed">速度</span>
         <input type="range" id="ctl-speed" min="0.25" max="4" step="0.25" value="1" />
         <output id="out-speed">1×</output>
       </label>
-      <label class="dock-ctl">注入率
+      <label class="dock-ctl"><span data-i18n="dock.spawnRate">注入率</span>
         <input type="range" id="ctl-spawn" min="0" max="12" step="1" value="4" />
         <output id="out-spawn">4 /分</output>
       </label>
-      <label class="dock-ctl">泛光
+      <label class="dock-ctl"><span data-i18n="dock.bloom">泛光</span>
         <input type="range" id="ctl-bloom" min="0" max="2" step="0.1" value="0.35" />
         <output id="out-bloom">0.35</output>
       </label>
     </div>
     <div class="dock-group">
-      <label class="dock-ctl">场景
+      <label class="dock-ctl"><span data-i18n="dock.scenario">场景</span>
         <select id="ctl-scenario">
-          <option value="mixed">随机混合</option>
-          <option value="external">外部缺陷</option>
-          <option value="internal">内部回归</option>
-          <option value="known">已知问题</option>
-          <option value="infra">基础设施抖动</option>
+          <option value="mixed" data-i18n="scen.mixed">随机混合</option>
+          <option value="external" data-i18n="scen.external">外部缺陷</option>
+          <option value="internal" data-i18n="scen.internal">内部回归</option>
+          <option value="known" data-i18n="scen.known">已知问题</option>
+          <option value="infra" data-i18n="scen.infra">基础设施抖动</option>
         </select>
       </label>
-      <label class="dock-ctl">视角
+      <label class="dock-ctl"><span data-i18n="dock.camera">视角</span>
         <select id="ctl-camera">
-          <option value="orbit">全景环绕</option>
-          <option value="top">俯瞰</option>
-          <option value="follow">跟随驿使</option>
-          <option value="cine">电影漫游</option>
+          <option value="orbit" data-i18n="cam.orbit">全景环绕</option>
+          <option value="top" data-i18n="cam.top">俯瞰</option>
+          <option value="follow" data-i18n="cam.follow">跟随驿使</option>
+          <option value="cine" data-i18n="cam.cine">电影漫游</option>
         </select>
       </label>
-      <label class="dock-ctl">画质
+      <label class="dock-ctl"><span data-i18n="dock.quality">画质</span>
         <select id="ctl-quality">
-          <option value="high">高</option>
-          <option value="medium" selected>中</option>
-          <option value="low">低</option>
+          <option value="high" data-i18n="qual.high">高</option>
+          <option value="medium" selected data-i18n="qual.medium">中</option>
+          <option value="low" data-i18n="qual.low">低</option>
         </select>
       </label>
     </div>
     <div class="dock-group toggles">
-      <label class="dock-toggle"><input type="checkbox" id="ctl-labels" checked /><span>门牌</span></label>
-      <label class="dock-toggle"><input type="checkbox" id="ctl-roads" checked /><span>路网</span></label>
-      <label class="dock-toggle"><input type="checkbox" id="ctl-grid" checked /><span>地网</span></label>
-      <button class="dock-btn" id="btn-reset">↺ 重置</button>
-      <button class="dock-btn" id="btn-shot">⬇ 截图</button>
+      <label class="dock-toggle"><input type="checkbox" id="ctl-labels" checked /><span data-i18n="dock.labels">门牌</span></label>
+      <label class="dock-toggle"><input type="checkbox" id="ctl-roads" checked /><span data-i18n="dock.roads">路网</span></label>
+      <label class="dock-toggle"><input type="checkbox" id="ctl-grid" checked /><span data-i18n="dock.grid">地网</span></label>
+      <button class="dock-btn" id="btn-reset" data-i18n="dock.reset">↺ 重置</button>
+      <button class="dock-btn" id="btn-shot" data-i18n="dock.shot">⬇ 截图</button>
     </div>
   </footer>
 
-  <div id="hint">拖拽旋转 · 滚轮缩放 · 点击办公室查看详情</div>
+  <div id="hint" data-i18n="dock.hint">拖拽旋转 · 滚轮缩放 · 点击办公室查看详情</div>
   <div id="fatal" class="hidden">
-    <h2>三维引擎未能加载</h2>
-    <p>本页通过 CDN 加载 three.js（cdn.jsdelivr.net）。请检查网络后刷新；离线环境可将 three 模块放到本地并修改 index.html 的 importmap。</p>
+    <h2 data-i18n="fatal.title">三维引擎未能加载</h2>
+    <p data-i18n="fatal.body">本页通过 CDN 加载 three.js（cdn.jsdelivr.net）。请检查网络后刷新；离线环境可将 three 模块放到本地并修改 index.html 的 importmap。</p>
   </div>
 </div>
 <script>
-/* 启动看门狗：CDN / WebGL 失败时给出可见提示，不留白屏 */
+/* 启动看门狗：CDN / WebGL 失败时给出可见提示，不留白屏。
+   语言自己判一遍：模块脚本没起来时，i18n.js 也拿不到。 */
+window.__bigscreenEn = (function () {
+  try {
+    var q = new URLSearchParams(location.search).get("lang");
+    if (q === "zh" || q === "en") return q === "en";
+    return localStorage.getItem("iqe.ui.lang") === "en";
+  } catch (e) { return false; }
+})();
 window.addEventListener("error", function (e) {
   if (!window.__bigscreenBooted && e.message) {
     var f = document.getElementById("fatal");
     f.classList.remove("hidden");
-    f.querySelector("p").textContent = "加载失败：" + e.message;
+    f.querySelector("p").textContent = (window.__bigscreenEn ? "Failed to load: " : "加载失败：") + e.message;
   }
 }, true);
 setTimeout(function () {
   if (!window.__bigscreenBooted) document.getElementById("fatal").classList.remove("hidden");
 }, 9000);
+</script>
+<script type="module">
+/* 先把静态文案铺一遍：three.js 拉不下来时，页面至少还是当前语言 */
+import { applyStatic } from "./js/i18n.js";
+applyStatic();
 </script>
 <script type="module" src="js/main.js"></script>
 </body>

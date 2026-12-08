@@ -1,10 +1,12 @@
 # 模拟投递接口契约（「点我试试」页）
 
-> **状态（2026-12-02 更新）：后端已实现并上线 dev 集群**（`app.py` 的 `api_mock_send`：先契约校验、
-> 落 mock task、投递命令、等回程、回读 evidence/stage_runs）。前端 `DebugPage.vue` 已改为
-> **Agent 模拟投递列表 + 配置弹层**（版式对齐 Event Bus 页）：点模式行 → 编输入 → 真投 → 看回执；
-> 「接口未接入」的兜底文案与「缺的接口」说明卡已随之下线。实测
-> `POST /api/dev/agents/monitor/send`（mode=scan + 后端样例输入）→ `status=ok · evidence_rows=1 · 463ms`。
+> **状态（2026-12-07 更新，payload 两段式 v3 批次）：校验语义已换**——422 只剩硬类
+> （mode 归属 / 契约文档不可用），业务 input 字段**按需填写**：偏差照投，200 回执带
+> `advisory_warnings`（本机 `validateMockInput` 同步改为只出 warn）。
+> 历史实现口径（2026-12-02「先契约校验、不通过 422 不投」）见 §1 与 `docs/api/CHANGELOG.md` 的 B12。
+> 前端 `DebugPage.vue`：点模式行 → 编输入 → 真投 → 看回执；advisory 在回执卡里标黄。实测
+> `POST /api/dev/agents/monitor/send`（mode=scan + 缺 `scan_id` 的输入）→ `status=ok · evidence_rows=1 ·
+> advisory_warnings=[…"'scan_id' is a required property"]`。
 
 ## 1. 为什么需要它（实测依据，2026-11-30）
 
@@ -25,15 +27,16 @@ Failed validating 'const' in schema['properties']['mode']: {'const': 'scan'}
 On instance['mode']: 'monitor.scan'
 ```
 
-两个坑，接口设计必须避开：
+两个坑，接口设计必须避开（v3 后第 2 条的含义变了，标注在括号里）：
 
 1. `payload.mode` 要的是**模式短名**（`scan` / `classify` / `gate1`），不是 `monitor.scan`；
-   `make_command(...)` 的 `action` 与 `payload["mode"]` 都吃短名（见 `app.py: api_inject`）。
-2. `payload.input` 必须满足该模式的 `required_input`（`monitor.scan` 要 `lookback`、`scan_id`），
-   否则 agent 侧 `runtime.py` 的 `validate_stage_contract` 直接 nack 进 DLQ。
+   `make_command(...)` 的 `action` 与 `payload["mode"]` 都吃短名（见 `app.py: api_inject`）。这条不变，且仍是硬类。
+2. ~~`payload.input` 必须满足该模式的 `required_input`，否则 agent 侧直接 nack 进 DLQ~~——
+   **v3 起业务字段（agent 区）按需填写**：缺 hint 必填只产生 advisory（照投照处理）；
+   能让消息进 DLQ 的只剩硬类：mode 归属、input 非对象、`orchestrator.task_id` 与信封不一致。
 
 `/api/ops/inject` 的定位是「故意发坏消息，演练 DLQ 与幂等」，保持不变；本接口是「发一条你指定的
-合法模拟数据，看 agent 接不接、接了产出什么」。两者职责分开，互不影响现有回归测试。
+模拟数据，看 agent 接不接、接了产出什么」。两者职责分开，互不影响现有回归测试。
 
 ## 2. 接口
 
@@ -45,44 +48,51 @@ On instance['mode']: 'monitor.scan'
 
 ```jsonc
 {
-  "mode": "scan",                      // 模式短名；全名 monitor.scan 会被契约拒收
-  "input": { "scan_id": "scan-9f2c1a", "lookback": "24h" },  // 调用方给的 payload
+  "mode": "scan",                      // 模式短名；全名 monitor.scan 会被拒收（硬类 → 422）
+  "input": { "scan_id": "scan-9f2c1a", "lookback": "24h" },  // 扁平业务字段即可（服务端自动包两段式）；
+                                       // 也可直接给 {orchestrator:{…}, agent:{…}}——orchestrator 故意写错
+                                       // 就能演练 agent 硬拒收（DLQ reason=orchestrator_task_mismatch）
   "case_id": "mock-case-9f2c1a",      // 可省略，后端生成（建议 mock- 前缀，台账里好认）
   "scenario": "default",              // 可省略
-  "skip_validation": false            // true = 跳过服务端契约校验直接投，用来演练 DLQ
+  "skip_validation": false            // true = 跳过 advisory 业务对照（硬类不受豁免）
 }
 ```
 
-- 行为（顺序很重要）：
-  1. **先校验**：用 `common.contracts.validate_stage_contract(stage, "input")` + `is_valid_mode(stage, mode)`
-     校验 `mode` 归属与 `input` 形状。**不通过就 422 返回，不投消息**，避免往 DLQ 灌垃圾；
-  2. 通过则 `make_command(stage=stage, action=mode, case_id=..., run_id=..., step_id="s1", attempt=1,
-     payload={"mode": mode, "input": input}, mode=mode, scenario_hint=scenario)`，
-     并设 `env["idempotency_key"] = f"{case_id}:{step_id}:{attempt}"`（与 `api_inject` 同款）；
-  3. `RT.gw.publish_command_only(env)` **一次**（重复投请继续用 `/api/ops/inject` 的 `duplicate_command`）；
-  4. 等 agent 处理（`api_inject` 用 `asyncio.sleep(2.5)`，可沿用；要更稳就轮询 `stage_runs` 到终态或超时）；
-  5. 回读该 case 的结果并返回。
+- 行为（顺序很重要，`v2.0.0` 批次口径）：
+  1. **硬校验**：`is_valid_mode(stage, mode)` + 契约文档可用性。**不过就 422 返回，不投消息**
+     （避免往 DLQ 灌垃圾）；业务字段形状**不在这一层拦**。
+  2. advisory 对照：用 `common.contracts.agent_input_schema(stage, mode)` 比业务区，
+     产出 `advisory_warnings`（`skip_validation=true` 时跳过）。
+  3. `make_command(stage=stage, action=mode, task_id=..., run_id=..., step_id="s1", attempt=1,
+     payload={"mode": mode, "input": input}, mode=mode, scenario_hint=scenario)`——
+     `input` 在这里被自动包成 `{orchestrator:{task_id…}, agent:{…}}`（显式两段式则原样透传）；
+     并设 `env["idempotency_key"] = f"{task_id}:{step_id}:{attempt}"`（与 `api_inject` 同款）；
+  4. `RT.gw.send_probe(env)` 一次并等回程（被拒收时不会等满）；重复投请继续用 `/api/ops/inject` 的 `duplicate_command`；
+  5. 回读该 task 的结果并返回（`output` 已是拆包后的**扁平业务区**）。
 - 响应 200：
 
 ```jsonc
 {
-  "case_id": "mock-case-9f2c1a",
+  "task_id": "mock-case-9f2c1a",
   "idempotency_key": "mock-case-9f2c1a:s1:1",
   "stage": "monitor",
   "mode": "scan",
   "published": 1,
   "evidence_rows": 3,          // > 0 = agent 真的处理了
-  "dlq_rows": 0,               // > 0 = 被 agent 拒收进 DLQ
+  "dlq_rows": 0,               // > 0 = 被 agent 硬拒收进 DLQ（只剩硬类能到这）
   "dlq_reason": null,          // 拒收原因原文（dlq.reason）
-  "contract_errors": [],       // 校验阶段的问题；非空时不会投
+  "advisory_warnings": [       // v3：业务区与 hint 契约的偏差；照投，只回显
+    {"path": "input", "message": "'scan_id' is a required property"}
+  ],
   "stage_runs": [ { "stage": "monitor", "mode": "scan", "status": "done", "detail": null } ]
 }
 ```
 
 - 错误：
-  - `422`：mode 不属于该 stage，或 `input` 不满足契约 → `{"detail": "...", "contract_errors": [{"path","message"}]}`；
+  - `422`（硬类）：mode 不属于该 stage，或契约文档不可用 → `{"detail": "硬校验未通过，未投递", "contract_errors": [{"path","message"}]}`；
   - `404`：stage 不存在；
-  - 与前端约定：前端用 `ApiError.status === 404` 判定「接口未接入」，用 `400/422` 显示「服务端拒绝」。
+  - 与前端约定：前端用 `ApiError.status === 404` 判定「接口未接入」，用 `400/422` 显示「服务端拒绝」；
+    `advisory_warnings` 不是错误，回执卡里标黄展示。
 
 ### 落点建议
 
@@ -99,16 +109,18 @@ On instance['mode']: 'monitor.scan'
 | --- | --- | --- |
 | 8 个 agent / 12 个模式列表 | `DebugPage.vue` ← `GET /api/agents/contracts` | 后端真接口；后端没起时退回 `src/data/agent-contracts.ts` 本地样例，界面写「本地兜底样例」 |
 | 模拟输入生成 | `src/utils/mockGen.ts: generateMockInput()` | **本机按 `fields.input` 推导**：`const → enum[0] → 名字提示 → 类型默认`；不是后端样本 |
-| 本机预校验 | `src/utils/mockGen.ts: validateMockInput()` | 必填 / 类型 / 枚举 / 可空 / const 固定值 / 「契约里没有的字段」告警 |
+| 本机预校验 | `src/utils/mockGen.ts: validateMockInput()` | 必填 / 类型 / 枚举 / 可空 / const 固定值 / 「契约里没有的字段」——v3 起**全部只出 warn**，与后端 `advisory_warnings` 同一口径，不再本机拦截发送 |
 | 请求预览 + curl | `DebugPage.vue` | 本机生成，可复制后手动投 |
 | 发送历史 | `localStorage["iqe.debug.history.v1"]`（12 条） | 界面写明「本机记录，不是服务端台账」 |
 | 唯一能真跑的动作 | 折叠块「走现有 `/api/ops/inject`」 | 真投，但已知会被拒（本文 §1 的实测就是它做出来的） |
 
 ## 4. 接口就绪后的验收
 
-1. `orchestrator/tools/api_contract_check.py` 补一条断言（`make ui-check` 覆盖），
-   至少校验 200 响应含 `case_id / evidence_rows / dlq_rows`，且非法 `mode` 回 422。
-2. 页面冒烟：`monitor.scan` 投合法输入 → 回执 `evidence_rows > 0`，台账能搜到该 `case_id`；
-   把 `scan_id` 删掉再投 → 本机校验拦住（不发请求）；打开「跳过契约校验」再投 → 回执显示 DLQ 原因原文。
+1. `orchestrator/tools/api_contract_check.py` 有断言（`make ui-check` 覆盖）：非法 `mode` 回 422；
+   缺 hint 必填回 **200 且 `advisory_warnings` 点名缺哪个字段**；200 回执键含 `task_id / evidence_rows / dlq_rows / advisory_warnings`。
+2. 页面冒烟：`monitor.scan` 投合法输入 → 回执 `evidence_rows > 0`，台账能搜到该 `task_id`；
+   把 `scan_id` 删掉再投 → 照投，回执标黄 `advisory_warnings`；
+   要演练 DLQ 就把 `input` 写成 `{"orchestrator":{"task_id":"故意写错"},"agent":{}}` → 回执显示
+   DLQ 原因原文（`orchestrator_task_mismatch…`）。
 3. `make ui-hosting` 不用改（`/api/dev/*` 走同一个 `SERVER_PREFIXES`）。
 4. 若接口最终落在别的路径（例如 `/api/agents/{stage}/invoke`），改 `src/api/client.ts: mockSend()` 一处即可。

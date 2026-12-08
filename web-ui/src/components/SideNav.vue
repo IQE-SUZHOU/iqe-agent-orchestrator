@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import Icon from "./ui/Icon.vue";
-import { useChat } from "../stores/chat";
+import { isUntitled, useChat } from "../stores/chat";
 import { openSettings, settingsOpen } from "../stores/settings";
 import { relTime } from "../utils/format";
 import { featureShown } from "../featureFlags";
@@ -294,7 +294,7 @@ function openSession(id: string) {
                   : t('nav.statusDone')
             "
           />
-          <span class="session-title">{{ s.title }}</span>
+          <span class="session-title">{{ isUntitled(s) ? t("chat.newTitle") : s.title }}</span>
           <span class="session-time tnum">{{ relTime(s.updated_at) }}</span>
         </button>
 

@@ -24,7 +24,7 @@ from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common import bus_config
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.db import DB
-from iqe_orchestrator.common.envelope import age_ms, has_task_ref, load, make_command, now_iso
+from iqe_orchestrator.common.envelope import age_ms, has_task_ref, load, make_command, now_iso, unwrap_output
 from iqe_orchestrator.common.logs import counters, log_io, log_with
 
 # 大屏实时中枢的三个埋点（命令投递 / 结果回传 / 死信归档）。三个 ``on_*`` 都是同步、
@@ -95,17 +95,34 @@ def _dlq_reason(env: dict | None, headers: dict, original_rk: str) -> str:
             f"queue_mode_mismatch: 队列（{original_rk}）属于 {owner_stage}.{owner_mode or '?'}，"
             f"信封 stage={env_stage!r} mode={env_mode!r}"
         )[:200]
-    try:
-        import jsonschema
+    payload = env.get("payload") or {}
+    input_part = payload.get("input")
+    if isinstance(input_part, dict) and ("orchestrator" in input_part or "agent" in input_part):
+        # v3 wire 形状：不能再用旧的扁平 input 契约做整体定性（业务字段已是 advisory，
+        # 按旧形状比会把所有 wire 消息冤枉成 contract_violation）。硬类只有这几条：
+        orch = input_part.get("orchestrator")
+        if not isinstance(orch, dict) or not str(orch.get("task_id") or "").strip():
+            return "missing_orchestrator: 下发 input 缺 orchestrator 区或其 task_id 为空"
+        if orch.get("task_id") != env.get("task_id"):
+            return (
+                f"orchestrator_task_mismatch: 下发回显 task_id={orch.get('task_id')!r} "
+                f"与信封 task_id={env.get('task_id')!r} 不一致"
+            )[:200]
+    elif isinstance(input_part, dict):
+        # 旧形状的在途消息（切换窗口）：沿用旧的契约定性，台账口径不变
+        try:
+            import jsonschema
 
-        from iqe_orchestrator.common.contracts import validate_stage_contract
+            from iqe_orchestrator.common.contracts import validate_stage_contract
 
-        jsonschema.validate(
-            instance=env.get("payload") or {},
-            schema=validate_stage_contract(env.get("stage") or "", "input", env.get("mode")),
-        )
-    except Exception as exc:
-        return f"contract_violation: {str(exc)[:160]}"
+            jsonschema.validate(
+                instance=payload,
+                schema=validate_stage_contract(env.get("stage") or "", "input", env.get("mode")),
+            )
+        except Exception as exc:
+            return f"contract_violation: {str(exc)[:160]}"
+    elif input_part is not None:
+        return f"contract_violation: input 必须是对象（实际是 {type(input_part).__name__}）"
     xdeath = headers.get("x-death")
     base = ""
     if isinstance(xdeath, list) and xdeath:
@@ -659,6 +676,32 @@ class BusGateway:
         key = env["idempotency_key"]
         status = env["payload"]["status"]
         counters.inc("ci_results_inbound_total", stage=env["stage"], status=status)
+        # v3 拆包（方案 §6.2/§6.3）：result.output 在 wire 上是两段式；这里拆成扁平业务区，
+        # 之后 stage_run 台账、graph state、probe 响应看到的形状与旧版完全一致。
+        # 回显比对是硬项：回执声称的 task_id 与信封不一致 = 串线，nack 进死信让双方都看见。
+        out_raw = env["payload"].get("output")
+        agent_out, echo = unwrap_output(out_raw)
+        if isinstance(out_raw, dict):
+            if "orchestrator" in out_raw or "agent" in out_raw:
+                if echo is None:
+                    counters.inc("ci_result_echo_missing_total", stage=env["stage"], mode=expected_mode)
+                elif echo.get("task_id") != env.get("task_id"):
+                    counters.inc("ci_result_echo_mismatch_total", stage=env["stage"], mode=expected_mode)
+                    log_with(
+                        log,
+                        "error",
+                        "result_echo_mismatch",
+                        stage=env["stage"],
+                        mode=expected_mode,
+                        key=key,
+                        envelope_task_id=env.get("task_id"),
+                        echo_task_id=echo.get("task_id"),
+                    )
+                    return True
+                else:
+                    env["payload"]["output"] = agent_out
+            else:
+                counters.inc("ci_payload_legacy_result_total", stage=env["stage"], mode=expected_mode)
         log_with(
             log,
             "info",

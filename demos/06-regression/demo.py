@@ -119,7 +119,7 @@ SUMMARY = {"check": ["is_regression", "guilty_patch"], "bisect": ["bisected", "g
 
 SAMPLE = {
     "check": {
-        "task_id": "demo-task-external",
+        "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -134,7 +134,7 @@ SAMPLE = {
             "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）",
         ],
         "reproduction": {
-            "task_id": "demo-task-external",
+            "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
             "mode": "evidence",
             "reproducible": "yes",
             "attempts": 2,
@@ -174,7 +174,7 @@ SAMPLE = {
         "requested_focus": None,
     },
     "bisect": {
-        "task_id": "demo-task-external",
+        "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
         "build": 1223,
         "source": "mock-jenkins",
         "job": "os-staging-test",
@@ -189,7 +189,7 @@ SAMPLE = {
             "[stage: kernel-mode-suite] 运行 gfx1151 kernel-mode 用例集（12 例）",
         ],
         "reproduction": {
-            "task_id": "demo-task-external",
+            "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0",
             "mode": "evidence",
             "reproducible": "yes",
             "attempts": 2,

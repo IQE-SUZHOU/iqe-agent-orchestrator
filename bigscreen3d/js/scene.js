@@ -11,6 +11,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import {
   NODES, BY_ID, EDGES, PATHS, worldPos, ports, DLQ_POS, SCENARIOS, samplePath,
 } from "./data.js";
+import { t } from "./i18n.js";
 
 const C = {
   cyan: 0x37e6ff, amber: 0xffb347, magenta: 0xff4fd8,
@@ -116,7 +117,7 @@ function storefrontTexture(glyph, sub, color) {
     g.font = "bold 250px 'Noto Sans CJK SC', sans-serif"; g.fillText(glyph, 176, 420);
     g.font = "bold 84px 'JetBrains Mono', monospace"; g.fillText(sub, 176, 580);
     g.font = "34px 'Noto Sans CJK SC', sans-serif"; g.fillStyle = "rgba(217,236,255,0.8)";
-    g.fillText("24H 自助", 176, 700);
+    g.fillText(t("scene.kiosk"), 176, 700);
     // 卷帘（顶部）
     g.fillStyle = "#22344f"; g.fillRect(360, 80, 320, 132);
     g.strokeStyle = "rgba(10,18,32,0.8)"; g.lineWidth = 3;
@@ -130,12 +131,12 @@ function storefrontTexture(glyph, sub, color) {
     g.strokeStyle = "#3a5a86"; g.lineWidth = 14; g.strokeRect(372, 224, 296, 606);
     g.fillStyle = "#d9ecff"; g.fillRect(632, 490, 14, 92); // 拉手
     g.fillStyle = "rgba(255,255,255,0.8)"; g.font = "52px 'Noto Sans CJK SC', sans-serif";
-    g.fillText("推", 500, 540);
+    g.fillText(t("scene.push"), 500, 540);
     // 营业时间牌
     g.fillStyle = "rgba(8,14,26,0.9)"; g.fillRect(392, 660, 180, 70);
     g.strokeStyle = "rgba(140,180,220,0.6)"; g.lineWidth = 3; g.strokeRect(392, 660, 180, 70);
     g.fillStyle = "#cfe6ff"; g.font = "30px 'Noto Sans CJK SC', sans-serif";
-    g.fillText("营业 00-24", 482, 706);
+    g.fillText(t("scene.hours"), 482, 706);
     // 右侧橱窗：货架 + 包裹剪影 + 玻璃反光
     g.fillStyle = "rgba(90,160,220,0.3)"; g.fillRect(732, 224, 256, 400);
     g.fillStyle = "rgba(8,14,26,0.85)";
@@ -150,7 +151,7 @@ function storefrontTexture(glyph, sub, color) {
     g.fillStyle = "rgba(16,29,51,0.95)"; g.fillRect(732, 648, 256, 182);
     g.strokeStyle = color; g.lineWidth = 4; g.strokeRect(748, 664, 224, 150);
     g.fillStyle = color; g.font = "bold 44px 'Noto Sans CJK SC', sans-serif";
-    g.fillText("使命必达", 860, 730);
+    g.fillText(t("scene.motto"), 860, 730);
     g.fillStyle = "rgba(217,236,255,0.7)"; g.font = "26px 'JetBrains Mono', monospace";
     g.fillText("CI EXPRESS", 860, 782);
     // 门牌灯
@@ -169,11 +170,11 @@ function posterTexture(color) {
     g.strokeStyle = "rgba(90,60,30,0.6)"; g.lineWidth = 3; g.strokeRect(78, 60, 100, 84);
     g.fillStyle = color; g.textAlign = "center";
     g.font = "bold 56px 'Noto Sans CJK SC', sans-serif";
-    g.fillText("星际驿站", 128, 226);
+    g.fillText(t("scene.station"), 128, 226);
     g.font = "bold 30px 'JetBrains Mono', monospace";
     g.fillText("CI EXPRESS", 128, 280);
     g.fillStyle = "rgba(217,236,255,0.75)"; g.font = "26px 'Noto Sans CJK SC', sans-serif";
-    g.fillText("收件 · 发件 · 24H", 128, 336);
+    g.fillText(t("scene.stationSub"), 128, 336);
   });
 }
 
@@ -185,7 +186,7 @@ function queueFloorTexture(color) {
     g.setLineDash([]);
     g.fillStyle = color; g.textAlign = "center";
     g.font = "bold 40px 'Noto Sans CJK SC', sans-serif";
-    g.fillText("排队区", 128, 108);
+    g.fillText(t("scene.queueArea"), 128, 108);
   });
 }
 
@@ -231,7 +232,7 @@ function makeCountBadge() {
     g.font = "bold 128px 'JetBrains Mono', monospace";
     g.fillText(String(n), 128, 162);
     g.font = "40px 'Noto Sans CJK SC', sans-serif";
-    g.fillText("件", 128, 222);
+    g.fillText(t("scene.pcs"), 128, 222);
     tex.needsUpdate = true;
   };
   set(0, "#37e6ff");
@@ -448,10 +449,10 @@ export class World {
     const outRoofMat = new THREE.MeshStandardMaterial({ color: 0x1f1406, emissive: C.amber, emissiveIntensity: 0.35 });
     const inTrimMat = new THREE.MeshStandardMaterial({ color: 0x06121f, emissive: C.cyan, emissiveIntensity: 1.2 });
     const outTrimMat = new THREE.MeshStandardMaterial({ color: 0x1f1406, emissive: C.amber, emissiveIntensity: 1.2 });
-    const inSignTex = kioskSignTexture("收件 IN", "#37e6ff");
-    const outSignTex = kioskSignTexture("发件 OUT", "#ffb347");
-    const inStoreTex = storefrontTexture("收", "IN", "#37e6ff");
-    const outStoreTex = storefrontTexture("发", "OUT", "#ffb347");
+    const inSignTex = kioskSignTexture(t("scene.inSign"), "#37e6ff");
+    const outSignTex = kioskSignTexture(t("scene.outSign"), "#ffb347");
+    const inStoreTex = storefrontTexture(t("scene.inStore"), t("scene.inSub"), "#37e6ff");
+    const outStoreTex = storefrontTexture(t("scene.outStore"), t("scene.outSub"), "#ffb347");
     const inAwnTex = awningTexture("#37e6ff");
     const outAwnTex = awningTexture("#ffb347");
     const inFloorTex = queueFloorTexture("rgba(55,230,255,0.75)");
@@ -778,7 +779,7 @@ export class World {
     g.add(glow);
     const tex = canvasTex(384, 96, (ctx) => {
       ctx.fillStyle = "#ff3b5c"; ctx.font = "bold 38px 'Noto Sans CJK SC', sans-serif";
-      ctx.textAlign = "center"; ctx.fillText("死信回收井", 192, 42);
+      ctx.textAlign = "center"; ctx.fillText(t("scene.dlqWell"), 192, 42);
       ctx.fillStyle = "rgba(255,120,140,0.85)"; ctx.font = "24px 'JetBrains Mono', monospace";
       ctx.fillText("ci.dlx → q.dlq", 192, 80);
     });

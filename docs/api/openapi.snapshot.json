@@ -1,6 +1,6 @@
 {
   "x_api_version": "v1.0.0",
-  "generated_at": "2026-12-01T14:06:15Z",
+  "generated_at": "2026-12-07T09:17:28Z",
   "source": "live",
   "paths": {
     "/api/bus/topology": {
@@ -45,6 +45,38 @@
         "body": ""
       }
     },
+    "/api/jenkins/envs": {
+      "GET": {
+        "params": [],
+        "body": ""
+      },
+      "POST": {
+        "params": [],
+        "body": "base_url:any,name:any,token:any,user:any"
+      }
+    },
+    "/api/jenkins/envs/{}": {
+      "PUT": {
+        "params": [
+          "env_id:path:req"
+        ],
+        "body": "base_url:any,name:any,token:any,user:any"
+      },
+      "DELETE": {
+        "params": [
+          "env_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/jenkins/envs/{}/test": {
+      "POST": {
+        "params": [
+          "env_id:path:req"
+        ],
+        "body": ""
+      }
+    },
     "/api/bigscreen/snapshot": {
       "GET": {
         "params": [],
@@ -72,7 +104,7 @@
     "/api/scan": {
       "POST": {
         "params": [],
-        "body": "jobs_filter:any,lookback:string,scenario:any,wait:boolean"
+        "body": "jobs_filter:any,lookback:string,pipelines:any,scenario:any,wait:boolean"
       }
     },
     "/api/scans": {
@@ -141,14 +173,6 @@
         "body": ""
       }
     },
-    "/api/jenkins/pipelines": {
-      "GET": {
-        "params": [
-          "limit:query:opt"
-        ],
-        "body": ""
-      }
-    },
     "/api/scenarios": {
       "GET": {
         "params": [],
@@ -169,61 +193,96 @@
         "body": ""
       }
     },
-    "/api/cases": {
+    "/api/dispatches": {
       "GET": {
         "params": [
+          "limit:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/trigger/{}": {
+      "GET": {
+        "params": [
+          "rand16:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/scans/{}": {
+      "GET": {
+        "params": [
+          "scan_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/jenkins/pipelines": {
+      "GET": {
+        "params": [
+          "env_id:query:opt",
+          "limit:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/tasks": {
+      "GET": {
+        "params": [
+          "dispatch_task_id:query:opt",
           "limit:query:opt",
           "plan_source:query:opt",
+          "scan_id:query:opt",
           "signal:query:opt",
           "status:query:opt"
         ],
         "body": ""
       }
     },
-    "/api/cases/{}": {
+    "/api/tasks/{}": {
       "GET": {
         "params": [
-          "case_id:path:req"
+          "task_id:path:req"
         ],
         "body": ""
       }
     },
-    "/api/cases/{}/trace": {
+    "/api/tasks/{}/trace": {
       "GET": {
         "params": [
-          "case_id:path:req"
+          "task_id:path:req"
         ],
         "body": ""
       }
     },
-    "/api/cases/{}/plan": {
+    "/api/tasks/{}/plan": {
       "GET": {
         "params": [
-          "case_id:path:req"
+          "task_id:path:req"
         ],
         "body": ""
       }
     },
-    "/api/cases/{}/plan.yaml": {
+    "/api/tasks/{}/plan.yaml": {
       "GET": {
         "params": [
-          "case_id:path:req"
+          "task_id:path:req"
         ],
         "body": ""
       }
     },
-    "/api/cases/{}/replay": {
+    "/api/tasks/{}/replay": {
       "POST": {
         "params": [
-          "case_id:path:req"
+          "task_id:path:req"
         ],
         "body": ""
       }
     },
-    "/api/cases/{}/evidence": {
+    "/api/tasks/{}/evidence": {
       "GET": {
         "params": [
-          "case_id:path:req"
+          "task_id:path:req"
         ],
         "body": ""
       }
@@ -240,6 +299,14 @@
       "GET": {
         "params": [],
         "body": ""
+      }
+    },
+    "/api/workflows/{}/run": {
+      "POST": {
+        "params": [
+          "key:path:req"
+        ],
+        "body": "build:any,from_step:any,job:any,scenario:any,signal:string,task_id:any,timeout_s:number,wait:boolean"
       }
     },
     "/api/agents/contracts": {
@@ -300,7 +367,7 @@
     "/api/ops/inject": {
       "POST": {
         "params": [],
-        "body": "attempt:integer,case_id:any,kind!:string,mode:string,publish_times:integer,stage:string,step_id:string"
+        "body": "attempt:integer,kind!:string,mode:string,publish_times:integer,stage:string,step_id:string,task_id:any"
       }
     },
     "/api/dev/agents/{}/send": {
@@ -308,13 +375,13 @@
         "params": [
           "stage:path:req"
         ],
-        "body": "case_id:any,input:any,mode!:string,scenario:any,skip_validation:boolean,timeout_s:any"
+        "body": "input:any,mode!:string,scenario:any,skip_validation:boolean,task_id:any,timeout_s:any"
       }
     },
-    "/api/cases/{}/detail": {
+    "/api/tasks/{}/detail": {
       "GET": {
         "params": [
-          "case_id:path:req"
+          "task_id:path:req"
         ],
         "body": ""
       }

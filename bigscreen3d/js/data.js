@@ -7,19 +7,21 @@
  * 下发与完成计数、耗时）一律由 live 层从后端取，本文件里**没有**任何运行时数字。
  */
 
+import { t } from "./i18n.js";
+
 export const NODES = [
-  { id: "a1",  modeKey: "monitor.scan",        agent: "monitor",      mode: "scan",     order: "1",  label: "扫描监视",       lane: "entry",    x: 40,   y: 270, dur: 1.6 },
-  { id: "a2",  modeKey: "triage.classify",     agent: "triage",       mode: "classify", order: "2",  label: "分诊归因",       lane: "shared",   x: 300,  y: 270, dur: 2.2 },
-  { id: "a3",  modeKey: "reviewer.gate1",      agent: "reviewer",     mode: "gate1",    order: "3",  label: "闸门一 · 分诊复核", lane: "shared", x: 560,  y: 270, dur: 1.8 },
-  { id: "a4a", modeKey: "remediation.fix",     agent: "remediation",  mode: "fix",      order: "4a", label: "内部修复",       lane: "internal", x: 820,  y: 60,  dur: 2.8 },
-  { id: "a5a", modeKey: "reproduction.verify", agent: "reproduction", mode: "verify",   order: "5a", label: "修复验证",       lane: "internal", x: 1080, y: 60,  dur: 2.4 },
-  { id: "a6a", modeKey: "reviewer.gate2",      agent: "reviewer",     mode: "gate2",    order: "6a", label: "闸门二 · 修复复核", lane: "internal", x: 1340, y: 60,  dur: 1.8 },
-  { id: "a4b", modeKey: "reproduction.evidence", agent: "reproduction", mode: "evidence", order: "4b", label: "复现取证",     lane: "external", x: 820,  y: 480, dur: 3.0 },
-  { id: "a5b", modeKey: "regression.check",    agent: "regression",   mode: "check",    order: "5b", label: "回归判定",       lane: "external", x: 1080, y: 480, dur: 2.2 },
-  { id: "a6c", modeKey: "regression.bisect",   agent: "regression",   mode: "bisect",   order: "6c", label: "二分定位",       lane: "external", x: 1340, y: 480, dur: 3.2 },
-  { id: "a7b", modeKey: "ticketing.create",    agent: "ticketing",    mode: "create",   order: "7b", label: "工单建单",       lane: "external", x: 1600, y: 480, dur: 2.4 },
-  { id: "a8b", modeKey: "reviewer.gate3",      agent: "reviewer",     mode: "gate3",    order: "8b", label: "闸门三 · 建单复核", lane: "external", x: 1860, y: 480, dur: 1.8 },
-  { id: "a9",  modeKey: "reporting.subtask",   agent: "reporting",    mode: "subtask",  order: "9",  label: "报告收口",       lane: "output",   x: 2160, y: 270, dur: 2.0 },
+  { id: "a1",  modeKey: "monitor.scan",        agent: "monitor",      mode: "scan",     order: "1",  label: t("agent.a1.label"),       lane: "entry",    x: 40,   y: 270, dur: 1.6 },
+  { id: "a2",  modeKey: "triage.classify",     agent: "triage",       mode: "classify", order: "2",  label: t("agent.a2.label"),       lane: "shared",   x: 300,  y: 270, dur: 2.2 },
+  { id: "a3",  modeKey: "reviewer.gate1",      agent: "reviewer",     mode: "gate1",    order: "3",  label: t("agent.a3.label"), lane: "shared", x: 560,  y: 270, dur: 1.8 },
+  { id: "a4a", modeKey: "remediation.fix",     agent: "remediation",  mode: "fix",      order: "4a", label: t("agent.a4a.label"),       lane: "internal", x: 820,  y: 60,  dur: 2.8 },
+  { id: "a5a", modeKey: "reproduction.verify", agent: "reproduction", mode: "verify",   order: "5a", label: t("agent.a5a.label"),       lane: "internal", x: 1080, y: 60,  dur: 2.4 },
+  { id: "a6a", modeKey: "reviewer.gate2",      agent: "reviewer",     mode: "gate2",    order: "6a", label: t("agent.a6a.label"), lane: "internal", x: 1340, y: 60,  dur: 1.8 },
+  { id: "a4b", modeKey: "reproduction.evidence", agent: "reproduction", mode: "evidence", order: "4b", label: t("agent.a4b.label"),     lane: "external", x: 820,  y: 480, dur: 3.0 },
+  { id: "a5b", modeKey: "regression.check",    agent: "regression",   mode: "check",    order: "5b", label: t("agent.a5b.label"),       lane: "external", x: 1080, y: 480, dur: 2.2 },
+  { id: "a6c", modeKey: "regression.bisect",   agent: "regression",   mode: "bisect",   order: "6c", label: t("agent.a6c.label"),       lane: "external", x: 1340, y: 480, dur: 3.2 },
+  { id: "a7b", modeKey: "ticketing.create",    agent: "ticketing",    mode: "create",   order: "7b", label: t("agent.a7b.label"),       lane: "external", x: 1600, y: 480, dur: 2.4 },
+  { id: "a8b", modeKey: "reviewer.gate3",      agent: "reviewer",     mode: "gate3",    order: "8b", label: t("agent.a8b.label"), lane: "external", x: 1860, y: 480, dur: 1.8 },
+  { id: "a9",  modeKey: "reporting.subtask",   agent: "reporting",    mode: "subtask",  order: "9",  label: t("agent.a9.label"),       lane: "output",   x: 2160, y: 270, dur: 2.0 },
 ];
 
 /** DAG 边（13 条）+ 闸门回炉环（rework，虚线琥珀） */
@@ -33,12 +35,12 @@ export const EDGES = [
   { id: "e7",  from: "a6a", to: "a9",  tag: "verdict=approve" },
   { id: "e8",  from: "a4b", to: "a5b", tag: "" },
   { id: "e9",  from: "a5b", to: "a6c", tag: "is_regression=true" },
-  { id: "e10", from: "a5b", to: "a7b", tag: "非回归" },
+  { id: "e10", from: "a5b", to: "a7b", tag: t("edge.notReg") },
   { id: "e11", from: "a6c", to: "a7b", tag: "" },
   { id: "e12", from: "a7b", to: "a8b", tag: "" },
   { id: "e13", from: "a8b", to: "a9",  tag: "verdict=approve" },
-  { id: "rw1", from: "a6a", to: "a4a", tag: "rework 回炉", rework: true },
-  { id: "rw2", from: "a8b", to: "a7b", tag: "rework 回炉", rework: true },
+  { id: "rw1", from: "a6a", to: "a4a", tag: t("edge.rework"), rework: true },
+  { id: "rw2", from: "a8b", to: "a7b", tag: t("edge.rework"), rework: true },
 ];
 
 /** 世界坐标：x 线性映射，三行 y → z（internal 北 / 主街 / external 南） */
@@ -56,11 +58,11 @@ export function worldPos(node) {
 
 /** 场景：决定 gate1 分叉 / 回归判定 / 闸门结论 / 是否毒消息 */
 export const SCENARIOS = {
-  external: { name: "外部缺陷", color: 0xff4fd8, path: "external", regression: true,  gateFail: 0.10, weight: 34 },
-  internal: { name: "内部回归", color: 0x7dff5e, path: "internal", regression: false, gateFail: 0.16, weight: 26 },
-  known:    { name: "已知问题", color: 0xffb347, path: "external", regression: false, gateFail: 0.05, weight: 20, duplicate: true },
-  infra:    { name: "基础设施抖动", color: 0x8f7bff, path: "internal", regression: false, gateFail: 0.30, weight: 14 },
-  poison:   { name: "毒消息",   color: 0xff3b5c, path: "dlq",      regression: false, gateFail: 0,    weight: 0 },
+  external: { name: t("scen.external"), color: 0xff4fd8, path: "external", regression: true,  gateFail: 0.10, weight: 34 },
+  internal: { name: t("scen.internal"), color: 0x7dff5e, path: "internal", regression: false, gateFail: 0.16, weight: 26 },
+  known:    { name: t("scen.known"), color: 0xffb347, path: "external", regression: false, gateFail: 0.05, weight: 20, duplicate: true },
+  infra:    { name: t("scen.infra"), color: 0x8f7bff, path: "internal", regression: false, gateFail: 0.30, weight: 14 },
+  poison:   { name: t("scen.poison"),   color: 0xff3b5c, path: "dlq",      regression: false, gateFail: 0,    weight: 0 },
 };
 
 export function pickScenario(forced) {
@@ -82,12 +84,12 @@ export function pickScenario(forced) {
 export const queueIn = (n) => `q.agent.${n.modeKey}`;
 export const queueOut = (n) => `q.reply.${n.modeKey}`;
 
-export const STATUS_TEXT = { idle: "空闲", processing: "处理中", blocked: "等待补料", error: "拒收" };
+export const STATUS_TEXT = { idle: t("st.idle"), processing: t("st.processing"), blocked: t("st.waiting"), error: t("st.error") };
 
 /** 每件消息的文案素材（真实口径） */
 export const CASE_SIGNALS = [
-  "kernel-mode-suite 失败", "gfx1151 用例集 FAILURE", "resume 后 Oops",
-  "toolchain 编译错误", "boot 集成测试超时", "VM fault ring gfx_0",
+  t("sig.kernelFail"), t("sig.gfxFail"), t("sig.resumeOops"),
+  t("sig.toolchain"), t("sig.bootTimeout"), t("sig.vmFault"),
 ];
 export const CASE_JOBS = ["os-staging-test", "os-nightly-full", "ci-image-build", "kernel-mode-suite"];
 

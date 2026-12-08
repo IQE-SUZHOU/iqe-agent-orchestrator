@@ -73,8 +73,8 @@ REQUIRED_OUTPUT = {
 SUMMARY = {"daily": ["day", "metrics"], "subtask": ["task_id", "day"]}
 
 SAMPLE = {
-    "daily": {"task_id": "demo-task-external", "day": None},
-    "subtask": {"task_id": "demo-task-external", "day": None},
+    "daily": {"task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0", "day": None},
+    "subtask": {"task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0", "day": None},
 }
 
 # 当天全量统计（真实实现从 DB 聚合，这里给一份可直接讲故事的夹具）

@@ -6,6 +6,7 @@ import Icon from "../components/ui/Icon.vue";
 import { ApiError, api } from "../api/client";
 import type { WorkflowDraft, WorkflowMode } from "../api/types";
 import { AGENT_CONTRACTS, type AgentContract } from "../data/agent-contracts";
+import { agentLabel, agentSummary } from "../data/agentText";
 import {
   BRANCH_H,
   BRANCH_HINT,
@@ -93,7 +94,7 @@ function hintOf(modeKey: string): BranchHint | undefined {
 
 function labelOf(id: string): string {
   const n = nodeMap.value.get(id);
-  return n ? contractOf(n.modeKey).label : id;
+  return n ? agentLabel(contractOf(n.modeKey)) : id;
 }
 
 const filteredAgents = computed(() => {
@@ -135,7 +136,7 @@ const issues = computed<FlowIssue[]>(() => {
 
   const roots = nodes.value.filter((n) => !edges.value.some((e) => e.to === n.id));
   if (roots.length > 1) {
-    const names = roots.map((n) => contractOf(n.modeKey).label).join(t("workflow.listSep"));
+    const names = roots.map((n) => agentLabel(contractOf(n.modeKey))).join(t("workflow.listSep"));
     out.push({ level: "warn", text: t("workflow.issueMultiRoot", { n: roots.length, nodes: names }) });
   }
   if (roots.length) {
@@ -974,7 +975,7 @@ onBeforeUnmount(() => {
           >
             <Icon :name="a.icon" :size="16" />
             <span class="agent-text">
-              <span class="agent-label">{{ a.label }}</span>
+              <span class="agent-label">{{ agentLabel(a) }}</span>
               <span class="agent-mode mono">{{ a.key }}</span>
             </span>
             <span class="agent-plus" aria-hidden="true"><Icon name="plus" :size="14" /></span>
@@ -1082,10 +1083,10 @@ onBeforeUnmount(() => {
         <!-- 选中节点 -->
         <template v-if="selectedNode">
           <div class="ins-head">
-            <h2>{{ contractOf(selectedNode.modeKey).label }}</h2>
+            <h2>{{ agentLabel(contractOf(selectedNode.modeKey)) }}</h2>
             <span class="tag mono">{{ contractOf(selectedNode.modeKey).mode }}</span>
           </div>
-          <p class="ins-desc">{{ contractOf(selectedNode.modeKey).summary }}</p>
+          <p class="ins-desc">{{ agentSummary(contractOf(selectedNode.modeKey)) }}</p>
 
           <div class="param-tabs" role="tablist" :aria-label="t('workflow.paramsAria')">
             <button

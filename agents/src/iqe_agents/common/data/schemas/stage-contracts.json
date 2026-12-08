@@ -2,6 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ci-triage/schemas/stage-contracts.json",
   "title": "八段 Stage 输入/输出契约（权威定义：mode 与 payload 以本文件为准）",
+  "x-payload-format": {
+    "version": "orchestrator_agent.v1",
+    "input": "payload.input = {orchestrator:{task_id(唯一硬校验，须与信封一致), run_id?, step_id?, attempt?, scenario_hint?}, agent:{业务字段，按需填写}}",
+    "output": "payload.output = {orchestrator:{回显 task_id/step_id/attempt/produced_by/duration_ms，编排层硬比对}, agent:{结论字段，出参契约继续硬校验}}",
+    "note": "两段式只存在于 MQ 消息上；包/拆各一个边界单点（common/envelope.py 的 wrap_input/unwrap_input/wrap_output/unwrap_output），进程内部与台账保持扁平。"
+  },
   "x-mode-authority": {
     "monitor": [
       "scan"

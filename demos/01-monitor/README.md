@@ -120,14 +120,14 @@ python demo.py --list      # 只看契约与 mock 步骤，不需要 MQ
 [15:38:33.436] ⑤ 幂等       claim(R-demo-scan:scan_d8642:1) 成功，首次处理
 [15:38:33.438] ⑥ 入参       mode=scan 契约通过（case_id=None）
 [15:38:33.438] ⑦ mock       剧本 monitor/scan（scenario=new_failure，3 步）
-[15:38:33.443]                 产出：{"scan_id": "scan-demo-demo-case-external", "counts": {"observed": 3, "promoted": 1, "suppressed": 0}}
+[15:38:33.443]                 产出：{"scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0F", "counts": {"observed": 3, "promoted": 1, "suppressed": 0}}
 [15:38:33.448] ⑧ 出参       stage 契约通过（5 个字段，1 条 evidence）
 [15:38:33.465] ⑨ 回消息     → ci.result.monitor status=ok 3634B（publisher confirm）
 [15:38:33.465] ⑩ ack        tag=1，处理耗时 13ms
 [15:38:33.471] 往返         52ms（publish → 消费 → mock → 回消息 → 编排层收到）
     结果: status=ok produced_by=monitor dur=29ms evidence=1 条
     输出: 契约通过
-    摘要: {"scan_id": "scan-demo-demo-case-external", "counts": {"observed": 3, "promoted": 1, "suppressed": 0}}
+    摘要: {"scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0F", "counts": {"observed": 3, "promoted": 1, "suppressed": 0}}
 ```
 
 上面每一行都对应生产 `runtime.py` 的一个分支：①③④⑤⑥⑩ 在 `AgentRuntime._handle`，⑦ 在

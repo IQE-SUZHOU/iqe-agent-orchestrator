@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import Icon from "../ui/Icon.vue";
 import { t } from "../../i18n";
+import { agentLabel } from "../../data/agentText";
 import type { AgentContract } from "../../data/agent-contracts";
 import { NODE_W, type FlowNode } from "../../data/workflow";
 import { branchText } from "../../utils/branchText";
@@ -57,7 +58,7 @@ function onCardDown(ev: PointerEvent) {
   >
     <div class="head" @pointerdown="onHeadDown">
       <Icon :name="contract.icon" :size="16" />
-      <span class="title">{{ contract.label }}</span>
+      <span class="title">{{ agentLabel(contract) }}</span>
       <span class="mode mono">{{ contract.mode }}</span>
     </div>
 

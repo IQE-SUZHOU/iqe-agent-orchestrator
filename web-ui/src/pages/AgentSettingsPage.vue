@@ -13,6 +13,7 @@ import {
   type AgentContractField,
   type ContractDirection,
 } from "../data/agent-contracts";
+import { agentDuties, agentLabel, agentSummary } from "../data/agentText";
 import { checkJson, formatJson, type CheckLevel } from "../utils/jsonCheck";
 import { t } from "../i18n";
 
@@ -120,7 +121,7 @@ function fromApi(items: AgentContractItem[]): AgentContract[] {
   }));
 }
 
-/** demos 原始样例（「恢复默认」回到这里，而不是回到已定制内容）。 */
+/** 包内样例原文（两段式完整 MQ 报文；「恢复默认」回到这里，而不是回到已定制内容）。 */
 function sampleText(agent: AgentContract, dir: ContractDirection): string {
   const sample = dir === "input" ? agent.sampleInput : agent.sampleOutput;
   return JSON.stringify(sample ?? (dir === "input" ? agent.input : agent.output), null, 2);
@@ -197,6 +198,9 @@ function fieldTitle(f: AgentContractField): string {
 const active = computed(
   () => AGENTS.value.find((a) => a.key === activeKey.value) ?? AGENTS.value[0] ?? AGENT_CONTRACTS[0],
 );
+
+/** 职责条目：en 模式查词典（dicts/agentMeta.ts），zh 模式用接口原文 */
+const activeDuties = computed(() => agentDuties(active.value));
 
 /** 当前模式的默认字段表（后端给；本地兜底时为空） */
 const activeFields = computed<AgentContractField[]>(() => {
@@ -309,7 +313,13 @@ async function save() {
     saved.value = { ...saved.value, [currentId.value]: text.value };
     persist();
     edited.delete(currentId.value);
-    message.success(t("agentSettings.savedToServer", { version: res.version, sha: res.sha256.slice(0, 8) }));
+    const adv = res.advisory_warnings?.length ?? 0;
+    if (adv) {
+      // 保存门只硬拦「两段式 + orchestrator.task_id」；业务偏离随保存成功回显，不回滚
+      message.warning(t("agentSettings.savedWithAdvisory", { n: adv, version: res.version }));
+    } else {
+      message.success(t("agentSettings.savedToServer", { version: res.version, sha: res.sha256.slice(0, 8) }));
+    }
   } catch (e) {
     if (e instanceof ApiError && e.status === 422)
       message.error(t("agentSettings.validationRejected", { err: e.message }));
@@ -377,7 +387,7 @@ function validateAll() {
   dir.value = first.dir;
   dlgOpen.value = true;
   message.warning(
-    t("agentSettings.issuesFound", { n: bad.length, name: target?.label ?? first.key }),
+    t("agentSettings.issuesFound", { n: bad.length, name: target ? agentLabel(target) : first.key }),
   );
   nextTick(gotoIssue);
 }
@@ -453,7 +463,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
             <div class="name-line">
               <Icon :name="a.icon" :size="16" />
               <span v-if="a.order" class="order mono">{{ a.order }}</span>
-              <span class="label">{{ a.label }}</span>
+              <span class="label">{{ agentLabel(a) }}</span>
               <code class="mode mono">{{ a.key }}</code>
               <span
                 v-if="levels[a.key] !== 'ok'"
@@ -462,7 +472,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
                 :title="stateTitle(levels[a.key])"
               ></span>
             </div>
-            <p class="summary aux">{{ a.summary }}</p>
+            <p class="summary aux">{{ agentSummary(a) }}</p>
           </div>
           <div class="queues">
             <button type="button" class="qbtn" @click="openDlg(a.key, 'input')">
@@ -499,11 +509,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
             <div class="panel-title">
               <h2>
                 <span v-if="active.order" class="h2-order mono">{{ active.order }}</span>
-                {{ active.label }}
+                {{ agentLabel(active) }}
               </h2>
-              <p class="desc">{{ active.summary }}</p>
-              <ul v-if="active.duties?.length" class="duties">
-                <li v-for="d in active.duties" :key="d">{{ d }}</li>
+              <p class="desc">{{ agentSummary(active) }}</p>
+              <ul v-if="activeDuties.length" class="duties">
+                <li v-for="(d, i) in activeDuties" :key="i">{{ d }}</li>
               </ul>
             </div>
             <div class="tags">
@@ -558,6 +568,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onDlgKeydown));
           </div>
           <p v-else class="fields-empty">{{ t("agentSettings.fieldsEmpty") }}</p>
 
+          <p class="aux">{{ t("agentSettings.wireHint") }}</p>
           <div class="editor" :data-level="check.level">
             <div ref="gutter" class="gutter" aria-hidden="true">
               <span v-for="n in lineCount" :key="n">{{ n }}</span>

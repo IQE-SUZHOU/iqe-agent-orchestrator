@@ -211,8 +211,9 @@ export const api = {
 
   /**
    * 「点我试试」发送通道（POST /api/dev/agents/{stage}/send）。
-   * 后端已实现：422 带 contract_errors（先校验后投递，不往 DLQ 灌垃圾）、
-   * 总线/库没连上回 503。契约与校验语义见 web-ui/docs/debug-send-api.md。
+   * 后端已实现（v3 口径）：硬校验不过 422 带 contract_errors（mode 归属/契约可用性，
+   * 不往 DLQ 灌垃圾）；业务字段按需填写——200 投出后 advisory 偏差在回执
+   * ``advisory_warnings`` 里回显。总线/库没连上回 503。语义见 web-ui/docs/debug-send-api.md。
    */
   mockSend: (stage: string, body: T.MockSendRequest) =>
     request<T.MockSendResult>(`/api/dev/agents/${encodeURIComponent(stage)}/send`, {

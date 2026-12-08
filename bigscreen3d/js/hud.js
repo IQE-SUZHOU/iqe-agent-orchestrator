@@ -3,11 +3,12 @@
  * 只读 sim 快照，不持有业务状态。
  */
 import { NODES, BY_ID, STATUS_TEXT, queueIn, queueOut } from "./data.js";
+import { t } from "./i18n.js";
 
 const EV_TAG = {
-  spawn: "注入", deliver: "送达", process: "处理", gate: "闸门",
-  warn: "回炉", dlq: "死信", done: "归档", reset: "重置",
-  dispatch: "交件", result: "回传", source: "数据源", error: "接口",
+  spawn: t("ev.spawn"), deliver: t("ev.deliver"), process: t("ev.process"), gate: t("ev.gate"),
+  warn: t("ev.warn"), dlq: t("ev.dlq"), done: t("ev.done"), reset: t("ev.reset"),
+  dispatch: t("ev.dispatch"), result: t("ev.result"), source: t("ev.source"), error: t("ev.error"),
 };
 const EV_CLASS = {
   spawn: "spawn", deliver: "deliver", process: "process", gate: "gate",
@@ -41,7 +42,7 @@ export class Hud {
           <div class="ar-bar out"><i></i></div>
           <span class="ar-num">0 / 0</span>
         </div>
-        <div class="ar-sub">${n.agent}.${n.mode} · 已处理 <b class="ar-done">0</b></div>`;
+        <div class="ar-sub">${n.agent}.${n.mode} · ${t("rail.processed")} <b class="ar-done">0</b></div>`;
       row.addEventListener("click", () => this.onSelect(n.id));
       list.appendChild(row);
       this.rows.set(n.id, {
@@ -118,16 +119,16 @@ export class Hud {
     const b = this.sim?.brokerOf?.(id);
     if (!b || b.depth == null) {
       code.textContent = `${b?.queue || queueIn(n)} · ready ${fmt(b?.depth)} · unacked ${fmt(b?.unacked)} · consumers ${fmt(b?.consumers)}`;
-      note.textContent = "读不到 broker 真值（不是 0）";
+      note.textContent = t("drawer.brokerUnreadable");
       return;
     }
     code.textContent =
       `${b.queue} · ready ${fmt(b.depth)} · unacked ${fmt(b.unacked)} · consumers ${fmt(b.consumers)}` +
-      `\n回程 ${b.replyQueue} · ready ${fmt(b.replyDepth)} · consumers ${fmt(b.replyConsumers)}`;
+      `\n${t("drawer.replyLine", { queue: b.replyQueue, ready: fmt(b.replyDepth), consumers: fmt(b.replyConsumers) })}`;
     // 拆分后一 mode 两条队列，本来就该独占；仍报「共用」只可能是后端把多个 mode 指到了同一条
     note.textContent = b.shared
-      ? `后端把 ${b.shared.join(" / ")} 指到同一条队列（bus-queues.json 要核对）`
-      : "该 mode 独占此队列（q.agent.<stage>.<mode> / q.reply.<stage>.<mode>）";
+      ? t("drawer.brokerShared", { modes: b.shared.join(" / ") })
+      : t("drawer.brokerExclusive");
   }
 
   /** 在办归属：只有一级 task（taskid 三段式）。第三段是 `_0`（单 job）或 16 位随机（多 job）；
@@ -138,11 +139,11 @@ export class Hud {
     const batch = $("drawer-batch");
     if (!row || !batch) return;
     const sid = st?.taskId ?? null;
-    row.textContent = `任务 ${sid || "--（当前空闲）"}`;
+    row.textContent = sid ? t("drawer.task", { id: sid }) : t("drawer.idle");
     row.title = sid || "";
     const d = st?.dispatchId ?? null;
-    batch.textContent = d ? `批次 …${d.slice(-16)}` : "批次 legacy";
-    batch.title = d ? `dispatch_task_id ${d}` : "旧形状 id：没有下发批次段";
+    batch.textContent = d ? t("drawer.batchTail", { tail: d.slice(-16) }) : t("drawer.batch");
+    batch.title = d ? `dispatch_task_id ${d}` : t("drawer.legacyId");
   }
 
   /** 数据源徽章四态：实时接口 / 本机镜像 / 接口异常 / 演示模拟 */
@@ -156,7 +157,7 @@ export class Hud {
     const label = $("kpi-cases-k");
     // 口径换过：这一格现在是 tasks 表的行数（一次 task 会拆出多个子任务），
     // 叫「案件」是把重构前的名字留在屏幕上，会让人拿它当 task 数看
-    if (label) label.textContent = state.realCounts ? "子任务总数" : "活跃子任务";
+    if (label) label.textContent = t(state.realCounts ? "side.subtaskTotal" : "side.activeSubtasks");
   }
 
   closeDrawer() {
@@ -170,33 +171,25 @@ export class Hud {
 
     const flight = sim.flight;
     $("tm-flight").textContent = flight;
-    $("tm-flight").title = live
-      ? "本机正在渲染的驿使数：每一条都由后端 flow 帧触发（马路几何是本机的）"
-      : "模拟引擎的在途驿使数（不是真数据）";
+    $("tm-flight").title = t(live ? "tip.flightLive" : "tip.flightSim");
     $("tm-done").textContent = live ? fmt(sim.stats.done) : sim.stats.done;
-    $("tm-done").title = live ? "Σ 12 个 mode 的 dispatch_total（后端真值，累计）" : "模拟引擎累计投递（不是真数据）";
+    $("tm-done").title = t(live ? "tip.doneLive" : "tip.doneSim");
     $("tm-dlq").textContent = live ? fmt(sim.stats.dlq) : sim.stats.dlq;
-    $("tm-dlq").title = live ? "GET /api/bigscreen/snapshot → totals.dlq（后端真值，累计）" : "模拟引擎死信计数（不是真数据）";
+    $("tm-dlq").title = t(live ? "tip.dlqLive" : "tip.dlqSim");
     $("tm-fps").textContent = fps;
     $("clock").textContent = hhmmss(new Date());
 
     $("kpi-rate").textContent = live ? fmt(sim.ratePerMin) : sim.ratePerMin;
-    $("kpi-rate").title = live
-      ? "Σ agent_metrics.rate_per_min（后端 60 秒窗口真值；空闲时就是 0）"
-      : "模拟引擎最近 60 秒的投递数";
+    $("kpi-rate").title = t(live ? "tip.rateLive" : "tip.rateSim");
     const lat = sim.avgLatency;
     $("kpi-latency").textContent = lat == null ? "--" : `${lat.toFixed(1)}s`;
-    $("kpi-latency").title = live ? "后端 e2e_avg_ms（含样本数），null 时显示 --，不补 0" : "模拟引擎的端到端均值";
+    $("kpi-latency").title = t(live ? "tip.latencyLive" : "tip.latencySim");
     // 任务数：旧后端没 totals.tasks → 显示「—」，不补 0（0 等于「一条任务都没有」）
     const tasks = live ? sim.totalTasks : null;
     $("kpi-tasks").textContent = live ? (tasks == null ? "—" : fmt(tasks)) : "—";
-    $("kpi-tasks").title = live
-      ? "GET /api/bigscreen/snapshot → totals.tasks（扫描按 pipeline 拆出的任务条数）"
-      : "模拟引擎没有任务概念";
+    $("kpi-tasks").title = t(live ? "tip.tasksLive" : "tip.tasksSim");
     $("kpi-cases").textContent = live ? fmt(sim.activeCases) : sim.activeCases;
-    $("kpi-cases").title = live
-      ? "GET /api/bigscreen/snapshot → totals.tasks（旧键 totals.cases 同值）：累计子任务数，不是「正在办」的数量"
-      : "模拟引擎里未收口的子任务数";
+    $("kpi-cases").title = t(live ? "tip.casesLive" : "tip.casesSim");
 
     // 仪表条的分母跟着真实量程走：后端累计值很大，固定 /24 会让所有条常年顶满
     const depths = NODES.map((n) => { const d = live ? sim.nodes[n.id].depth : sim.nodes[n.id].inQueue.length; return d == null ? 0 : d; });
@@ -213,21 +206,26 @@ export class Hud {
       r.outBar.style.width = `${Math.min(100, ((st.outCount ?? 0) / maxOut) * 100)}%`;
       r.num.textContent = depth == null ? "— / —" : `${depth} / ${fmt(st.outCount)}`;
       r.num.title = live
-        ? `${st.queue || queueIn(n)} · ready ${fmt(depth)} · unacked ${fmt(st.unacked)} · consumers ${fmt(st.consumers)} · 回程 ${fmt(st.replyDepth)} · 下发 ${fmt(st.dispatchTotal)} · 完成 ${fmt(st.doneN)} · 迟到 ${fmt(st.lateN)} · 阻塞 ${fmt(st.blockedN)}`
-        : "模拟收发室（不是真数据）";
+        ? t("tip.numLive", {
+            queue: st.queue || queueIn(n), ready: fmt(depth), unacked: fmt(st.unacked), consumers: fmt(st.consumers),
+            reply: fmt(st.replyDepth), dispatch: fmt(st.dispatchTotal), done: fmt(st.doneN), late: fmt(st.lateN), blocked: fmt(st.blockedN),
+          })
+        : t("tip.numSim");
       r.done.textContent = live ? fmt(st.processed) : st.processed;
     }
 
     if (this.selected && !$("drawer").classList.contains("hidden")) {
       const st = sim.nodes[this.selected];
       const depth = live ? st.depth : st.inQueue.length;
-      $("drawer-in-depth").textContent = depth == null ? "等待量读不到" : `${depth} 件等待${live ? "（broker 真值）" : ""}`;
-      $("drawer-out-depth").textContent = `${fmt(st.outCount)} 件已发`;
+      $("drawer-in-depth").textContent = depth == null
+        ? t("drawer.waitingUnknown")
+        : t(live ? "drawer.waitingLive" : "drawer.waiting", { n: depth });
+      $("drawer-out-depth").textContent = t("drawer.sent", { n: fmt(st.outCount) });
       $("drawer-processed").textContent = live ? fmt(st.processed) : st.processed;
       this.paintIds(this.selected);
       // 后端 progress 恒 null（裁决 D6）：画面上的进度条是推算的，抽屉里必须说出来
       const estimated = live && st.status === "processing" && st.progressReal == null;
-      $("drawer-status").textContent = `${STATUS_TEXT[st.status] || st.status}${estimated ? " · 进度无真值" : ""}`;
+      $("drawer-status").textContent = `${STATUS_TEXT[st.status] || st.status}${estimated ? t("drawer.progressNoTruth") : ""}`;
       this.paintBroker(this.selected);
     }
   }

@@ -77,6 +77,85 @@ def load(body: bytes | str) -> dict:
 
 
 # --------------------------------------------------------------------------- 构造
+def _is_wire_input_part(input_part: object) -> bool:
+    return isinstance(input_part, dict) and ("orchestrator" in input_part or "agent" in input_part)
+
+
+def wrap_input(
+    business: dict | None,
+    *,
+    task_id: str | None,
+    run_id: str | None,
+    step_id: str | None,
+    attempt: int | None,
+    scenario_hint: str | None = None,
+) -> dict:
+    """把扁平业务 input 包成 v3 wire 两段式（下发方向的唯一包装点，make_command 内调用）。
+
+    边界归一化约定（.plans 方案 §6.2）：两段式只存在于 MQ 消息上；
+    agent 消费侧拆包后，handler 与台账看到的仍是扁平业务字段。
+    """
+    return {
+        "orchestrator": {
+            "task_id": task_id,
+            "run_id": run_id,
+            "step_id": step_id,
+            "attempt": attempt,
+            "scenario_hint": scenario_hint,
+        },
+        "agent": dict(business or {}),
+    }
+
+
+def unwrap_input(input_part: object) -> tuple[dict, dict | None]:
+    """拆下发 wire input，返回 ``(业务区, orchestrator 区或 None)``。
+
+    兼容口径：不含 orchestrator/agent 任一区的 input 视为**旧形状**（切换窗口的在途消息），
+    整包当业务区返回，orchestrator 为 None——消费侧据此走宽松路径并计数。
+    """
+    if not isinstance(input_part, dict):
+        return {}, None
+    if not _is_wire_input_part(input_part):
+        return dict(input_part), None
+    agent = input_part.get("agent")
+    orch = input_part.get("orchestrator")
+    business = agent if isinstance(agent, dict) else {}
+    return business, (orch if isinstance(orch, dict) else None)
+
+
+def wrap_output(business: dict | None, *, command: dict) -> dict:
+    """把 handler 的扁平出参包成 v3 wire 两段式（回执方向的唯一包装点）。
+
+    orchestrator 区是**回显**：agent runtime 从命令信封抄 task_id/step_id/attempt，
+    编排层消费时比对一致性（不一致 = 串线，硬拒进 DLQ）。handler 对回显无感。
+    """
+    return {
+        "orchestrator": {
+            "task_id": command.get("task_id"),
+            "step_id": command.get("step_id"),
+            "attempt": command.get("attempt"),
+            # 回显里的 produced_by 说「谁产出了这份结论」——取 stage，不取命令信封的
+            # produced_by（那是投递方，永远写着 orchestrator）。
+            "produced_by": command.get("stage"),
+            "duration_ms": age_ms(command),
+        },
+        "agent": dict(business or {}),
+    }
+
+
+def unwrap_output(output_part: object) -> tuple[object, dict | None]:
+    """拆回执 wire output，返回 ``(业务区, 回显区或 None)``。
+
+    None / 旧形状（无 orchestrator 也无 agent 区）原样透传，回显 None——
+    消费侧对旧形状不做一致性比对（切换窗口兼容），但会计数。
+    """
+    if not isinstance(output_part, dict):
+        return output_part, None
+    if not ("orchestrator" in output_part or "agent" in output_part):
+        return output_part, None
+    agent = output_part.get("agent")
+    orch = output_part.get("orchestrator")
+    return (agent if isinstance(agent, dict) else {}), (orch if isinstance(orch, dict) else None)
 def _base(
     msg_type: str,
     *,
@@ -121,6 +200,20 @@ def make_command(
     # 追踪下限：命令必须带 task_id —— monitor 带触发 id，其余带三段式 task id。
     if not has_task_ref({"task_id": task_id}):
         raise ValueError("命令信封必须携带 task_id，否则任务流转无法追踪")
+    # v3 wire 两段式的唯一包装点（对所有调用方生效：主链、send_probe、inject）。
+    # 已显式给成两段式的 input 原样透传（inject 故意回显不一致演练硬拒收走这条）；
+    # 非 dict 的坏 input 不包，留给 agent 侧硬拒收（L3 演练语义保留）。
+    payload = dict(payload)
+    input_part = payload.get("input")
+    if input_part is None or (isinstance(input_part, dict) and not _is_wire_input_part(input_part)):
+        payload["input"] = wrap_input(
+            input_part if isinstance(input_part, dict) else None,
+            task_id=task_id,
+            run_id=run_id,
+            step_id=step_id,
+            attempt=attempt,
+            scenario_hint=scenario_hint,
+        )
     env = _base(
         "command",
         produced_by="orchestrator",

@@ -6,6 +6,14 @@ const dict = {
     en: "Contracts for 12 agents: two editable formats per agent (input / output). Click a format to edit it in a dialog · GET/PUT /api/agents/contracts",
   },
   "agentSettings.storageTitle": { zh: "配置世代表 config_revisions", en: "Config revision table config_revisions" },
+  "agentSettings.wireHint": {
+    zh: "编辑框是完整 MQ 报文（两段式）：agent 区是业务字段示范数据；orchestrator 区是编排层注入/回显的示范值，试投时会被换成真实信封",
+    en: "The editor holds a full MQ message (two-section): the agent zone demos business fields; the orchestrator zone demos what the orchestrator injects/echoes — it is swapped for a real envelope on trial sends",
+  },
+  "agentSettings.savedWithAdvisory": {
+    zh: "已保存（v{version}），但 {n} 处与契约字段表有出入——保存门只硬拦两段式与 orchestrator.task_id，运行时仍按 stage-contracts.json 检测",
+    en: "Saved (v{version}) with {n} advisory deviations from the contract field table — the save gate only hard-requires the two-section shape and orchestrator.task_id; runtime still enforces stage-contracts.json",
+  },
   "agentSettings.notConnectedTitle": { zh: "未连上 orchestrator", en: "Not connected to the orchestrator" },
   "agentSettings.connectedWritable": { zh: "已连后端 · 可写", en: "Backend connected · writable" },
   "agentSettings.connectedNoDb": { zh: "已连后端 · 未连库", en: "Backend connected · no database" },

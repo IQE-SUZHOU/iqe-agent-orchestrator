@@ -81,13 +81,9 @@ const dict = {
     en: "The JSON has a syntax error and cannot be formatted",
   },
   "debug.copyFailed": { zh: "复制失败，请手动选中复制", en: "Copy failed; select the text and copy it manually" },
-  "debug.blockedLocally": { zh: "本机校验没通过，没有发出", en: "Local validation failed, nothing was sent" },
-  "debug.issuesCount": { zh: "{n} 个字段不符合契约", en: "{n} fields do not match the contract" },
-  "debug.issueLine": { zh: "{field}：{message}", en: "{field}: {message}" },
-  "debug.issueJoin": { zh: "；", en: "; " },
   "debug.softIssueWarn": {
-    zh: "{n} 个字段契约里没有，可能被拒",
-    en: "{n} fields are not in the contract and may be rejected",
+    zh: "{n} 处与契约不符——v3 只提示，不拦截",
+    en: "{n} deviations from the contract — advisory only in v3, nothing is blocked",
   },
 
   // ---- 发送与回执 ----
@@ -95,8 +91,16 @@ const dict = {
   "debug.sendTo": { zh: "发送到 {agent}", en: "Send to {agent}" },
   "debug.receiptTitle": { zh: "发送回执", en: "Send receipt" },
   "debug.kIdempotency": { zh: "task_id / 幂等键", en: "task_id / idempotency key" },
-  "debug.rejectedDlq": { zh: "投出去了，但被 agent 拒收进 DLQ", en: "Sent, but the agent rejected it into the DLQ" },
+  "debug.rejectedDlq": { zh: "投出去了，但被 agent 硬拒收进 DLQ", en: "Sent, but the agent hard-rejected it into the DLQ" },
   "debug.noDlqReason": { zh: "DLQ 没给出原因", en: "The DLQ gave no reason" },
+  "debug.advisoryTitle": {
+    zh: "advisory：{n} 处与 hint 契约不符（已投递，agent 不拒收，建议按需补齐）",
+    en: "Advisory: {n} fields deviate from the hint contract (already sent; the agent does not reject)",
+  },
+  "debug.wireHint": {
+    zh: "输入是完整 MQ 报文（两段式）：发送时 orchestrator.task_id 自动换成本次投递的新信封 id，编辑框里的只是示范值",
+    en: "Input is a full MQ message (two-section): orchestrator.task_id is swapped to a fresh envelope id on send; the value here is illustrative",
+  },
   "debug.sentWithEvidence": { zh: "投出去了，agent 产出 {n} 条证据", en: "Sent; the agent produced {n} evidence rows" },
   "debug.detailIdempotency": { zh: "task {id} · 幂等键 {key}", en: "task {id} · idempotency key {key}" },
   "debug.sentNoOutput": { zh: "投出去了，但这轮没看到产出", en: "Sent, but no output was seen in this round" },
