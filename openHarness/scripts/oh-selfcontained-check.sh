@@ -2,7 +2,7 @@
 # 自足性验收：证明 <T> 只靠自带的 runtime/ 就能跑，不碰 ~/.dsh、不碰全局 dsh。
 # 用法: oh_selfcontained.sh [目标目录]
 set -uo pipefail
-T="$(realpath "${1:-/home/amd/sut-target-os/python_langraph_os_demo/code/openHarness}")"
+T="$(realpath "${1:-/home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness}")"
 PORT="${OH_PORT:-3406}"
 GZIP_PORT="${OH_GZIP_PORT:-3407}"
 TOKEN="${OH_TOKEN:-svc-demo-token}"

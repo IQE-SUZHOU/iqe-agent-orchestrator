@@ -17,15 +17,18 @@ Wants=network-online.target
 # After=strata-llm.service
 
 [Service]
+# 前提：runtime/ 是构建产物（不入库）。新机器先跑一次
+#   openHarness/scripts/build-runtime.sh
+# 才有 runtime/bin/dsh 这个自带 CLI；只 clone 不构建是起不来的。
 Type=simple
 User=amd
 Group=amd
 # 交付包根目录：profiles/ 与 skills/ 都在它下面，workspaceRoot 也指着它
-WorkingDirectory=/home/amd/sut-target-os/python_langraph_os_demo/code/openHarness
+WorkingDirectory=/home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness
 Environment=HOME=/home/amd
-Environment=DSH_HOME=/home/amd/sut-target-os/python_langraph_os_demo/code/openHarness/.dsh
+Environment=DSH_HOME=/home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness/.dsh
 # Node ≥ 22；自带 CLI 在 runtime/bin/dsh，不依赖全局 npm
-ExecStart=/home/amd/sut-target-os/python_langraph_os_demo/code/openHarness/runtime/bin/dsh --profile webfetch-webapi
+ExecStart=/home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness/runtime/bin/dsh --profile webfetch-webapi
 Restart=always
 RestartSec=3
 # 会话在内存里：重启 = 所有 session_id 失忆，前端要能接受（见 README §10.7.7）

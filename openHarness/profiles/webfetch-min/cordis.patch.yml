@@ -145,4 +145,4 @@
 - id: skill-filesystem
   config:
     customSkillDirs:
-      - /home/amd/sut-target-os/python_langraph_os_demo/code/openHarness/skills
+      - /home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness/skills

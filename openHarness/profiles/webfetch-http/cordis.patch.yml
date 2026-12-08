@@ -48,7 +48,7 @@
         databases:
           - alias: ops
             kind: sqlite
-            file: /home/amd/sut-target-os/python_langraph_os_demo/code/openHarness/demo-data/ops.db
+            file: /home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness/demo-data/ops.db
             readOnly: true
             maxRows: 50
 
@@ -153,7 +153,7 @@
 - id: skill-filesystem
   config:
     customSkillDirs:
-      - /home/amd/sut-target-os/python_langraph_os_demo/code/openHarness/skills
+      - /home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness/skills
 
 # ==== 服务模式追加：HTTP 接口（只要 dsh-base，无 GUI / 无 web-app）====
 - insert:
@@ -173,7 +173,7 @@
           - svc-demo-token
         provider: local-jsd-flash-next
         model: qwen3.8-flash-next-iq3_xxs
-        workspaceRoot: /home/amd/sut-target-os/python_langraph_os_demo/code/openHarness
+        workspaceRoot: /home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness
         maxWaitMs: 300000
         maxConcurrent: 2
 
