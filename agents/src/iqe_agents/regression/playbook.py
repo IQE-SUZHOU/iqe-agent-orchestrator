@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import random
 from typing import Any
 
 from iqe_agents.common.kb import KnowledgeBase
@@ -56,9 +57,11 @@ async def _check(ctx: Ctx, src: dict, spec: dict) -> dict[str, Any]:
     notes = [str(n) for n in (sec.get("notes") or [])]
     is_regression = sec.get("is_regression")
     if is_regression is None:
-        # 没有基线可比：按「非回归」保守处理，交由闸门 3 判断工单是否成立
-        is_regression = False
-        notes.append("基线缺失：保守判定为非回归，需人工确认")
+        # 2026-12-08（jsd_debug）：mock 随机判定——画布的两条出口（True→二分定位，
+        # False→直落工单）都会被演练到。夹具 check.is_regression 显式给值时照用，
+        # 真实团队替换为基线比对后此分支不会触发。
+        is_regression = random.choice((True, False))
+        notes.append(f"mock 随机回归判定：is_regression={is_regression}（无基线可比，仅供演练）")
 
     await ctx.evidence(
         "regression_check",
