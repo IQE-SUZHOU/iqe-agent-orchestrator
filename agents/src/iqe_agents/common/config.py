@@ -175,6 +175,10 @@ class Config:
     repro_max_runs: int = field(default_factory=lambda: _i("REPRO_MAX_RUNS", 3))
     ticket_autocreate: bool = field(default_factory=lambda: _b("TICKET_AUTOCREATE", True))
     ticket_backend: str = field(default_factory=lambda: _s("TICKET_BACKEND", "jira-mock"))
+    # 2026-12-08 裁决（feature/jsd_debug）：mock agent 只连 MQ，不连编排层的 PG。
+    # 默认开：agent 不起 DB 连接池，evidence 随 evidence_refs 内联回传（不落 evidence 表）。
+    # 置 0 回到旧行为：agent 直写 evidence + 库内 claim/has_result 幂等（真实团队接入时可用）。
+    agent_no_db: bool = field(default_factory=lambda: _b("AGENT_NO_DB", True))
 
     # --- 服务 ---
     http_port: int = field(default_factory=lambda: _i("HTTP_PORT", 8080))
