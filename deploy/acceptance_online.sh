@@ -27,7 +27,7 @@ ck "/bigscreen3d/js/live.js" "$(code $BASE/bigscreen3d/js/live.js)"    "200"
 
 echo "== 3. Jenkins 只读连通"
 ck "status"    "$(Q "$BASE/api/jenkins/status" | grep -o '"configured":[a-z]*,"reachable":[a-z]*' | head -1)" '"configured":true,"reachable":true'
-ck "pipelines" "$(Q "$BASE/api/jenkins/pipelines?limit=2" | head -c 10)" '{"ok":true'
+ck "pipelines" "$(Q "$BASE/api/jenkins/pipelines?limit=2" | grep -o '"configured":true,"items":' | head -1)" '"configured":true,"items":'   # 形状即契约（5066399 起）：未配置才是 configured=false
 
 echo "== 4. 巡检契约"
 IN=$(Q "$BASE/api/inspections")
@@ -103,7 +103,8 @@ its = (json.load(sys.stdin).get("items") or [])
 for e in its:
     if e.get("fire_reason") == "manual":
         print(json.dumps({"status": e.get("status"), "error": e.get("error"),
-                          "observed": (e.get("counts") or {}).get("observed", -1)},
+                          "observed": (e.get("counts") or {}).get("observed", -1),
+                          "promoted": (e.get("counts") or {}).get("promoted", -1)},
                          separators=(",", ":")))
         break' 2>/dev/null)
     [[ -n "$EX" ]] && ! echo "$EX" | grep -qE '"status":"(running|pending|queued)"' && break
@@ -123,12 +124,22 @@ except Exception: print(-1)' 2>/dev/null)
   fi
   # run 的响应里**没有** source 字段（只有 exec_id/scan_id/status/counts/error）；
   # 「数据是不是真 Jenkins」要看落库案件的 source，别在 run 响应上找——踩过一次。
-  ck "案件 source=jenkins" "$(Q "$BASE/api/cases?limit=12" | "$PY" -c '
+  # 但「有案件」的前提是本轮真有可提升的构建（promoted>0）：窗口内构建全成功时 promoted=0、
+  # 案件不新增是**正确行为**，硬判 jenkins 会假失败（2026-12-08 实测）。
+  PROM=$(echo "$EX" | "$PY" -c 'import json,sys
+try: print(json.load(sys.stdin).get("promoted", -1))
+except Exception: print(-1)' 2>/dev/null)
+  JCASE=$(Q "$BASE/api/cases?limit=12" | "$PY" -c '
 import json,sys
 sel = set(json.loads(sys.argv[1]))
 its = json.load(sys.stdin).get("items") or []
 hit = [c for c in its if c.get("source") == "jenkins" and (c.get("job") in sel or c.get("pipeline") in sel)]
-print("jenkins" if hit else ("none/" + str(len(its))))' "$PIPESEL" 2>/dev/null)" 'jenkins'
+print("jenkins" if hit else ("none/" + str(len(its))))' "$PIPESEL" 2>/dev/null)
+  if [[ "$JCASE" != jenkins && "${PROM:-x}" == "0" ]]; then
+    echo "  ✓ 案件 source=jenkins → 本轮 promoted=0（窗口内构建全成功，无可提升案件，判据空转通过）"; pass=$((pass+1))
+  else
+    ck "案件 source=jenkins" "$JCASE" 'jenkins'
+  fi
   ck "台账 manual 轮" "$(Q "$BASE/api/inspections/$ID/execs" | grep -o '"fire_reason":"[a-z_]*"' | head -1)" '"fire_reason":"manual"'
 fi
 
