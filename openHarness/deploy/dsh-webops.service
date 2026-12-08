@@ -27,6 +27,9 @@ Group=amd
 WorkingDirectory=/home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness
 Environment=HOME=/home/amd
 Environment=DSH_HOME=/home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness/.dsh
+# 这行不能省：没有 DSH_WORKSPACE，harness 给会话的 cwd 会变成相对名，HTTP 口上每次问都报
+# session header cwd must be an absolute path。K8s 清单里同名变量在 env 段（/app/openHarness）。
+Environment=DSH_WORKSPACE=/home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness
 # Node ≥ 22；自带 CLI 在 runtime/bin/dsh，不依赖全局 npm
 ExecStart=/home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness/runtime/bin/dsh --profile webfetch-webapi
 Restart=always

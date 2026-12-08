@@ -39,18 +39,30 @@ echo "  退出码 ${PIPESTATUS[0]}"
 
 echo; echo "########## 5) 干净 PATH 下起 API 服务（$PORT）+ /health + 真问一次 ##########"
 printf -- '- id: webserver\n  config:\n    host: 127.0.0.1\n    port: %s\n    compression: none\n' "$PORT" > /tmp/oh-self.yml
-( cd "$T" && env -i PATH="$CLEAN_PATH" HOME="$HOME" DSH_HOME="$T/.dsh" nohup "$T/runtime/bin/dsh" --profile webfetch-webapi --patch /tmp/oh-self.yml > /tmp/oh_svc.log 2>&1 & echo $! > /tmp/oh_svc.pid )
+# DSH_WORKSPACE 必须导出：不导出时 harness 给会话的 cwd 是个相对名（本机是 "openHarness"），
+# /ask 直接报 session header cwd must be an absolute path。env -i 把环境清空了，install.sh 生成的
+# .dsh/env.sh 不会被 source，所以这里显式给一份。
+
+( cd "$T" && env -i PATH="$CLEAN_PATH" HOME="$HOME" DSH_HOME="$T/.dsh" DSH_WORKSPACE="$T" nohup "$T/runtime/bin/dsh" --profile webfetch-webapi --patch /tmp/oh-self.yml > /tmp/oh_svc.log 2>&1 & echo $! > /tmp/oh_svc.pid )
 for i in $(seq 1 60); do sleep 2; curl -s -m 3 -H "authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/health" >/tmp/oh_h.json && break; done
 echo "  /health: $(head -c 200 /tmp/oh_h.json)"
 echo "  endpoints: $(python3 -c 'import json;print(json.load(open("/tmp/oh_h.json")).get("endpoints"))' 2>/dev/null)"
 t0=$(date +%s)
 curl -s -m 240 -X POST -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   --data '{"q":"用 web_fetch 抓取 http://172.31.0.3:7777/api/v2.0/projects?page=1&page_size=2 ，只输出项目名称","user":"selfcontained-final"}' \
-  "http://127.0.0.1:$PORT/ask" | head -c 400; echo "  （$(( $(date +%s) - t0 )) s）"
+  "http://127.0.0.1:$PORT/ask" > /tmp/oh_ask.json; head -c 300 /tmp/oh_ask.json; echo "  （$(( $(date +%s) - t0 )) s）"
+# 判定：必须是 ok:true。之前这里只打印不判定，服务起来了但每次问都报错也能混过去
+# （报的是 session header cwd must be an absolute path, got "openHarness"——见上面 DSH_WORKSPACE 那行注释）
+grep -q '"ok":true' /tmp/oh_ask.json || { echo "  ✗ 第 5 步判定失败：/ask 没有 ok:true"; exit 1; }
+# 服务日志里不能出现「导不进来」或「没激活」：那是树缺第三方包的信号（execa 那次就藏在这两行里）
+if grep -qiE 'failed to import|did not activate' /tmp/oh_svc.log; then
+  echo "  ✗ 第 5 步判定失败：服务日志里有插件没激活/导入失败"; grep -iE 'failed to import|did not activate' /tmp/oh_svc.log | sed 's/^/    /' | head -4; exit 1
+fi
+echo "  ✓ 判定：/ask 返回 ok:true，服务日志里没有导入失败"
 
 echo; echo "########## 6) 换 gzip 档起服务（$GZIP_PORT）→ 真加载 compression 依赖链 ##########"
 printf -- '- id: webserver\n  config:\n    host: 127.0.0.1\n    port: %s\n    compression: gzip\n' "$GZIP_PORT" > /tmp/oh-gzip.yml
-( cd "$T" && env -i PATH="$CLEAN_PATH" HOME="$HOME" DSH_HOME="$T/.dsh" nohup "$T/runtime/bin/dsh" --profile webfetch-webapi --patch /tmp/oh-gzip.yml > /tmp/oh_gzip.log 2>&1 & echo $! > /tmp/oh_gzip.pid )
+( cd "$T" && env -i PATH="$CLEAN_PATH" HOME="$HOME" DSH_HOME="$T/.dsh" DSH_WORKSPACE="$T" nohup "$T/runtime/bin/dsh" --profile webfetch-webapi --patch /tmp/oh-gzip.yml > /tmp/oh_gzip.log 2>&1 & echo $! > /tmp/oh_gzip.pid )
 for i in $(seq 1 60); do sleep 2; curl -s -m 3 -H "authorization: Bearer $TOKEN" "http://127.0.0.1:$GZIP_PORT/health" >/dev/null && break; done
 # /health 只有几百字节，低于 compression 默认 1 KB 阈值 → 用 OpenAI 非流式那个较大的响应看 gzip 头
 curl -s -m 240 -D /tmp/oh_gzip.hdr -o /tmp/oh_gzip.body -X POST -H "authorization: Bearer $TOKEN" \

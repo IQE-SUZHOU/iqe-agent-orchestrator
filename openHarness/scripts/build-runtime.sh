@@ -176,6 +176,13 @@ for round in $(seq 1 "$MAX_ROUNDS"); do
     if [ ${#bad[@]} -gt 0 ]; then
       echo "  ⚠ 终检缺：${bad[*]}"; echo "  （把缺的加进 CLOSURE_ROOTS，或确认 SERVICE_DIRS 指对了目录）"; exit 1
     fi
+    # 终检补一步：第三方**声明**闭包。check-tree-deps.py 的 B 类靠正则抓裸包名，且只在
+    # --enabled 圈定的插件包里扫，抓不到第三方包内部的动态 import——实测漏过 execa 的
+    # @sindresorhus/merge-streams：树建完终检全绿，起服务模式时 plugin-manager 直接 failed to import，
+    # 日志里只留一行「1 entry did not activate」。所以这里再按声明依赖扫一遍并就地补齐。
+    echo "终检补一步：第三方声明闭包"
+    python3 "$(dirname "$(readlink -f "$0")")/tree-closure-audit.py" "$TARGET" --fix --profile "$PROFILE" || {
+      echo "  ⚠ 第三方闭包没补干净：见上面的清单"; exit 1; }
     echo "  ✅ 终检：自建代码 import 的裸包 + CLI + webserver 全部在位"
     echo "运行时：$(find "$TARGET/node_modules" -mindepth 2 -maxdepth 3 -name package.json | wc -l) 个包，$(du -sh "$TARGET/node_modules" | cut -f1)"
     exit 0

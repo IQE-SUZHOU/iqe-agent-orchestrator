@@ -1048,7 +1048,7 @@ openHarness/
 
 顺手改了测试脚本一处**交付必需**的东西：`test-webapi.py` / `ws-check.py` 原来把 `127.0.0.1:3401` 和 `svc-demo-token` 写死，换台机器就测不了；现在读 `OH_HOST` / `OH_PORT` / `OH_TOKEN` / `OH_ORIGIN` 四个环境变量（默认值不变，本机的老命令照旧能跑）。
 
-### 12.9 交付目录做到「完整独立运行」：自带 `node_modules`，213 包 / 83 MB
+### 12.9 交付目录做到「完整独立运行」：自带 `node_modules`，244 包 / 86 MB（2026-12-08 重验后的数）
 
 上一节那版还差一口气：`runtime/` 要么不放（靠目标机全局 `npm i -g @deepseek-ai/dsh`），要么放了但**跑不起来**。这一节把「拷过去的目录只靠自带依赖树就能跑」做成一条命令 + 一套验收，并且抓到了三个只有真跑才暴露的缺口。
 
@@ -1113,7 +1113,7 @@ python3 scripts/check-tree-deps.py <T>/runtime --enabled /tmp/dump.txt --service
 
 早先那版把 A 类当病、报 87 个缺口，是误报：bundle 的 `dependencies` 里写着所有兄弟插件，禁用的那些压根不加载。另一个坑是 `present` 只统计**顶层**包，把 `@opentelemetry/*/node_modules`、`dsh-skill-filesystem/node_modules` 这些嵌套依赖全判成缺失——现在沿整棵树收包名。
 
-**隔离验收**（[`scripts/oh-selfcontained-check.sh`](scripts/oh-selfcontained-check.sh)）：造一个假 PATH `/tmp/cleanbin:/usr/bin:/bin`（`/tmp/cleanbin/node` 是指向 node 的软链——**不能直接用 node 所在目录**，本机它和全局 `dsh` 同目录，全局 CLI 会被偷偷用上），`env -i` 只留 `HOME` / `DSH_HOME=<T>/.dsh`，全程用 `<T>/runtime/bin/dsh`。
+**隔离验收**（[`scripts/oh-selfcontained-check.sh`](scripts/oh-selfcontained-check.sh)）：造一个假 PATH `/tmp/cleanbin:/usr/bin:/bin`（`/tmp/cleanbin/node` 是指向 node 的软链——**不能直接用 node 所在目录**，本机它和全局 `dsh` 同目录，全局 CLI 会被偷偷用上），`env -i` 只留 `HOME` / `DSH_HOME=<T>/.dsh` / `DSH_WORKSPACE=<T>`（少第三个就会中招，见 §12.9.1），全程用 `<T>/runtime/bin/dsh`。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -1127,6 +1127,18 @@ python3 scripts/check-tree-deps.py <T>/runtime --enabled /tmp/dump.txt --service
 | 换 `compression: gzip` 档起服务（3407） | 短响应（569 B）低于 `compression` 默认 **1 KB 阈值**不压；换成 500 字长问答 → **`Content-Encoding: gzip`**，解压后是合法 OpenAI JSON；日志缺包计数 **0** —— 证明那条链真被 require 到了（README §10.7.5 的 `no-transform` 结论不受影响） |
 | 依赖是否独立 inode（跨文件系统拷贝） | `runtime/node_modules/compression/package.json` 目标 inode ≠ 源 inode ✅（83 MB 拷 0.77 s） |
 | 收尾 | 测试实例全部停干净（`ss -ltn` 上 3406/3407 计数 0） |
+
+#### 12.9.1 2026-12-08 重做这套验收：又抓出三个问题（都已修）
+
+删掉旧落盘副本之后从头重建了一次，数字变成 **244 包 / 86 MB**（比 213 包 / 83 MB 多的 31 个就是下面第一条补进来的）。
+
+| 问题 | 症状 | 修法 |
+| --- | --- | --- |
+| **第三方包的声明闭包没闭合** | 树建完、终检说「全部在位」，但起服务模式时 `plugin-manager (@deepseek-ai/dsh-plugin-manager): failed to import`，日志只剩一行 `dsh: warning: 1 entry did not activate`。真正缺的是 `execa` 内部的动态 import：`@sindresorhus/merge-streams`（连带 `figures` / `human-signals` / `is-stream` / `pretty-ms` / `signal-exit` / `which-command` / `yoctocolors`） | 新增 [`scripts/tree-closure-audit.py`](scripts/tree-closure-audit.py)：扫「树里已有的第三方包，自己声明的依赖却不在树里」，迭代补齐（补一轮会冒新一轮，所以最多三轮）。`build-runtime.sh` 终检前调用它，补不干净就 `exit 1`。这是 `check-tree-deps.py` 的盲区——它的 B 类靠正则抓裸包名且只在 `--enabled` 圈定的插件包里扫，抓不到第三方包**内部**的动态 import |
+| **起 HTTP 服务必须导出 `DSH_WORKSPACE`** | `/ask` 每次都回 `{"ok":false,"error":"session header cwd must be an absolute path, got \"openHarness\""}`。`/health` 却是好的——服务起得来、每次问都失败。对照实验：导出 `DSH_WORKSPACE=<包目录>` 就正常（15.1 s `ok:true`），不导出必失败 | 隔离脚本两处起服务显式带上它；`deploy/dsh-webops.service` 补 `Environment=DSH_WORKSPACE=…`（之前**缺这一行**，照清单装机就会撞同一个报错）；`deploy/k8s-dsh-ops.yaml` 里本来就有（`/app/openHarness`），所以集群那边一直没暴露 |
+| **验收脚本只打印不判定** | 上面那个 `/ask` 全程报错，脚本照样 `exit 0` ——「服务起来了」被当成「服务能用」 | 第 5 步现在硬判定：`/ask` 必须 `"ok":true`，且服务日志里不能出现 `failed to import` / `did not activate`，否则 `exit 1` |
+
+重验当轮的结果：三档 `--dump-config` 各 **98 行 / 0 警告 / stderr 0 行**；一次性 CLI 真问 `OK`（退出码 0）；`/ask` `ok:true`（25 s / 51 s 两轮）且**工具护栏当场生效**——问答里要它抓 Harbor，它回 `host "172.31.0.3" is not in siteops allowHosts` 而不是越界去抓；gzip 档 `Content-Encoding: gzip`、日志缺包计数 **0**；`tree-closure-audit.py` 复检「✅ 无缺口」；测试实例收尾监听计数 0。
 
 **最终体积账**
 
@@ -1168,7 +1180,7 @@ python3 scripts/check-tree-deps.py <T>/runtime --enabled /tmp/dump.txt --service
 
 **离线交付（§12.7 / §12.9）**
 
-9. **精简树交付已经做了（还剩两个小决定，(b) 已定）**：`runtime/` 已落盘并隔离验收通过（**213 包 / 83 MB**，自带 CLI，目标机只要 Node ≥ 22；比 §12.7 那版多的 20 个包 = webserver 层 + `compression` 子链 + `undici` + 三个 native addon）。还剩：(a) 要不要打成 `openHarness-<ver>.tar.zst` 方便分发（现在只能整目录 `cp -a`）；(b) **已定**：`runtime/` 继续 `.gitignore`（本机那份 83 MB 副本 2026-12-08 已删，要跑就 `scripts/build-runtime.sh` 重建；线上走镜像，见 `deploy/Dockerfile.dsh-ops`）；(c) 要不要我再压一版 `PRE_PASSES=0` 的树（只按试跑报错补包，代价是收敛轮次变多）。另外提醒：树里的平台二进制是 **linux-x64** 的，换架构要在目标架构上重跑 `build-runtime.sh`。
+9. **精简树交付已经做了（还剩两个小决定，(b) 已定）**：`runtime/` 已落盘并隔离验收通过（**244 包 / 86 MB**，2026-12-08 重验后的数，见 §12.9.1；自带 CLI，目标机只要 Node ≥ 22；比 §12.7 那版多的包 = webserver 层 + `compression` 子链 + `undici` + 三个 native addon + 第三方声明闭包）。还剩：(a) 要不要打成 `openHarness-<ver>.tar.zst` 方便分发（现在只能整目录 `cp -a`）；(b) **已定**：`runtime/` 继续 `.gitignore`（本机那份 83 MB 副本 2026-12-08 已删，要跑就 `scripts/build-runtime.sh` 重建；线上走镜像，见 `deploy/Dockerfile.dsh-ops`）；(c) 要不要我再压一版 `PRE_PASSES=0` 的树（只按试跑报错补包，代价是收敛轮次变多）。另外提醒：树里的平台二进制是 **linux-x64** 的，换架构要在目标架构上重跑 `build-runtime.sh`。
 
 **Web 前端集成（§10.7）**
 
@@ -1279,7 +1291,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: http://evil.example.com' ht
 * `test-webapi.py` 第 5 步（WS）的**客户端**修过两处（服务端一直没问题）：① 读超时直接抛 `TimeoutError` 崩掉 → 改成"超时就把已收到的帧返回"；② **收到 `done` 不退出**——我们的 WS 发完 `done` 不主动关连接，于是要白等满 240 s 才收尾，现在解析到 `done`/`error` 就返回。修完完整跑通一遍（`/ask` → SSE → OpenAI 非流/流 → WS 正反例，本地模型下约 2 分钟）。`ws-check.py` 是单独抽出来的 WS 鉴权矩阵，快且不打模型。
 * `~/dsh_ws/skills-webops/` 下两个技能（`webops-url-protocol`、`db-ask-data`）是**生效技能**，对任何 profile 的 agent 可见。
 * §12.7 的实验目录还在：`lean-copy-test/`（手工按声明式闭包铺的农场，补上 `zod` 与平台二进制后跑通，但多带了 25 MB 用不到的 provider SDK，留着当对照组）与 `lean2/`（脚本产物，**193 包 / 80 MB，跑通**）。两者都是 `cp -al` 硬链接农场，**和 dsh 安装目录共享 inode**，删它们不会删掉真东西，但**别在农场里 `npm i` 或改文件**（硬链接会写回源树）。跨文件系统那一轮跑在 `/tmp/lean/`（实拷贝 80 MB，验收通过后已删）。不用了就 `rm -rf lean-copy-test lean2`。
-* **交付副本（§12.8 / §12.9）**：权威副本就是**仓库里这份 `openHarness/`** —— 代码与配置约 380 KB，**外加用 `scripts/build-runtime.sh` 构建出来的 `runtime/`（213 包 / 83 MB，自带 dsh CLI，不入库）**；两样齐了整目录就**完整独立运行**：目标机只要 Node ≥ 22，不需要全局 `dsh`、不需要 npm registry、不需要 `~/.dsh`。与本目录 `webops-recipe/` 同源，多了 `install.sh`（幂等装配 + 生成 `.dsh/env.sh` 注入绝对路径 + 自检）、`QUICKSTART.md` 和 `scripts/{build-runtime.sh,check-tree-deps.py,oh-selfcontained-check.sh,extend-lean-tree.sh}`；隔离验收（假 PATH + `env -i`）全绿，见 §12.9 的表。**两份技能目录并存、互不影响**：本机生效的是 `~/dsh_ws/skills-webops/`（2 个），交付副本里是 `openHarness/skills/`（3 个，多一个 `harbor-site-ops`）。
+* **交付副本（§12.8 / §12.9）**：权威副本就是**仓库里这份 `openHarness/`** —— 代码与配置约 380 KB，**外加用 `scripts/build-runtime.sh` 构建出来的 `runtime/`（244 包 / 86 MB，自带 dsh CLI，不入库）**；两样齐了整目录就**完整独立运行**：目标机只要 Node ≥ 22，不需要全局 `dsh`、不需要 npm registry、不需要 `~/.dsh`。与本目录 `webops-recipe/` 同源，多了 `install.sh`（幂等装配 + 生成 `.dsh/env.sh` 注入绝对路径 + 自检）、`QUICKSTART.md` 和 `scripts/{build-runtime.sh,check-tree-deps.py,tree-closure-audit.py,oh-selfcontained-check.sh,extend-lean-tree.sh}`；隔离验收（假 PATH + `env -i`）全绿，见 §12.9 的表与 §12.9.1 的三条修复。**两份技能目录并存、互不影响**：本机生效的是 `~/dsh_ws/skills-webops/`（2 个），交付副本里是 `openHarness/skills/`（3 个，多一个 `harbor-site-ops`）。
 * **已停**：§12.9 起的两个临时实例（`127.0.0.1:3406` 常规档 + 用它跑完 `test-webapi.py` 五步全量、`3407` gzip 档）测完都已 kill，`ss -ltn` 上计数 0；`3399` 与 `3401` 两个常驻服务没受影响。临时 patch 落在 `/tmp/oh-self.yml` / `/tmp/oh-gzip.yml`。脚本 `oh-selfcontained-check.sh` 的收尾现在**按 patch 路径 + 按端口双保险杀进程**——`pidfile` 里记的是 `env` 的 PID，真正 LISTEN 的是它 fork 出来的 node（差 2），只 kill pidfile 会留下监听。
 * **建树中间产物**：工作区 `lean-all/`（83 MB，就是交付用的那棵树）与 `lean2/`、`lean-copy-test/` 并存；`lean-all/.dsh` 是建树探针留下的会话/日志，可以直接删。
 

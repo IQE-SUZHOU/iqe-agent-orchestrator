@@ -82,7 +82,7 @@ curl -s -H 'authorization: Bearer svc-demo-token' http://127.0.0.1:3401/health |
 | `IQE_ORCH_HOST` | `127.0.0.1:8080` | 助手**唯一**被允许打的编排层 host:port |
 | `IQE_PG_DSN` | 空 | 只读问数通道（`http://db/`）；不给就没有这条通道 |
 | `DSH_MAX_CONCURRENT` | `1` | 并发轮数：本机单路推理，>1 只会互相拖慢 |
-| `DSH_IQE_SKILLS` / `DSH_WORKSPACE` | 相对路径 | 技能目录与工作区：别依赖缺省，用 `.dsh/env.sh` |
+| `DSH_IQE_SKILLS` / `DSH_WORKSPACE` | 相对路径 | 技能目录与工作区：别依赖缺省，用 `.dsh/env.sh`。**`DSH_WORKSPACE` 起 HTTP 服务时必须有**，缺了 `/ask` 会回 `session header cwd must be an absolute path`（`/health` 仍然是好的，容易误判成服务正常） |
 
 `compression` 仍然钉在 `none`（SSE 不能被 gzip 中间层重写，README §10.7.5）；`allowOrigins` 缺省是空数组——
 **这条线不需要浏览器直连助手**（见下面 §2.1），给了 Origin 白名单反而会诱导出直连。
