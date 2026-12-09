@@ -55,6 +55,12 @@ echo "[run_local] AMQP → ${AMQP_HOST}（本机管理口 ${MQ_MGMT_URL:-未设}
 # 而且下面那段 mode 清单也会读到旧配置（旧配置里没有 modes 表，直接读空）。
 export PYTHONPATH="$HERE/orchestrator/src:$HERE/agents/src${PYTHONPATH:+:$PYTHONPATH}"
 
+# 评审暂停开关：dev/演示入口默认开（REVIEW_PAUSES_ENABLED 本身默认关，见 config.py）。
+# 血的教训（2026-12-09）：重启栈时漏带这个 env，引擎对断点视而不见——bp 行滞留、
+# 任务跑完 closed、无暂停记录，排查绕了一圈才发现是开关没进来。显式默认开，
+# 真要关时传 REVIEW_PAUSES_ENABLED=false 覆盖（cfg 在 import 时定型，改 env 必须重启进程）。
+export REVIEW_PAUSES_ENABLED="${REVIEW_PAUSES_ENABLED:-true}"
+
 # ---- 进程清单：从配置读，每行 "mode_key:port:account"
 MODES=()
 while IFS= read -r line; do

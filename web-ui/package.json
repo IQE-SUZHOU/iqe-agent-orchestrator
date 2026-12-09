@@ -10,6 +10,7 @@
     "build-only": "vite build",
     "preview": "vite preview",
     "i18n-check": "node scripts/i18n_audit.mjs",
+    "test:css": "node tests/css-regression.mjs",
     "typecheck": "vue-tsc -b --force"
   },
   "dependencies": {

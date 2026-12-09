@@ -62,6 +62,7 @@
 
 | 命令 | 期望 |
 |---|---|
+| `cd web-ui && npm run test:css` | 连线几何回归断言全过（拦 background-clip 重置、border-box content 0 高两个陷阱，见 [tests/css-regression.md](../tests/css-regression.md)） |
 | `cd web-ui && npm run build` | vue-tsc 全量类型检查 + vite 构建通过 |
 | i18n 双语字典 | zh/en 键数一致（本页新增 tourTitle/tourBody/tourOk/linkDone 等） |
 | `pytest orchestrator/tests/test_review_pauses.py -q` | 全绿（16 条，开关在用例内显式开启） |
