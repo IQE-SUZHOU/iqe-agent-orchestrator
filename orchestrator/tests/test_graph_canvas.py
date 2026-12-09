@@ -134,6 +134,9 @@ class CanvasFakeDB:
     async def save_daily_report(self, **kw) -> None:
         self.artifacts.append("report")
 
+    async def get_pause(self, pause_id: str) -> dict | None:
+        return None  # 评审暂停：画布用例不设断点，恒无暂停行（graph 每步会查）
+
 
 def _compile_canvas() -> tuple[list[dict], dict]:
     compiled = wc.canvas_from_draft(CANVAS)

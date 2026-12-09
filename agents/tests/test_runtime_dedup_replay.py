@@ -56,6 +56,7 @@ def _command() -> dict:
 class FakeMessage:
     def __init__(self, env: dict):
         self.body = dump(env)
+        self.headers = None  # 无 v4 标记 → legacy load(body)，与合并前口径一致
         self.acked = 0
         self.nacked = 0
 
