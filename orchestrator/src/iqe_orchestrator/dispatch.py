@@ -771,7 +771,24 @@ class BusGateway:
             env = load(message.body)
             key, task_id = env["idempotency_key"], env.get("task_id")
         except Exception:
-            env, key, task_id = None, headers.get("idempotency_key") or "unknown", None
+            # 唯一档线路的死信：body 是两段式业务内容，信封在 headers（RabbitMQ 死信
+            # 保留原 headers）。用 env_from_wire 重建出台账定性要的 env —— 只按
+            # load(body) 认会把所有毒消息写成泛化的 envelope_invalid，丢掉
+            # orchestrator_task_mismatch / contract_violation 这些可定位的口径。
+            env = None
+            try:
+                wire_body = json.loads(message.body.decode("utf-8", "replace"))
+            except Exception:
+                wire_body = None
+            if wire_body is not None:
+                for mt in ("command", "result"):
+                    try:
+                        env = env_from_wire(headers, wire_body, msg_type=mt)
+                        break
+                    except Exception:
+                        continue
+            key = (env or {}).get("idempotency_key") or headers.get("idempotency_key") or "unknown"
+            task_id = (env or {}).get("task_id")
         # 死信消息自己的 routing key 已经是 ci.dlq.<stage>.<mode>；命令原本的 routing key 在 x-death 头里。
         # 实测（RabbitMQ 4.3.6）：x-death 条目用的是 **routing-keys**（复数、数组），没有 routing-key。
         xdeath = headers.get("x-death")
