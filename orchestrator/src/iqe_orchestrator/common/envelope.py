@@ -351,25 +351,20 @@ def monotonic_ms() -> int:
 
 
 # --------------------------------------------------------------------------- wire v4：传输元数据进 headers
-"""传输格式 v4（2026-12-09 立项，feature/jsd_headers）。
+"""传输格式 v4（单一档，feature/jsd_wire_2p）。
 
-目标：**交给 agent / 从 agent 接收的 body 只保留业务内容**；信封不消失，
-它的传输元数据（task_id / step_id / attempt / idempotency_key / stage / mode /
-produced_at / ttl_ms …）由 AMQP headers 承载（标记 ``x-ci-schema=v4``），
-编排层收到后重建信封，下游（graph / 台账 / DLQ / 大屏）看到的形状与今天完全一致。
+线路只有一种形态：**信封全量走 AMQP headers（``x-ci-schema=v4``），body 双向同构 =
+两段式业务内容**，与契约样例（stage-contracts 的 sample_input / sample_output）逐字段一致：
 
-三档形态并存，切换只动 ``bus-queues.json`` 的 ``wire`` 块，不改代码：
+- 命令 body  = ``payload.input``  原样 = ``{"agent": {业务}, "orchestrator": {task_id, run_id, …}}``
+- 结果 body  = ``payload.output`` 原样 = ``{"agent": {业务}, "orchestrator": {task_id 回显}}``
+- 结果的控制字段不再占 body，进 headers：``x-ci-status``（必备）、
+  ``x-ci-duration-ms``、``x-ci-error-code`` / ``x-ci-error-detail``、``x-ci-evidence-refs``。
 
-- **双写（默认）**：headers 带全量元数据，body 仍是完整信封 —— 新旧消费端都无感，
-  这是灰度窗口的出厂形态；
-- **纯内容**：``wire.*_body_envelope=false`` 后 body 只剩业务内容（命令=input 业务区，
-  回执={status,output,error,evidence_refs,duration_ms} 最小载荷），消费端从 headers
-  重建信封；
-- **legacy**：无 v4 标记的旧消息（在途 / 旧 agent），照旧走 ``load`` 的 body 信封。
-
-硬门没有因为去 body 信封而放松：重建出的信封同样过 ``envelope.schema.json`` 硬校验；
-必填 header 缺失是毒消息（missing_wire_headers 语义），进死信而不是静默兼容。
-L3 演练的坏 input（非 dict）在纯内容档里原样透传，拒收语义保留。
+消费端（编排层收结果 / agent 收命令）用 headers 重建标准信封，重建结果最后过
+``envelope.schema.json`` 硬校验，下游（graph / 台账 / DLQ / 大屏）看到的形状与今天一致。
+**不做向后兼容**：缺 v4 标记或必备头 = 毒消息，nack 进死信留证，没有 body 信封回退路径。
+L3 演练的坏 input（非 dict）在命令 body 里原样透传，消费侧契约硬拒收的语义保留。
 """
 
 WIRE_V4 = "v4"
@@ -386,7 +381,8 @@ WIRE_REQUIRED_COMMAND: tuple[str, ...] = (
     "produced_at",
     "ttl_ms",
 )
-#: 回执必须携带的元数据头：缺了防串线（回显比对）就兜不住
+#: 回执必须携带的元数据头：缺了防串线（回显比对）就兜不住；
+#: 状态是引擎推进的路由语义，与幂等同级，必须走 headers 必备位
 WIRE_REQUIRED_RESULT: tuple[str, ...] = (
     "task_id",
     "stage",
@@ -394,12 +390,8 @@ WIRE_REQUIRED_RESULT: tuple[str, ...] = (
     "attempt",
     "idempotency_key",
     "produced_at",
+    "x-ci-status",
 )
-
-
-def is_wire_v4(headers: dict | None) -> bool:
-    """消息是否声明了 v4 headers 传输（消费端「headers 优先」的开关）。"""
-    return str((headers or {}).get(WIRE_SCHEMA_HEADER) or "") == WIRE_V4
 
 
 def _headers_from_env(env: dict, *, extra: dict | None = None) -> dict:
@@ -426,97 +418,75 @@ def _headers_from_env(env: dict, *, extra: dict | None = None) -> dict:
 
 
 def pack_command_headers(env: dict) -> dict:
-    """命令方向的全量元数据头（双写与纯内容档共用同一个函数，headers 恒发）。"""
+    """命令方向的全量元数据头。"""
     return _headers_from_env(env)
 
 
 def pack_result_headers(result_env: dict, command: dict) -> dict:
-    """回执方向的元数据头：回执信封全量 + 命令侧 mode（回执信封里没有 mode，重建要用）。
+    """回执方向的元数据头：回执信封全量 + 命令侧 mode + 结果控制字段。
 
     幂等三件套（idempotency_key/task_id/attempt）由 ``make_result`` 从命令抄进回执信封，
     这里随信封一起进 headers —— 消费端拿它们与 pending 命令配对与防串线。
+    结果控制字段（status/duration_ms/error/evidence_refs）也进 headers，
+    这样 body 与命令方向同构：只剩两段式业务内容（``payload.output``）。
+    error 拆成 code/detail 两个平铺头，重建时拼回 ``{"code": …, "detail": …}``。
     """
-    return _headers_from_env(
-        result_env,
-        extra={"mode": (command.get("payload") or {}).get("mode")},
-    )
-
-
-def wire_command_body(env: dict, *, body_envelope: bool) -> Any:
-    """命令 body 的线上形状：双写档=完整信封；纯内容档=业务区。
-
-    坏 input（非 dict，L3 演练故意造的）原样透传，拒收语义在纯内容档不丢。
-    """
-    if body_envelope:
-        return env
-    raw = (env.get("payload") or {}).get("input")
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        return raw
-    if _is_wire_input_part(raw):
-        return dict(raw.get("agent") or {})
-    return raw
-
-
-def wire_result_body(result_env: dict, *, body_envelope: bool) -> Any:
-    """回执 body 的线上形状：双写档=完整信封；纯内容档=最小业务载荷。"""
-    if body_envelope:
-        return result_env
     pl = result_env.get("payload") or {}
-    body: dict = {"status": pl.get("status")}
-    if pl.get("output") is not None:
-        out, _echo = unwrap_output(pl["output"])
-        body["output"] = out
-    if pl.get("error") is not None:
-        body["error"] = pl["error"]
-    if pl.get("evidence_refs"):
-        body["evidence_refs"] = pl["evidence_refs"]
+    extra: dict = {"mode": (command.get("payload") or {}).get("mode"), "x-ci-status": pl.get("status")}
     if pl.get("duration_ms") is not None:
-        body["duration_ms"] = pl["duration_ms"]
-    return body
+        extra["x-ci-duration-ms"] = pl["duration_ms"]
+    err = pl.get("error") or {}
+    if err.get("code"):
+        extra["x-ci-error-code"] = err["code"]
+    if err.get("detail") is not None:
+        extra["x-ci-error-detail"] = str(err["detail"])
+    if pl.get("evidence_refs"):
+        extra["x-ci-evidence-refs"] = list(pl["evidence_refs"])
+    return _headers_from_env(result_env, extra=extra)
 
 
-def _looks_like_env(obj: object) -> bool:
-    return isinstance(obj, dict) and "msg_type" in obj and isinstance(obj.get("payload"), dict)
+def wire_command_body(env: dict) -> Any:
+    """命令 body 的线上形状（唯一档）：``payload.input`` 原样 —— 两段式业务内容。
+
+    坏 input（非 dict，L3 演练故意造的）原样透传，消费侧契约硬拒收的语义不丢。
+    """
+    raw = (env.get("payload") or {}).get("input")
+    return {} if raw is None else raw
+
+
+def wire_result_body(result_env: dict) -> Any:
+    """回执 body 的线上形状（唯一档）：``payload.output`` 原样 —— 与命令 body 同构的两段式。
+
+    status/error/evidence_refs/duration_ms 不占 body（见 ``pack_result_headers``）；
+    没有 output 的回执（如纯错误回执）body 为 ``{}``。
+    """
+    raw = (result_env.get("payload") or {}).get("output")
+    return {} if raw is None else raw
 
 
 def _require_wire_headers(headers: dict, required: tuple[str, ...], msg_type: str) -> None:
+    if str(headers.get(WIRE_SCHEMA_HEADER) or "") != WIRE_V4:
+        raise ValueError(f"wire {WIRE_V4} {msg_type}: 缺少 {WIRE_SCHEMA_HEADER}=v4 标记头")
     missing = [k for k in required if headers.get(k) in (None, "")]
     if missing:
         raise ValueError(f"wire {WIRE_V4} {msg_type}: 缺少必填元数据头 {missing}")
 
 
 def env_from_wire(headers: dict, body: object, *, msg_type: str) -> dict:
-    """headers（+内容 body）重建标准信封 —— 下游零改动的关键一步。
+    """headers + 两段式业务 body 重建标准信封 —— 下游零改动的关键一步。
 
-    - body 若仍是完整信封（双写窗口），以 body 为准原样返回：headers 只做标记，
-      两处的值同源同刻，没有一致性风险；
-    - 纯内容档：命令的业务区重新包成内部两段式（orchestrator 区从 headers 合成，
-      ``_validate_input`` 的 task_id 一致性硬比对因此天然成立）；
-      回执的 output 重新包成回显两段式，编排层的 echo 比对照常兜住串线。
+    线路只有这一档：缺 v4 标记或必备头 = 毒消息（ValueError →  nack 死信）。
+    命令 body 即 ``payload.input``（两段式原样），坏 input（非 dict）原样重建，
+    交给消费侧契约硬拒收（L3 语义保留）；回执 body 即 ``payload.output``（回显两段式），
+    控制字段从 headers 拼回，编排层的 echo 比对照常兜住串线。
+    重建结果最后过 envelope.schema.json 硬校验。
     """
     headers = dict(headers or {})
     _require_wire_headers(
         headers, WIRE_REQUIRED_COMMAND if msg_type == "command" else WIRE_REQUIRED_RESULT, msg_type
     )
-    if _looks_like_env(body):
-        assert isinstance(body, dict)  # _looks_like_env 是运行时判据，这里收窄给类型检查
-        env = dict(body)
-        validate(env, "envelope.schema.json")
-        return env
     if msg_type == "command":
-        if isinstance(body, dict):
-            input_part: object = wrap_input(
-                body,
-                task_id=str(headers["task_id"]),
-                run_id=headers.get("run_id"),
-                step_id=str(headers.get("step_id") or "") or None,
-                attempt=int(headers["attempt"]),
-                scenario_hint=headers.get("scenario_hint"),
-            )
-        else:
-            input_part = body  # 坏 input 原样重建，交给消费侧契约硬拒收（L3 语义保留）
+        input_part: object = body  # 两段式原样；非 dict 的坏 input 透传（L3 演练语义）
         env = {
             "msg_id": str(headers.get("msg_id") or ulid()),
             "msg_type": "command",
@@ -537,46 +507,41 @@ def env_from_wire(headers: dict, body: object, *, msg_type: str) -> dict:
         }
     elif msg_type == "result":
         if not isinstance(body, dict):
-            raise ValueError(f"wire {WIRE_V4} result: 内容 body 必须是对象（实际 {type(body).__name__}）")
-        pseudo_cmd = {
-            "task_id": str(headers["task_id"]),
-            "step_id": headers.get("step_id"),
-            "attempt": int(headers.get("attempt") or 1),
-            "stage": str(headers["stage"]),
-            "produced_at": str(headers.get("produced_at") or now_iso()),
-        }
+            raise ValueError(f"wire {WIRE_V4} result: body 必须是对象（实际 {type(body).__name__}）")
         payload: dict = {
-            "stage": pseudo_cmd["stage"],
-            "attempt": pseudo_cmd["attempt"],
-            "status": str(body.get("status") or "ok"),
-            "duration_ms": int(body.get("duration_ms") or 0),
+            "stage": str(headers["stage"]),
+            "attempt": int(headers.get("attempt") or 1),
+            "status": str(headers.get("x-ci-status") or "ok"),
+            "duration_ms": int(headers.get("x-ci-duration-ms") or 0),
         }
-        if body.get("output") is not None:
-            out = body["output"]
-            payload["output"] = (
-                wrap_output(out, command=pseudo_cmd) if isinstance(out, dict) else out
-            )
-        if body.get("error") is not None:
-            payload["error"] = body["error"]
+        if body:
+            payload["output"] = body  # body 即两段式 output（含 orchestrator 回显）
+        if headers.get("x-ci-error-code"):
+            payload["error"] = {
+                "code": str(headers["x-ci-error-code"]),
+                "detail": str(headers.get("x-ci-error-detail") or ""),
+            }
         env = {
             "msg_id": str(headers.get("msg_id") or ulid()),
             "msg_type": "result",
             "schema": "v2",
             "produced_at": str(headers.get("produced_at") or now_iso()),
-            "produced_by": str(headers.get("produced_by") or pseudo_cmd["stage"]),
+            "produced_by": str(headers.get("produced_by") or headers["stage"]),
             "correlation_id": str(headers.get("correlation_id") or headers["task_id"]),
             "run_id": headers.get("run_id"),
-            "task_id": pseudo_cmd["task_id"],
-            "stage": pseudo_cmd["stage"],
+            "task_id": str(headers["task_id"]),
+            "stage": str(headers["stage"]),
             "scenario_hint": headers.get("scenario_hint"),
             "payload": payload,
-            "step_id": pseudo_cmd["step_id"],
-            "attempt": pseudo_cmd["attempt"],
+            "step_id": headers.get("step_id"),
+            "attempt": int(headers.get("attempt") or 1),
             "idempotency_key": str(headers["idempotency_key"]),
         }
-        if body.get("evidence_refs"):
-            payload["evidence_refs"] = body["evidence_refs"]
-            env["evidence_refs"] = body["evidence_refs"]
+        refs = headers.get("x-ci-evidence-refs")
+        if refs:
+            refs = list(refs) if isinstance(refs, (list, tuple)) else [str(refs)]
+            payload["evidence_refs"] = refs
+            env["evidence_refs"] = refs
     else:
         raise ValueError(f"wire {WIRE_V4}: 未知 msg_type={msg_type!r}")
     validate(env, "envelope.schema.json")
