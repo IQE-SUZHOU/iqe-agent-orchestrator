@@ -48,6 +48,7 @@ from . import bigscreen_hub
 from . import buildinfo
 from . import bus_api
 from . import chat_api
+from . import llm_gateway
 from . import jenkins_env_api
 from .common.jenkins import JenkinsError
 from .common.jenkins_read import recent_builds
@@ -327,6 +328,8 @@ app.include_router(bigscreen.router)
 # 凭据只在服务端注入。没配助手时这两个路由也在，只是明确回答「未启用」，
 # 让聊天页能退回本地演练而不是挂着转圈。见 chat_api.py 头部说明。
 app.include_router(chat_api.router)
+# LLM 模型网关：把已发布的那一代配置变成可直接当 provider 用的 OpenAI 兼容端点
+app.include_router(llm_gateway.router)
 
 
 # --------------------------------------------------------------------------- 健康

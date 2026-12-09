@@ -96,9 +96,12 @@ async def publish(
     except llmc.LlmConfigError as exc:
         counters.inc("ci_llm_config_publish_rejected_total")
         raise LlmPublishError(str(exc)) from exc
+    # 密钥继承排在指纹之前：设置页读到的 doc 是打码版（``api_key`` 恒为 ``***``），它把 ``***``
+    # 原样传回来时，只有在这里能换回真密钥；晚一步就会发布出一个「密钥被擦成空串」的新世代。
+    live = await db.config_published(KIND)
+    body = llmc.inherit_keys(body, live.get("doc") if live else None)
     sha = llmc.doc_sha(body)
 
-    live = await db.config_published(KIND)
     prev_sha = _pointer["sha"] if _pointer else None
     if live and llmc.doc_sha(live["doc"] or {}) == sha:
         version = str(live["version"])
@@ -239,5 +242,8 @@ def status() -> dict[str, Any]:
         "published_at": _pointer["published_at"] if _pointer else None,
         "actor": _pointer["actor"] if _pointer else None,
         "agents_overridden": len(_pointer["doc"].get("agents") or {}) if _pointer else 0,
+        # 模型池的名字清单与默认那一份：设置页与排障一眼看出「配了几份、默认用谁」
+        "models": llmc.model_names(_pointer["doc"] if _pointer else None),
+        "active": llmc.active_model(_pointer["doc"] if _pointer else None),
         "degraded": degraded,
     }

@@ -189,6 +189,11 @@
 | 57 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | — | 🆕 `v1.2.0` |
 | 58 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | — | 🆕 `v1.2.0` |
 | 59 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | — | 🆕 `v1.2.0` |
+| 60 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
+| 61 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
+| 62 | POST | `/api/llm/gateway/v1/chat/completions` | LLM 模型网关：按当前那一代路由一次补全（OpenAI 兼容；DSH 的 provider 指这儿） | — | 🆕 未发布 |
+| 63 | GET | `/api/llm/gateway/v1/models` | 网关可见的模型名：固定 `iqe-active` ＋ 模型池里的名字（`owned_by` 带世代号） | — | 🆕 未发布 |
+| 64 | GET | `/api/llm/gateway/status` | 网关自述：挂在哪一代、池里有几份、默认是哪份、谁在用 | — | 🆕 未发布 |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -1532,7 +1537,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 - **最新胜出按内容指纹**（去掉 `meta` 后的 sha256）：同内容重发 = 幂等 noop，不开新世代、不推总线；
   agent 侧同指纹跳过，两条通道谁先到都一样，最终收敛到 published 那一版。
-- **api_key 原值只出现在 `GET /api/llm/config` 与总线消息里**（内网信任域，agent 不拿到原值没法调端点）；
+- **api_key 原值只出现在 `GET /api/llm/config` 与总线消息里**（内网信任域，agent 不拿到原值没法调端点）；发布侧认两个哨兵：省略或 `"***"` = **沿用上一代同一位置的密钥**，`"-"` = 显式清空（见 §14.5，否则「只改个温度」会把密钥擦成空串）；
   `history`、`/api/config` 摘要、日志一律打码成 `***`。
 - 一代都没发布过时 `published=false` 且 HTTP 200 —— 这是事实不是错误，agent 靠这个形状决定沿用自己的环境变量。
 
@@ -1605,6 +1610,37 @@ agent 消费 `q.cfg.<mode_key>`（一 mode 一条，`x-max-length=1` + `drop-hea
 信封 `msg_type="control"`、`payload={"kind":"llm_config","version","sha","doc"}`。
 agent 另外两条腿：启动时 + 每 `LLM_PULL_INTERVAL_S`（默认 300s）拉一次 `GET /api/llm/config?agent=…`
 （需要 `ORCH_API_URL`，allinone/run_local 已默认注入）。详见 [operations](../operations.md)。
+
+### 14.5 LLM 模型网关：让 DSH 免重启跟着 IQE 走（未发布）
+
+`since 未发布` · 前端未调用 · 实现 `orchestrator/src/iqe_orchestrator/llm_gateway.py`
+设计定稿 [docs/design/llm-config-dsh-gateway.md](../design/llm-config-dsh-gateway.md)
+
+**为什么存在**：DSH 的 provider/模型列表是启动期装配的，本机实测**改 `cordis.patch.yml` 不会热生效**
+（克隆一路 provider 并把默认模型指过去，90 秒内 `/health` 不变、进程不变）。DSH 侧唯一可靠的运行时通道
+是它 GUI 那条 volatile 写，外部程序去驱动它要握手与鉴权。于是反过来做：**DSH 只声明一路永不变化的
+provider `iqe-llm` 与一个模型名 `iqe-active`**，「这次用池里哪一份」由网关在每个请求上现读现路由——
+IQE 设置页点「发布」的下一跳就生效。
+
+- `POST /api/llm/gateway/v1/chat/completions`：OpenAI 兼容。`model` 取 `iqe-active`（默认那一份）或池内某个名字
+  （名字原样匹配，允许中文与空格）；**池外一律 400**（这一层不能变成任意 URL 的跳板）。
+  调用方没写 `temperature`/`max_tokens` 时才用配置里的值；写了以调用方为准。
+  `stream=true` 时上游 SSE 字节**原样透传**（不聚合、不改写），连接失败在开流之前判定 → 干净 502/504。
+  非流式响应里附 `iqe: {version, sha, model_name, active, upstream_host}`，「到底走了哪一代」一眼可见。
+- `GET /api/llm/gateway/v1/models`：`data[0].id` 恒为 `iqe-active`，其余是池内名字；`owned_by: "iqe:<version>"`。
+- `GET /api/llm/gateway/status`：世代号、指纹、active、池内每份的 `enabled/active/host`（**只露 host:port**），
+  以及消费方记账（`X-IQE-Client` 自报名 + 来源 + 用过哪一代 + 时间）。
+
+状态码口径：没发布过任何一代 → **503**（网关没有兜底模型可兜）；那份 `enabled=false` 或 `base_url`/`model` 为空 → 409；
+上游 4xx/5xx → 502 且带 `upstream_status`；上游超时 → 504；模型不在池里 → 400（报错里列出可用的名字）。
+**任何响应与日志都不含 api_key。**
+
+DSH 侧接入（`openHarness/profiles/webfetch-{min,http,webapi}/cordis.patch.yml`）：provider `iqe-llm` 的
+`baseURL` 由 `IQE_ORCH_HOST` 拼出，`headers` 带 `X-IQE-Client: dsh` 与一个自述的 `Authorization`
+（openai-completions 这一层坚持要 key 或 Authorization 头，缺了助手就回空话——已锁进 `scripts/check-provider-auth.py`）。
+用哪一路模型由一个旋钮决定：`DSH_LLM_PROVIDER` / `DSH_LLM_MODEL`（默认本机那一路）。
+端到端证明脚本 `openHarness/scripts/test-llm-hotreload.sh`：真网关 + 真发布路径 + 真 DSH 进程 + 真本机模型，
+验证「切 active 产生新一代 → 同一 pid 不重启 → 下一跳走到新那一份」。
 
 ---
 

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useMessage } from "naive-ui";
 import Icon from "../components/ui/Icon.vue";
 import SettingsRow from "../components/ui/SettingsRow.vue";
+import SettingsModelsPanel from "./SettingsModelsPanel.vue";
 import SpecSwitch from "../components/ui/SpecSwitch.vue";
 import StatusTag from "../components/ui/StatusTag.vue";
 import { api } from "../api/client";
@@ -370,7 +371,7 @@ onMounted(async () => {
             </SettingsRow>
           </template>
 
-          <!-- 模型 -->
+          <!-- 模型：聊天通道状态 + 模型配置（默认 / 覆盖，增删改都整代发布） -->
           <template v-else-if="section === 'models'">
             <SettingsRow
               :label="t('settings.chatChannelLabel')"
@@ -378,9 +379,7 @@ onMounted(async () => {
             >
               <StatusTag :value="chatChannelState" :label="chatChannelLabel" />
             </SettingsRow>
-            <SettingsRow :label="t('settings.defaultModelLabel')" :desc="t('settings.defaultModelDesc')">
-              <span class="val">{{ t("settings.defaultModelValue") }}</span>
-            </SettingsRow>
+            <SettingsModelsPanel />
             <SettingsRow :label="t('settings.contextLabel')" :desc="t('settings.contextDesc')">
               <span class="val">{{ t("settings.contextValue") }}</span>
             </SettingsRow>

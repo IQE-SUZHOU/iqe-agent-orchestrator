@@ -1374,3 +1374,50 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: http://evil.example.com' ht
 | [tests/contract/test_chat_contract.py](../tests/contract/test_chat_contract.py)（19 条） | 前端送的键后端全认（`extra=forbid`）、必填键都送、`case_id` 绝迹、每类帧在 `chat-contract.md` 有登记、四步文档仪式（索引表 / 正文 / 变更日志 / 通信契约总表）都留了痕迹、闸门每条正则都命中真实路由、G1 只收 POST、黑白名单不冲突、语义只读的 `validate` 必须在白名单、默认配置必须是关闭 |
 | [openHarness/tests/guard.test.mjs](tests/guard.test.mjs)（13 条） | 判定顺序（G2 赢过 G1 与逃生开关）、`http://db/` 上的写全拒、大小写与旧口径、坏 URL 拒、`${VAR}` / `${VAR:-缺省}` 展开 |
 | `make ui-check` / `web-ui` 的 typecheck+build | 前端契约与类型；`dist` 构建产物 |
+
+### 14.6 模型配置从 IQE 那一侧走：一个旋钮 + 免重启（实测跑通）
+
+设计定稿在 [docs/design/llm-config-dsh-gateway.md](../docs/design/llm-config-dsh-gateway.md)；这一节是**做出来并验过**的那部分。
+
+**先说实测结论，因为它推翻了一个看起来理所当然的做法**：想「让 DSH 跟着 IQE 的模型配置走」，最直觉的做法
+是改 DSH 档位的 `cordis.patch.yml`（那里确实写着 `providers:`）。**这条路不通**：2026-12-08 实测——克隆一路
+provider 并把 `agent-default-model.provider` 指过去，90 秒内 `/health` 的 provider 不变、进程不变、
+stdout 零字节。`dsh-hmr` 代码里确实监听了 profile 的 patch 文件（`dsh-hmr/lib/index.js:340-376`），
+但在这套档位形态下没有触发 reload。DSH 侧唯一可靠的运行时通道是它 GUI 那条 volatile 写
+（`loader/volatile-update` → `llm-pi-ai` 的 `registration.replace(routes)`），外部程序去驱动它要握手与鉴权。
+
+于是反过来做：**DSH 只声明一路永久不变的 provider `iqe-llm`，模型名 `iqe-active`**，「这次用池里哪一份」
+由编排层的模型网关在每个请求上现读现路由。IQE 设置页点「发布」的下一跳就生效——不重启、不改文件。
+
+| 部件 | 在哪 | 作用 |
+|---|---|---|
+| 网关本体 | [orchestrator/src/iqe_orchestrator/llm_gateway.py](../orchestrator/src/iqe_orchestrator/llm_gateway.py) | `POST /api/llm/gateway/v1/chat/completions`（OpenAI 兼容、流式原样透传、池外模型 400、没发布过 503、上游错 502/超时 504）、`GET .../v1/models`、`GET /api/llm/gateway/status`（含**消费方记账**：谁在用哪一代） |
+| 档位里的这一路 | 三档 `cordis.patch.yml` 的 `iqe-llm` | `baseURL` 由 `IQE_ORCH_HOST` 拼（或 `IQE_GATEWAY_BASE` 显式给），`headers` 带 `X-IQE-Client: dsh` |
+| 一个旋钮 | `DSH_LLM_PROVIDER` / `DSH_LLM_MODEL` | 助手用本机那一路（默认）还是网关那一路（`iqe-llm` / `iqe-active`）。**切一次要重启一次**，此后模型池怎么变都不用再动 DSH |
+| 密钥口径 | `common/llm_config.py` 的 `inherit_keys()` | 发布时省略或送打码哨兵 `"***"` → 沿用上一代同一位置的密钥；`"-"` → 显式清空。前端从不回显、也从不发送真实密钥 |
+| 凭据这一行不许漏 | [scripts/check-provider-auth.py](scripts/check-provider-auth.py) | 每路 provider 必须有 `apiKeyEnv:` 或 `Authorization:` 头。缺了不会报错，只会**回答空话**（见 14.6.1） |
+| 端到端证明 | [scripts/test-llm-hotreload.sh](scripts/test-llm-hotreload.sh) | 真网关 + 真发布路径 + 真 DSH 进程 + 真本机模型，4 次真问答，单路串行 |
+
+实测那一跑的关键几行（完整输出见当次运行）：
+
+```
+✓ DSH 的模型挂在 iqe-llm 这一路：{"id":"dsh-orch-assistant","owned_by":"dsh:iqe-llm"}
+✓ 网关记账到消费方：dsh|2026-12-08.1
+✓ 切 active 产生新一代：2026-12-08.1 → 2026-12-08.2
+✓ pid 仍是 2950912（没重启）    ✓ 第二轮问答正常（免重启）
+INFO iqe.llm_gateway :: 模型网关：iqe-active → 本机 Qwen（2026-12-08.1，host=172.31.1.15:8091，stream=True）
+INFO iqe.llm_gateway :: 模型网关：iqe-active → 第二份（2026-12-08.2，host=172.31.1.15:8091，stream=True）
+```
+
+#### 14.6.1 这一路是怎么坏过一次：`No API key for provider: iqe-llm`
+
+新加的 `iqe-llm` 只写了 `X-IQE-Client` 头。DSH 侧一切「看起来正常」——`/health` 说 provider 是 `iqe-llm`、
+`/v1/models` 也挂在它上面——但**每次回答都是空内容 + 0 token**，而且不报错。真正的原因藏在会话记录里
+（`.dsh/sessions/<会话>/session.v4.jsonl.zstd` → `assistant/attempt` 的 `finish.reason.kind=error`）：
+
+> `No API key for provider: iqe-llm`
+
+DSH 允许「故意不带凭据」的 route，可 openai-completions 这一层自己坚持要一个 key 或 `Authorization` 头。
+补一行 `Authorization: Bearer iqe-gateway` 就通了（网关本来也不看它）。**教训**：档位里每路 provider
+都必须能回答「请求时凭据从哪来」，这条已经锁成 `scripts/check-provider-auth.py`；
+而且 DSH 的日志不在 stdout——查这类问题要去 scratch HOME 的 `.dsh/sessions/` 里翻会话记录，别看 stdout。

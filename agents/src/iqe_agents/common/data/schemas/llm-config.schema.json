@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ci-triage/schemas/llm-config.schema.json",
   "title": "LLM 配置世代（推送给 agent；生效单元是 stage.mode）",
-  "description": "一代 LLM 配置的整份文档：defaults 对全体 agent 生效，agents 里的 profile 按 mode_key 覆盖 defaults 的同名字段。落库在 config_revisions(kind='llm')，取用走 HTTP（GET /api/llm/config，永远给最新发布代）与总线 ci.cfg（每个 mode 一条独立队列 q.cfg.<mode_key>，只保留最新一条）。信封与投递见 common/llm_config.py；生效收敛口径也在那里。",
+  "description": "一代 LLM 配置的整份文档：models 是可在设置页里增删改的多份 LLM（名字 -> profile），active 指明默认用哪一份；发布时 defaults 被重写为 models[active] 的完整快照，于是只认 defaults 的老消费方照样能用，agents 里的 profile 仍可按 mode_key 覆盖 defaults 的同名字段。落库在 config_revisions(kind='llm')，取用走 HTTP（GET /api/llm/config，永远给最新发布代）与总线 ci.cfg（每个 mode 一条独立队列 q.cfg.<mode_key>，只保留最新一条）——两条通道都是**整份文档全量下发**，用哪一份由各消费方自己决定。信封与投递见 common/llm_config.py；生效收敛口径也在那里。",
   "type": "object",
   "required": ["defaults"],
   "additionalProperties": false,
@@ -16,7 +16,22 @@
       },
       "additionalProperties": true
     },
-    "defaults": { "$ref": "#/$defs/profile" },
+    "defaults": {
+      "$ref": "#/$defs/profile",
+      "description": "对所有 agent 生效的那一份。给了 models 时由发布路径按 models[active] 重写，客户端传什么值都会被覆盖。"
+    },
+    "models": {
+      "type": "object",
+      "description": "可配置的多份 LLM（设置页里能增删改）。名字只要求非空且不超 40 字符，允许中文与空格。整份文档全量下发，消费方可以按名字自己挑。",
+      "propertyNames": { "pattern": "^\\S(?:.{0,38}\\S)?$" },
+      "additionalProperties": { "$ref": "#/$defs/profile" }
+    },
+    "active": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "description": "默认用 models 里的哪一份（发布时它被重写成 defaults）。给了 models 就必须给 active 且必须命中，这条语义校验在 common/llm_config.py。"
+    },
     "agents": {
       "type": "object",
       "description": "按 mode_key（stage.mode）的覆盖项；只覆盖列出的字段，其余沿用 defaults。mode_key 必须是总线拓扑里存在的 mode，这条由发布方校验。",

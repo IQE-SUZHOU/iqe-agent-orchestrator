@@ -26,6 +26,12 @@ for p in webfetch-min webfetch-http webfetch-webapi; do
     "$(cat /tmp/oh_dump.txt /tmp/oh_dump.err | grep -ci warn)" "$(wc -l < /tmp/oh_dump.err)"
 done
 
+echo; echo "########## 2.5) 每路 provider 都要能回答「凭据从哪来」##########"
+# 漏了这一行不会报错，只会让助手回空话（实测：No API key for provider: iqe-llm）
+python3 "$T/scripts/check-provider-auth.py" "$T/profiles" | tail -3
+[ "${PIPESTATUS[0]}" = "0" ] || { echo "  ✗ 有 provider 缺凭据来源"; exit 1; }
+python3 "$(dirname "$(readlink -f "$0")")/check-provider-auth.py" "$T/profiles" >/dev/null || exit 1
+
 echo; echo "########## 3) 插件/第三方解析必须落在 runtime/ 里 ##########"
 ( cd "$T/profiles/webfetch-webapi" && env -i PATH="$CLEAN_PATH" node -e '
 for (const p of ["@deepseek-ai/dsh-base","@deepseek-ai/dsh-host-webserver","@earendil-works/pi-ai","compression","negotiator","undici"]) {

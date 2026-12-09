@@ -1013,3 +1013,107 @@ export interface BusChangesResponse {
   storage: string;
   note?: string;
 }
+
+/* ------------------------------ LLM 配置（模型分区的「模型配置」） ------------------------------
+ *
+ * 与后端 schemas/llm-config.schema.json 对齐：一代配置 = { defaults, agents, meta }。
+ * defaults 对全体 agent 生效，agents 里按 mode_key（stage.mode）覆盖同名字段。
+ * api_key 原文只出现在 GET /api/llm/config 与总线消息里（内网信任域），其余读法一律打码。 */
+export interface LlmProfile {
+  enabled?: boolean;
+  provider?: "openai-compatible" | "ollama" | "mock";
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  temperature?: number;
+  max_tokens?: number;
+  timeout_s?: number;
+}
+
+export interface LlmConfigDoc {
+  meta?: { version?: string; sha?: string };
+  /** 默认那一份的完整快照：给了 models 时由发布路径按 models[active] 重写 */
+  defaults: LlmProfile;
+  /** 可配置的多份 LLM（设置页里增删改）；整份文档全量下发，用哪份由各消费方决定 */
+  models?: Record<string, LlmProfile>;
+  /** 默认用 models 里的哪一份（给了 models 就必须有，且必须命中） */
+  active?: string;
+  /** 按 mode_key 的覆盖项：保留透传，界面不再维护 */
+  agents?: Record<string, LlmProfile>;
+}
+
+/** GET /api/llm/config：最新发布的一代；一代都没发布过时 published=false、doc=null。 */
+export interface LlmConfigResponse {
+  published: boolean;
+  version: string | null;
+  sha: string | null;
+  published_at: string | null;
+  actor: string | null;
+  note: string | null;
+  doc: LlmConfigDoc | null;
+  degraded: boolean;
+  /** 带 ?agent=<mode_key> 时才有：为该 agent 解析好的生效配置 */
+  effective?: LlmProfile & { source?: string; version?: string; sha?: string };
+}
+
+/** POST /api/llm/config 与 /rollback：发布回执。noop=true 表示内容没变、未发新世代。 */
+export interface LlmPublishResult {
+  version: string;
+  sha: string;
+  noop: boolean;
+  materialized: string | null;
+  mq: Record<string, string>;
+}
+
+/** GET /api/llm/config/history：发布历史（新→旧），doc 为打码版。 */
+export interface LlmConfigHistoryItem {
+  version: string;
+  sha: string;
+  status: string | null;
+  note: string | null;
+  actor: string | null;
+  created_at: string | null;
+  published_at: string | null;
+  doc: LlmConfigDoc | null;
+}
+
+export interface LlmConfigHistory {
+  kind: string;
+  count: number;
+  items: LlmConfigHistoryItem[];
+}
+
+/** GET /api/llm/gateway/status：模型网关自述。upstreams 只露 host:port，永不含 api_key。 */
+export interface LlmGatewayUpstream {
+  name: string;
+  enabled: boolean;
+  active: boolean;
+  model: string;
+  host: string;
+}
+
+/** 谁在用网关：自报的客户端名（DSH 的 provider 头里写死 dsh）+ 用过哪一代 + 时间。 */
+export interface LlmGatewayConsumer {
+  client: string;
+  peer: string;
+  version: string;
+  model: string;
+  seen_at: number;
+  seen_iso: string;
+  hits: number;
+}
+
+export interface LlmGatewayStatus {
+  ok: boolean;
+  published: boolean;
+  reason?: string;
+  version?: string;
+  sha?: string;
+  published_at?: string | null;
+  actor?: string | null;
+  alias?: string;
+  active?: string | null;
+  pool?: string[];
+  upstreams?: LlmGatewayUpstream[];
+  consumers: LlmGatewayConsumer[];
+}

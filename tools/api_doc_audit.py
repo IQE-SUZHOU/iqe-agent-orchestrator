@@ -36,6 +36,7 @@ BIGSCREEN_PY = ROOT / "orchestrator/src/iqe_orchestrator/bigscreen.py"
 JENKINS_ENV_API_PY = ROOT / "orchestrator/src/iqe_orchestrator/jenkins_env_api.py"
 #: 自然语言入口 POST /api/chat（事件流）+ GET /api/chat/health，独立模块挂在 APIRouter 上
 CHAT_API_PY = ROOT / "orchestrator/src/iqe_orchestrator/chat_api.py"
+LLM_GATEWAY_PY = ROOT / "orchestrator/src/iqe_orchestrator/llm_gateway.py"
 DOC = ROOT / "docs/api/README.md"
 CHANGELOG = ROOT / "docs/api/CHANGELOG.md"
 SNAPSHOT = ROOT / "docs/api/openapi.snapshot.json"
@@ -146,7 +147,7 @@ def routes_from_code() -> list[tuple[str, str, bool]]:
     out: list[tuple[str, str, bool]] = []
     out += _routes_in(APP_PY, {"app"})
     out += _routes_in(WEB_PY, {"app"})
-    for src_file in (BUS_API_PY, BIGSCREEN_PY, JENKINS_ENV_API_PY, CHAT_API_PY):
+    for src_file in (BUS_API_PY, BIGSCREEN_PY, JENKINS_ENV_API_PY, CHAT_API_PY, LLM_GATEWAY_PY):
         out += _routes_in(src_file, {"router"}, _router_prefix(_read(src_file)))
     return out
 

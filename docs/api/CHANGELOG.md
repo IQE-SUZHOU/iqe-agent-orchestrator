@@ -61,6 +61,21 @@
 | A23 | `POST /api/workflows/deactivate` | 撤下接管：active → retired，之后新任务回落内置/registry 链路 |
 | A24 | `GET /api/workflows/active` | `{takeover,key,version,sha256,title,step_count,published_at}`；WorkflowPage 徽标与大屏共用 |
 
+### 🆕 ADDED（LLM 模型网关，3 个端点）
+
+| # | 端点 | 说明 |
+|---|---|---|
+| A25 | `POST /api/llm/gateway/v1/chat/completions` | OpenAI 兼容网关：现读当前 published 那一代 → 选 `models[active]` 或指名池内某份 → 注入 key、改写 `model` → 转发；`stream` 原样透传 SSE。`model` 池外 400（不做跳板）、没发布过 503、那份停用/端点没配 409、上游错 502（带 `upstream_status`）、超时 504。响应附 `iqe:{version,sha,model_name,active,upstream_host}`。**存在理由**：DSH 只配一路永久 provider `iqe-llm`/`iqe-active`，于是 IQE 发布新一代后 DSH **免重启**就用上（改 DSH 配置文件这条路实测不热生效）。 |
+| A26 | `GET /api/llm/gateway/v1/models` | `iqe-active` ＋ 池内名字，`owned_by: "iqe:<version>"` |
+| A27 | `GET /api/llm/gateway/status` | 世代/指纹/active/池内每份（只露 host:port）＋ 消费方记账（`X-IQE-Client`、来源、用过哪一代、时间） |
+
+### ♻️ COMPAT（`POST /api/llm/config` 的 api_key 口径）
+
+发布时 `api_key` **省略**或等于打码哨兵 `"***"` → 沿用上一代**同一位置**的密钥；`"-"` → 显式清空。
+之前留空会把密钥擦成空串（设置页的「留空表示保持现有密钥」在承诺这件事，后端没有兑现）。
+指纹计算排在继承之后，所以「只改温度不改 key」仍是 `noop=false` 但密钥不会丢。
+前端无需改动：卡片本来就不回显真实密钥、也不发送它（`ModelProfileCard.vue:89`）。
+
 ### 🆕 ADDED（wire 形状，只加不减）
 
 - `snapshot` 帧（WS 首帧 + `GET /api/bigscreen/snapshot`）新增 **`workflow`** 段：`{version,title,sha,published_at,takeover,running_tasks,nodes[],edges[]}`；无生效画布/无库 = `null` 键恒在。3D 右栏与 2D 驾驶舱的「编排画布」面板只吃这一段。

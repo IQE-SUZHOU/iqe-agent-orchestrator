@@ -22,10 +22,32 @@
             maxTokens: 16384
             input: [text]
             reasoningEfforts: false
+      # ── IQE 模型网关这一路（免重启的那一条）──────────────────────────────
+      # 模型池、默认哪一份、api_key 全在 IQE 那边；DSH 只声明一个永远存在的名字 iqe-active。
+      # 于是「IQE 设置页改完并发布」在 DSH 侧下一一次请求就生效，不重启、不改文件。
+      # 设计：docs/design/llm-config-dsh-gateway.md；端到端证明：scripts/test-llm-hotreload.sh。
+      iqe-llm:
+        displayName: IQE 已发布的 LLM 配置（模型网关）
+        api: openai-completions
+        baseURL: !!js process.env.IQE_GATEWAY_BASE || 'http://' + (process.env.IQE_ORCH_HOST || '127.0.0.1:8080') + '/api/llm/gateway/v1'
+        headers:
+          X-IQE-Client: dsh
+          # 这一路对 IQE 不需要凭据，但 openai-completions 这一层自己坚持要一个 key 或
+          # Authorization 头（没有就直接 "No API key for provider: iqe-llm"，助手回空话）。
+          # 写死一个自述值，比让 DSH 去配真凭据更诚实：网关侧本来也不看它。
+          Authorization: Bearer iqe-gateway
+        models:
+          - id: iqe-active
+            name: IQE 默认那一份（active）
+            contextWindow: 131072
+            maxTokens: 16384
+            input: [text]
+            reasoningEfforts: false
 - id: agent-default-model
   config:
-    provider: local-jsd-flash-next
-    model: qwen3.8-flash-next-iq3_xxs
+    # 一个旋钮决定用哪一路模型：本机那一路（默认）或 IQE 网关那一路（DSH_LLM_PROVIDER=iqe-llm）。
+    provider: !!js process.env.DSH_LLM_PROVIDER || 'local-jsd-flash-next'
+    model: !!js process.env.DSH_LLM_MODEL || 'qwen3.8-flash-next-iq3_xxs'
 
 # ── 2. 只开 web_fetch，关掉 web_search 与其 provider ─────────────────────
 # siteops：自定义抓取 provider —— 内网可达 / 可在 URL 里指定方法与请求体 / 凭据宿主侧注入
@@ -171,8 +193,9 @@
         healthPath: /health
         tokens:
           - svc-demo-token
-        provider: local-jsd-flash-next
-        model: qwen3.8-flash-next-iq3_xxs
+        # 一个旋钮决定用哪一路模型：本机那一路（默认）或 IQE 网关那一路（DSH_LLM_PROVIDER=iqe-llm）。
+        provider: !!js process.env.DSH_LLM_PROVIDER || 'local-jsd-flash-next'
+        model: !!js process.env.DSH_LLM_MODEL || 'qwen3.8-flash-next-iq3_xxs'
         workspaceRoot: /home/amd/sut-target-os/python_langraph_os_demo/openHarness-worktree/openHarness
         maxWaitMs: 300000
         maxConcurrent: 2

@@ -214,3 +214,122 @@ def test_pull_unreachable_returns_status_not_raise():
     # 端口 1 没人听：拉取失败是常态分支，必须「返回状态」而不是抛
     status, info = llmc.pull_latest_blocking("http://127.0.0.1:1", "monitor.scan", timeout_s=1.0)
     assert status == "unreachable" and "err" in info
+
+
+# ------------------------------------------------------- 多份模型（models + active）
+POOL: dict = {
+    "defaults": {},
+    "models": {
+        "本地 Qwen": {
+            "provider": "openai-compatible",
+            "base_url": "http://qwen.internal:8000/v1",
+            "model": "qwen-max",
+            "api_key": "sk-qwen",
+        },
+        "deepseek": {"base_url": "http://ds.internal/v1", "model": "ds-v3", "temperature": 0.7},
+    },
+    "active": "deepseek",
+}
+
+
+def test_models_pool_derives_defaults_from_active():
+    body = llmc.validate_doc(copy.deepcopy(POOL))
+    assert body["defaults"]["model"] == "ds-v3", "defaults 必须是 active 那一份的快照"
+    assert body["defaults"]["base_url"] == "http://ds.internal/v1"
+    assert body["defaults"]["temperature"] == 0.7
+    assert body["defaults"]["provider"] == "openai-compatible", "没写的字段落到出厂默认"
+    assert llmc.model_names(body) == ["本地 Qwen", "deepseek"], "名字保留原样（允许中文与空格）"
+    assert llmc.active_model(body) == "deepseek"
+
+
+def test_models_client_defaults_cannot_override_active():
+    smuggled = copy.deepcopy(POOL)
+    smuggled["defaults"] = {"base_url": "http://evil/v1", "model": "evil-model"}
+    body = llmc.validate_doc(smuggled)
+    assert body["defaults"]["model"] == "ds-v3", "defaults 由发布路径按 active 重写， 客户端说了不算"
+
+
+def test_resolve_model_by_name_and_unknown():
+    body = llmc.validate_doc(copy.deepcopy(POOL))
+    qwen = llmc.resolve_model(body, "本地 Qwen")
+    assert qwen is not None and qwen["model"] == "qwen-max" and qwen["api_key"] == "sk-qwen"
+    assert llmc.resolve_model(body, "nope") is None
+    assert llmc.active_model({"defaults": {}}) is None, "没有模型池就没有 active"
+
+
+def test_models_require_active_and_membership():
+    only_pool = {"defaults": {}, "models": {"a": {"base_url": "http://x/v1", "model": "m"}}}
+    with pytest.raises(llmc.LlmConfigError, match="active"):
+        llmc.validate_doc(only_pool)
+    with pytest.raises(llmc.LlmConfigError, match="不在 models"):
+        llmc.validate_doc({**copy.deepcopy(only_pool), "active": "b"})
+    with pytest.raises(llmc.LlmConfigError, match="active"):
+        llmc.validate_doc({"defaults": {}, "active": "a"}), "光有 active 没有池子也是坏文档"
+
+
+def test_models_each_member_must_be_callable():
+    bad = {
+        "defaults": {},
+        "models": {"ok": {"base_url": "http://x/v1", "model": "m"}, "broken": {"base_url": "http://x/v1"}},
+        "active": "ok",
+    }
+    with pytest.raises(llmc.LlmConfigError, match=r"models\.broken"):
+        llmc.validate_doc(bad), "非 active 的那份也要能调端点，否则切过去就是坏配置"
+
+
+def test_models_pool_is_masked_and_pushed_whole():
+    body = llmc.validate_doc(copy.deepcopy(POOL))
+    masked = llmc.mask_doc(body)
+    assert masked["models"]["本地 Qwen"]["api_key"] == "***"
+    assert body["models"]["本地 Qwen"]["api_key"] == "sk-qwen", "打码不许改原文档"
+    env = llmc.make_config_message(kind=llmc.KIND_LLM, version="v", sha=llmc.doc_sha(body), doc=body)
+    assert env["payload"]["doc"]["models"]["deepseek"]["model"] == "ds-v3", "整份文档（含全部模型）全量下发"
+
+# ----------------------------------------------------------------------- api_key 继承（哨兵口径）
+
+PREV = {
+    "defaults": {"base_url": "http://d.internal/v1", "model": "d", "api_key": "sk-default"},
+    "models": {"本地 Qwen": {"base_url": "http://q.internal/v1", "model": "qwen-max", "api_key": "sk-qwen"},
+               "deepseek": {"base_url": "http://ds.internal/v1", "model": "ds-v3", "api_key": "sk-ds"}},
+    "agents": {"triage.classify": {"model": "small", "api_key": "sk-agent"}},
+}
+
+
+def _fresh():
+    return copy.deepcopy(PREV)
+
+
+def test_masked_placeholder_inherits_the_real_key():
+    """设置页读到的 doc 里 api_key 是 ``***``，它原样传回来时必须换回真密钥。"""
+    body = {"defaults": {"base_url": "http://d.internal/v1", "model": "d", "api_key": llmc.KEEP_KEY},
+            "models": {"deepseek": {"base_url": "http://ds.internal/v1", "model": "ds-v3",
+                                    "api_key": llmc.KEEP_KEY, "temperature": 0.1}}}
+    out = llmc.inherit_keys(body, _fresh())
+    assert out["defaults"]["api_key"] == "sk-default"
+    assert out["models"]["deepseek"]["api_key"] == "sk-ds"
+
+
+def test_omitted_key_inherits_but_absent_prev_leaves_shape_alone():
+    """省略也继承；上一代没有密钥时**不许凭空补一个空串**——那会改指纹，把同一份内容判成新一代。"""
+    body = {"models": {"deepseek": {"base_url": "http://ds.internal/v1", "model": "ds-v3"},
+                       "新来的那份": {"base_url": "http://new.internal/v1", "model": "new"}}}
+    out = llmc.inherit_keys(body, _fresh())
+    assert out["models"]["deepseek"]["api_key"] == "sk-ds"
+    assert "api_key" not in out["models"]["新来的那份"], "换过名字 = 新的一份配置，密钥该重填"
+
+
+def test_dash_clears_the_key_on_purpose():
+    body = {"defaults": {"api_key": llmc.CLEAR_KEY}}
+    assert llmc.inherit_keys(body, _fresh())["defaults"]["api_key"] == ""
+
+
+def test_agents_overrides_inherit_by_mode_key():
+    body = {"agents": {"triage.classify": {"model": "small", "api_key": llmc.KEEP_KEY}}}
+    assert llmc.inherit_keys(body, _fresh())["agents"]["triage.classify"]["api_key"] == "sk-agent"
+
+
+def test_inherit_does_not_touch_previous_doc():
+    prev = _fresh()
+    llmc.inherit_keys({"defaults": {"api_key": llmc.KEEP_KEY}}, prev)
+    assert prev["defaults"]["api_key"] == "sk-default" and prev["models"]["deepseek"]["api_key"] == "sk-ds"
+

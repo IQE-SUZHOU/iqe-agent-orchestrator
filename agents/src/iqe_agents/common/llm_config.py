@@ -18,6 +18,12 @@ agent 用不到发布，就不给它发布的能力。
 最终收敛到 PG 里 published 的那一版。周期 HTTP 拉取是兜底：MQ 断连、
 老 broker 上账号权限没跟上、消息熬过 TTL，都只是「晚一点」，不是「丢」。
 
+**多份 LLM**：文档里的 ``models`` 是「名字 -> profile」的可配置池（设置页增删改），
+``active`` 指明默认用哪一份。发布路径把 ``models[active]`` 展开成完整的 ``defaults``
+（见 :func:`validate_doc`），所以只认 ``defaults`` 的老消费方拿到的一定是可用的一份；
+整份文档（含全部 ``models``）全量下发给编排层与所有 agent，**选哪一份由各消费方自己决定**
+（:func:`model_names` / :func:`resolve_model`）。
+
 生效优先级（:func:`resolve`）：``agents[mode_key]`` 覆盖 → ``defaults`` → 出厂默认；
 一版都没发布过时 ``source="none"``，agent 沿用自己的环境变量 —— 推送是增益，
 不是启动依赖。
@@ -91,9 +97,32 @@ def validate_doc(doc: Any) -> dict[str, Any]:
     except jsonschema.ValidationError as exc:
         where = "/".join(map(str, exc.path)) or "<根>"
         raise LlmConfigError(f"{where}: {exc.message}") from exc
+    # 多份模型：active 必须指得着，每份都要能真拿去调端点
+    models = body.get("models") or {}
+    active = body.get("active")
+    if models:
+        if not active:
+            raise LlmConfigError("给了 models 就必须给 active（指明默认用哪一份）")
+        if active not in models:
+            names = "、".join(map(str, models)) or "无"
+            raise LlmConfigError(f"active={active!r} 不在 models 里（现有：{names}）")
+        for name, prof in models.items():
+            eff = dict(PROFILE_DEFAULTS)
+            eff.update(prof or {})
+            if eff["enabled"] and (not str(eff["base_url"]).strip() or not str(eff["model"]).strip()):
+                raise LlmConfigError(
+                    f"models.{name}: enabled=true 时 base_url 与 model 必填（现在缺一：要么给全，要么 enabled=false）"
+                )
+        # defaults 是「当前默认那一份」的完整快照：老消费方只认 defaults，也必须拿到可用值
+        snapshot = dict(PROFILE_DEFAULTS)
+        snapshot.update(models[active] or {})
+        body["defaults"] = snapshot
+    elif active:
+        raise LlmConfigError("只给 active 却没有 models：active 必须指向 models 里的一份")
+
     # 语义校验：defaults 与每个覆盖项合并后的生效形状都要能真拿去调端点
-    for key in ["defaults", *(doc.get("agents") or {}).keys()]:
-        eff = _merge_profile(doc, key)
+    for key in ["defaults", *(body.get("agents") or {}).keys()]:
+        eff = _merge_profile(body, key)
         if eff["enabled"] and (not str(eff["base_url"]).strip() or not str(eff["model"]).strip()):
             raise LlmConfigError(
                 f"{key}: enabled=true 时 base_url 与 model 必填（现在缺一：要么给全，要么 enabled=false）"
@@ -109,6 +138,35 @@ def _merge_profile(doc: dict[str, Any], agents_key: str) -> dict[str, Any]:
         ov = (doc.get("agents") or {}).get(agents_key)
         if isinstance(ov, dict):
             eff.update(ov)
+    return eff
+
+
+#: 模型池的名字上限，与 schema 的 propertyNames / active.maxLength 对齐
+MODEL_NAME_MAX = 40
+
+
+def model_names(doc: dict[str, Any] | None) -> list[str]:
+    """可配置模型池里的全部名字（保持文档里的插入顺序）。没发布过就是空表。"""
+    return list((doc or {}).get("models") or {})
+
+
+def active_model(doc: dict[str, Any] | None) -> str | None:
+    """默认那一份的名字；没有模型池时为 ``None``（等价于「只有 defaults」）。"""
+    doc = doc or {}
+    return str(doc["active"]) if doc.get("active") and (doc.get("models") or {}) else None
+
+
+def resolve_model(doc: dict[str, Any] | None, name: str) -> dict[str, Any] | None:
+    """按名字取一份生效形状（出厂默认 ⊕ 那份），名字不存在返回 ``None``。
+
+    这是「全量下发、各自决定」的取用入口：消费方想用非 active 的那份时走这里，
+    用默认那份就走 :func:`resolve`（它读的是发布时派生好的 ``defaults``）。
+    """
+    models = (doc or {}).get("models") or {}
+    if name not in models:
+        return None
+    eff = dict(PROFILE_DEFAULTS)
+    eff.update(models[name] or {})
     return eff
 
 
@@ -132,6 +190,50 @@ def _mask_profile(p: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+#: ``api_key`` 的两个哨兵。打码后的读法（``***``）与「留空保持」在前端是同一件事，
+#: 后端必须认出来，否则「只改个温度」发布会把密钥擦成空串——这是真实踩过的坑的形状。
+KEEP_KEY = "***"
+CLEAR_KEY = "-"
+
+
+def inherit_keys(doc: dict[str, Any], prev: dict[str, Any] | None) -> dict[str, Any]:
+    """把上一代里的 ``api_key`` 继承进这一代。就地改 ``doc`` 并返回它。
+
+    口径（和设置页的文案一一对应）：
+
+    * 省略 ``api_key``，或给了打码哨兵 ``***`` → 沿用上一代**同一个位置**的密钥；
+    * 给 ``-`` → 显式清空（页面要「清除密钥」时走这条）；
+    * 其他值 → 就是新密钥。
+
+    位置对齐：``defaults`` 对 ``defaults``，``models.<名字>`` 对 ``models.<同名>``（名字原样匹配，
+    池里允许中文与空格），``agents.<mode_key>`` 对 ``agents.<mode_key>``。**换过名字的模型不继承**——
+    那在语义上是新的一份配置，密钥该重填。
+    """
+    prev = prev or {}
+
+    def take(target: dict[str, Any], source: dict[str, Any] | None) -> None:
+        raw = target.get("api_key")
+        prev = str((source or {}).get("api_key") or "")
+        if raw is None:
+            # 上一代也没有密钥时才保持「这个字段不存在」：凭空补一个 api_key: "" 会改内容指纹，
+            # 让「同一份内容重发」被判成新一代（真库上的 adopt 测试就是这么被抓出来的）
+            if prev:
+                target["api_key"] = prev
+        elif raw == KEEP_KEY:
+            target["api_key"] = prev
+        elif raw == CLEAR_KEY:
+            target["api_key"] = ""
+
+    take(doc.setdefault("defaults") or {}, prev.get("defaults"))
+    for name, prof in (doc.get("models") or {}).items():
+        if isinstance(prof, dict):
+            take(prof, (prev.get("models") or {}).get(name))
+    for key, prof in (doc.get("agents") or {}).items():
+        if isinstance(prof, dict):
+            take(prof, (prev.get("agents") or {}).get(key))
+    return doc
+
+
 def mask_doc(doc: dict[str, Any] | None) -> dict[str, Any] | None:
     """整份文档打码版：/api/config 摘要、history、日志用。带原值的地方只有两处：
     GET /api/llm/config 与总线消息（内网信任域；agent 不拿到原值就没法调端点）。"""
@@ -140,6 +242,8 @@ def mask_doc(doc: dict[str, Any] | None) -> dict[str, Any] | None:
     out = dict(doc)
     out["defaults"] = _mask_profile(dict(doc.get("defaults") or {}))
     out["agents"] = {k: _mask_profile(dict(v or {})) for k, v in (doc.get("agents") or {}).items()}
+    if "models" in doc:
+        out["models"] = {k: _mask_profile(dict(v or {})) for k, v in (doc.get("models") or {}).items()}
     return out
 
 

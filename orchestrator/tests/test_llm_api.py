@@ -76,3 +76,19 @@ def test_publish_invalid_doc_maps_to_422(monkeypatch):
     with pytest.raises(HTTPException) as ei:
         asyncio.run(A.api_llm_config_publish(A.LlmConfigRequest(doc={"defaults": {}})))
     assert ei.value.status_code == 422
+
+
+def test_get_returns_whole_model_pool(no_db, monkeypatch):
+    """页面编辑依赖 GET 原样给整份文档：模型池与 active 不许被裁剪。"""
+    doc = {
+        "defaults": {"base_url": "http://x/v1", "model": "m"},
+        "models": {"a": {"base_url": "http://x/v1", "model": "m"}},
+        "active": "a",
+    }
+    monkeypatch.setattr(
+        llm_publish,
+        "_pointer",
+        {"version": "1", "sha": "s", "doc": doc, "published_at": None, "actor": None, "note": None},
+    )
+    body = asyncio.run(A.api_llm_config(agent=None))
+    assert body["doc"]["models"]["a"]["model"] == "m" and body["doc"]["active"] == "a"

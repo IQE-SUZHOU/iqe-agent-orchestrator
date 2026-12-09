@@ -80,6 +80,8 @@ curl -s -H 'authorization: Bearer svc-demo-token' http://127.0.0.1:3401/health |
 | `DSH_TOKEN` | 空（逗号分隔可多个） | `/ask`、`/ask/stream` 等端点的 Bearer；空 = 只允许回环 |
 | `DSH_BIND_HOST` / `DSH_WEB_PORT` | `127.0.0.1` / `3401` | 监听地址与端口（容器里要绑 `0.0.0.0`） |
 | `IQE_ORCH_HOST` | `127.0.0.1:8080` | 助手**唯一**被允许打的编排层 host:port |
+| `DSH_LLM_PROVIDER` / `DSH_LLM_MODEL` | `local-jsd-flash-next` / `qwen3.8-flash-next-iq3_xxs` | 助手用哪一路模型。设成 `iqe-llm` / `iqe-active` 就改走 **IQE 模型网关**：模型池与密钥都在编排层，IQE 发布新一代后**不用重启 DSH** |
+| `IQE_GATEWAY_BASE` | 由 `IQE_ORCH_HOST` 拼出 | 显式指定网关地址（非常规端口时用） |
 | `IQE_PG_DSN` | 空 | 只读问数通道（`http://db/`）；不给就没有这条通道 |
 | `DSH_MAX_CONCURRENT` | `1` | 并发轮数：本机单路推理，>1 只会互相拖慢 |
 | `DSH_IQE_SKILLS` / `DSH_WORKSPACE` | 相对路径 | 技能目录与工作区：别依赖缺省，用 `.dsh/env.sh`。**`DSH_WORKSPACE` 起 HTTP 服务时必须有**，缺了 `/ask` 会回 `session header cwd must be an absolute path`（`/health` 仍然是好的，容易误判成服务正常） |

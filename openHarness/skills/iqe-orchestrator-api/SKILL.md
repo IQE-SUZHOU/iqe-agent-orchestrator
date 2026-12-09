@@ -39,7 +39,7 @@ user-invocable: true
 - **`GET /api/counters`** — 进程内计数器（Prometheus 文本的独立取用口）。参数：无。返回：**text/plain**。注意：不是 JSON。常见计数 `ci_dispatch_total`、`ci_results_inbound_total`、`ci_events_published_total`、`ci_plan_rejected_total`、`ci_dispatch_wait_seconds_{avg,count,max}`、`ci_nodes_config_degraded_total`。
 - **`GET /metrics`** — 同一份计数器的 Prometheus 口。参数：无。返回：**text/plain**。注意：与 `/api/counters` 同源，别两个都取。
 
-- **`GET /api/llm/config`** — 当前生效的**那一代 LLM 配置**（base_url / model / 温度等，`api_key` 恒打码成 `"***"`）。参数：query `agent=<mode_key>` 时额外回 `effective`（这条 mode 实际解析到的值：本代 → `defaults` → 出厂默认）。没发布过 → 404 `not_published`。**回答「现在 agent 用的是哪个模型/哪一代配置」就靠它**。
+- **`GET /api/llm/config`** — 当前生效的**那一代 LLM 配置**（`defaults` / `models` 池 / `active`；**`api_key` 在这一条里是原值**——内网信任域，agent 拿不到原值就没法调端点；打码版在 `/api/llm/config/history` 与 `/api/config` 的 `llm` 摘要里）。参数：query `agent=<mode_key>` 时额外回 `effective`（这条 mode 实际解析到的值：本代 → `defaults` → 出厂默认）。**一代都没发布过时回 200 + `published=false`/`doc=null`**（不是 404：事实不是错误）。**回答「现在 agent 用的是哪个模型/哪一代配置」就靠它**；问「DSH 用的是不是同一代」用 `GET /api/llm/gateway/status`。
 - **`GET /api/llm/config/history`** — 发布历史（新→旧）。参数：query `limit`（1~100，越界 422）。返回里每版带 `version/actor/published_at`，`api_key` 同样打码。
 
 ### 2.2 GET — 台账与聚合
@@ -132,6 +132,8 @@ user-invocable: true
 - `POST /api/workflows/versions/{version}/activate` — 切换/回滚生效版本；版本不存在 404。
 - `POST /api/workflows/deactivate` — 撤下接管，新任务回落内置链路；PG 没连上 503 `db_not_ready`。
 - `POST /api/llm/config` — 发布一代 LLM 配置：落库 + 物化 12 个 agent 的配置文件 + 逐 mode 推总线，**当场改掉线上 agent 用的模型**。
+  （`api_key` 口径：省略或 `"***"` = **沿用上一代同一位置的密钥**，`"-"` = 显式清空——留空不会把密钥擦掉。）
+- `POST /api/llm/gateway/v1/chat/completions`、`GET /api/llm/gateway/v1/models`、`GET /api/llm/gateway/status` — **LLM 模型网关**：把当前那一代配置变成一路可以直接当 provider 用的 OpenAI 兼容端点（DSH 的 `iqe-llm` 就指这儿）。`model` 只认 `iqe-active` 与模型池里的名字，池外 400；没发布过 503；上游错 502、超时 504。status 里能看到「谁在用哪一代」（`consumers`）。**这几条是读档放行还是写档放行，看 §2.11 的闸门名单**。
 - `POST /api/llm/config/rollback` — 把历史某版作为**新世代**重发（不是翻指针）；库里没有 404。
 
 被问到这三条时的正确动作：**说明它属于「改线上执行链路」，默认不由你出手**，把动作交回人（并给出人该怎么走：

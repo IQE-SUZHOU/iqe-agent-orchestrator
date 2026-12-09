@@ -276,4 +276,21 @@ export const api = {
     request<T.BusChangesResponse>(
       `/api/bus/changes?limit=${limit}${stage ? `&stage=${encodeURIComponent(stage)}` : ""}`,
     ),
+
+  /* LLM 配置世代（模型分区「模型配置」）：GET 永远给最新发布代（api_key 为原值，内网信任域）。 */
+  llmConfig: () => request<T.LlmConfigResponse>("/api/llm/config"),
+  /** 发布一代：校验 → 落库 → 物化 → 换指针 → 逐 agent 总线通知；422 时 detail 是校验原因 */
+  llmPublish: (body: { doc: T.LlmConfigDoc; note?: string; actor?: string }) =>
+    request<T.LlmPublishResult>("/api/llm/config", { method: "POST", body: JSON.stringify(body) }),
+  llmConfigHistory: (limit = 20) =>
+    request<T.LlmConfigHistory>(`/api/llm/config/history${q({ limit })}`),
+  /** 回滚 = 把历史那版内容作为新世代重新发布（走全部门，不就地翻指针） */
+  llmRollback: (version: string, actor = "ops") =>
+    request<T.LlmPublishResult>("/api/llm/config/rollback", {
+      method: "POST",
+      body: JSON.stringify({ version, actor }),
+    }),
+  /** 模型网关自述：现在挂在哪一代、默认是哪份、谁在用（永不含 api_key）。
+   *  这一条是「IQE 改了 → DSH 用的是不是同一代」的唯一直接证据。 */
+  llmGatewayStatus: () => request<T.LlmGatewayStatus>("/api/llm/gateway/status"),
 };

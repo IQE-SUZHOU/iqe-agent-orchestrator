@@ -188,6 +188,23 @@ def test_publish_adopts_pg_published_content(iso):
     assert _file_version(iso) == "2026-02-02.1"
 
 
+def test_publish_inherits_key_when_ui_sends_masked_placeholder(iso):
+    """设置页只发回 ``***``（它从不回显也不发送真实密钥）：发布必须换回真密钥，且不许顺手造一个空密钥世代。"""
+    db = FakeDB()
+    first = asyncio_run_pub(db, _doc(), note="首发（带真密钥）")
+    assert first["noop"] is False
+    masked = copy.deepcopy(_doc())
+    masked["defaults"]["api_key"] = llmc.KEEP_KEY
+    masked["defaults"]["temperature"] = 0.9  # 只改了这一处
+    second = asyncio_run_pub(db, masked, note="只改温度，密钥留空")
+    assert second["noop"] is False and second["version"] != first["version"]
+    live = asyncio.run(db.config_published(lp.KIND))
+    assert live["doc"]["defaults"]["api_key"] == "sk-live-secret", "密钥不许被 *** 擦成空串"
+    assert live["doc"]["defaults"]["temperature"] == 0.9
+    third = asyncio_run_pub(db, masked, note="同一份再发一次")
+    assert third["noop"] is True, "继承之后指纹稳定：同内容重发仍然是幂等"
+
+
 def test_publish_aborts_when_pg_fails(iso):
     db = FakeDB(fail_publish=True)
     with pytest.raises(RuntimeError):
@@ -305,11 +322,49 @@ def test_status_shape_and_no_secret(iso):
         "published_at",
         "actor",
         "agents_overridden",
+        "models",
+        "active",
         "degraded",
     }
     assert st["agents_overridden"] == 1
+    assert st["models"] == [] and st["active"] is None, "没有模型池时摘要如实给空"
     assert "sk-live-secret" not in json.dumps(st, default=str), "摘要永远不许带 api_key"
 
 
 def asyncio_run_pub(db, doc, *, note, bus=None):
     return asyncio.run(lp.publish(db, doc, note=note, actor="t", bus=bus))
+
+
+# ------------------------------------------------------- 多份模型（models + active）
+def _pool_doc() -> dict[str, Any]:
+    doc = _doc()
+    doc["models"] = {
+        "qwen": {"base_url": "http://qwen.internal:8000/v1", "model": "qwen-max", "api_key": "sk-qwen"},
+        "deepseek": {"base_url": "http://ds.internal/v1", "model": "ds-v3", "api_key": "sk-ds"},
+    }
+    doc["active"] = "deepseek"
+    return doc
+
+
+def test_publish_pushes_whole_model_pool_to_every_mode(iso):
+    db, bus = FakeDB(), FakeBus()
+    res = asyncio.run(lp.publish(db, _pool_doc(), note="多模型", actor="t", bus=bus))
+    assert res["noop"] is False
+    doc = bus.sent[0][1]["payload"]["doc"]
+    assert set(doc["models"]) == {"qwen", "deepseek"}, "整份文档全量下发，不裁剪成 active 一份"
+    assert doc["active"] == "deepseek"
+    assert doc["defaults"]["model"] == "ds-v3", "defaults 是 active 的快照：只认 defaults 的老消费方照样可用"
+    assert all(m["payload"]["doc"] == doc for _, m in bus.sent), "每个 mode 收到的都是同一份完整文档"
+    st = lp.status()
+    assert st["models"] == ["qwen", "deepseek"] and st["active"] == "deepseek"
+    assert "sk-ds" not in json.dumps(st, default=str), "摘要永远不带密钥"
+
+
+def test_rollback_restores_whole_model_pool(iso):
+    db = FakeDB()
+    v1 = asyncio.run(lp.publish(db, _pool_doc(), note="多模型", actor="t"))
+    asyncio.run(lp.publish(db, _doc("m-2"), note="单模型", actor="t"))
+    back = asyncio.run(lp.rollback(db, v1["version"], actor="t"))
+    assert back["sha"] == v1["sha"], "回滚回到含模型池的那一版"
+    assert set(lp.current()["doc"]["models"]) == {"qwen", "deepseek"}
+    assert lp.status()["active"] == "deepseek"
