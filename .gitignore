@@ -21,6 +21,8 @@ openHarness/.dsh/
 # ── 运行时产物（不是代码）──
 .plans/
 .run/
+# 另一份 worktree 自己那套本地栈的日志（run_local 的 LOG_DIR 指到这里）
+.run-wt/
 logs/
 *.log
 
