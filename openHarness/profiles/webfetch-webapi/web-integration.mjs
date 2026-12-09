@@ -4,8 +4,14 @@
  * 只在 dsh-host-webserver 上注册路由与 upgrade，不依赖任何 web-app / client-ui 插件。
  *
  *   GET  /health                 健康检查（也用来探 CORS 头）
- *   POST /ask                    {q, session_id?, instruction?} -> {ok, answer, ...}
+ *   POST /ask                    {q, session_id?, model?, instruction?} -> {ok, answer, ...}
  *   POST /ask/stream             同上，SSE：meta / delta / reasoning / tool / usage / done / error
+ *
+ * model（可选）：本轮点名用 provider 里的哪一份模型（IQE 网关上就是「设置 → 模型」里的池名）。
+ *   缺省用启动配置的 config.model。**该名字必须已在该 provider 的 models 清单里声明**
+ *   （profile 会在启动期按 DSH_IQE_MODELS 生成清单），否则 DSH 报 UNKNOWN_MODEL——
+ *   这里把它翻成一句能操作的话，而不是把内部错误直接丢给页面。
+ *   同一个 session_id 换模型 = 服务端上下文重开：旧 agent 绑的是旧模型，留着只会两边不一致。
  *   POST /v1/chat/completions    OpenAI 兼容（stream true/false），给 Dify / Open WebUI / 任意 SDK 当模型用
  *   GET  /v1/models              OpenAI 兼容的模型清单（很多前端接供应商时会先调这个）
  *   WS   /ws                     {"type":"ask","q":"...","session_id":"..."} -> 同上事件流
@@ -160,22 +166,54 @@ export function apply(ctx, config) {
   }
 
   /**
+   * 把「模型没声明」翻成能操作的一句话。
+   *
+   * DSH 的模型目录是启动期装配的：provider 的 models 清单里没有这个名字，创建会话
+   * 就直接失败（UNKNOWN_MODEL）。这个错对用户毫无意义，对运维却是关键信息，
+   * 所以两件事都要说清楚：这个模型没被本助手声明，以及怎么让它出现。
+   */
+  const modelHint = (wanted, error) => {
+    const raw = error?.message ?? String(error)
+    if (/UNKNOWN_MODEL|no configured model/i.test(raw)) {
+      return `助手没有声明模型「${wanted}」：IQE 设置页发布后需要重启助手（启动时按已发布模型池生成 DSH_IQE_MODELS）。`
+    }
+    return `无法用模型「${wanted}」建会话：${raw}`
+  }
+
+  /**
    * 跑一轮。emit(event, payload) 用来推增量；返回最终结果对象。
    * event 取值：meta / delta / reasoning / tool / usage / done / error
    */
-  const runTurn = async (externalId, prompt, emit = () => {}) => {
+  const runTurn = async (externalId, prompt, emit = () => {}, requestedModel = '', signal = null) => {
     const started = Date.now()
+    let sawTextDelta = false
+    const wanted = (typeof requestedModel === 'string' ? requestedModel.trim() : '') || config.model
     let rec = sessions.get(externalId)
+
+    // 换模型：旧 agent 绑着旧模型，继续用它等于「界面上选了 A、实际跑的 B」。
+    // 直接丢掉重开——代价是这段上下文重开一次，页面靠 meta.new_session 说清楚。
+    if (rec !== undefined && rec.model !== wanted) {
+      try { rec.off?.() } catch { /* 忽略 */ }
+      try { rec.handle?.dispose() } catch { /* 忽略 */ }
+      sessions.delete(externalId)
+      rec = undefined
+    }
+
     if (rec === undefined) {
-      rec = { texts: [], tools: [], turns: 0, usage: null, handle: null, off: null }
-      rec.handle = await ctx.agents.create({
-        sessionId: `web-${randomUUID()}`,
-        meta: { cwd: config.workspaceRoot },
-        agentOptions: { provider: config.provider, model: config.model },
-        setup: (agentCtx) => {
-          if (config.allowTools?.length > 0) agentCtx.tools.restrict({ allow: config.allowTools })
-        },
-      })
+      rec = { texts: [], tools: [], turns: 0, usage: null, handle: null, off: null, model: wanted, lastError: null }
+      try {
+        rec.handle = await ctx.agents.create({
+          sessionId: `web-${randomUUID()}`,
+          meta: { cwd: config.workspaceRoot },
+          agentOptions: { provider: config.provider, model: wanted },
+          setup: (agentCtx) => {
+            if (config.allowTools?.length > 0) agentCtx.tools.restrict({ allow: config.allowTools })
+          },
+        })
+      } catch (e) {
+        // 建不起来就别在半路留一条空记录：下一次请求应当重新试，而不是撞上一条坏的
+        throw new Error(modelHint(wanted, e))
+      }
       const agent = rec.handle.agent
       rec.off = ctx.on('session/event', (session, event) => {
         if (session.id !== agent.session.id) return
@@ -187,6 +225,10 @@ export function apply(ctx, config) {
           emit('tool', { name: event.data.name })
         } else if (event.type === 'turn/end') {
           rec.turns += 1
+          // 这一轮**为什么**结束就写在 turn/end 上。kind=error 时里面是失败原文（模型名不在池里、
+          // 上游 400……）。这里以前只数轮数，于是这类错传到页面上只剩一片空白。
+          const reason = event.data?.reason
+          if (reason?.kind === 'error') rec.lastError = String(reason.error?.message ?? reason.error ?? '本轮出错')
         }
       })
       // 逐 token 增量走这个进程内事件（headless 的推理输出用的也是它）
@@ -194,31 +236,59 @@ export function apply(ctx, config) {
         if (subject !== agent) return
         if (frame.type === 'start' || frame.type === 'end') return
         const chunk = frame.chunk
-        if (chunk?.type === 'text-delta') emit('delta', { text: chunk.text })
+        if (chunk?.type === 'text-delta') { sawTextDelta = true; emit('delta', { text: chunk.text }) }
         else if (chunk?.type === 'reasoning-delta' && config.includeReasoning) emit('reasoning', { text: chunk.text })
         else if (chunk?.type === 'usage') { rec.usage = chunk.usage; emit('usage', chunk.usage) }
       })
       sessions.set(externalId, rec)
-      emit('meta', { session_id: externalId, provider: config.provider, model: config.model, new_session: true })
+      emit('meta', { session_id: externalId, provider: config.provider, model: rec.model, new_session: true })
     } else {
-      emit('meta', { session_id: externalId, provider: config.provider, model: config.model, new_session: false })
+      emit('meta', { session_id: externalId, provider: config.provider, model: rec.model, new_session: false })
     }
 
     const agent = rec.handle.agent
+    rec.lastError = null // 只看本轮：上一轮的失败不该拖到这一轮来算
     agent.followup(createUserMessage({ content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }))
 
     let timer
+    let onGone = null
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error(`等待模型完成超时（${config.maxWaitMs}ms）`)), config.maxWaitMs)
     })
+    // 第三根线不是计时器，它等的是「对端没了」。为什么要它：这一轮没人听了还会一路跑到
+    // maxWaitMs，而本机只有一路并发——于是下一个想问的人只能看见「并发已满」。
+    const gone = signal === null ? null : new Promise((_, reject) => {
+      onGone = () => reject(new Error('客户端已断开'))
+      if (signal.aborted) onGone()
+      else signal.addEventListener('abort', onGone, { once: true })
+    })
     try {
-      await Promise.race([agent.whenIdle(), timeout])
+      await Promise.race([agent.whenIdle(), timeout, ...(gone === null ? [] : [gone])])
+    } catch (error) {
+      // 超时与断线都当场把这一轮停掉。原来这里只把错误抛出去，agent 还在跑：槽和引擎被一个
+      // 没人听的轮次占着，直到它自己跑完——这就是「助手正在处理另一个问题（单路并发）」的来历。
+      // cancel 只停这一轮，会话与上下文留着，下一次提问接着问。
+      try { agent.cancel({ kind: 'hook', reason: signal !== null && signal.aborted ? 'client-gone' : 'wait-timeout' }) } catch { /* 忽略 */ }
+      throw error
     } finally {
       clearTimeout(timer)
+      if (onGone !== null) signal.removeEventListener('abort', onGone)
     }
 
+    if (rec.lastError !== null) {
+      // 失败原文交回页面。网关本来就写得很可操作（「不在模型池里，可写 iqe-active 或：…」），
+      // 吞掉它等于让用户对着一片空白猜——实测就是这个形状：HTTP 200、0.05s、done 里没有答案。
+      throw new Error(`本轮出错：${rec.lastError}`)
+    }
+
+    const answer = rec.texts.length > 0 ? rec.texts[rec.texts.length - 1] : ''
+    // 安全网：整轮没有任何逐字增量到达过（在中止过的会话上实测到过：模型答了、会话日志里有正文，
+    // 但 agent/assistant-stream 只发来了 usage/finish）。只回 done 的话页面会一片空白。
+    // 把正文补成一帧增量，页面至少能把答案显示出来；正常逐字流不会走到这一支。
+    if (answer !== '' && !sawTextDelta) emit('delta', { text: answer })
+
     return {
-      answer: rec.texts.length > 0 ? rec.texts[rec.texts.length - 1] : '',
+      answer,
       session_id: externalId,
       turns: rec.turns,
       elapsed_ms: Date.now() - started,
@@ -250,6 +320,19 @@ export function apply(ctx, config) {
     return true
   }
 
+  /**
+   * 把「客户端没了」翻译成 AbortController。
+   *
+   * 为什么挂在 res 的 close 而不是 req 的 error：`res.on('close')` 是 Node 里对「这条响应
+   * 不会再被读了」最可靠的信号（浏览器关掉页面、中继被 Ctrl-C、网络半路断，都走它）。
+   * 响应正常写完也会触发一次，那时这一轮已经settled，所以这个 signal 只是没人再按它。
+   */
+  const clientGoneSignal = (res) => {
+    const controller = new AbortController()
+    res.once('close', () => controller.abort())
+    return controller.signal
+  }
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: config.healthPath, auth: 'anonymous',
     handler: async (req, res) => {
@@ -276,9 +359,11 @@ export function apply(ctx, config) {
       if (q === '') return send(res, 400, { ok: false, error: '缺少 q' }, req)
       const externalId = typeof payload.session_id === 'string' && payload.session_id !== '' ? payload.session_id : randomUUID()
       const instruction = typeof payload.instruction === 'string' ? payload.instruction.trim() : ''
+      const model = typeof payload.model === 'string' ? payload.model.trim() : ''
+      const clientGone = clientGoneSignal(res)
       const out = await withSlot(async () => {
         try {
-          return { status: 200, payload: { ok: true, ...(await runTurn(externalId, instruction === '' ? q : `${instruction}\n\n问题：${q}`)) } }
+          return { status: 200, payload: { ok: true, ...(await runTurn(externalId, instruction === '' ? q : `${instruction}\n\n问题：${q}`, () => {}, model, clientGone)) } }
         } catch (e) {
           return { status: 500, payload: { ok: false, error: e?.message ?? String(e), session_id: externalId } }
         }
@@ -300,21 +385,29 @@ export function apply(ctx, config) {
       const q = typeof payload?.q === 'string' ? payload.q.trim() : ''
       if (q === '') return send(res, 400, { ok: false, error: '缺少 q' }, req)
       const externalId = typeof payload.session_id === 'string' && payload.session_id !== '' ? payload.session_id : randomUUID()
+      const model = typeof payload?.model === 'string' ? payload.model.trim() : ''
 
       if (live >= config.maxConcurrent) return send(res, 429, { ok: false, error: '并发已满' }, req)
       live += 1
+      const clientGone = clientGoneSignal(res)
       sseHead(req, res)
+      const startedAt = Date.now()
       const heartbeat = config.heartbeatMs > 0
         ? setInterval(() => res.write(': ping\n\n'), config.heartbeatMs)
         : null
+      let outcome = '完成'
       try {
-        const result = await runTurn(externalId, q, (event, data) => sseWrite(res, event, data))
+        const result = await runTurn(externalId, q, (event, data) => sseWrite(res, event, data), model, clientGone)
         sseWrite(res, 'done', result)
       } catch (e) {
+        outcome = `中止：${e?.message ?? String(e)}`
         sseWrite(res, 'error', { error: e?.message ?? String(e), session_id: externalId })
       } finally {
         if (heartbeat) clearInterval(heartbeat)
         live -= 1
+        // 每一轮都留一行账。为什么值得：这次「等待模型完成超时」的排查里，助手侧一行都没有，
+        // 只能从对面（中继）的记账反推这一轮到底是在跑还是卡着。
+        process.stderr.write(`[web-integration] 这一轮结束：会话=${externalId} 结果=${outcome} 用时=${((Date.now() - startedAt) / 1000).toFixed(1)}s 在跑=${live}/${config.maxConcurrent}\n`)
         res.end()
       }
     },
@@ -361,8 +454,9 @@ export function apply(ctx, config) {
       const modelName = typeof body.model === 'string' && body.model !== '' ? body.model : config.model
 
       if (body.stream !== true) {
+        const clientGone = clientGoneSignal(res)
         const out = await withSlot(async () => {
-          try { return { ok: true, result: await runTurn(externalId, prompt) } } catch (e) { return { ok: false, error: e?.message ?? String(e) } }
+          try { return { ok: true, result: await runTurn(externalId, prompt, () => {}, '', clientGone) } } catch (e) { return { ok: false, error: e?.message ?? String(e) } }
         })
         if (!out.ok) return send(res, 500, { error: { message: out.error, type: 'server_error' } }, request)
         return send(res, 200, {
@@ -375,6 +469,7 @@ export function apply(ctx, config) {
 
       if (live >= config.maxConcurrent) return send(res, 429, { error: { message: '并发已满', type: 'rate_limit_error' } }, request)
       live += 1
+      const clientGone = clientGoneSignal(res)
       sseHead(request, res)
       const heartbeat = config.heartbeatMs > 0 ? setInterval(() => res.write(': ping\n\n'), config.heartbeatMs) : null
       try {
@@ -385,7 +480,7 @@ export function apply(ctx, config) {
           if (event === 'delta') res.write(`data: ${JSON.stringify(openaiChunk(id, created, modelName, { content: data.text }))}\n\n`)
           else if (event === 'tool') res.write(`: tool ${data.name}\n\n`)
           else if (event === 'usage') lastUsage = data
-        })
+        }, '', clientGone)
         res.write(`data: ${JSON.stringify(openaiChunk(id, created, modelName, {}, 'stop'))}\n\n`)
         if (wantUsage) res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: modelName, choices: [], usage: openaiUsage(lastUsage) })}\n\n`)
         res.write('data: [DONE]\n\n')
@@ -427,10 +522,11 @@ export function apply(ctx, config) {
           if (live >= config.maxConcurrent) return socket.send(JSON.stringify({ type: 'error', error: '并发已满' }))
           live += 1
           const externalId = typeof msg.session_id === 'string' && msg.session_id !== '' ? msg.session_id : randomUUID()
+          const model = typeof msg.model === 'string' ? msg.model.trim() : ''
           try {
             const result = await runTurn(externalId, q, (event, data) => {
               if (socket.readyState === 1) socket.send(JSON.stringify({ type: event, ...data, session_id: externalId }))
-            })
+            }, model)
             if (socket.readyState === 1) socket.send(JSON.stringify({ type: 'done', ...result }))
           } catch (e) {
             if (socket.readyState === 1) socket.send(JSON.stringify({ type: 'error', error: e?.message ?? String(e), session_id: externalId }))

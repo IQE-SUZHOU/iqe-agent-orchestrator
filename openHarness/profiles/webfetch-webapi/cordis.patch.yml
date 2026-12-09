@@ -24,10 +24,16 @@
             maxTokens: 16384
             input: [text]
             reasoningEfforts: false
-      # ── IQE 模型网关这一路（免重启的那一条）──────────────────────────────
-      # 模型池、默认哪一份、api_key 全在 IQE 那边；DSH 只声明一个永远存在的名字 iqe-active。
-      # 于是「IQE 设置页改完并发布」在 DSH 侧下一一次请求就生效，不重启、不改文件。
+      # ── IQE 模型网关这一路 ─────────────────────────────────────────────────
+      # 模型池、默认哪一份、api_key 全在 IQE 那边；DSH 这边只是「名字的目录」：
+      #   * iqe-active  永远存在，永远指向当前 active 那一份 —— 设置页换默认不用重启；
+      #   * 池内名字    由启动期环境变量 DSH_IQE_MODELS（JSON 数组，元素 {id,name}）生成，
+      #                 聊天页才能点名用「设置 → 模型」里的某一份。
+      # DSH 的模型目录是启动期装配的（未声明的名字会直接 UNKNOWN_MODEL），所以**发布新增
+      # 模型后要重启一次助手**；启动脚本 scripts/start-webapi-iqe.sh 会自动从网关同步这份清单。
       # 设计：docs/design/llm-config-dsh-gateway.md；端到端证明：scripts/test-llm-hotreload.sh。
+      # 下面这一段是「表达式」而不是列表：`!!js` 在加载时求值一次，缺省仍只有 iqe-active。
+      # 路由级默认值补上每份模型共用的字段，清单里只需要 id（name 可选）。
       iqe-llm:
         displayName: IQE 已发布的 LLM 配置（模型网关）
         api: openai-completions
@@ -38,13 +44,10 @@
           # Authorization 头（没有就直接 "No API key for provider: iqe-llm"，助手回空话）。
           # 写死一个自述值，比让 DSH 去配真凭据更诚实：网关侧本来也不看它。
           Authorization: Bearer iqe-gateway
-        models:
-          - id: iqe-active
-            name: IQE 默认那一份（active）
-            contextWindow: 131072
-            maxTokens: 16384
-            input: [text]
-            reasoningEfforts: false
+        defaultContextWindow: 131072
+        defaultMaxTokens: 16384
+        defaultInput: [text]
+        models: !!js "(()=>{const d={contextWindow:131072,maxTokens:16384,input:['text'],reasoningEfforts:false};const def={id:'iqe-active',name:'IQE 默认那一份（active）',...d};try{const raw=(process.env.DSH_IQE_MODELS||'').trim();const list=raw?JSON.parse(raw):[];const out=(Array.isArray(list)?list:[]).filter(m=>m&&typeof m.id==='string'&&m.id).map(m=>({...d,id:m.id,name:typeof m.name==='string'&&m.name?m.name:m.id}));if(!out.some(m=>m.id==='iqe-active'))out.unshift(def);return out.length?out:[def]}catch{return[def]}})()"
 - id: agent-default-model
   config:
     # 一个旋钮决定用哪一路模型：本机那一路（默认）或 IQE 网关那一路（DSH_LLM_PROVIDER=iqe-llm）。
@@ -227,7 +230,11 @@
         provider: !!js process.env.DSH_LLM_PROVIDER || 'local-jsd-flash-next'
         model: !!js process.env.DSH_LLM_MODEL || 'qwen3.8-flash-next-iq3_xxs'
         workspaceRoot: !!js process.env.DSH_WORKSPACE || 'openHarness'
-        maxWaitMs: 300000
+        # 一轮最多等多久。为什么从 300 秒提到 15 分钟：本机引擎实测约 17 token/s，一轮正经的
+        # 长活（工具调用 + 长回答）就是会越过 5 分钟，之前是被计时器当场砍断。安全性不靠这根
+        # 线了——到点会 cancel 这一轮、槽当场还回来（见 web-integration.mjs 的 runTurn）。
+        # 临时调不用改文件：export DSH_MAX_WAIT_MS=600000
+        maxWaitMs: !!js Number(process.env.DSH_MAX_WAIT_MS || 900000)
         # 单路：本机推理引擎只有一个推理槽，并发第二轮只会互相拖慢并撞超时。
         maxConcurrent: !!js Number(process.env.DSH_MAX_CONCURRENT || 1)
         servedModels:

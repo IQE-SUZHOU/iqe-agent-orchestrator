@@ -79,10 +79,11 @@ curl -s -H 'authorization: Bearer svc-demo-token' http://127.0.0.1:3401/health |
 | `DSH_MODEL_BASE_URL` | `http://172.31.1.15:8091/v1` | 模型服务地址（OpenAI 兼容） |
 | `DSH_TOKEN` | 空（逗号分隔可多个） | `/ask`、`/ask/stream` 等端点的 Bearer；空 = 只允许回环 |
 | `DSH_BIND_HOST` / `DSH_WEB_PORT` | `127.0.0.1` / `3401` | 监听地址与端口（容器里要绑 `0.0.0.0`） |
-| `IQE_ORCH_HOST` | `127.0.0.1:8080` | 助手**唯一**被允许打的编排层 host:port |
+| `IQE_ORCH_HOST` | `127.0.0.1:8080` | 助手**唯一**被允许打的编排层 host:port。两套栈并存时盯紧它：`.dsh/env.sh` 一旦写死这个值，启动脚本里的缺省就不再生效，而助手会把模型网关和 `allowHosts` 一起指过去——先 `GET http://<host>/api/llm/gateway/v1/models` 确认那台真有网关（老编排层回 404，`/healthz` 却是好的，容易误判） |
 | `DSH_LLM_PROVIDER` / `DSH_LLM_MODEL` | `local-jsd-flash-next` / `qwen3.8-flash-next-iq3_xxs` | 助手用哪一路模型。设成 `iqe-llm` / `iqe-active` 就改走 **IQE 模型网关**：模型池与密钥都在编排层，IQE 发布新一代后**不用重启 DSH** |
 | `IQE_GATEWAY_BASE` | 由 `IQE_ORCH_HOST` 拼出 | 显式指定网关地址（非常规端口时用） |
 | `IQE_PG_DSN` | 空 | 只读问数通道（`http://db/`）；不给就没有这条通道 |
+| `DSH_MAX_WAIT_MS` | `900000` | 一轮最多等多久。**到点或客户端断开都会当场 `cancel` 这一轮并把并发槽还回来**（旧行为是只把错误抛出去、agent 继续跑，于是下一个问的人只能看见「并发已满」）。本机引擎约 17 token/s，一轮带工具调用的长活就是会越过 5 分钟，别把它调回 300000 |
 | `DSH_MAX_CONCURRENT` | `1` | 并发轮数：本机单路推理，>1 只会互相拖慢 |
 | `DSH_IQE_SKILLS` / `DSH_WORKSPACE` | 相对路径 | 技能目录与工作区：别依赖缺省，用 `.dsh/env.sh`。**`DSH_WORKSPACE` 起 HTTP 服务时必须有**，缺了 `/ask` 会回 `session header cwd must be an absolute path`（`/health` 仍然是好的，容易误判成服务正常） |
 
