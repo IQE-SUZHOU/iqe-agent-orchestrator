@@ -34,8 +34,6 @@ from .common.envelope import (
     age_ms,
     env_from_wire,
     has_task_ref,
-    is_wire_v4,
-    load,
     make_result,
     unwrap_input,
     wrap_output,
@@ -203,22 +201,16 @@ class AgentRuntime:
     # ---------------- 消息处理 ----------------
     async def _handle(self, message: aio_pika.abc.AbstractIncomingMessage) -> None:
         t0 = asyncio.get_event_loop().time()
-        # wire v4：headers 优先。纯内容档（wire.command_body_envelope=false）下
-        # body 只有业务区，元数据全部从 headers 重建为标准信封；双写档 body 仍是完整
-        # 信封，重建时原样取用（见 common/envelope.env_from_wire）。没有 v4 标记的
-        # 旧消息走 legacy：load(body)。两条路最终汇成同一个信封形状，后面的
-        # 校验/幂等/剧本/回执逻辑不区分来源。
+        # wire v4 唯一档：信封全在 headers，body 只有两段式业务内容。
+        # 缺 v4 标记或必备头 = 毒消息，nack 死信留证，没有 body 信封回退路径。
         headers = dict(message.headers or {})
         try:
-            if is_wire_v4(headers):
-                env = env_from_wire(
-                    headers, json.loads(message.body.decode("utf-8")), msg_type="command"
-                )
-                counters.inc("ci_wire_total", direction="cmd", transport="headers", stage=self.stage)
-            else:
-                env = load(message.body)
-                counters.inc("ci_wire_total", direction="cmd", transport="body", stage=self.stage)
+            env = env_from_wire(
+                headers, json.loads(message.body.decode("utf-8")), msg_type="command"
+            )
+            counters.inc("ci_wire_total", direction="cmd", stage=self.stage)
         except Exception as exc:
+            counters.inc("ci_wire_rejected_total", direction="cmd")
             counters.inc("ci_stage_results_total", stage=self.stage, status="rejected")
             log_with(log, "error", "envelope_invalid", stage=self.stage, err=str(exc)[:300])
             await bus_mod.nack_to_dlq(message)

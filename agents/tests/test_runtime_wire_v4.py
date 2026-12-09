@@ -1,9 +1,9 @@
-"""runtime._handle 对 wire v4 的双读：headers 优先重建信封，legacy body 信封兜底。
+"""runtime._handle 的线路唯一档：headers 重建信封，body = 两段式业务内容。
 
-覆盖：纯内容档命令（body 只有业务区）→ handler 看到扁平业务字段、回执照常两段式；
-双写档命令（headers+完整信封）→ 与纯内容档等价的消费；
-缺必填头的 v4 消息 → 按毒消息 nack 进死信；无 v4 标记的旧消息 → 原路照跑；
-纯内容档坏 input（非 dict）→ 仍被契约硬拒进死信（L3 演练语义保留）。
+覆盖：v4 命令（headers + 两段式 body）→ handler 看到扁平业务字段、回执照常两段式；
+缺 ``x-ci-schema=v4`` 标记或必备头 = 毒消息 → nack 进死信，**没有 body 信封回退**
+（旧格式整封信封 body 的消息同样死信 —— 切换要求队列清空 + 双侧同时上线）；
+坏 input（非 dict）→ 仍被契约硬拒进死信（L3 演练语义保留）。
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def _command() -> dict:
 
 def _runtime(monkeypatch: pytest.MonkeyPatch, captured: dict) -> AgentRuntime:
     async def handler(ctx):
-        # handler 视角：payload.input 应已是扁平业务区（两段式/headers 重建都止步于运行时）
+        # handler 视角：payload.input 应已是扁平业务区（两段式拆包止步于运行时）
         captured["handler_input"] = ctx.env["payload"]["input"]
         captured["task_id"] = ctx.env.get("task_id")
         return {"rca": "driver", "path": "external", "component": "driver", "confidence": 0.9}
@@ -72,17 +72,17 @@ def _runtime(monkeypatch: pytest.MonkeyPatch, captured: dict) -> AgentRuntime:
     return rt
 
 
-def test_content_mode_command_flows_through(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v4_command_flows_through(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict = {}
     rt = _runtime(monkeypatch, captured)
     cmd = _command()
     msg = FakeMessage(
-        json.dumps(wire_command_body(cmd, body_envelope=False)).encode(),
+        json.dumps(wire_command_body(cmd)).encode(),
         pack_command_headers(cmd),
     )
     asyncio.run(rt._handle(msg))
     assert msg.acked and not msg.nacked
-    assert captured["handler_input"] == BUSINESS  # 扁平业务区
+    assert captured["handler_input"] == BUSINESS  # 两段式拆包后的扁平业务区
     assert captured["task_id"] == "task-1"  # headers 重建出的追踪字段
     result = captured["results"][0]
     assert result["payload"]["status"] == "ok"
@@ -91,43 +91,33 @@ def test_content_mode_command_flows_through(monkeypatch: pytest.MonkeyPatch) -> 
     assert result["idempotency_key"] == cmd["idempotency_key"]
 
 
-def test_dual_write_command_equivalent(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_v4_marker_is_nacked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没有 v4 标记（含旧格式整封信封 body）：毒消息 nack 进死信，不走 body 回退。"""
     captured: dict = {}
     rt = _runtime(monkeypatch, captured)
     cmd = _command()
-    msg = FakeMessage(json.dumps(cmd).encode(), pack_command_headers(cmd))
-    asyncio.run(rt._handle(msg))
-    assert msg.acked
-    # 双写档 body 是完整两段式信封：拆包后 handler 同样只见扁平业务区
-    assert captured["handler_input"] == BUSINESS
+    for headers in (None, {}):
+        msg = FakeMessage(json.dumps(cmd).encode(), headers)
+        asyncio.run(rt._handle(msg))
+        assert msg.nacked and not msg.acked
+    assert "results" not in captured
 
 
-def test_legacy_message_still_works(monkeypatch: pytest.MonkeyPatch) -> None:
-    """无 v4 标记（旧编排实例在途消息）：走 load(body) 老路，行为不变。"""
-    captured: dict = {}
-    rt = _runtime(monkeypatch, captured)
-    cmd = _command()
-    msg = FakeMessage(json.dumps(cmd).encode(), None)
-    asyncio.run(rt._handle(msg))
-    assert msg.acked
-    assert captured["handler_input"] == BUSINESS
-
-
-def test_v4_missing_required_header_is_nacked(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_required_header_is_nacked(monkeypatch: pytest.MonkeyPatch) -> None:
     """声明了 v4 却缺必填头 = 毒消息：nack 进死信，不跑剧本、不发回执。"""
     captured: dict = {}
     rt = _runtime(monkeypatch, captured)
     cmd = _command()
     hdrs = pack_command_headers(cmd)
     del hdrs["idempotency_key"]
-    msg = FakeMessage(json.dumps(wire_command_body(cmd, body_envelope=False)).encode(), hdrs)
+    msg = FakeMessage(json.dumps(wire_command_body(cmd)).encode(), hdrs)
     asyncio.run(rt._handle(msg))
     assert msg.nacked and not msg.acked
     assert "results" not in captured
 
 
-def test_v4_bad_input_rejected_to_dlq(monkeypatch: pytest.MonkeyPatch) -> None:
-    """纯内容档的坏 input（非 dict）：重建后仍被 _validate_input 硬拒 → nack（L3 语义保留）。"""
+def test_bad_input_rejected_to_dlq(monkeypatch: pytest.MonkeyPatch) -> None:
+    """坏 input（非 dict）：重建后仍被 _validate_input 硬拒 → nack（L3 语义保留）。"""
     captured: dict = {}
     rt = _runtime(monkeypatch, captured)
     cmd = make_command(
@@ -137,7 +127,7 @@ def test_v4_bad_input_rejected_to_dlq(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert cmd["payload"]["input"] == "broken"
     msg = FakeMessage(
-        json.dumps(wire_command_body(cmd, body_envelope=False)).encode(),
+        json.dumps(wire_command_body(cmd)).encode(),
         pack_command_headers(cmd),
     )
     assert msg.body == b'"broken"' and msg.headers[WIRE_SCHEMA_HEADER] == "v4"

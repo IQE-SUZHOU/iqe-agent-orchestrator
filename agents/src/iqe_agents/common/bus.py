@@ -138,9 +138,9 @@ class Bus:
         headers.update(pack_result_headers(body, command))
         headers["idempotency_key"] = str(command.get("idempotency_key") or "")
         headers["attempt"] = command.get("attempt", 1)
-        # body 形状由 wire 开关决定：默认双写（完整信封，旧编排层可读）；
-        # 切纯内容档后这里发出的是 {status,output,error,evidence_refs,duration_ms} 最小载荷。
-        wire_body = wire_result_body(body, body_envelope=bus_config.wire()["result_body_envelope"])
+        # body 唯一档：payload.output 原样（两段式，含 orchestrator 回显），与命令 body 同构；
+        # status/error/evidence_refs/duration_ms 走 headers（x-ci-*），信封不再进 body。
+        wire_body = wire_result_body(body)
         return await self.publish(
             RESULT_EXCHANGE,
             reply_key,

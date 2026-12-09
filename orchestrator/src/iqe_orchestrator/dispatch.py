@@ -28,7 +28,6 @@ from iqe_orchestrator.common.envelope import (
     age_ms,
     env_from_wire,
     has_task_ref,
-    is_wire_v4,
     load,
     make_command,
     now_iso,
@@ -392,22 +391,11 @@ class BusGateway:
             )
             raise UnroutableCommand(fallback_rk, mode_key)
         cmd_queue, routing_key, _prefetch = bus_config.mode_queue(mode_key)
-        # wire v4：元数据头恒发（x-ci-schema=v4 + 幂等三件套等全量信封字段）；
-        # body 形状由 wire 开关决定 —— 默认双写（完整信封），纯内容档只发业务区。
-        wire = bus_config.wire()
-        cmd_headers = {
-            "idempotency_key": key,
-            "task_id": task_id or "",
-            "attempt": env.get("attempt", 1),
-        }
-        cmd_headers.update(pack_command_headers(env))
-        body = wire_command_body(env, body_envelope=wire["command_body_envelope"])
-        counters.inc(
-            "ci_wire_total",
-            direction="cmd",
-            body_mode="envelope" if wire["command_body_envelope"] else "content",
-            stage=stage,
-        )
+        # wire v4 唯一档：信封全量走 headers（x-ci-schema=v4 + task_id/step_id/attempt/
+        # 幂等键/ttl 等），body 只带 payload.input 两段式业务内容。
+        cmd_headers = pack_command_headers(env)
+        body = wire_command_body(env)
+        counters.inc("ci_wire_total", direction="cmd", stage=stage)
         published = await self.bus.publish(
             bus_mod.CMD_EXCHANGE,
             routing_key,
@@ -653,19 +641,17 @@ class BusGateway:
         self, message: aio_pika.abc.AbstractIncomingMessage, mode_key: str
     ) -> bool:
         """处理一条 result。返回 ``True`` 表示这条消息该进死信（调用方负责 nack）。"""
-        # wire v4：headers 优先（纯内容档下 body 只有 {status,output,...}，从
-        # headers 重建出信封后，下面整段处理逻辑与双写/legacy 完全同一形状）。
+        # wire v4 唯一档：信封与控制字段（x-ci-status 等）全在 headers，
+        # body 只有 payload.output 两段式（与命令 body 同构）。
+        # 缺 v4 标记或必备头 = 毒消息，走既有 envelope_invalid 路径，无 body 信封回退。
         headers = dict(message.headers or {})
         try:
-            if is_wire_v4(headers):
-                env = env_from_wire(
-                    headers, json.loads(message.body.decode("utf-8", "replace")), msg_type="result"
-                )
-                counters.inc("ci_wire_total", direction="result", transport="headers", stage="unknown")
-            else:
-                env = load(message.body)
-                counters.inc("ci_wire_total", direction="result", transport="body", stage="unknown")
+            env = env_from_wire(
+                headers, json.loads(message.body.decode("utf-8", "replace")), msg_type="result"
+            )
+            counters.inc("ci_wire_total", direction="result", stage="unknown")
         except Exception as exc:
+            counters.inc("ci_wire_rejected_total", direction="result")
             log_with(log, "error", "result_envelope_invalid", mode_key=mode_key, err=str(exc)[:300])
             return False
         # 追踪契约：回执必须带回 task_id，否则这条结果无法对号入座到任何任务。

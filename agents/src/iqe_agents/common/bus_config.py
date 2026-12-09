@@ -153,22 +153,6 @@ def vhost() -> str:
     return str(load_doc().get("vhost") or "ci")
 
 
-def wire() -> dict:
-    """传输信封（wire v4）开关：元数据 headers **恒发**；两个 ``*_body_envelope``
-    决定 body 是否仍写完整信封（灰度双写）还是只写业务内容。
-
-    默认全 ``true`` = 双写档，新旧端都无感；全体进程都已升级到认 v4 headers 后，
-    把两个开关置 ``false`` 并重启，达成「交给 agent / 从 agent 接收的 body 只保留内容」。
-    消费端永远 headers 优先、body 信封兜底（legacy），所以切换窗口两端可分先后。
-    """
-    d = dict(load_doc().get("wire") or {})
-    return {
-        "headers_version": str(d.get("headers_version") or "v4"),
-        "command_body_envelope": bool(d.get("command_body_envelope", True)),
-        "result_body_envelope": bool(d.get("result_body_envelope", True)),
-    }
-
-
 def exchanges() -> list[dict]:
     return list(load_doc().get("exchanges") or [])
 
