@@ -128,7 +128,7 @@ case "$cmd" in
     "$VENV" - <<PY
 import asyncio, asyncpg, os
 async def m():
-    c = await asyncpg.connect("postgresql://${PG_APP_USER}:***@127.0.0.1:$PG_PORT/ci_triage")
+    c = await asyncpg.connect("postgresql://${PG_APP_USER}:${PG_APP_PASS}@127.0.0.1:$PG_PORT/ci_triage")
     n = await c.fetchval("select count(*) from information_schema.tables where table_schema='public'")
     print(f"[infra] schema OK（public 下 {n} 张表；0 张是正常的，编排层首启会自动建）")
     await c.close()
