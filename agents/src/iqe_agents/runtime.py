@@ -17,6 +17,7 @@ mode 与 IO 契约的唯一权威是 ``common/data/schemas/stage-contracts.json`
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -29,7 +30,16 @@ from .common import bus_config
 from .common.config import cfg
 from .common.contracts import agent_input_schema, is_valid_mode, stage_modes, validate_stage_contract
 from .common.db import DB
-from .common.envelope import age_ms, has_task_ref, load, make_result, unwrap_input, wrap_output
+from .common.envelope import (
+    age_ms,
+    env_from_wire,
+    has_task_ref,
+    is_wire_v4,
+    load,
+    make_result,
+    unwrap_input,
+    wrap_output,
+)
 from .common.logs import counters, log_io, log_with, setup_logging
 from .common.mock import Fixtures, jitter, pick_scenario, should_fail
 
@@ -193,8 +203,21 @@ class AgentRuntime:
     # ---------------- 消息处理 ----------------
     async def _handle(self, message: aio_pika.abc.AbstractIncomingMessage) -> None:
         t0 = asyncio.get_event_loop().time()
+        # wire v4：headers 优先。纯内容档（wire.command_body_envelope=false）下
+        # body 只有业务区，元数据全部从 headers 重建为标准信封；双写档 body 仍是完整
+        # 信封，重建时原样取用（见 common/envelope.env_from_wire）。没有 v4 标记的
+        # 旧消息走 legacy：load(body)。两条路最终汇成同一个信封形状，后面的
+        # 校验/幂等/剧本/回执逻辑不区分来源。
+        headers = dict(message.headers or {})
         try:
-            env = load(message.body)
+            if is_wire_v4(headers):
+                env = env_from_wire(
+                    headers, json.loads(message.body.decode("utf-8")), msg_type="command"
+                )
+                counters.inc("ci_wire_total", direction="cmd", transport="headers", stage=self.stage)
+            else:
+                env = load(message.body)
+                counters.inc("ci_wire_total", direction="cmd", transport="body", stage=self.stage)
         except Exception as exc:
             counters.inc("ci_stage_results_total", stage=self.stage, status="rejected")
             log_with(log, "error", "envelope_invalid", stage=self.stage, err=str(exc)[:300])

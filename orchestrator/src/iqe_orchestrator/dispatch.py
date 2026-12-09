@@ -24,7 +24,18 @@ from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common import bus_config
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.db import DB
-from iqe_orchestrator.common.envelope import age_ms, has_task_ref, load, make_command, now_iso, unwrap_output
+from iqe_orchestrator.common.envelope import (
+    age_ms,
+    env_from_wire,
+    has_task_ref,
+    is_wire_v4,
+    load,
+    make_command,
+    now_iso,
+    pack_command_headers,
+    unwrap_output,
+    wire_command_body,
+)
 from iqe_orchestrator.common.logs import counters, log_io, log_with
 
 # 大屏实时中枢的三个埋点（命令投递 / 结果回传 / 死信归档）。三个 ``on_*`` 都是同步、
@@ -381,17 +392,29 @@ class BusGateway:
             )
             raise UnroutableCommand(fallback_rk, mode_key)
         cmd_queue, routing_key, _prefetch = bus_config.mode_queue(mode_key)
+        # wire v4：元数据头恒发（x-ci-schema=v4 + 幂等三件套等全量信封字段）；
+        # body 形状由 wire 开关决定 —— 默认双写（完整信封），纯内容档只发业务区。
+        wire = bus_config.wire()
+        cmd_headers = {
+            "idempotency_key": key,
+            "task_id": task_id or "",
+            "attempt": env.get("attempt", 1),
+        }
+        cmd_headers.update(pack_command_headers(env))
+        body = wire_command_body(env, body_envelope=wire["command_body_envelope"])
+        counters.inc(
+            "ci_wire_total",
+            direction="cmd",
+            body_mode="envelope" if wire["command_body_envelope"] else "content",
+            stage=stage,
+        )
         published = await self.bus.publish(
             bus_mod.CMD_EXCHANGE,
             routing_key,
-            env,
+            body,
             message_id=env["msg_id"],
             correlation_id=env["correlation_id"],
-            headers={
-                "idempotency_key": key,
-                "task_id": task_id or "",
-                "attempt": env.get("attempt", 1),
-            },
+            headers=cmd_headers,
             priority=env.get("priority"),
         )
         if bus_mod.is_unroutable(published):
@@ -630,8 +653,18 @@ class BusGateway:
         self, message: aio_pika.abc.AbstractIncomingMessage, mode_key: str
     ) -> bool:
         """处理一条 result。返回 ``True`` 表示这条消息该进死信（调用方负责 nack）。"""
+        # wire v4：headers 优先（纯内容档下 body 只有 {status,output,...}，从
+        # headers 重建出信封后，下面整段处理逻辑与双写/legacy 完全同一形状）。
+        headers = dict(message.headers or {})
         try:
-            env = load(message.body)
+            if is_wire_v4(headers):
+                env = env_from_wire(
+                    headers, json.loads(message.body.decode("utf-8", "replace")), msg_type="result"
+                )
+                counters.inc("ci_wire_total", direction="result", transport="headers", stage="unknown")
+            else:
+                env = load(message.body)
+                counters.inc("ci_wire_total", direction="result", transport="body", stage="unknown")
         except Exception as exc:
             log_with(log, "error", "result_envelope_invalid", mode_key=mode_key, err=str(exc)[:300])
             return False
