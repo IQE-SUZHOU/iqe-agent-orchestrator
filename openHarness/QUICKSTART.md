@@ -120,9 +120,13 @@ OH_PORT=3401 python3 scripts/test-webapi.py     # 约 2 分钟，五步全绿（
 
 ## 3. 问数（skill 驱动，不装任何数据库插件）
 
-`web_fetch` 除了真抓 HTTP，还挂了一个**虚拟主机 `http://db/`**（`siteops-fetch.mjs` 实现）：模型按 `skills/db-ask-data/SKILL.md` 的纪律，先 `GET http://db/` 拿库表清单、再 `GET http://db/ops/tables` 看 schema、最后 `POST http://db/ops/query` 带 SQL 问数；`readOnly: true` 在宿主侧执法，写操作直接被拒。
+`web_fetch` 除了真抓 HTTP，还挂了一个**虚拟主机 `http://db/`**（`siteops-fetch.mjs` 实现）：模型按 `skills/db-ask-data/SKILL.md` 的纪律，先 `GET http://db/` 拿库表清单、再 `GET http://db/ops/tables` 看 schema、最后问数：SQL **始终放在 query 里**（短句 `?sql=<URL 编码>`，长句 `?_body_b64=<base64>` 免转义）——这条路不读请求体，写成 POST 带 body 会直接收到「缺少 SQL」。`readOnly: true` 在宿主侧执法，写操作直接被拒。
 
 示例库是 `demo-data/ops.db`（SQLite，走 `node:sqlite`，零依赖）。**换 Postgres/MySQL 要动两处**：① `dsh plugin --profile webfetch-webapi add pg`（多一个 npm 包，`--dump-config` 会告诉你缺什么）；② patch 里把 `kind: sqlite` 那段换成 `kind: postgres` + DSN（DSN 从环境变量注入，别写进文件）。
+
+本档位这两处**都齐了**：patch 里挂着 `alias: orch / kind: postgres`，驱动 `pg` 写在 `profiles/webfetch-webapi/package.json`（`dsh plugin --profile webfetch-webapi add pg` 落的那一行）。为什么强调"两处都齐"：只装驱动不给 `IQE_PG_DSN`，或只配 alias 不装驱动，问数每次都报缺依赖/未配置 dsn，而 `/health` 一路正常——这是这条线上最难查的那种状态。实测：`IQE_PG_DSN` 指向本机中间件时，`GET http://db/orch/tables` 回 25 张表里可见的 24 张。
+
+宿主侧默认 deny 两张表，不用 profile 写：`jenkins_envs`（里面有 `token` **明文列**，`/schema` 还会顺手给 3 行样例）与 `pg_stat_activity`（别的客户端正在跑的 SQL）。这条 deny 现在**也管住问数**——以前 `tableDeny` 只作用于 `tables`/`schema`，于是 `select token from jenkins_envs` 一路绿灯；判定钉在 `tests/siteops-db.test.mjs`。确实需要读那些表，就在 profile 里显式写 `allowSecretTables: true`（默认关，逃生要留痕迹）。问数前记得先探测表名：本机这两套库的台账主表都是 `tasks`，没有 `subtasks`（007 改的名，仓库那份 skill 里写清了）。
 
 ## 4. 交付到没装 dsh 的新机器（`runtime/` 就是为这个准备的）
 

@@ -1,7 +1,9 @@
 {
   "name": "dsh-profile-webfetch-webapi",
   "private": true,
-  "dependencies": {},
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
   "dsh": {
     "profile": {
       "bundles": [

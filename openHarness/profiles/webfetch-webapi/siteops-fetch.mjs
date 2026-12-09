@@ -66,8 +66,19 @@ export const Config = z.object({
     maxRows: z.number().default(200),
     /** 禁止出现在 schema/查询里的表（黑名单）。 */
     tableDeny: z.array(z.string()).default([]),
+    /** 显式打开 DEFAULT_TABLE_DENY 里的表。默认 false：宁可问不到，也不把凭据面敞开。 */
+    allowSecretTables: z.boolean().default(false),
   })).default([]),
 })
+
+/**
+ * 每个库都默认deny的表（不用 profile 写、也不用记）：
+ * - `jenkins_envs`：里面有 `token` **明文列**，`/schema?table=` 还会顺手给 3 行样例，
+ *   等于把凭据直接喂进会话。要读它请在 profile 里显式写 `allowSecretTables: true`。
+ * - `pg_stat_activity`：显示的是**别的客户端**正在跑的 SQL 与连接信息。这个通道是聊天页
+ *   能驱动的，不该让它看见别人的语句。
+ */
+const DEFAULT_TABLE_DENY = ['jenkins_envs', 'pg_stat_activity']
 
 /** 带 machine code 的错误（对齐 dsh-web 的 WebError 形状）。 */
 function siteError(message, code, cause) {
@@ -75,6 +86,18 @@ function siteError(message, code, cause) {
   error.name = 'WebError'
   error.code = code
   return error
+}
+
+/**
+ * 解 `_body_b64`（SQL 与 HTTP 请求体共用）。
+ *
+ * 为什么要先把空格换回 `+`：query string 里 `+` 表示空格，而 base64 的字母表里就有 `+`。
+ * skill 教的用法是「长句用 _body_b64，免转义」，于是模型照原样发；到了宿主手里，凡是含 `+`
+ * 的 base64 都已经被改写过一次——SQL 变成乱码（实测报 syntax error at or near \u000f），
+ * POST 的 JSON 体同样会断。base64 里不可能出现空格，所以这个还原是无歧义的。
+ */
+function decodeB64(value) {
+  return Buffer.from(String(value).replace(/ /g, '+'), 'base64').toString('utf8')
 }
 
 export class SiteOpsFetchProvider {
@@ -86,7 +109,17 @@ export class SiteOpsFetchProvider {
   }
 
   constructor(config) {
-    this.config = config
+    // 把默认 deny 合进每个库的黑名单。为什么在构造期做而不是在读取处做：配置里没写
+    // tableDeny 的库（现在这个档位就是）也必须「不认识」那张明文表，缺省即安全。
+    this.config = {
+      ...config,
+      databases: (config.databases ?? []).map(entry => ({
+        ...entry,
+        tableDeny: entry.allowSecretTables === true
+          ? [...(entry.tableDeny ?? [])]
+          : [...new Set([...DEFAULT_TABLE_DENY, ...(entry.tableDeny ?? [])])],
+      })),
+    }
   }
 
   available() {
@@ -137,7 +170,7 @@ export class SiteOpsFetchProvider {
     if (!METHODS.has(method)) throw siteError(`method "${method}" is not allowed`, 'WEB_INVALID_URL')
 
     const raw = params.get('_body_b64')
-    const body = raw !== null ? Buffer.from(raw, 'base64').toString('utf8') : params.get('_body')
+    const body = raw !== null ? decodeB64(raw) : params.get('_body')
     const requestContentType = params.get('_ctype') ?? 'application/json'
 
     // 剥掉控制参数，目标站点看到的就是 skill 里写的真实 API URL。
@@ -249,7 +282,27 @@ export class SiteOpsFetchProvider {
     if (entry.readOnly && /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|VACUUM|REPLACE|PRAGMA)\b/i.test(stripped)) {
       throw siteError('SQL 含写操作或 PRAGMA，只读库拒绝', 'WEB_BLOCKED_URL')
     }
+    // 黑名单必须也管住 query 这条路。原来只有 tables/schema 两个动作查 tableVisible，
+    // 于是 `select token from jenkins_envs` 一路绿灯——而配置注释承诺的是「禁止出现在
+    // schema/查询里」。这里把承诺补齐：先把字符串字面量摘掉（stripped）再按标识符边界匹配，
+    // 所以 `where job = 'jenkins_envs'` 这种巧合不会误伤。
+    for (const deny of entry.tableDeny) {
+      const pattern = new RegExp(`\\b${deny.replace(/[^\w]/g, '_')}\\b`, 'i')
+      if (pattern.test(stripped)) {
+        throw siteError(
+          `表 "${deny}" 不可问（在 deny 名单里；确实需要就在 profile 里显式写 allowSecretTables: true）`,
+          'WEB_BLOCKED_URL',
+        )
+      }
+    }
     return sql
+  }
+
+  /** 从 URL 里取 SQL：`?sql=` / `?q=` / 长句用 `?_body_b64=`。 */
+  readSql(url) {
+    const encoded = url.searchParams.get('_body_b64')
+    if (encoded !== null) return decodeB64(encoded)
+    return url.searchParams.get('sql') ?? url.searchParams.get('q') ?? ''
   }
 
   /** 执行一次问数请求。 */
@@ -305,11 +358,7 @@ export class SiteOpsFetchProvider {
       }
 
       if (action === 'query') {
-        const encoded = url.searchParams.get('_body_b64')
-        const rawSql = encoded !== null
-          ? Buffer.from(encoded, 'base64').toString('utf8')
-          : (url.searchParams.get('sql') ?? url.searchParams.get('q') ?? '')
-        const sql = this.guardSql(rawSql, entry)
+        const sql = this.guardSql(this.readSql(url), entry)
         const cap = entry.maxRows
         const wrapped = `SELECT * FROM ( ${sql} ) LIMIT ${cap + 1}`
         const statement = db.prepare(wrapped)
@@ -346,6 +395,9 @@ export class SiteOpsFetchProvider {
       body: { kind: 'text', content: JSON.stringify(payload) },
       truncated: false,
     })
+    // 先审 SQL 再连库：被拒的语句不该花一次连接，也不该让「连不上」这种错误盖掉真正的
+    // 拒绝原因——不然模型会照着错误去改连接串，而问题其实在 SQL 上。
+    const sql = action === 'query' ? this.guardSql(this.readSql(url), entry) : ''
     let pg
     try {
       const loaded = await import('pg')
@@ -396,11 +448,6 @@ export class SiteOpsFetchProvider {
       }
 
       if (action === 'query') {
-        const encoded = url.searchParams.get('_body_b64')
-        const rawSql = encoded !== null
-          ? Buffer.from(encoded, 'base64').toString('utf8')
-          : (url.searchParams.get('sql') ?? url.searchParams.get('q') ?? '')
-        const sql = this.guardSql(rawSql, entry)
         const cap = entry.maxRows
         const result = await client.query(`SELECT * FROM ( ${sql} ) AS _dsh_q LIMIT ${cap + 1}`)
         const truncated = result.rows.length > cap
