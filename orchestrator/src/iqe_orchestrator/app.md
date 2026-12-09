@@ -1,0 +1,72 @@
+# app.py — 编排层服务入口
+
+FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 托管）。
+本文件是 `app.py` 的旁路文档（AGENTS.md Companion 规则）；存量端点语义以源码短注释为准，
+本文重点记录模块骨架与评审暂停 API（2026-12-07 新增）的完整语义。
+
+## 模块骨架
+
+- **请求模型**：`ScanRequest` / `WorkflowRunRequest` / `InspectionPlan*` / `AgentContract*` /
+  `InjectRequest` / `ReviewBreakpointRequest` / `ReviewResumeRequest` 等 pydantic 模型集中在文件头部。
+- **`Runtime`（单例 `RT`）**：lifespan 里装配 `db / bus / gw / resolver / planner / store /
+  saver / engine / runner / inspections / scheduler`。未启动时各字段为 `None`——
+  GET 类端点可降级只读，写端点应给 503。
+- **lifespan 顺序**：DB 迁移 → 节点配置 hotreload → 总线连接 → workflow 注册 →
+  checkpoint 池（`AsyncPostgresSaver`）→ `TaskEngine` → A3 启动恢复扫描
+  （`resume_on_start` 开启时）→ 巡检/调度器 → 大屏冷启动灌数 → `/readyz` 放行。
+- **路由分组**：健康（healthz/readyz/metrics）、扫描/日报、巡检、tasks（含 replay）、
+  **评审暂停**、计划/workflow/DLQ、agents 契约、大屏、运维注入、dev 工具。
+  `bus_api` / `jenkins_env_api` / `bigscreen` 三个 router 必须排在 `mount_web_ui` 之前
+  （SPA 回落会把未注册路径回 HTML）。
+
+## 评审暂停 API（设计稿 §6/§7）
+
+设计稿：`docs/superpowers/specs/2026-12-04-checkpointing-review-pauses-design.md`；
+实现计划：`docs/superpowers/plans/2026-12-07-review-pauses.md` Task 4。
+开关 `REVIEW_PAUSES_ENABLED` 默认 False；暂停/续跑内核语义见 `graph.md` 与
+`orchestrator/tests/test_review_pauses.md`。
+
+### 端点与状态码矩阵
+
+| 端点 | 成功 | 失败 |
+|---|---|---|
+| `POST /api/review-breakpoints` `{task_id, step_id}` | 201 | task 不存在 404；状态 ∈ `TaskEngine._SCAN_EXCLUDE` 409；step 不在 `progress.plan_steps` 422；step 已在 `progress.completed` 409 |
+| `GET /api/review-breakpoints?task_id=` | 200 `{items}` | — |
+| `DELETE /api/review-breakpoints/{task_id}/{step_id}` | 200 | 不存在 404 |
+| `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 `agent_output`） | — |
+| `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}`（waiting 首次 claim；或 resuming 同 decision 重试的幂等重投递） | pause 不存在 404；action/actor 非法或 override output 过不了 mode output schema 422；非 waiting / claim 竞态失败 / resuming 不同 decision / task 非 waiting_review / worker busy 409 |
+
+所有端点经 `_review_ready()` 门卫：`RT.db` 或 `RT.engine` 未就绪 → 503。
+
+### 关键语义
+
+- **断点合法窗口**：`progress.plan_steps` 由 `_persist` 每步落库，所以运行态中间状态
+  （triaging/remediating/…）可设断点；created 刚建行时 progress 为空 → 422。
+  拒绝词表复用 `_SCAN_EXCLUDE`（计划钉死）：终态、`recovery_failed`、`waiting_external`、
+  `waiting_review` 都不设断点——**暂停中想给后续步骤加断点也会被 409**，
+  需在任务仍在跑时预设（或暂停前一次性设多个）。
+- **resume 顺序**：校验 → `claim_pause`（`WHERE status='waiting'` 原子条件更新，
+  decision 落库不可变）→ `engine.resume_review` → 202。202 只表示决定已持久化，
+  执行进度走现有 task API 查询。
+- **override 硬校验**：`TaskEngine._check_output` 是软校验（只告警不抛错），
+  API 门口必须真拦——直接 `jsonschema.validate` + `validate_stage_contract(stage, "output", mode)`，
+  `ValidationError` → 422（唯一纠错线索，无表单提示）。
+- **路由语义不变**：人工只提交 output，verb/route 仍由 `node_reg.resolve_verb` + `_route_for` 计算。
+- **pause_id 含 `#` 与 `:`**（`{task_id}#{gen}:{step_id}:{attempt}`）：
+  URL 路径里必须 percent-encode（`#` → `%23`），否则被客户端当 fragment 截断。
+  curl 示例：`curl -X POST ".../api/review-pauses/${tid}%231:g1:1/resume" -d '{"action":"confirm","actor":"zx"}'`。
+- **busy 409 的残留态与幂等重投递**：claim 成功后 `resume_review` 抛 busy → 409，但 decision 已落库、
+  pause 停在 `resuming`。此时**同 decision 重试**（请求体与已落库 decision 完全一致）且
+  task 仍 `waiting_review`、worker 空闲 → 直接用已落库 decision 重投递 → 202（规格 §6.3
+  幂等恢复，覆盖 claim 后崩溃/投递中断窗口）；不同 decision → 409（不可变）；
+  task 非 waiting_review → 409（不向已推进/终态 thread 盲发 Command）。
+- **replay ≠ resume**：replay 是新 gen 从头重跑（放弃已保存的 Agent 输出）；
+  resume 是同 gen 断点续跑。`waiting_review` 下误点 replay 会丢暂停现场。
+
+### 测试
+
+`orchestrator/tests/test_review_pauses.py`（Task 4 五条 API 用例）。
+测试用 **httpx `ASGITransport`** 而非 `TestClient`：starlette TestClient 每个请求建独立
+portal loop，请求结束 loop 关闭，202 之后的后台 worker 会被冻住；ASGITransport 不起
+lifespan、全程同一 loop，可直接 `asyncio.gather` 收尾。`RT.db`/`RT.engine` 手工注入、
+用完恢复（contextmanager），不污染其他测试的降级形态。

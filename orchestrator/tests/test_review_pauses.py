@@ -256,8 +256,8 @@ def test_rp3_override_reroutes(monkeypatch: pytest.MonkeyPatch) -> None:
         tid = ulid()
         await _pause_at(db, e, tid, "g2")
         before = list(gw.calls)
-        # 放行后不再拦：删断点（否则 rework 回炉重访 g2 会再次暂停，那是另一条用例）
-        assert await db.delete_breakpoint(tid, "g2")
+        # 放行后不再拦：断点是一次性的，命中时已自动拆（否则 rework 回炉重访 g2 会再次暂停）
+        assert not await db.get_breakpoint(tid, "g2")
         assert await db.claim_pause(f"{tid}#1:g2:1", {"action": "override", "actor": "a"})
 
         rework = {
@@ -621,7 +621,8 @@ def test_r1_flag_off_existing_pause_honors_decision(
         tid = ulid()
         await _pause_at(db, e, tid, "g2")
         before = list(gw.calls)
-        assert await db.delete_breakpoint(tid, "g2")
+        # 一次性断点：命中时已自动拆，放行后 rework 回炉重访 g2 不会再次暂停
+        assert not await db.get_breakpoint(tid, "g2")
         rework = {
             "task_id": tid,
             "gate": "gate2",

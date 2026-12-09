@@ -782,6 +782,11 @@ class TaskEngine:
                     mode=f"{stage}:{mode}",
                     agent_output=outputs[step_id],
                 )
+            if has_bp:
+                # 一次性断点（用户拍板 2026-12-09）：命中即拆，重试/回环再进同一步不再停。
+                # 重入守卫只依赖 pause 行（见上），删后 waiting/resuming 仍会进 interrupt；
+                # create 与 delete 之间崩溃由重投递的下一轮在这里补删（幂等）。
+                await self.db.delete_breakpoint(s["task_id"], step_id)
             decision = interrupt(
                 {
                     "pause_id": pause_id,
