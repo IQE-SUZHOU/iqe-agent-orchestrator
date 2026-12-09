@@ -119,6 +119,7 @@ ChatSession { id; title; created_at; updated_at; task_id?; messages: ChatMessage
 前端模型里那个字段仍叫 `taskId`（对齐 `api/types.ts`），由适配器映射成 `subtask_id`。
 
 响应：`Content-Type: text/event-stream`，每条事件一行 `data:`，事件间空行分隔，结束用 `data: [DONE]`。
+服务端在等待时还会吐注释行（`: ping`）——它不是帧，见下面「注释行不是帧」。
 
 #### 帧类型
 
@@ -137,6 +138,12 @@ ChatSession { id; title; created_at; updated_at; task_id?; messages: ChatMessage
 - **扩展字段向后兼容原则**：以上之外的任何键（例如以后加 `{"citation":…}`）前端必须忽略而不是报错；
   不认识的新帧类型同样只许忽略。前端只消费自己登记过的键。
 - 结束事件也允许 `data: {"done":true}`；`[DONE]` 与 `{"done":true}` 都视为结束。
+- **注释行不是帧**：上游一段没东西时，服务端会补一行 `: ping`（节拍由 `DSH_KEEPALIVE_S` 控制，默认 5 秒，`0` 关掉）。
+  SSE 的注释行不承载数据，前端解析只处理 `data:` 开头的行——`api/chat.ts` 现在就是这么写的，所以**前端无需动作**；
+  但它也不许把注释行当成「解析失败」弹一条红字。页面想的话可以据此把「正在生成…」说成「服务端还在取数」。
+- **界面报「流中断」时先看服务端那一行**：中继每一轮都落一行 `助手转发完成：会话=… 结果=… 保活帧=… 首帧=…ms`。
+  `结果=客户端先挂` = 断在浏览器/网络这一跳（页面关了、点了停止、中继被重启）；`结果=助手不可达 / 助手这一轮超时`
+  = 断在助手服务那一跳。过去这一条完全静默，只能靠猜。
 - 错误：HTTP 4xx/5xx（普通 JSON `{"detail": "..."}`）**或**流内 `data: {"error":"..."}`；两者都允许。
 - 鉴权：与现有 `/api/*` 一致（当前无鉴权，若后续加 token 走同源 cookie，不改契约）。
 

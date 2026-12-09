@@ -26,10 +26,25 @@
 一轮对话的失败必须出现在**流里**（``{"error": "..."}``），不能是 502：页面已经渲染了
 「助手」这一条气泡，一个 5xx 会让它变成空白加控制台里一条看不懂的报错。所以本模块
 把上游的连接失败、并发满、凭据不对，统统翻成一句人话推到流里，再补一帧 ``done`` 收尾。
+
+安静要有证据，断流要留痕迹
+--------------------------
+助手的第一帧之前可能要等十几秒（它要先自己去编排层取数），这段时间中继可以一直零字节。
+页面那侧看不出「在等」还是「断了」；而这一跳被掐掉时（助手重启、中间层按空闲断开、
+用户关了标签页），浏览器报出来的就是一句 ``流中断：…``，服务端过去**什么都不记**，
+排障只能靠猜。所以这里加两件事：
+
+1. **保活注释帧**：超过 ``DSH_KEEPALIVE_S`` 秒没有新帧就补一行 ``: ping``。SSE 的注释行
+   按规范不带数据，前端解析器只认 ``data:`` 开头的行（``web-ui/src/api/chat.ts`` 就是这么写的），
+   所以它安全；同时任何按空闲时间断流的中间层不会把正常的一轮误杀。设 0 关掉。
+2. **每一轮一行完成日志**：会话、结果（完成 / 上游返回 4xx / 助手不可达 / 转发异常 /
+   客户端先挂 / 未配置助手）、用时、数据帧数、保活帧数、首帧延迟。「客户端先挂」这一条
+   以前是完全静默的，而它恰恰是「浏览器报流中断、服务端却全绿」这种现场唯一能分辨的记号。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -54,6 +69,12 @@ MAX_MESSAGE_CHARS = 4000
 #: 助手服务没配好时，健康探针给页面的说明。页面据此退回本地演练。
 DISABLED_HINT = "助手未启用：未配置助手服务地址（环境变量 DSH_BASE）"
 
+#: 一轮里最多安静这么多秒，然后补一行 SSE 注释帧告诉页面「服务端还活着」。0 = 不发保活帧。
+DEFAULT_KEEPALIVE_S = 5.0
+
+#: 保活帧本体。SSE 的注释行不承载数据，页面解析器只处理 ``data:`` 开头的行，所以它安全。
+_PING_FRAME = ": ping\n\n"
+
 
 @dataclass(frozen=True)
 class AssistantSettings:
@@ -70,6 +91,8 @@ class AssistantSettings:
     health_path: str
     timeout_s: float
     connect_timeout_s: float
+    #: 安静多少秒补一行保活注释帧；0 关掉
+    keepalive_s: float
 
     @property
     def enabled(self) -> bool:
@@ -87,6 +110,8 @@ def settings() -> AssistantSettings:
         # 连接超时保持短：助手没起来要立刻看得见，而不是等满 300 秒。
         timeout_s=float(os.environ.get("DSH_TIMEOUT_S", "300")),
         connect_timeout_s=float(os.environ.get("DSH_CONNECT_TIMEOUT_S", "5")),
+        # 保活帧的节拍。给 0 就是不发——有的现场要的是「一个多余字节都没有」，让它可关。
+        keepalive_s=float(os.environ.get("DSH_KEEPALIVE_S", str(DEFAULT_KEEPALIVE_S))),
     )
 
 
@@ -236,6 +261,49 @@ def _client(**kwargs: Any) -> httpx.AsyncClient:
     return httpx.AsyncClient(**kwargs)
 
 
+#: 上游任务写进队列的三类条目：事件、结束、要交给页面翻译的异常。
+_QueueItem = tuple[str, Any, Any]
+
+
+async def _pump_upstream(
+    queue: asyncio.Queue[_QueueItem],
+    cfg: AssistantSettings,
+    body: dict[str, Any],
+    headers: dict[str, str],
+) -> None:
+    """把上游事件抽进队列，让 ``stream()`` 能带超时地取——这是保活帧能存在的前提。
+
+    为什么不是直接在 ``stream()`` 里 ``async for`` 上游：要在「上游暂时没东西」时补保活帧，
+    就必须能在等待上设超时。而给一个 async generator 的 ``__anext__`` 套 ``asyncio.wait_for``
+    是不安全的——超时一取消，那个 generator 直接被关掉，httpx 的流上下文也跟着半途收场，
+    正常的一轮会被自己掐死。所以读上游独立成一个任务，连「结束」和「出事」也写进队列，
+    翻译成人话这件事仍然只在 ``stream()`` 一处做。
+    """
+    timeout = httpx.Timeout(cfg.timeout_s, connect=cfg.connect_timeout_s)
+    try:
+        async with _client(timeout=timeout) as client:
+            async for event, data in _iter_upstream_events(client, cfg.base + cfg.chat_path, body, headers):
+                await queue.put(("event", event, data))
+        await queue.put(("end", None, None))
+    except asyncio.CancelledError:
+        raise  # 页面先走了：不往队列里塞东西，收尾与记账归 stream()
+    except Exception as exc:  # UpstreamHTTPError / httpx.* / 意外异常：原样递给 stream()
+        await queue.put(("raise", exc, None))
+
+
+def _drain_pump(task: asyncio.Task[None]) -> None:
+    """吃掉被我们取消的上游任务的残留异常。
+
+    不吃掉的话，它会以「Task exception was never retrieved」冒到日志里，而那条噪音会被
+    误认成「助手出事了」——实际上页面那一侧已经有收尾帧与完成日志了。
+    """
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        log.warning("助手上游任务残留异常（队列已收不到，忽略）：%s", exc)
+
+
 def _question(req: ChatRequest) -> str:
     """把「会话绑定了哪条任务」拼进问题文本。
 
@@ -254,58 +322,116 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     cfg = settings()
 
     async def stream() -> AsyncIterator[str]:
-        if not cfg.enabled:
-            # 助手没配：不连上游，直接给页面一句可操作的说明（页面据此退回本地演练）
-            yield _error_then_done(DISABLED_HINT)
-            return
-
-        headers = {"accept": "text/event-stream"}
-        if cfg.token:
-            headers["authorization"] = f"Bearer {cfg.token}"
-        body: dict[str, Any] = {"q": _question(req)}
-        if req.session_id:
-            body["session_id"] = req.session_id
-
-        timeout = httpx.Timeout(cfg.timeout_s, connect=cfg.connect_timeout_s)
+        started = time.monotonic()
+        sent_frames = 0  # 真正带数据的帧
+        sent_pings = 0  # 保活注释帧
+        first_frame_ms: float | None = None
+        outcome = "完成"
+        pump: asyncio.Task[None] | None = None
+        pump_done = False  # 上游自己说完了，就不必再取消它
+        queue: asyncio.Queue[_QueueItem] = asyncio.Queue()
         got_text = False
         answer_fallback = ""
+
         try:
-            async with _client(timeout=timeout) as client:
-                async for event, data in _iter_upstream_events(client, cfg.base + cfg.chat_path, body, headers):
-                    if event == "done":
-                        # 上游的最终答案与它推过的增量应当一致；万一增量没推出来
-                        # （模型只在本地产出全文），用全文补一帧正文，页面就不会是空气泡。
-                        answer = data.get("answer")
-                        if isinstance(answer, str) and answer != "":
-                            answer_fallback = answer
+            if not cfg.enabled:
+                # 助手没配：不连上游，直接给页面一句可操作的说明（页面据此退回本地演练）
+                outcome = "未配置助手"
+                yield _error_then_done(DISABLED_HINT)
+                return
+
+            headers = {"accept": "text/event-stream"}
+            if cfg.token:
+                headers["authorization"] = f"Bearer {cfg.token}"
+            body: dict[str, Any] = {"q": _question(req)}
+            if req.session_id:
+                body["session_id"] = req.session_id
+
+            pump = asyncio.create_task(_pump_upstream(queue, cfg, body, headers))
+            pump.add_done_callback(_drain_pump)
+
+            while True:
+                if cfg.keepalive_s > 0:
+                    try:
+                        kind, event, data = await asyncio.wait_for(queue.get(), timeout=cfg.keepalive_s)
+                    except TimeoutError:
+                        # 这一段上游没东西：补一行注释帧，让「还在等」在页面和日志里都看得见
+                        # （py312 起 asyncio.TimeoutError 就是内置 TimeoutError）
+                        sent_pings += 1
+                        yield _PING_FRAME
                         continue
-                    if event == "error":
-                        yield _error_then_done(str(data.get("error") or "助手没有给出原因"))
-                        return
-                    if event == "delta":
-                        got_text = True
-                    frame = _map_event(event, data)
-                    if frame is not None:
-                        yield _frame(frame)
+                else:
+                    kind, event, data = await queue.get()
+
+                if kind == "raise":
+                    # 上游那边出的事（状态码 / 连不上 / 读超时）在这里重新抛出，交给下面
+                    # 同一段翻译——「失败翻成人话」这件事只留一处代码。
+                    raise event
+                if kind == "end":
+                    pump_done = True
+                    break
+                if event == "done":
+                    # 上游的最终答案与它推过的增量应当一致；万一增量没推出来
+                    # （模型只在本地产出全文），用全文补一帧正文，页面就不会是空气泡。
+                    answer = data.get("answer")
+                    if isinstance(answer, str) and answer != "":
+                        answer_fallback = answer
+                    continue
+                if event == "error":
+                    outcome = "上游报错"
+                    yield _error_then_done(str(data.get("error") or "助手没有给出原因"))
+                    return
+                if event == "delta":
+                    got_text = True
+                frame = _map_event(event, data)
+                if frame is not None:
+                    if first_frame_ms is None:
+                        first_frame_ms = (time.monotonic() - started) * 1000
+                    sent_frames += 1
+                    yield _frame(frame)
+
             if not got_text and answer_fallback != "":
+                sent_frames += 1
                 yield _frame({"text": answer_fallback})
+            sent_frames += 1
             yield _final_frames()
         except UpstreamHTTPError as exc:
+            outcome = f"上游返回 {exc.status}"
             log.warning("助手返回 %s：%s", exc.status, exc.body[:200])
             yield _error_then_done(_friendly_upstream_error(exc.status, exc.body))
         except httpx.HTTPError as exc:
             # 连不上 / 读超时 / 连接被助手侧掐断：三种都翻译成能操作的一句话
             log.warning("助手转发失败：%s: %s", type(exc).__name__, exc)
             if isinstance(exc, httpx.TimeoutException):
+                outcome = "助手这一轮超时"
                 yield _error_then_done(
                     f"助手这一轮超时了（超过 {int(cfg.timeout_s)} 秒没有说完）。"
                     "问题拆小一点，或去聊天页点「停止」后重试。"
                 )
             else:
+                outcome = "助手不可达"
                 yield _error_then_done(f"助手服务没连上（{cfg.base} 不可达）。聊天页已退回本地演练。")
         except Exception as exc:
+            outcome = "转发异常"
             log.exception("助手转发异常")
             yield _error_then_done(f"助手转发异常：{exc}")
+        except (GeneratorExit, asyncio.CancelledError):
+            # 页面关了标签页、点了「停止」，或者中继进程被重启：浏览器那边只看到一句
+            # 「流中断」。以前这一条在服务端完全静默，现在它是一条可读的记账。
+            outcome = "客户端先挂"
+            raise
+        finally:
+            if pump is not None and not pump_done and not pump.done():
+                pump.cancel()  # 不 await：这段收尾可能正跑在一个已被取消的任务里
+            log.info(
+                "助手转发完成：会话=%s 结果=%s 用时=%.1fs 数据帧=%d 保活帧=%d 首帧=%s",
+                req.session_id or "（页面未给）",
+                outcome,
+                time.monotonic() - started,
+                sent_frames,
+                sent_pings,
+                "未出帧" if first_frame_ms is None else f"{first_frame_ms:.0f}ms",
+            )
 
     return StreamingResponse(
         stream(),

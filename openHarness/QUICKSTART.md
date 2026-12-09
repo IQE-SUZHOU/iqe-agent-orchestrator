@@ -102,6 +102,9 @@ curl -s -H 'authorization: Bearer svc-demo-token' http://127.0.0.1:3401/health |
 编排层侧要设三条：`DSH_BASE=http://127.0.0.1:3401`、`DSH_TOKEN=<与 tokens 同一个值>`、
 `DSH_TIMEOUT_S=300`（可选）；助手侧要设 `IQE_ORCH_HOST=127.0.0.1:8080`（它只被允许打这一个 host）。
 **不设 `DSH_BASE` 就是关闭**：`POST /api/chat` 回一帧「助手未启用」，`GET /api/chat/health` 回 503，页面退回本地演练。
+排障用两条：上游安静超过 `DSH_KEEPALIVE_S`（默认 5 秒）中继补一行 `: ping` 注释帧；每一轮结束落一行
+`助手转发完成：会话=… 结果=… 用时=… 数据帧=… 保活帧=… 首帧=…ms`——界面报「流中断」而日志写着
+`结果=客户端先挂`，就是断在浏览器那一跳，不是助手出事。
 
 契约与逐帧语义在 [docs/api/README.md](../docs/api/README.md) §13；上集群的清单在 [deploy/README.md](deploy/README.md)。
 实测记录（真模型 + 真编排层 + 真库）见 README §14。

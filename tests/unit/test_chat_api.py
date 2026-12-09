@@ -6,15 +6,19 @@
 一是慢（一轮几十秒），二是那些故障场景根本造不出来。所以这里把助手侧的每种行为
 都写成 handler，钉成断言。
 
-顺带钉死三件容易随改动漂掉的事：
+顺带钉死四件容易随改动漂掉的事：
 1) **凭据只在服务端**：token 只出现在我们发出的请求头上，绝不出现在回给页面的任何一帧里；
 2) **没配助手要看得见**：不能 500、不能挂住，必须给页面一句能操作的说明；
 3) **失败在流里说**：上游怎么坏，HTTP 状态码都是 200，坏消息在帧里。
+4) **安静要有证据、断流要留痕迹**：上游一段没东西时中继补 ``: ping`` 注释帧（且不混进数据帧），
+   每一轮结束时留下一行完成记账——包括「客户端先挂」这一条以前完全静默的情形。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
 from typing import Any
 
@@ -408,3 +412,121 @@ def test_聊天接口不会被SPA壳接管(monkeypatch, tmp_path) -> None:
     assert client.get("/api/chat/nothing").status_code == 404
     body = client.get("/api/chat/nothing").text
     assert not re.search(r"<div id=\"app\">", body)
+
+
+# --------------------------------------------------------------------------- 保活帧与每轮记账
+class _SlowStream(httpx.AsyncByteStream):
+    """演「上游半天不给东西」：每两块之间睡一段，保活帧才有机会出现。
+
+    为什么需要这个桩而不是直接给完整 body：SSE 的价值在「一段一段到」，而保活帧的触发条件
+    恰恰是**等待**。一次性给完的假流永远不会安静，这一条就会被测成假绿。
+    """
+
+    def __init__(self, chunks: list[bytes], delay: float) -> None:
+        self._chunks = chunks
+        self._delay = delay
+
+    async def __aiter__(self):
+        for chunk in self._chunks:
+            yield chunk
+            await asyncio.sleep(self._delay)
+
+
+def _slow_handler(frames: list[bytes], delay: float):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            stream=_SlowStream(list(frames), delay),
+        )
+
+    return handler
+
+
+def _completion_notes(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "助手转发完成" in r.getMessage()]
+
+
+def test_上游安静时中继补保活注释帧(monkeypatch) -> None:
+    """等的时候不许零字节：页面据此分得清「在等」和「断了」，按空闲断流的中间层也不会误杀。"""
+    frames = [
+        _ev("meta", {"session_id": "s1", "provider": "local", "model": "qwen-x"}),
+        _ev("delta", {"text": "今天跑了 12 条"}),
+        _ev("done", {"answer": "今天跑了 12 条"}),
+    ]
+    client = _make_client(monkeypatch, _slow_handler(frames, 0.30), DSH_KEEPALIVE_S="0.05")
+    body = client.post("/api/chat", json={"session_id": "s1", "message": "今天跑了多少条"}).text
+
+    assert ": ping" in body.splitlines(), "上游安静 0.3 秒，中继一行保活都没补"
+
+    # 保活只走注释行，不许变成帧、不许改数据帧的顺序与内容
+    assert all(line == ": ping" for line in body.splitlines() if line.startswith(":")), "注释行长出了别的东西"
+    kinds = [next(iter(f)) if isinstance(f, dict) else f for f in _frames(body)]
+    assert kinds == ["meta", "text", "done", "[DONE]"]
+
+
+def test_保活帧可以被关掉(monkeypatch) -> None:
+    """有的现场要的是「一个多余字节都没有」：关掉之后必须真的一个都不发。"""
+    frames = [_ev("delta", {"text": "第一段"}), _ev("delta", {"text": "第二段"}), _ev("done", {"answer": "第一段第二段"})]
+    client = _make_client(monkeypatch, _slow_handler(frames, 0.20), DSH_KEEPALIVE_S="0")
+    body = client.post("/api/chat", json={"message": "讲长一点"}).text
+
+    assert ": ping" not in body, "DSH_KEEPALIVE_S=0 却还在发保活帧"
+    assert {"text": "第一段"} in _frames(body) and {"text": "第二段"} in _frames(body)
+
+
+def test_每一轮对话都留下一行完成记账(monkeypatch, caplog) -> None:
+    """没有这一行，「界面报流中断、服务端全绿」就只能靠猜；有它，一眼看出断在哪一段。"""
+    frames = [_ev("meta", {"session_id": "s9"}), _ev("delta", {"text": "跑了 3 条"}), _ev("done", {"answer": "跑了 3 条"})]
+    client = _make_client(monkeypatch, _handler_of(frames))
+    with caplog.at_level(logging.INFO, logger="iqe.chat"):
+        client.post("/api/chat", json={"session_id": "s9", "message": "今天跑了多少条"})
+
+    notes = _completion_notes(caplog)
+    assert len(notes) == 1, f"一轮对话只能留一行记账，实际 {len(notes)} 行：{notes}"
+    assert "会话=s9" in notes[0] and "结果=完成" in notes[0], notes[0]
+    for part in ("用时=", "数据帧=", "保活帧=", "首帧="):
+        assert part in notes[0], f"记账里缺 {part}：{notes[0]}"
+    # 首帧必须真量出来：它是「慢在助手侧还是慢在浏览器侧」的分界
+    assert "首帧=未出帧" not in notes[0], notes[0]
+
+
+def test_上游出事与页面先走都写进同一行记账(monkeypatch, caplog) -> None:
+    """记账的价值在「结果」这一栏：出事要看得见，页面先走也不能静默。"""
+    def _denied(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": "bad token"})
+
+    client = _make_client(monkeypatch, _denied)
+    with caplog.at_level(logging.INFO, logger="iqe.chat"):
+        client.post("/api/chat", json={"session_id": "s401", "message": "问题"})
+    notes = _completion_notes(caplog)
+    assert len(notes) == 1 and "结果=上游返回 401" in notes[0], notes
+
+    # 页面只收了一帧就走：以前服务端一个字都不记，现在必须落「客户端先挂」
+    frames = [_ev("meta", {"session_id": "scut"}), _ev("delta", {"text": "第一段"}), _ev("delta", {"text": "第二段"})]
+    # 这一条不走 TestClient：TestClient 会把整条流读完，测不到「页面半路挂」
+    _make_client(monkeypatch, _slow_handler(frames, 0.25), DSH_KEEPALIVE_S="0.05")
+
+    async def drive() -> None:
+        resp = await chat_api.chat(chat_api.ChatRequest(message="讲长一点", session_id="scut"))
+        stream = resp.body_iterator
+        await stream.__anext__()  # 页面收了第一帧就关了标签页
+        await stream.aclose()
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="iqe.chat"):
+        asyncio.run(drive())
+
+    notes = _completion_notes(caplog)
+    assert len(notes) == 1 and "结果=客户端先挂" in notes[0], notes
+
+
+def test_没配助手也要留下一行记账(monkeypatch, caplog) -> None:
+    """未配置是最常见的一种「这一轮没成」，它也不该在服务端静默。"""
+    client = _make_client(monkeypatch, base=None)
+    with caplog.at_level(logging.INFO, logger="iqe.chat"):
+        got = _frames(client.post("/api/chat", json={"message": "问题"}).text)
+
+    assert any(isinstance(f, dict) and "未启用" in f["error"] for f in got)
+    notes = _completion_notes(caplog)
+    assert len(notes) == 1 and "结果=未配置助手" in notes[0], notes
