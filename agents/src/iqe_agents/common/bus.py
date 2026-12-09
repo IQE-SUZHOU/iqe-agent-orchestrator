@@ -29,7 +29,7 @@ from aio_pika import DeliveryMode, ExchangeType, Message
 
 from . import bus_config
 from .config import cfg
-from .envelope import dump
+from .envelope import dump, pack_result_headers, wire_result_body
 
 log = logging.getLogger("ci_triage.common.bus")
 
@@ -120,24 +120,34 @@ class Bus:
                 f"（一个 mode 一条回程队列，请先确认 bus-queues.json 的 modes 表）"
             )
         _rq, reply_key = bus_config.mode_reply(mode_key)
+        headers = {
+            # 幂等键与 attempt 来自**命令**信封：result 信封里根本没有这两个字段
+            # （envelope.schema.json 里它们只有命令才带）。写成 body[...] 会 KeyError，
+            # 而 KeyError 发生在 consumer 回调里，表面现象是「agent 跑完了、日志也打了，
+            # 编排层却一直 timeout」—— 现网第一次跑端到端就是这么栽的。
+            "idempotency_key": str(command.get("idempotency_key") or ""),
+            "task_id": body.get("task_id") or command.get("task_id") or "",
+            "attempt": command.get("attempt", 1),
+            # 队列名进 header：排查时一眼看出这条 result 该落哪条回程队列，
+            # 不用再去反推 mode（broker 的 management 页面上也只有队列名）
+            "reply_queue": str(cfg_row.get("reply_queue") or ""),
+        }
+        # wire v4：全量传输元数据头（x-ci-schema=v4 标记 + 回执信封字段）。
+        # 幂等三件套**以命令为准**再钉一遍：result 信封里那份是 make_result 抄的，
+        # 真实事故里出问题的正是「两份不一致」时的取值来源（见 test_bus_publish_result）。
+        headers.update(pack_result_headers(body, command))
+        headers["idempotency_key"] = str(command.get("idempotency_key") or "")
+        headers["attempt"] = command.get("attempt", 1)
+        # body 形状由 wire 开关决定：默认双写（完整信封，旧编排层可读）；
+        # 切纯内容档后这里发出的是 {status,output,error,evidence_refs,duration_ms} 最小载荷。
+        wire_body = wire_result_body(body, body_envelope=bus_config.wire()["result_body_envelope"])
         return await self.publish(
             RESULT_EXCHANGE,
             reply_key,
-            body,
+            wire_body,
             message_id=body["msg_id"],
             correlation_id=body["correlation_id"],
-            headers={
-                # 幂等键与 attempt 来自**命令**信封：result 信封里根本没有这两个字段
-                # （envelope.schema.json 里它们只有命令才带）。写成 body[...] 会 KeyError，
-                # 而 KeyError 发生在 consumer 回调里，表面现象是「agent 跑完了、日志也打了，
-                # 编排层却一直 timeout」—— 现网第一次跑端到端就是这么栽的。
-                "idempotency_key": str(command.get("idempotency_key") or ""),
-                "task_id": body.get("task_id") or command.get("task_id") or "",
-                "attempt": command.get("attempt", 1),
-                # 队列名进 header：排查时一眼看出这条 result 该落哪条回程队列，
-                # 不用再去反推 mode（broker 的 management 页面上也只有队列名）
-                "reply_queue": str(cfg_row.get("reply_queue") or ""),
-            },
+            headers=headers,
         )
 
     async def close(self) -> None:

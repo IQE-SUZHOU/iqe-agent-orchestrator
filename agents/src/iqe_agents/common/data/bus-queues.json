@@ -3,6 +3,12 @@
   "vhost": "ci",
   "note": "Event Bus 配置真源：**mode 是交付单元**，一个 mode 一套队列 + 一个 broker 账号。命令队列 q.agent.<stage>.<mode> 只绑精确键 ci.cmd.<stage>.<mode>（无 # 通配），回程队列 q.reply.<stage>.<mode> 只绑 ci.result.<stage>.<mode>。对外合同 25 条（12 收 + 12 发 + 1 死信），加 2 条审计镜像实际 27 条。写这份文件的位置由 BUS_QUEUES_PATH 决定，见 common/bus_config.py。改默认值请同步 docs/architecture/12-队列按mode拆分与跨团队强制边界.md。",
   "envelope_ttl_ms": 900000,
+  "wire": {
+    "headers_version": "v4",
+    "command_body_envelope": true,
+    "result_body_envelope": true,
+    "note": "wire v4 传输信封：编排元数据（task_id/step_id/attempt/idempotency_key/stage/mode/produced_at/ttl_ms）恒走 AMQP headers（x-ci-schema=v4），消费端 headers 优先重建信封、body 信封兜底 legacy。两个 *_body_envelope=true 为灰度双写档（body 仍是完整信封，新旧端无感）；全体进程升级到认 v4 headers 后置 false 并重启，达成 body 只留业务内容。实现见 common/envelope.py wire v4 段。"
+  },
   "cmd_exchange": "ci.cmd",
   "result_exchange": "ci.result",
   "dlx_exchange": "ci.dlx",
