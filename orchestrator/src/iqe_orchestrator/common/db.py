@@ -54,6 +54,7 @@ PLAN_UPDATE_COLS: dict[str, str] = {
     "last_scan_id": "last_scan_id = $",
     "last_error": "last_error = $::jsonb",
     "run_count": "run_count = $",
+    "watch_state": "watch_state = $::jsonb",  # 008：watch 会话上下文（见 migrations/008）
 }
 
 
@@ -927,7 +928,7 @@ class DB:
         *,
         plan_id: str,
         name: str,
-        pipelines: list[str],
+        pipelines: list[dict],
         strategy: str,
         params: dict,
         lookback: str,
@@ -965,7 +966,7 @@ class DB:
             cols.append(PLAN_UPDATE_COLS[k].replace("$", f"${i}"))
             args.append(
                 json.dumps(v, ensure_ascii=False)
-                if k in ("pipelines", "params", "last_error")
+                if k in ("pipelines", "params", "last_error", "watch_state")
                 else v
             )
         if not cols:
@@ -1015,17 +1016,19 @@ class DB:
         plan_id: str,
         scan_id: str | None,
         fire_reason: str,
-        pipelines: list[str],
+        pipelines: list[dict],
+        watched: bool = False,
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                "insert into inspection_execs(exec_id, plan_id, scan_id, fire_reason, pipelines) "
-                "values($1,$2,$3,$4,$5::jsonb) on conflict (exec_id) do nothing",
+                "insert into inspection_execs(exec_id, plan_id, scan_id, fire_reason, pipelines, watched) "
+                "values($1,$2,$3,$4,$5::jsonb,$6) on conflict (exec_id) do nothing",
                 exec_id,
                 plan_id,
                 scan_id,
                 fire_reason,
                 json.dumps(pipelines, ensure_ascii=False),
+                watched,
             )
 
     async def inspection_exec_close(

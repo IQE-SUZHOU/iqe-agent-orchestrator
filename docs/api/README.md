@@ -122,60 +122,65 @@
 
 | # | 方法 | 路径 | 用途 | UI | 标记 |
 |---|---|---|---|---|---|
-| 1 | GET | `/healthz` | 进程活着 | ✅ :48 | `v1.0.0` |
-| 2 | GET | `/readyz` | 依赖就绪（探针用） | ✅ :49 | `v1.0.0` |
+| 1 | GET | `/healthz` | 进程活着 | ✅ :53 | `v1.0.0` |
+| 2 | GET | `/readyz` | 依赖就绪（探针用） | ✅ :54 | `v1.0.0` |
 | 3 | GET | `/metrics` | Prometheus 文本 | — | `v1.0.0` |
-| 4 | GET | `/api/counters` | 同上，给页面用 | ✅ :50 | `v1.0.0` |
-| 5 | GET | `/api/config` | 开关快照 + 节点世代 + 构建指纹（版本 / 构建号） | ✅ :152 | `v1.0.0` |
-| 6 | POST | `/api/scan` | 触发一轮巡检（下发 monitor，派生 task） | ✅ :62 | `v1.0.0` |
-| 7 | GET | `/api/scans` | 扫描历史 | ✅ :56 | `v1.0.0` |
-| 8 | GET | `/api/scenarios` | 可用 mock 场景清单 | ✅ :52 | `v1.0.0` |
-| 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :92 | `v1.0.0` |
-| 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :155 | `v1.0.0` |
-| 11 | GET | `/api/tasks` | task 台账（过滤） | ✅ :131 | `v1.0.0` 起（`v2.0.0` 改名，旧名 `/api/cases` 已废弃） |
-| 12 | GET | `/api/tasks/{task_id}` | 单条 task（行 + plan/trace/evidence） | ✅ :141 | `v1.0.0` 起（`v2.0.0` 改名） |
-| 13 | GET | `/api/tasks/{task_id}/detail` | 详情页一次取齐（11 段） | ✅ :144 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 4 | GET | `/api/counters` | 同上，给页面用 | ✅ :55 | `v1.0.0` |
+| 5 | GET | `/api/config` | 开关快照 + 节点世代 + 构建指纹（版本 / 构建号） | ✅ :223 | `v1.0.0` |
+| 6 | POST | `/api/scan` | 触发一轮巡检（下发 monitor，派生 task） | ✅ :74 | `v1.0.0` |
+| 7 | GET | `/api/scans` | 扫描历史 | ✅ :67 | `v1.0.0` |
+| 8 | GET | `/api/scenarios` | 可用 mock 场景清单 | ✅ :57 | `v1.0.0` |
+| 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :120 | `v1.0.0` |
+| 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :226 | `v1.0.0` |
+| 11 | GET | `/api/tasks` | task 台账（过滤） | ✅ :130 | `v1.0.0` 起（`v2.0.0` 改名，旧名 `/api/cases` 已废弃） |
+| 12 | GET | `/api/tasks/{task_id}` | 单条 task（行 + plan/trace/evidence） | ✅ :140 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 13 | GET | `/api/tasks/{task_id}/detail` | 详情页一次取齐（11 段） | ✅ :143 | `v1.0.0` 起（`v2.0.0` 改名） |
 | 14 | GET | `/api/tasks/{task_id}/trace` | 只要执行轨迹 | — | `v1.0.0` 起（`v2.0.0` 改名） |
 | 15 | GET | `/api/tasks/{task_id}/plan` | 只要封存计划 | — | `v1.0.0` 起（`v2.0.0` 改名） |
-| 16 | GET | `/api/tasks/{task_id}/plan.yaml` | 计划原文 YAML | ✅ :156 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 16 | GET | `/api/tasks/{task_id}/plan.yaml` | 计划原文 YAML | ✅ :155 | `v1.0.0` 起（`v2.0.0` 改名） |
 | 17 | GET | `/api/tasks/{task_id}/evidence` | 只要证据 | — | `v1.0.0` 起（`v2.0.0` 改名） |
-| 18 | POST | `/api/tasks/{task_id}/replay` | 重跑一代（gen+1） | ✅ :153 | `v1.0.0` 起（`v2.0.0` 改名） |
-| 19 | GET | `/api/plans` | 计划列表 | ✅ :107 | `v1.0.0` |
-| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :114 | `v1.0.0` |
-| 21 | GET | `/api/stats` | 8 组分组统计 | ✅ :54 | `v1.0.0` |
-| 22 | GET | `/api/totals` | 首页 5 个 KPI | ✅ :53 | `v1.0.0` |
-| 23 | GET | `/api/dlq` | 死信队列 | ✅ :149 | `v1.0.0` |
-| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | ✅ :159 | `v1.0.0` |
-| 25 | GET | `/api/agents/contracts` | 12 个 agent 默认字段 + demos 样例 | ✅ :117 | `v1.1.0` |
-| 26 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向的契约 | ✅ :125 | `v1.1.0` |
-| 27 | POST | `/api/agents/contracts/validate` | 契约字段校验（不落库） | ✅ :133 | `v1.1.0` |
-| 28 | GET | `/api/workflows/modes` | 画布 palette + 内置默认流程 | ✅ :139 | `v1.1.0` |
-| 29 | GET | `/api/workflows/drafts/{key}` | 读编排草稿（`default` 只读） | ✅ :142 | `v1.1.0` |
-| 30 | PUT | `/api/workflows/drafts/{key}` | 保存编排草稿 | ✅ :145 | `v1.1.0` |
-| 31 | GET | `/api/inspections` | 巡检计划列表 + 策略清单 | ✅ :65 | `v1.2.0` |
-| 32 | POST | `/api/inspections` | 建巡检计划（201） | ✅ :67 | `v1.2.0` |
-| 33 | PUT | `/api/inspections/{plan_id}` | 改计划 / 启停 | ✅ :69 | `v1.2.0` |
-| 34 | DELETE | `/api/inspections/{plan_id}` | 删计划 | ✅ :74 | `v1.2.0` |
-| 35 | POST | `/api/inspections/{plan_id}/run` | 人工立刻跑一轮 | ✅ :78 | `v1.2.0` |
-| 36 | GET | `/api/inspections/{plan_id}/execs` | 某计划的执行台账 | ✅ :83 | `v1.2.0` |
-| 37 | GET | `/api/inspection-executions` | 跨计划的执行台账 | ✅ :86 | `v1.2.0` |
-| 38 | GET | `/api/jenkins/status` | Jenkins 配了没 / 连得上没 | ✅ :87 | `v1.2.0` |
-| 39 | GET | `/api/jenkins/pipelines` | 建计划时选的 pipeline | ✅ :89 | `v1.2.0` |
-| 40 | POST | `/api/dev/agents/{stage}/send` | 「点我试试」投一条自定义数据 | ✅ :167 | `v1.2.0` |
-| 41 | GET | `/api/bus/topology` | 交换机 / 12 条边界 / 死信现值 | ✅ :176 | `v1.2.0` |
-| 42 | PUT | `/api/bus/agents/{key}` | 下发某条边界的队列配置 | ✅ :184 | `v1.2.0` |
-| 43 | GET | `/api/bus/queues` | broker 队列堆积现值 | — | `v1.2.0` |
-| 44 | GET | `/api/bus/queues/{queue}/peek` | 队列里最近几条命令（内存摘要） | — | `v1.2.0` |
-| 45 | GET | `/api/bus/changes` | 总线配置变更审计 | — | `v1.2.0` |
-| 46 | GET | `/api/bigscreen/snapshot` | 大屏一帧全量快照 | — | `v1.2.0` |
-| 47 | GET | `/api/dispatches` | 下发批次台账（一次 monitor 触发派生了哪些 task） | ✅ :146 | `v2.0.0` |
-| 48 | GET | `/api/trigger/{rand16}` | 只记得 taskid 最后 16 位时的反查 | ✅ :149 | `v2.0.0` |
-| 49 | GET | `/api/scans/{scan_id}` | 单轮巡检详情（scan 行 + 它的下发批次 + 这批 task） | ✅ :151 | `v2.0.0` |
-| 50 | POST | `/api/workflows/drafts/{key}/publish` | 草稿发布为新版本并立即接管执行（422 逐条违规） | ✅ :203 | `v1.3.0` |
-| 51 | GET | `/api/workflows/versions` | 画布版本列表（新→旧，含 active 标记） | ✅ :207 | `v1.3.0` |
-| 52 | POST | `/api/workflows/versions/{version}/activate` | 回滚/切换生效版本（404=不存在） | ✅ :209 | `v1.3.0` |
-| 53 | POST | `/api/workflows/deactivate` | 撤下画布接管，新任务回落内置链路 | ✅ :214 | `v1.3.0` |
-| 54 | GET | `/api/workflows/active` | 当前接管状态与生效版本（WorkflowPage 徽标/大屏共用） | ✅ :219 | `v1.3.0` |
+| 18 | POST | `/api/tasks/{task_id}/replay` | 重跑一代（gen+1） | ✅ :152 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 19 | GET | `/api/plans` | 计划列表 | ✅ :157 | `v1.0.0` |
+| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :164 | `v1.0.0` |
+| 21 | GET | `/api/stats` | 8 组分组统计 | ✅ :59 | `v1.0.0` |
+| 22 | GET | `/api/totals` | 首页 5 个 KPI | ✅ :58 | `v1.0.0` |
+| 23 | GET | `/api/dlq` | 死信队列 | ✅ :220 | `v1.0.0` |
+| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | ✅ :230 | `v1.0.0` |
+| 25 | GET | `/api/agents/contracts` | 12 个 agent 默认字段 + demos 样例 | ✅ :167 | `v1.1.0` |
+| 26 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向的契约 | ✅ :175 | `v1.1.0` |
+| 27 | POST | `/api/agents/contracts/validate` | 契约字段校验（不落库） | ✅ :183 | `v1.1.0` |
+| 28 | GET | `/api/workflows/modes` | 画布 palette + 内置默认流程 | ✅ :189 | `v1.1.0` |
+| 29 | GET | `/api/workflows/drafts/{key}` | 读编排草稿（`default` 只读） | ✅ :192, :195 | `v1.1.0` |
+| 30 | PUT | `/api/workflows/drafts/{key}` | 保存编排草稿 | ✅ :192, :195 | `v1.1.0` |
+| 31 | GET | `/api/inspections` | 巡检计划列表 + 策略清单 | ✅ :77, :79 | `v1.2.0` |
+| 32 | POST | `/api/inspections` | 建巡检计划（201） | ✅ :77, :79 | `v1.2.0` |
+| 33 | PUT | `/api/inspections/{plan_id}` | 改计划 / 启停 | ✅ :81, :86 | `v1.2.0` |
+| 34 | DELETE | `/api/inspections/{plan_id}` | 删计划 | ✅ :81, :86 | `v1.2.0` |
+| 35 | POST | `/api/inspections/{plan_id}/run` | 人工立刻跑一轮 | ✅ :90 | `v1.2.0` |
+| 36 | GET | `/api/inspections/{plan_id}/execs` | 某计划的执行台账 | ✅ :95 | `v1.2.0` |
+| 37 | GET | `/api/inspection-executions` | 跨计划的执行台账 | ✅ :98 | `v1.2.0` |
+| 38 | GET | `/api/jenkins/status` | Jenkins 配了没 / 连得上没 | ✅ :99 | `v1.2.0` |
+| 39 | GET | `/api/jenkins/pipelines` | 建计划时选的 pipeline | ✅ :102 | `v1.2.0` |
+| 40 | POST | `/api/dev/agents/{stage}/send` | 「点我试试」投一条自定义数据 | ✅ :239 | `v1.2.0` |
+| 41 | GET | `/api/bus/topology` | 交换机 / 12 条边界 / 死信现值 | ✅ :248 | `v1.2.0` |
+| 42 | PUT | `/api/bus/agents/{key}` | 下发某条边界的队列配置 | ✅ :256 | `v1.2.0` |
+| 43 | GET | `/api/bus/queues` | broker 队列堆积现值 | ✅ :263 | `v1.2.0` |
+| 44 | GET | `/api/bus/queues/{queue}/peek` | 队列里最近几条命令（内存摘要） | ✅ :268 | `v1.2.0` |
+| 45 | GET | `/api/bus/changes` | 总线配置变更审计 | ✅ :274 | `v1.2.0` |
+| 46 | GET | `/api/bigscreen/snapshot` | 大屏一帧全量快照 | ✅ :65 | `v1.2.0` |
+| 47 | GET | `/api/dispatches` | 下发批次台账（一次 monitor 触发派生了哪些 task） | ✅ :145 | `v2.0.0` |
+| 48 | GET | `/api/trigger/{rand16}` | 只记得 taskid 最后 16 位时的反查 | ✅ :148 | `v2.0.0` |
+| 49 | GET | `/api/scans/{scan_id}` | 单轮巡检详情（scan 行 + 它的下发批次 + 这批 task） | ✅ :150 | `v2.0.0` |
+| 50 | POST | `/api/workflows/drafts/{key}/publish` | 草稿发布为新版本并立即接管执行（422 逐条违规） | ✅ :202 | `v1.3.0` |
+| 51 | GET | `/api/workflows/versions` | 画布版本列表（新→旧，含 active 标记） | ✅ :206 | `v1.3.0` |
+| 52 | POST | `/api/workflows/versions/{version}/activate` | 回滚/切换生效版本（404=不存在） | ✅ :208 | `v1.3.0` |
+| 53 | POST | `/api/workflows/deactivate` | 撤下画布接管，新任务回落内置链路 | ✅ :213 | `v1.3.0` |
+| 54 | GET | `/api/workflows/active` | 当前接管状态与生效版本（WorkflowPage 徽标/大屏共用） | ✅ :218 | `v1.3.0` |
+| 55 | GET | `/api/jenkins/envs` | Jenkins 环境清单（巡检三层第一层） | ✅ :105 | `v1.4.0` |
+| 56 | POST | `/api/jenkins/envs` | 建 Jenkins 环境（同名 409） | ✅ :107 | `v1.4.0` |
+| 57 | PUT | `/api/jenkins/envs/{env_id}` | 改环境（token 留空 = 不换） | ✅ :109 | `v1.4.0` |
+| 58 | DELETE | `/api/jenkins/envs/{env_id}` | 删环境（仍被计划引用 → 409） | ✅ :114 | `v1.4.0` |
+| 59 | POST | `/api/jenkins/envs/{env_id}/test` | 连通性测试（连不上也 200，ok:false） | ✅ :117 | `v1.4.0` |
 | 55 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
@@ -278,11 +283,13 @@
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `scenario` | string\|null | `null` | mock 场景名，见 `/api/scenarios`；`null` = `default` |
-| `lookback` | string | `"24h"` | 透传给 Monitor，后端不解析 |
-| `jobs_filter` | string[]\|null | `null` | 透传 |
-| `pipelines` | list[{name,url?}]\|null | `null` | 手填要巡检的 Jenkins pipeline（名字或完整 URL，**后端不校验合法性**）；与 `GET /api/jenkins/pipelines` 走同一套编排逻辑 |
+| `scenario` | string\|null | `null` | 场景标记（记进 scan 行做溯源，不再是夹具开关——mock 兜底已作废） |
+| `lookback` | string | `"24h"` | 回看窗口，随条目下发给 Monitor |
+| `pipelines` | list[{url, build?, env_id?}] | 必填 | 统一下发条目：`url` = Jenkins job 基址（http(s) 绝对地址 ≤512，自动补尾 `/`）；扫描条目**不带 build**；`env_id` 有则下发时注入该环境凭据 |
 | `wait` | bool | `true` | ⚠️ 默认同步等 task 跑完；UI 想立刻返回要显式传 `false` |
+
+> ⚠️ **形状收紧（本次统一改造）**：`jobs_filter` 已删除；`pipelines` 为空/缺失 → **422**（巡检要有明确对象）；
+> 条目不是对象、缺 `url`、或带 `build`（那是 watch 条目，只能走计划）→ **422** 中文 detail 点名，不静默兜底。
 
 成功（`status="done"`）：
 
@@ -329,7 +336,8 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 `since v1.0.0` · 前端在用：[client.ts:52](../../web-ui/src/api/client.ts#L52)
 
-给「触发扫描」面板下拉用。
+给「触发扫描」面板下拉用。注意：统一改造后 `POST /api/scan` 的 `scenario` 只是**溯源标记**（记进 scan 行，
+或作为 agent 侧 `scenario_hint` 的剧本线索），**不再是编排层的数据源开关**——巡检/扫描链路只读 Jenkins 真值。
 
 ```jsonc
 {"feed_scenarios":["aborted_infra"],
@@ -929,24 +937,33 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | 到期判定 | `enabled = true` **且** `next_run_at <= now()`；`enabled=false` 时 `next_run_at` 恒为 `null` |
 | 调度循环 | `INSPECTION_TICK_S` 秒一轮（实测环境 15），一轮最多 `INSPECTION_MAX_PER_TICK` 条（实测 5） |
 | 上一轮还没回来 | 该计划本 tick 跳过，`next_run_at` 往后推 120 秒（`inspection_skipped_overlap`），不堆命令 |
-| Jenkins 地址 | 环境变量 `JENKINS_URL`；没配就跑夹具（mock），且**计划类巡检会明确 blocked**，不会拿夹具冒充真实结果 |
+| Jenkins 地址与凭据 | 条目自带 `url`（必填，构建地址就是 `{url}{build}/`）；`env_id` 有 → 编排层下发时从 `jenkins_envs` 现取凭据注入命令（计划不存 token）；没有 → agent 用它自己的全局配置。夹具兜底已作废，读不到就 blocked |
+| 盯构建（watch）会话 | `inspection_plans.watch_state` jsonb：`{build, round, session, started_at, dispatch_task_id}`；重启续盯，收口（跑完/超时/改目标）清回 `null` |
 
 ### 10.1 计划对象（下面所有计划接口的返回体都是它）
 
 ```jsonc
-{"plan_id":"01M8RY9MM9PYK5SHCCST8S95BV","name":"文档示例-临时",
- "pipelines":["iqe-agent-orchestrator_build-image"],
- "strategy":"interval","params":{"interval_s":3600},"strategy_text":"每 1 小时一轮",
- "lookback":"168h","scenario":null,"enabled":false,
- "next_run_at":null,"last_run_at":null,"last_scan_id":null,"last_error":null,
- "run_count":0,"created_at":"2026-12-01T13:56:49.417626+00:00"}
+{"plan_id":"01M8RY9MM9PYK5SHCCST8S95BV","name":"盯 trigger #2312",
+ "pipelines":[{"url":"http://172.31.0.3:30080/job/Orchestrator_debugging/job/trigger/","build":2312,"env_id":"01M8JENKENV0000000000000AA"}],
+ "strategy":"interval","params":{"interval_s":300},"strategy_text":"每 5 分钟一轮",
+ "lookback":"168h","scenario":null,"enabled":true,
+ "watched":true,
+ "watch_state":{"build":2312,"round":5,"session":"01M8WSSESSION0000000000BB",
+                "started_at":"2026-12-01T13:56:49.417626+00:00",
+                "dispatch_task_id":"task_2026120113564941762600000000ab12cd34ef56ab78"},
+ "next_run_at":"2026-12-01T14:01:49.417626+00:00","last_run_at":"2026-12-01T13:56:49.417626+00:00",
+ "last_scan_id":"01M8RY9MMCGK8A2G85HV31CQCV","last_error":null,
+ "run_count":5,"created_at":"2026-12-01T13:56:49.417626+00:00"}
 ```
 
 | 字段 | 说明 |
 |---|---|
+| `pipelines` | 条目 `{url, build?, env_id?}`（见 10.2）；`watch_signature`（url,build）变了 → `watch_state` 自动重置 |
+| `watched` | 计划里有 watch 条目（`build` 非空）为 `true` |
+| `watch_state` | 进行中的 watch 会话；没跑过 / 已收口 / 已自动停为 `null` |
 | `strategy_text` | 后端算好的人话（"每天 08:30（Asia/Shanghai）"），列表页直接用，别自己拼 |
 | `params` | 已补默认：`daily`/`cron`/`at` 一定带 `tz`（缺省取 `REPORT_TZ`） |
-| `next_run_at` | `null` = 不会自动跑（未启用 / `once`·`at` 已跑完 / 还没排上） |
+| `next_run_at` | `null` = 不会自动跑（未启用 / `once`·`at` 已跑完 / watch 已收口自动停 / 还没排上） |
 | `last_error` | 上一轮的失败原因（`{"code":…,"detail":…}`），正常为 `null` |
 | `run_count` | 含人工触发的累计轮次 |
 
@@ -963,7 +980,13 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 - `params` 传了策略不认的键 → **422**（`策略 once 不接受 params 里的 ['cron']（可用：无）`）。
   这条是故意的：静默忽略等于"存下来了但不生效"，是最难查的一类坑。
 - `lookback` 形如 `15m` / `1h` / `24h` / `168h`（`^(\d{1,4})([smhd])$`），上限 **168 小时**——按秒换算后比较，所以 `8d` 也挡得住。
-- `pipelines` 1~20 条、单条 ≤128 字且不含换行；空白项会被去掉，去完为空照样 422。
+- `pipelines` 1~20 条，**只收对象** `{url, build?, env_id?}`：`url` 必填（http(s) 绝对地址 ≤512，自动补尾 `/`）；
+  `build` 正整数 = 盯这个构建、`"auto"` = 盯最新构建（下发前读 `{url}api/json?tree=lastBuild[number]` 定号，只读不触发）、缺省 = 窗口扫描。
+- **盯构建（watch）条目要单独成一条计划**（每计划最多 1 条，且不能与窗口扫描条目混排）。每轮下发一条 `watch{round}` 命令，
+  monitor 回执 `building`：`true` = 本轮 exec 记 done、按策略排下一轮继续；`false` = 收口停计划（`enabled=false`、`next_run_at=null`、
+  `watch_state=null`，可手动启用复活），且 `result ∈ FAILURE / ABORTED` 时把失败构建立案成一条 triage 任务（SUCCESS 只关计划）。
+  会话状态存 `inspection_plans.watch_state`，编排层重启续盯。
+- 所有策略的 `params` 额外接受 `max_watch_s`（watch 兜底秒数，默认 86400，范围 300 ~ 604800）：超过就 blocked(`watch_timeout`) 并停计划。
 
 422 的 `detail` 是**中文句子**（不是 FastAPI 默认的 `loc/msg/type` 数组），实测样本：
 
@@ -974,7 +997,12 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | `interval_s: 5` | `interval_s 要在 30 到 2592000 秒之间` |
 | `at` 给了过去的时刻 | `指定时刻 2020-01-01T08:00 已经过去或无法解析，请选一个未来时刻（要立刻巡检就用策略 once）` |
 | `cron` 段数不对 | `cron 需要 5 段（分 时 日 月 周），收到 4 段：'30 8 * *'` |
-| 选 21 条 pipeline | `一条计划最多 20 个 pipeline（Monitor 契约上限）` |
+| 选 21 条 pipeline | `一条计划最多 20 个条目（Monitor 契约上限）` |
+| pipeline 传旧字符串 | `pipeline 条目必须是对象 {url, build?, env_id?}（字符串旧形状已作废）：'os-build'` |
+| `url` 不带协议 | `url 必须是 http(s) 绝对地址：'172.31.0.3/job/x'` |
+| `build: 0` | `build 只能是正整数、"auto" 或不传：0` |
+| watch 与扫描混排 | `watch 条目（带 build）要单独成一条计划，不能和窗口扫描混排` |
+| `max_watch_s: 60` | `max_watch_s 要在 300 秒到 7 天之间` |
 | `lookback:"200h"` | `lookback 最多 168h（一周），收到 200h，再长请先改成按天巡检` |
 | `params.tz` 乱填 | `params.tz 不是可用的时区名：Mars/City（…）` |
 
@@ -1008,6 +1036,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 - 空 body / 全是未声明字段 → **422** `{"detail":"没有任何要改的字段"}`；不存在 → **404** `{"detail":"没有这条巡检计划：…"}`。
 - `strategy` / `params` / `enabled` 任一变了 → **重新排期**（否则"每 1 小时"改成"每天 09:30"之后旧时刻还会照老策略触发一次）；
   只改 `name` / `pipelines` / `lookback` 不动 `next_run_at`。
+- `pipelines` 改了 watch 签名（url、build，含 auto↔换号）→ `watch_state` 清回 `null`：新目标按新会话重新定号，不会拿着旧会话盯新目标。
 
 ```jsonc
 // PUT {"enabled":true,"strategy":"interval","params":{"interval_s":7200}} 之后
@@ -1029,6 +1058,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 - 查询参数 `wait`：`false`（默认）等这一**轮扫描**回来就返回；`true` 等这一轮开出来的**案件全部跑完**，慢但拿到的 `counts` 是终值。
 - **不挪**计划自己的 `next_run_at`（按点跑的是策略，不是这个按钮）；`run_count` 照加。
+- watch 计划点这个按钮 = 手动多复查一轮：`status:"watching"`（job 还在跑，下一轮已按策略排上）或 `done`（本轮收口，计划已自动停）。
 - 真实 Jenkins 一轮实测 **3.2 秒**（`lookback=168h`、1 条 pipeline）；`wait=true` 且案件多时会到几十秒，按钮要 disable。
 
 ```jsonc
@@ -1047,6 +1077,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | `tasks_created` | 真的开出来的 task 数（同一失败签名在窗口内只开一代，所以会小于 `promoted`）。旧文档里的 `cases_created` 已废弃 |
 | `errors_promoted` / `observed_only` | 其中 error 信号数 / 只记录不开案的 |
 | `plan_id` | 计划触发时带上（手动 `POST …/run` 也有） |
+| `round` / `build` / `building` / `result` | **watch 轮专属**：第几轮复查 / 盯的构建号（auto 已定号，另有 `build_resolved`）/ job 是否还在跑 / Jenkins 结果。`building=true` 表示这一轮没完，下一轮还会来 |
 
 - 拿不到 Jenkins 时 `status:"blocked"` + `error.code ∈ jenkins_not_configured / jenkins_auth / jenkins_not_found / jenkins_unreachable / jenkins_bad_response / jenkins_no_pipeline_readable`，
   HTTP **仍是 200**：前端必须判 `body.status`（呼应 §9 第 1 条）。blocked 不会打断调度循环。
@@ -1066,7 +1097,8 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 ```jsonc
 {"items":[{"exec_id":"01M8RY9MM…","plan_id":"01M8RY9MM…","scan_id":"01M8RY9MM…",
   "fire_reason":"manual",                     // schedule=到点自动 / manual=点了「立即执行」
-  "pipelines":["iqe-agent-orchestrator_build-image"],
+  "pipelines":[{"url":"http://172.31.0.3:30080/job/iqe-agent-orchestrator/job/build-image/","build":null}],
+  "watched":false,                            // true = 这一轮是盯构建（watch）复查
   "status":"done",                            // done / blocked / running（open 未 close）
   "counts":{"dispatches":1,"observed":9,"promoted":2,"suppressed":2,"tasks_created":7,
             "observed_only":5,"errors_promoted":2,"plan_id":"01M8RY9MM…"},
@@ -1106,6 +1138,27 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | `blue` / `blue_anime` | 最近一次成功 / 正在跑 |
 | `red` / `red_anime` | 最近一次失败 / 正在跑 |
 | `notbuilt` / `disabled` / `aborted` / `yellow` | 没构建过 / 已禁用 / 中止 / 不稳定（unstable） |
+
+### Jenkins 环境 CRUD（`/api/jenkins/envs`，巡检三层的第一层）
+
+`since v1.4.0` · 前端在用：[client.ts:105](../../web-ui/src/api/client.ts#L105) → ScansPage / SettingsDialog
+
+环境实体存 PG `jenkins_envs`（`{env_id,name,base_url,username,token}`）；**token 永不回显**，`has_token` 表示配没配。
+巡检计划条目只存 `env_id`，下发那一刻才从这里现取凭据注入命令。
+
+| 端点 | 语义 | 错误 |
+|---|---|---|
+| `GET /api/jenkins/envs` | `{"items":[环境公开形状…]}` | — |
+| `POST /api/jenkins/envs` | 建环境（POST 全量），**201** + 公开形状 | 名字空 → 422；同名 → **409**；`base_url` 不合法 → 422 |
+| `PUT /api/jenkins/envs/{env_id}` | 改环境（只改传上来的字段；`token` 留空 = 保留原 token） | 404 不存在；重名 409；无变化直接回当前形状 |
+| `DELETE /api/jenkins/envs/{env_id}` | `{"deleted":env_id}` | 404；**仍被计划引用 → 409**（detail 点名计划，先改计划再删） |
+| `POST /api/jenkins/envs/{env_id}/test` | 连通性测试：拉一层 job 树 → `{ok,jobs,names,error}` | 404 不存在；**连不上也回 200**，`ok:false` + 人话 `error` |
+
+```jsonc
+// POST 请求体 / 返回的公开形状
+{"name":"内网 Jenkins","base_url":"http://172.31.0.3:30080","user":"jsd","token":"…（只进不出）"}
+→ {"env_id":"01M8…","name":"内网 Jenkins","base_url":"http://172.31.0.3:30080","user":"jsd","has_token":true}
+```
 
 ---
 
@@ -1292,7 +1345,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 ```
 
 - `skip_validation=true` 跳过 advisory 对照（**不豁免硬类**），此时 `advisory_warnings` 恒为空。
-- 成功 **200**（实测 `monitor.scan`，走夹具：`payload` 没给非空 `jobs_filter`）：
+- 成功 **200**（实测 `monitor.scan`，`payload` 的 agent 区缺必填字段时不拦投）：
 
 ```jsonc
 {"task_id":"mock-01M8RYBG3X2G","idempotency_key":"mock-01M8RYBG3X2G:s1:1",

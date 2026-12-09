@@ -68,9 +68,8 @@ export const api = {
   runScan: (body: {
     scenario?: string;
     lookback?: string;
-    jobs_filter?: string[];
-    /** 手填/拉取的 pipeline 清单：[{name, url?}]，不校验 URL 合法性（每个 pipeline 一个 task） */
-    pipelines?: { name: string; url?: string | null }[];
+    /** 巡检条目 [{url, env_id?}]（扫描条目不带 build）；url 必填，一条一个扫描 */
+    pipelines?: T.InspectionPipelineItem[];
     wait?: boolean;
   }) => request<T.ScanResult>("/api/scan", { method: "POST", body: JSON.stringify(body) }),
 
@@ -261,9 +260,7 @@ export const api = {
 
   /** 每条队列的运行状况（GET /api/bus/queues）：积压 / 未 ack / 消费者 / 绑定 */
   busQueues: (prefix?: string) =>
-    request<T.BusQueuesResponse>(
-      `/api/bus/queues${prefix ? `?prefix=${encodeURIComponent(prefix)}` : ""}`,
-    ),
+    request<T.BusQueuesResponse>(`/api/bus/queues${q({ prefix })}`),
 
   /** 队列最近消息摘要（GET /api/bus/queues/{queue}/peek，编排层内存环形缓冲） */
   busQueuePeek: (queue: string, limit = 10) =>

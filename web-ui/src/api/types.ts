@@ -106,11 +106,24 @@ export interface Scan {
 export const INSPECTION_STRATEGIES = ["once", "at", "interval", "daily", "cron"] as const;
 export type InspectionStrategy = (typeof INSPECTION_STRATEGIES)[number];
 
+/** watch 会话状态（inspection_plans.watch_state）：盯一个构建的循环进度。 */
+export interface InspectionWatchState {
+  build: number;
+  round: number;
+  session: string;
+  started_at?: string;
+  dispatch_task_id?: string;
+}
+
 /** GET /api/inspections 的行。`strategy_text` 是后端算好的人话（含时区），前端不自己拼。 */
 export interface InspectionPlan {
   plan_id: string;
   name: string;
-  pipelines: (string | InspectionPipelineItem)[];
+  pipelines: InspectionPipelineItem[];
+  /** 计划里有 watch 条目（带 build）时为 true：这一类计划会循环复查同一构建 */
+  watched?: boolean;
+  /** 进行中的 watch 会话；没跑过或已收口为 null */
+  watch_state?: InspectionWatchState | null;
   strategy: string;
   params: Record<string, unknown>;
   strategy_text: string;
@@ -135,7 +148,7 @@ export interface InspectionPlanList {
 
 export interface InspectionPlanBody {
   name: string;
-  pipelines: (string | InspectionPipelineItem)[];
+  pipelines: InspectionPipelineItem[];
   strategy: InspectionStrategy | string;
   params?: Record<string, unknown>;
   lookback?: string;
@@ -149,7 +162,9 @@ export interface InspectionExec {
   plan_id: string;
   scan_id: string;
   fire_reason: string; // schedule | manual
-  pipelines: string[];
+  pipelines: InspectionPipelineItem[];
+  /** 这一轮是盯构建（watch）复查，不是窗口扫描 */
+  watched?: boolean;
   status: string;
   counts?: ScanCounts | null;
   error?: Record<string, unknown> | null;
@@ -157,12 +172,15 @@ export interface InspectionExec {
   finished_at?: string | null;
 }
 
-/** 巡检计划 pipelines 的新条目形状（三层：环境 → pipeline → 地址）；旧计划是纯字符串数组，读取兼容。 */
+/** 巡检条目（下发 agent 的形状）：``{url, build?, env_id?}``，url 必填。
+ *  - ``build`` 缺省/None = 窗口扫描；正整数 = watch 盯这个构建号；"auto" = watch 盯最新构建；
+ *  - watch 条目（build 非空）一个计划里最多 1 条，且不能与扫描条目混在同一条计划里。 */
 export interface InspectionPipelineItem {
+  /** Jenkins job 基址（…/job/a/job/b/）；构建地址就是 {url}{build}/ */
+  url: string;
+  build?: number | "auto" | null;
   /** 引用 jenkins_envs；下发时编排层实时解析成凭据注入命令，计划本身不存 token */
   env_id?: string | null;
-  name: string;
-  url?: string | null;
 }
 
 /** Jenkins 环境实体（jenkins_envs 表）。token 永不回显，has_token 表示是否已配。 */

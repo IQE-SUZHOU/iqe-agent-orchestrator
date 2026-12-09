@@ -33,6 +33,7 @@ WEB_PY = ROOT / "orchestrator/src/iqe_orchestrator/web.py"
 #: 挂在 APIRouter 上的路由（`app.include_router(...)` 不带额外 prefix，模块内 prefix 为准）
 BUS_API_PY = ROOT / "orchestrator/src/iqe_orchestrator/bus_api.py"
 BIGSCREEN_PY = ROOT / "orchestrator/src/iqe_orchestrator/bigscreen.py"
+JENKINS_ENV_API_PY = ROOT / "orchestrator/src/iqe_orchestrator/jenkins_env_api.py"
 DOC = ROOT / "docs/api/README.md"
 CHANGELOG = ROOT / "docs/api/CHANGELOG.md"
 SNAPSHOT = ROOT / "docs/api/openapi.snapshot.json"
@@ -140,7 +141,7 @@ def routes_from_code() -> list[tuple[str, str, bool]]:
     out: list[tuple[str, str, bool]] = []
     out += _routes_in(APP_PY, {"app"})
     out += _routes_in(WEB_PY, {"app"})
-    for src_file in (BUS_API_PY, BIGSCREEN_PY):
+    for src_file in (BUS_API_PY, BIGSCREEN_PY, JENKINS_ENV_API_PY):
         out += _routes_in(src_file, {"router"}, _router_prefix(_read(src_file)))
     return out
 

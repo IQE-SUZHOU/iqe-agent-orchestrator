@@ -7,6 +7,41 @@
 
 ---
 
+## 未发布（巡检统一：下发条目 {url,build?} + 盯构建 watch 自动停）— 目标 `v1.4.0`
+
+> 分支：`feature/jsd_Inspection`。口径全览见 [15 篇](../architecture/15-巡检统一下发条目与盯构建自动停止.md)。
+> **一句话**：巡检/扫描的下发形状统一成 `{url, build?, env_id?}`（`url` 硬必填，构建地址 = `{url}{build}/`），
+> mock 兜底与字符串旧形状**整批作废（假设无存量，不做兼容读）**；新增「盯构建（watch）」计划——
+> 每轮问一次 agent 侧 `building`，job 跑完自动停本计划，`FAILURE/ABORTED` 自动立案 triage。
+
+### ⚠️ BREAKING（存量全部作废，422 点名，不静默兜底）
+
+| # | 变更 | 前端要改什么 |
+|---|---|---|
+| B14 | `POST /api/inspections`、`PUT /api/inspections/{plan_id}` 的 `pipelines`：只收对象 `{url, build?, env_id?}`；字符串 / `{name,url}` 旧形状 → **422** | 表单产出条目对象；`url` 拼不出就挡住保存 |
+| B15 | `POST /api/scan`：`jobs_filter` 删除；`pipelines` 必填（空/缺失 → 422）；条目带 `build` → 422（watch 只能走计划） | 删 `jobs_filter`；条目 `{url, build:null, env_id?}` |
+| B16 | 计划/执行台账响应 `pipelines` 同为条目；计划加 `watched` + `watch_state`，执行行加 `watched` | 列表徽标/台账按新字段渲染 |
+| B17 | `monitor.scan` 契约重签（`monitor.scan → 2026.12.09.102904`）：agent 区 input `{scan_id, task_id?, lookback, url, build}`（`jobs_filter`/`pipeline` 作废）；output 为 anyOf〔扫描分支 `{scan_id,observations,counts}`，watch 分支 `{url,build,building}`〕，echo 字段 `pipeline`/`source` 删除 | 只有 agent 侧受影响；工作流若钉过旧 monitor.scan 版本会 `output_contract_drift` |
+
+### 🆕 ADDED
+
+- **watch 计划**：条目 `build` 正整数 = 盯这个构建、`"auto"` = 盯最新构建（下发前读 `{url}api/json?tree=lastBuild[number]` 只读定号）。
+  一个计划最多 1 条 watch 条目且不能与扫描条目混排（422）。步骤名 `watch{round}`，会话存 `inspection_plans.watch_state`
+  （`{build,round,session,started_at,dispatch_task_id}`，迁移 `008_inspection_unify.sql`），编排层重启续盯。
+- 状态机：`building=true` → 本轮 done + 按策略排下一轮；`building=false` → 收口（`enabled=false`、`next_run_at=null`、`watch_state=null`，
+  可手动启用复活），`result ∈ FAILURE/ABORTED` 立案一条 triage 任务（SUCCESS 只关计划）。
+- `params.max_watch_s`（所有策略可传；默认 86400 秒，范围 300 ~ 604800）：超时 → blocked(`watch_timeout`) + 停计划；
+  ok 但回执缺 `building` → blocked(`watch_bad_output`)（保会话，人工处理）；定号失败 → blocked（不落会话）。
+- `POST /api/inspections/{plan_id}/run` 对 watch 计划可回 `status:"watching"`；watch 轮 `counts` = `{round,build,build_resolved?,tasks_created,building,result}`。
+- watch 签名（url, build）在 PUT 里变化 → `watch_state` 自动重置。
+
+### ♻️ COMPAT（行为口径）
+
+- 五种策略、`lookback` 口径、`strategy_text`、调度 tick 语义不变；watch 只是把「条目怎么下发、何时停」换了形状。
+- 一次性巡检（`POST /api/scan`）读 Jenkins 真值，不再有任何夹具路径；`scenario` 降级为纯溯源标记。
+
+---
+
 ## 未发布（画布接管执行：草稿发布 → 版本钉住 → 引擎 branch_map 路由 → 大屏联动）— 目标 `v1.3.0`
 
 > 分支：`feature/jsd_canvas_exec`。全链路与口径见 [10 篇 §14](../architecture/10-前端编排驱动执行与路由DSL规划.md)、大屏帧见 [13 篇 §5.2](../architecture/13-3D大屏后端接口实现与差异裁决.md)。
