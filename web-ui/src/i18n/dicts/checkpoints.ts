@@ -1,13 +1,13 @@
-/** 检查点与暂停页（review-pauses）：断点链 + 待裁决收件箱。一个键两句话。 */
+/** 检查点与暂停页（review-pauses）：断点链 + 待复核收件箱。一个键两句话。 */
 const dict = {
   "checkpoints.title": { zh: "检查点与暂停", en: "Checkpoints & pauses" },
   "checkpoints.subtitle": {
-    zh: "在任务链上预设断点，流程跑到断点处暂停，等人工裁决后继续",
+    zh: "在任务链上预设断点，流程跑到断点处暂停，等人工复核后继续",
     en: "Set breakpoints on the task chain; the run pauses there until a human decides",
   },
   "checkpoints.hint": {
-    zh: "断点是一次性的：按「任务 + 步骤」登记，流程到达该步才暂停（不是点了立刻停），暂停的瞬间断点自动拆除；重试/回环再经过同一步不会停，想再停就再点一次圆圈。",
-    en: "Breakpoints are one-shot: registered per task+step, the run pauses on arrival (not immediately), and the breakpoint is consumed the moment it fires. Re-entering the same step (retry/loop) will not pause again — set another one to do so.",
+    zh: "断点是一次性的：按「任务 + 步骤」登记在步骤的入边上（点击两步之间的横线），流程到达该步才暂停（不是点了立刻停），暂停的瞬间断点自动拆除；重试/回环再经过同一步不会停，想再停就再点一次横线。",
+    en: "Breakpoints are one-shot: registered per task+step on the step's incoming edge (click the line between two steps), the run pauses on arrival (not immediately), and the breakpoint is consumed the moment it fires. Re-entering the same step (retry/loop) will not pause again — set another one to do so.",
   },
   "checkpoints.taskLabel": { zh: "选择任务", en: "Select task" },
   "checkpoints.taskNone": { zh: "暂无任务，先触发一次巡检", en: "No tasks yet — trigger a scan first" },
@@ -21,8 +21,8 @@ const dict = {
   "checkpoints.bpAdded": { zh: "断点已设：{step}", en: "Breakpoint set: {step}" },
   "checkpoints.bpRemoved": { zh: "断点已拆：{step}", en: "Breakpoint removed: {step}" },
   "checkpoints.waitingBadge": { zh: "等待审核", en: "Needs review" },
-  "checkpoints.sectionPauses": { zh: "待人工裁决", en: "Awaiting decision" },
-  "checkpoints.tabWaiting": { zh: "待裁决", en: "Waiting" },
+  "checkpoints.sectionPauses": { zh: "待人工复核", en: "Awaiting review" },
+  "checkpoints.tabWaiting": { zh: "待复核", en: "Waiting" },
   "checkpoints.tabAll": { zh: "全部", en: "All" },
   "checkpoints.emptyPauses": { zh: "暂无暂停记录", en: "No pause records" },
   "checkpoints.pauseDesc": {
@@ -34,7 +34,7 @@ const dict = {
     zh: "覆盖输出 JSON（仅改判需要，须通过该 mode 的契约校验）",
     en: "Override output JSON (override only; must pass the mode contract)",
   },
-  "checkpoints.actorLabel": { zh: "裁决人", en: "Reviewer" },
+  "checkpoints.actorLabel": { zh: "复核人", en: "Reviewer" },
   "checkpoints.reasonLabel": { zh: "理由（可选）", en: "Reason (optional)" },
   "checkpoints.confirmBtn": { zh: "确认按原输出继续", en: "Confirm & continue" },
   "checkpoints.overrideBtn": { zh: "改判：用覆盖输出继续", en: "Override & continue" },
@@ -51,16 +51,25 @@ const dict = {
     en: "Override output is not a valid JSON object",
   },
   "checkpoints.decidedLine": {
-    zh: "已裁决 {action} · {actor} · {time}",
-    en: "Decided {action} · {actor} · {time}",
+    zh: "已复核 {action} · {actor} · {time}",
+    en: "Reviewed {action} · {actor} · {time}",
   },
   "checkpoints.autoRefresh": { zh: "自动刷新", en: "Auto refresh" },
   "checkpoints.refresh": { zh: "刷新", en: "Refresh" },
   "checkpoints.loadFailed": { zh: "加载失败：{msg}", en: "Load failed: {msg}" },
   "checkpoints.stateWaiting": { zh: "等待审核", en: "Waiting review" },
   "checkpoints.stateResuming": { zh: "恢复中", en: "Resuming" },
-  "checkpoints.stateDone": { zh: "已裁决", en: "Decided" },
-  "checkpoints.actorMissing": { zh: "请先填裁决人", en: "Fill in the reviewer first" },
+  "checkpoints.stateDone": { zh: "已复核", en: "Reviewed" },
+  "checkpoints.actorMissing": { zh: "请先填复核人", en: "Fill in the reviewer first" },
+  "checkpoints.linkBpAdd": { zh: "在 {step} 前设断点", en: "Set breakpoint before {step}" },
+  "checkpoints.linkBpRemove": { zh: "拆掉 {step} 前的断点", en: "Remove breakpoint before {step}" },
+  "checkpoints.linkDone": { zh: "已完成，不可设断点", en: "Step completed; breakpoints disabled" },
+  "checkpoints.tourTitle": { zh: "怎么在链上设断点？", en: "How to set a breakpoint?" },
+  "checkpoints.tourBody": {
+    zh: "点两步之间的横线，可让流程在这一步派发前暂停一次；线中点圆钮转虚线章表示已设断点，引擎命中即自动拆除。",
+    en: "Click the line between two steps to pause the run once before that step dispatches; a dashed badge on the line marks a set breakpoint, consumed the moment it fires.",
+  },
+  "checkpoints.tourOk": { zh: "知道了", en: "Got it" },
 } satisfies Record<string, { zh: string; en: string }>;
 
 export default dict;

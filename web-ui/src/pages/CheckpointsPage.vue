@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useDialog, useMessage } from "naive-ui";
 import PageLayout from "../components/ui/PageLayout.vue";
 import PageHeader from "../components/ui/PageHeader.vue";
@@ -17,12 +17,15 @@ import { t } from "../i18n";
 
 /** 检查点与暂停（review-pauses 分支）：
  *  - 上半：选中任务的阶段链（链 = 编排层 progress.plan_steps，本页不造链），
- *    圆圈点击 = 设/拆断点（per-task per-step，已完成步骤后端拒绝，禁点）；
+ *    横线（入边）点击 = 设/拆断点（per-task per-step，已完成步骤后端拒绝，禁点），
+ *    线中点常驻 ghost 胶囊钮做发现性引导（hover 转 accent + 白底气泡 tooltip），
+ *    首次进入有聚光灯引导（localStorage 记忆，看过不再出现），圆圈只做状态展示；
  *  - 下半：暂停台账收件箱，waiting 行展开可 confirm / override（写接口，二次确认）。
  *  断点是一次性的：命中即拆（graph 命中即 delete_breakpoint），同一步再进入不会二次暂停。 */
 
 const REFRESH_MS = 3000;
 const ACTOR_KEY = "iqe.ui.reviewActor";
+const TOUR_KEY = "iqe.ui.chainTourSeen";
 
 const tasks = ref<TaskRow[]>([]);
 const pauses = ref<ReviewPause[]>([]);
@@ -228,18 +231,70 @@ function resume(pause: ReviewPause, action: "confirm" | "override"): void {
   });
 }
 
-const STATE_LABEL: Record<StageCell["state"], string> = {
-  done: "tasks.stageDone",
-  running: "tasks.stageRunning",
-  pending: "tasks.stagePending",
-  failed: "tasks.stageFailed",
-};
-function nodeAria(c: StageCell): string {
-  const parts = [`${c.stage}`, t(STATE_LABEL[c.state])];
-  if (bpSteps.value.has(c.key)) parts.push(t("checkpoints.bpSet"));
-  if (waitingFor(c.key).length) parts.push(t("checkpoints.waitingBadge"));
-  return parts.join(" · ");
+function linkAria(c: StageCell): string {
+  if (c.state === "done") return t("checkpoints.linkDone");
+  return bpSteps.value.has(c.key)
+    ? t("checkpoints.linkBpRemove", { step: c.stage })
+    : t("checkpoints.linkBpAdd", { step: c.stage });
 }
+
+/* 首次进入聚光灯引导（手绘 Driver.js 式，无依赖）：挖窗罩住整条链，
+   点任意处关闭并记忆（localStorage），之后不再出现。 */
+const chainEl = ref<HTMLElement | null>(null);
+const tour = ref(false);
+const tourRect = ref({ top: 0, left: 0, width: 0, height: 0 });
+const tourCardBelow = ref(true);
+
+function tourSeen(): boolean {
+  try {
+    return localStorage.getItem(TOUR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function maybeShowTour(): void {
+  if (tourSeen() || tour.value || !chainEl.value) return;
+  const r = chainEl.value.getBoundingClientRect();
+  tourRect.value = { top: r.top - 8, left: r.left - 8, width: r.width + 16, height: r.height + 16 };
+  tourCardBelow.value = r.bottom + 200 < window.innerHeight;
+  tour.value = true;
+}
+
+function closeTour(): void {
+  tour.value = false;
+  try {
+    localStorage.setItem(TOUR_KEY, "1");
+  } catch {
+    /* ignore */
+  }
+}
+
+const tourHoleStyle = computed(() => ({
+  top: `${tourRect.value.top}px`,
+  left: `${tourRect.value.left}px`,
+  width: `${tourRect.value.width}px`,
+  height: `${tourRect.value.height}px`,
+}));
+const tourCardStyle = computed(() =>
+  tourCardBelow.value
+    ? {
+        top: `${tourRect.value.top + tourRect.value.height + 16}px`,
+        left: `${tourRect.value.left}px`,
+      }
+    : {
+        top: `${tourRect.value.top - 16}px`,
+        left: `${tourRect.value.left}px`,
+        transform: "translateY(-100%)",
+      },
+);
+
+watch(
+  () => chain.value.length,
+  (n, old) => {
+    if (n > 0 && old === 0) void nextTick(() => maybeShowTour());
+  },
+);
 </script>
 
 <template>
@@ -282,33 +337,34 @@ function nodeAria(c: StageCell): string {
         </select>
       </div>
 
-      <div v-if="chain.length" class="chain">
-        <template v-for="(c, i) in chain" :key="c.key">
-          <span v-if="i > 0" class="link" aria-hidden="true" />
+      <div v-if="chain.length" ref="chainEl" class="chain">
+        <template v-for="c in chain" :key="c.key">
+          <!-- 断点设在步骤入边（横线）上：暂停点 = 该步派发前，圆圈只做状态展示 -->
           <button
             type="button"
-            class="node"
-            :data-state="c.state"
+            class="link"
             :data-bp="bpSteps.has(c.key)"
-            :data-waiting="waitingFor(c.key).length > 0"
-            :data-locked="c.state === 'done'"
-            :disabled="busy"
-            :aria-label="nodeAria(c)"
-            :title="nodeAria(c)"
+            :disabled="busy || c.state === 'done'"
+            :aria-label="linkAria(c)"
             @click="toggleBp(c)"
           >
+            <span
+              class="link-glyph"
+              :data-ghost="!bpSteps.has(c.key)"
+              :data-tip="linkAria(c)"
+            >
+              <Icon name="pause" :size="12" />
+            </span>
+          </button>
+          <span class="node" :data-state="c.state" :data-waiting="waitingFor(c.key).length > 0">
             <span class="circle">
-              <Icon
-                v-if="bpSteps.has(c.key) || waitingFor(c.key).length > 0"
-                name="pause"
-                :size="12"
-              />
+              <Icon v-if="waitingFor(c.key).length > 0" name="pause" :size="12" />
             </span>
             <span class="node-name mono">{{ c.stage }}</span>
             <span v-if="waitingFor(c.key).length" class="wait-pill">
               {{ t("checkpoints.waitingBadge") }}
             </span>
-          </button>
+          </span>
         </template>
       </div>
       <p v-else class="muted">{{ t("checkpoints.chainEmpty") }}</p>
@@ -378,6 +434,22 @@ function nodeAria(c: StageCell): string {
       </div>
     </div>
   </PageLayout>
+
+  <!-- 首次进入聚光灯引导：挖窗罩住整条链，气泡放挖窗下方（放不下则上方） -->
+  <Teleport to="body">
+    <div v-if="tour" class="tour-scrim" @click="closeTour">
+      <div class="tour-hole" :style="tourHoleStyle"></div>
+      <div class="tour-card" :style="tourCardStyle" @click.stop>
+        <p class="tour-title">{{ t("checkpoints.tourTitle") }}</p>
+        <p class="tour-text">{{ t("checkpoints.tourBody") }}</p>
+        <div class="tour-actions">
+          <button type="button" class="btn-secondary" @click="closeTour">
+            {{ t("checkpoints.tourOk") }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -407,12 +479,18 @@ function nodeAria(c: StageCell): string {
   font-family: var(--font-mono);
 }
 
-/* 圆圈链：圆 34，连线 1px，圆心与线对齐（17 = 34/2） */
+/* 圆圈链：圆 34、连线 2px 对齐圆心（线中心 = 34/2 = 17px）；断点设在入边横线上，圆圈只做状态展示。
+   node 宽度被步骤名撑大（圆居中、左右留 inset），横线若只连到 node 边缘就碰不到圆——
+   用伪元素把线两端各延伸 34px（= 圆直径）钻进相邻圆圈底下，圆圈 z-index 更高把线截在圆边；
+   伪元素不占 flex 布局，node 间距不受影响。名字宽度 43~90px（inset 5~28）时 34 恰好覆盖。
+   命中区隐形加高：上下各 8px padding 撑大可点范围（WCAG 最小命中目标 24px 量级），
+   background-clip: content-box 把底色裁回 2px 视觉线；margin-top 相应 16→8 保线心不动。 */
 .chain {
   display: flex;
   align-items: flex-start;
   margin-top: var(--sp-24);
-  padding: var(--sp-8) 0;
+  /* 顶部 32px 给气泡 tooltip 留头（overflow 裁剪边界是 padding box，泡在留头内不被裁） */
+  padding: var(--sp-32) 0 var(--sp-8);
   overflow-x: auto;
 }
 .node {
@@ -421,24 +499,101 @@ function nodeAria(c: StageCell): string {
   flex-direction: column;
   align-items: center;
   gap: var(--sp-6);
-  padding: 0 var(--sp-8);
-  border: none;
-  border-radius: var(--r-nav);
-  background: none;
-  font: inherit;
-  cursor: pointer;
-}
-.node[data-locked="true"] {
-  cursor: default;
 }
 .link {
+  position: relative;
   flex: 1 1 0;
   min-width: 24px;
-  height: 1px;
-  margin-top: 17px;
-  background: var(--border);
+  /* 全局 box-sizing: border-box，height 18px 含上下 padding：content 恰好 2px，
+     background-clip: content-box 才有 2px 的绘制区（写 2px 会被 padding 吃成 0，
+     线只剩两端伪元素，hover 变色也画不到中间——已实测踩坑）。 */
+  height: 18px;
+  margin-top: 8px;
+  padding: 8px 0;
+  border: none;
+  background: var(--text-secondary);
+  background-clip: content-box;
+  cursor: pointer;
+}
+.link::before,
+.link::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  width: 34px;
+  height: 2px;
+  background: inherit;
+}
+.link::before {
+  right: 100%;
+}
+.link::after {
+  left: 100%;
+}
+/* hover 用 background-color（不是 shorthand）：shorthand 会把 background-clip 重置回
+   border-box，整条 18px 按钮都会被涂色，变成一根没连到圆的粗黑棒（已实测踩坑）。 */
+.link:hover:not(:disabled):not([data-bp="true"]) {
+  background-color: var(--accent);
+}
+.link:disabled {
+  cursor: default;
+}
+.link[data-bp="true"] {
+  background-color: transparent;
+  background-image: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 10px);
+}
+/* 已完成步骤：全线常驻 pill 保持视觉一致，灰显禁点（text-faint 只用于禁用，合规） */
+.link:disabled .link-glyph {
+  border-color: var(--border);
+  color: var(--text-faint);
+}
+.link-glyph {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-pill);
+  color: var(--accent);
+}
+/* ghost 胶囊钮（React Flow「边中点按钮」式）：未设断点时线中点常驻白底描边圆钮，
+   hover 转 accent；与已设断点的实色圆章靠描边/虚线区分。 */
+.link-glyph[data-ghost="true"] {
+  transition: border-color var(--t-hover), color var(--t-hover);
+}
+.link:hover:not(:disabled) .link-glyph[data-ghost="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* 自制气泡 tooltip（替代原生 title）：白底 1px 描边，挂在 glyph 上方。 */
+.link-glyph::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  font-size: var(--fs-min);
+  color: var(--text);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-hover);
+  z-index: 3;
+}
+.link:hover:not(:disabled) .link-glyph::after,
+.link:focus-visible .link-glyph::after {
+  opacity: 1;
 }
 .circle {
+  position: relative;
+  z-index: 2;
   width: 34px;
   height: 34px;
   border-radius: var(--r-pill);
@@ -449,9 +604,6 @@ function nodeAria(c: StageCell): string {
   justify-content: center;
   color: var(--text-muted);
   transition: border-color var(--t-hover), background var(--t-hover), color var(--t-hover);
-}
-.node:hover:not([data-locked="true"]) .circle {
-  border-color: var(--text-muted);
 }
 .node-name {
   font-size: var(--fs-aux);
@@ -480,18 +632,11 @@ function nodeAria(c: StageCell): string {
   border-color: var(--status-danger);
   color: var(--status-danger);
 }
-/* 等审核与已设断点都要盖在基础态上：waiting 管颜色，bp 只改虚线 */
+/* 等审核盖在基础态上：waiting 管颜色 */
 .node[data-waiting="true"] .circle {
   border-width: 2px;
   border-color: var(--status-orange);
   color: var(--status-orange);
-}
-.node[data-bp="true"] .circle {
-  border-style: dashed;
-}
-.node[data-bp="true"]:not([data-waiting="true"]) .circle {
-  color: var(--accent);
-  border-color: var(--accent);
 }
 
 .pause-detail {
@@ -528,15 +673,56 @@ function nodeAria(c: StageCell): string {
   flex: 1 1 auto;
 }
 .code-area {
-  height: auto;
+  display: block;
+  width: 100%;
+  min-height: 260px;
   margin-top: var(--sp-8);
   padding: 10px 12px;
   font-family: var(--font-mono);
+  font-size: var(--fs-aux);
   resize: vertical;
 }
 .actions-row {
   display: flex;
   gap: var(--sp-12);
+  margin-top: var(--sp-16);
+}
+
+/* 首次进入聚光灯引导（手绘 Driver.js 式）：遮罩 = 挖窗 box-shadow，无依赖；
+   点任意处关闭并记忆（localStorage），之后不再出现。 */
+.tour-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+.tour-hole {
+  position: absolute;
+  border-radius: var(--r-tile);
+  box-shadow: 0 0 0 9999px var(--scrim);
+  pointer-events: none;
+}
+.tour-card {
+  position: absolute;
+  max-width: 440px;
+  padding: var(--sp-16) var(--sp-20);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  box-shadow: var(--elev-float);
+}
+.tour-title {
+  font-size: var(--fs-row);
+  font-weight: 600;
+  color: var(--text);
+}
+.tour-text {
+  margin-top: var(--sp-8);
+  font-size: var(--fs-secondary);
+  color: var(--text-secondary);
+}
+.tour-actions {
+  display: flex;
+  justify-content: flex-end;
   margin-top: var(--sp-16);
 }
 </style>
