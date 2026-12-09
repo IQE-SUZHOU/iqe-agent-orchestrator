@@ -25,6 +25,8 @@ const TONE_MAP: Record<string, Tone> = {
   idle: "muted",
   pending: "muted",
   waiting: "muted",
+  // 评审暂停：任务停在断点上等人工裁决（review_pauses.status=waiting 的任务级状态）
+  waiting_review: "warning",
   timeout: "danger",
   failed: "danger",
   error: "danger",

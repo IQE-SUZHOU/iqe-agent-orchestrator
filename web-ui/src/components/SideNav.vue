@@ -28,6 +28,7 @@ const ALL_GROUPS: NavItem[][] = [
   [
     { key: "dashboard", labelKey: "nav.dashboard", icon: "dashboard", to: "/dashboard" },
     { key: "tasks", labelKey: "nav.tasks", icon: "tasks", to: "/tasks" },
+    { key: "checkpoints", labelKey: "nav.checkpoints", icon: "pause", to: "/checkpoints" },
     // 计划：现由 featureFlags.ts 下线，登记留着，恢复开关即回到侧栏
     { key: "plans", labelKey: "nav.plans", icon: "plans", to: "/plans" },
   ],

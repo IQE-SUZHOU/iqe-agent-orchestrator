@@ -255,4 +255,34 @@ export const api = {
     request<T.BusChangesResponse>(
       `/api/bus/changes?limit=${limit}${stage ? `&stage=${encodeURIComponent(stage)}` : ""}`,
     ),
+
+  /* 评审暂停（review-pauses）：断点 per-task per-step；pause_id 含 #，路径里必须 encodeURIComponent。
+     设断点可能 409（任务已闭环 / 步骤已完成）、422（step 不在 plan_steps 里），错误信息直接透出。 */
+  reviewBreakpoints: (taskId?: string) =>
+    request<{ items: T.ReviewBreakpoint[] }>(`/api/review-breakpoints${q({ task_id: taskId })}`),
+  addReviewBreakpoint: (taskId: string, stepId: string) =>
+    request<{ ok: boolean }>("/api/review-breakpoints", {
+      method: "POST",
+      body: JSON.stringify({ task_id: taskId, step_id: stepId }),
+    }),
+  deleteReviewBreakpoint: (taskId: string, stepId: string) =>
+    request<{ ok: boolean }>(
+      `/api/review-breakpoints/${encodeURIComponent(taskId)}/${encodeURIComponent(stepId)}`,
+      { method: "DELETE" },
+    ),
+  reviewPauses: (status?: string, limit = 50) =>
+    request<{ items: T.ReviewPause[] }>(`/api/review-pauses${q({ status, limit })}`),
+  resumeReview: (
+    pauseId: string,
+    body: {
+      action: "confirm" | "override";
+      actor: string;
+      reason?: string;
+      output?: Record<string, unknown>;
+    },
+  ) =>
+    request<{ status: string; pause_id: string }>(
+      `/api/review-pauses/${encodeURIComponent(pauseId)}/resume`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
 };

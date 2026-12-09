@@ -930,3 +930,28 @@ export interface BusChangesResponse {
   storage: string;
   note?: string;
 }
+
+/** 评审断点行（GET /api/review-breakpoints）：per-task per-step，主键 (task_id, step_id)，
+ *  后端在设点时校验 step 必须在该任务的 plan_steps 里且未完成。 */
+export interface ReviewBreakpoint {
+  task_id: string;
+  step_id: string;
+  created_at: string;
+}
+
+/** 评审暂停台账行（GET /api/review-pauses）。pause_id = {task_id}#{gen}:{step_id}:{attempt}，
+ *  含 # —— 拼进 URL 路径必须 encodeURIComponent。status: waiting → resuming → done；
+ *  decision 在 claim 时落库且不可变（同 decision 重试允许，不同 decision 409）。 */
+export interface ReviewPause {
+  pause_id: string;
+  task_id: string;
+  gen: number;
+  step_id: string;
+  attempt: number;
+  mode: string;
+  agent_output: Record<string, unknown>;
+  status: string;
+  decision: Record<string, unknown> | null;
+  created_at: string;
+  decided_at?: string | null;
+}
