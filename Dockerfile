@@ -1,7 +1,7 @@
-# 一份镜像装三个子项目：orchestrator + agents + web-ui（Vue SPA 静态产物），
-# 靠不同 console script 起 13 个进程（1 编排 + 12 个 Agent，一个 mode 一个进程）；
+# 编排层镜像：orchestrator + web-ui 托管（Vue SPA 静态产物 + 3D 大屏静态页）。
+# **不含 agents（2026-12-08 收口）**：消费端不属于编排层服务——q.agent.* 由外部
+# Agent 服务消费；要打包 agents 时用 agents/ 目录单独构建（自带一份 common 层）。
 # 编排层在 /ui/* 托管 Vue SPA，在 /bigscreen3d/* 托管 3D 大屏静态页。
-# 需要真正隔离时，可分别用 orchestrator/ 或 agents/ 单独构建（各自都带一份 common 层）。
 
 # ---------- 前端构建阶段：web-ui（Vue3 + Naive UI） → web_dist 静态产物 ----------
 FROM node:22-alpine AS webui
@@ -35,8 +35,7 @@ WORKDIR /build
 # 先只拷打包所需文件：改代码不会让依赖安装层失效
 COPY orchestrator/pyproject.toml orchestrator/MANIFEST.in orchestrator/README.md ./orchestrator/
 COPY orchestrator/src ./orchestrator/src
-COPY agents/pyproject.toml agents/MANIFEST.in agents/README.md ./agents/
-COPY agents/src ./agents/src
+# agents 不再拷装（2026-12-08 收口）：消费端独立构建独立部署
 # Vue SPA 产物拷进包内资源目录（pip install 时随包一起装进 site-packages；
 # web.py 的 find_dist 第 3 优先级：包内 web_dist）
 COPY --from=webui /build/web-ui/dist ./orchestrator/src/iqe_orchestrator/web_dist
@@ -45,7 +44,7 @@ COPY --from=webui /build/web-ui/dist ./orchestrator/src/iqe_orchestrator/web_dis
 # 必须按第 3 优先级装成包内 bigscreen_dist；漏掉这一行的现象是
 # 启动日志一句 "bigscreen3d 目录不存在，/bigscreen3d 不挂载" + 访问 404。
 COPY bigscreen3d ./orchestrator/src/iqe_orchestrator/bigscreen_dist
-RUN python -m pip install --no-cache-dir ./orchestrator ./agents
+RUN python -m pip install --no-cache-dir ./orchestrator
 
 RUN useradd -r -u 10001 appuser \
     && mkdir -p /var/lib/ci-triage \

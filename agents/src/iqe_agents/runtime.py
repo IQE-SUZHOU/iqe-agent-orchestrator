@@ -17,6 +17,7 @@ mode 与 IO 契约的唯一权威是 ``common/data/schemas/stage-contracts.json`
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -29,7 +30,16 @@ from .common import bus_config
 from .common.config import cfg
 from .common.contracts import agent_input_schema, is_valid_mode, stage_modes, validate_stage_contract
 from .common.db import DB
-from .common.envelope import age_ms, has_task_ref, load, make_result, unwrap_input, wrap_output
+from .common.envelope import (
+    age_ms,
+    env_from_wire,
+    has_task_ref,
+    is_wire_v4,
+    load,
+    make_result,
+    unwrap_input,
+    wrap_output,
+)
 from .common.logs import counters, log_io, log_with, setup_logging
 from .common.mock import Fixtures, jitter, pick_scenario, should_fail
 
@@ -59,7 +69,7 @@ class Ctx:
     stage: str
     env: dict
     scenario: str
-    db: DB
+    db: DB | None
     fixtures: Fixtures
     refs: list[dict] = field(default_factory=list)
     extra: dict = field(default_factory=dict)
@@ -69,6 +79,22 @@ class Ctx:
         return str((self.env.get("payload") or {}).get("mode") or "")
 
     async def evidence(self, kind: str, body: str, meta: dict | None = None) -> str:
+        if self.db is None:
+            # AGENT_NO_DB 模式（默认，2026-12-08 裁决）：不落库。正文（≤16KB）随
+            # evidence_refs 内联回传——只连 MQ 的口径；编排层不消费 body，
+            # evidence 表对纯 MQ agent 断供（已知代价，见知识草稿 74392bf5）。
+            uri = f"inline:{kind}"
+            self.refs.append(
+                {
+                    "kind": kind,
+                    "uri": uri,
+                    "body": body[:16384],
+                    "truncated": len(body) > 16384,
+                    "scan_id": ((self.env.get("payload") or {}).get("input") or {}).get("scan_id"),
+                    "note": (meta or {}).get("note", "")[:200],
+                }
+            )
+            return uri
         uri = await self.db.save_evidence(
             task_id=self.env.get("task_id"),
             stage=self.stage,
@@ -115,7 +141,8 @@ class AgentRuntime:
         # 队列名 / 绑定键 / 并发度读 bus-queues.json 的 modes 表（与编排层同一份配置）
         qname, bind, prefetch = bus_config.mode_queue(mode_key)
         await bus_mod.wait_ready(timeout=60)
-        self.db = await DB.create()
+        # AGENT_NO_DB（默认开，2026-12-08 裁决）：mock agent 只连 MQ，不起 DB 连接池
+        self.db = None if cfg.agent_no_db else await DB.create()
         self.bus = await bus_mod.connect(declare=False, prefetch=prefetch)
         # passive 声明只为在启动时校验队列已存在（不存在会立刻抛错）
         await self.bus.channel.declare_queue(qname, durable=True, passive=True)
@@ -178,8 +205,21 @@ class AgentRuntime:
     # ---------------- 消息处理 ----------------
     async def _handle(self, message: aio_pika.abc.AbstractIncomingMessage) -> None:
         t0 = asyncio.get_event_loop().time()
+        # wire v4：headers 优先。纯内容档（wire.command_body_envelope=false）下
+        # body 只有业务区，元数据全部从 headers 重建为标准信封；双写档 body 仍是完整
+        # 信封，重建时原样取用（见 common/envelope.env_from_wire）。没有 v4 标记的
+        # 旧消息走 legacy：load(body)。两条路最终汇成同一个信封形状，后面的
+        # 校验/幂等/剧本/回执逻辑不区分来源。
+        headers = dict(message.headers or {})
         try:
-            env = load(message.body)
+            if is_wire_v4(headers):
+                env = env_from_wire(
+                    headers, json.loads(message.body.decode("utf-8")), msg_type="command"
+                )
+                counters.inc("ci_wire_total", direction="cmd", transport="headers", stage=self.stage)
+            else:
+                env = load(message.body)
+                counters.inc("ci_wire_total", direction="cmd", transport="body", stage=self.stage)
         except Exception as exc:
             counters.inc("ci_stage_results_total", stage=self.stage, status="rejected")
             log_with(log, "error", "envelope_invalid", stage=self.stage, err=str(exc)[:300])
@@ -264,28 +304,32 @@ class AgentRuntime:
             await message.ack()
             return
 
-        # 幂等层 2：本地缓存或编排层 done 行命中 → 重发结果再 ack（B3 修复）
-        cached = await self.db.cached_result(key)
-        if cached is not None or await self.db.has_result(key):
-            if cached is None:
-                # 迁移前旧数据兜底：用 stage_runs 的 output 重建 result
-                output = await self.db.stage_output_by_key(key)
-                cached = make_result(
-                    command=env, status="ok", output=output or {}, produced_by=self.stage
-                )
-            counters.inc("ci_dedup_skip_total", stage=self.stage, layer="result")
-            log_with(log, "info", "dedup_replay", stage=self.stage, key=key, layer="result")
-            await self._publish(env, cached)
-            await message.ack()
-            return
-        # 幂等层 1：抢锁；失败且本进程在飞 → 只 ack；死账（C4）落入下方同键重执行
-        if not await self.db.claim(key, self.stage):
-            if key in self._inflight:
-                counters.inc("ci_dedup_skip_total", stage=self.stage, layer="claim")
-                log_with(log, "info", "dedup_skip", stage=self.stage, key=key, layer="claim")
+        # 库内幂等只在 DB 模式生效。AGENT_NO_DB 模式（默认）没有库内 claim/has_result：
+        # 迟到/重复结果由编排层兜底（dispatch.stage_run_mark_late）；
+        # 真实团队多消费者同队列消费时请 AGENT_NO_DB=0 恢复库内抢锁。
+        if self.db is not None:
+            # 幂等层 2：本地缓存或编排层 done 行命中 → 重发结果再 ack（B3 修复）
+            cached = await self.db.cached_result(key)
+            if cached is not None or await self.db.has_result(key):
+                if cached is None:
+                    # 迁移前旧数据兜底：用 stage_runs 的 output 重建 result
+                    output = await self.db.stage_output_by_key(key)
+                    cached = make_result(
+                        command=env, status="ok", output=output or {}, produced_by=self.stage
+                    )
+                counters.inc("ci_dedup_skip_total", stage=self.stage, layer="result")
+                log_with(log, "info", "dedup_replay", stage=self.stage, key=key, layer="result")
+                await self._publish(env, cached)
                 await message.ack()
                 return
-            log_with(log, "warn", "dedup_stale_reexec", stage=self.stage, key=key)
+            # 幂等层 1：抢锁；失败且本进程在飞 → 只 ack；死账（C4）落入下方同键重执行
+            if not await self.db.claim(key, self.stage):
+                if key in self._inflight:
+                    counters.inc("ci_dedup_skip_total", stage=self.stage, layer="claim")
+                    log_with(log, "info", "dedup_skip", stage=self.stage, key=key, layer="claim")
+                    await message.ack()
+                    return
+                log_with(log, "warn", "dedup_stale_reexec", stage=self.stage, key=key)
 
         # 入参契约校验（v3：mode 归属 + input 形状 + orchestrator 一致性为硬，业务字段 advisory）
         try:
@@ -362,7 +406,8 @@ class AgentRuntime:
                 )
 
             # 先落结果缓存再 publish：崩溃窗口内重投凭缓存重发（migrations/002）
-            await self.db.remember_result(key, result)
+            if self.db is not None:
+                await self.db.remember_result(key, result)
             dur = (asyncio.get_event_loop().time() - t0) * 1000
             counters.observe("ci_stage_duration_seconds", dur / 1000)
             counters.inc(

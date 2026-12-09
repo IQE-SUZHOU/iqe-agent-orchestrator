@@ -424,6 +424,30 @@ export interface BigscreenSnapshot {
   e2e_n?: number | null;
   broker_reachable?: boolean;
   broker?: Record<string, unknown> | null;
+  /** 画布联动：生效发布版本 + 每节点近 24h 流转（null/缺省 = 没有生效画布） */
+  workflow?: BigscreenWorkflow | null;
+}
+
+/** snapshot.workflow（doc 03 画布联动帧） */
+export interface BigscreenWorkflow {
+  version: number;
+  title: string | null;
+  sha: string;
+  published_at: string | null;
+  takeover: boolean;
+  running_tasks: number;
+  nodes: {
+    id: string;
+    mode: string;
+    x: number | null;
+    y: number | null;
+    done24: number;
+    blocked24: number;
+    late24: number;
+    inflight: number;
+    avg_ms: number | null;
+  }[];
+  edges: { from: string; to: string; kind: "forward" | "jump"; branch?: string }[];
 }
 
 /** 首页 KPI 计数（GET /api/totals）。
@@ -690,11 +714,43 @@ export interface WorkflowDraft {
     mode: string;
     x: number;
     y: number;
-    branches: { id: string; field: string; op: string; value: string; fallback: boolean }[];
+    branches: {
+      id: string;
+      field: string;
+      op: string;
+      value: string;
+      fallback: boolean;
+      /** 发布编译时的可选项（编辑器暂未开放拖回炉线，语义在 API 层可用） */
+      set_status?: string;
+      max_loops?: number;
+    }[];
   }[];
-  edges: { id: string; from: string; branch: string; to: string }[];
+  edges: { id: string; from: string; branch: string; to: string; kind?: "forward" | "jump" }[];
   saved_at?: string | null;
   notes?: string[];
+}
+
+/** 已发布的画布版本（workflow_revisions 一行） */
+export interface WorkflowVersion {
+  key: string;
+  version: number;
+  status: "published" | "retired" | "draft";
+  active: boolean;
+  title: string | null;
+  sha256: string;
+  note: string | null;
+  step_count: number | null;
+}
+
+/** 当前画布接管状态（GET /api/workflows/active） */
+export interface WorkflowActive {
+  takeover: boolean;
+  key: string;
+  version: number | null;
+  sha256: string | null;
+  title: string | null;
+  step_count: number | null;
+  published_at: string | null;
 }
 
 export interface WorkflowModesResponse {

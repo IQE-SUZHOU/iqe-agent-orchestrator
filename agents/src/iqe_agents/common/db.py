@@ -982,6 +982,24 @@ class DB:
             )
         return dict(row) if row else None
 
+    async def workflow_deactivate(self, *, key: str, actor: str | None = None) -> int:
+        """撤下画布接管：当前 active 版本转 retired（版本保留，可再 activate 回来）。
+
+        返回被撤下的版本号；没有 active 时返回 0。撤下后新任务回落 registry/builtin 链路。
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "update workflow_revisions set active=false, status='retired', "
+                "actor=coalesce($2, actor) where key=$1 and active returning version",
+                key,
+                actor,
+            )
+            if row:
+                await conn.execute(
+                    "update workflows set enabled=false, updated_at=now() where key=$1", key
+                )
+        return int(row["version"]) if row else 0
+
     async def workflow_revision(self, key: str, version: int) -> dict | None:
         """按版本号取整份快照（排障与回滚用：这条 case 跑的到底是哪一版）。"""
         async with self.pool.acquire() as conn:

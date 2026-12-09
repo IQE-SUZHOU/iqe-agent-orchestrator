@@ -484,7 +484,6 @@
       "output_keys": [
         "task_id",
         "checks",
-        "decision",
         "gate",
         "notes",
         "quality_scores",
@@ -495,7 +494,6 @@
       "output_types": {
         "task_id": "string",
         "checks": "array",
-        "decision": "string",
         "gate": "string",
         "notes": "string",
         "quality_scores": "object",

@@ -67,6 +67,20 @@
       <div class="kpi"><span class="kpi-v" id="kpi-tasks">—</span><span class="kpi-k" data-i18n="side.tasks">任务数</span></div>
       <div class="kpi"><span class="kpi-v" id="kpi-cases">0</span><span class="kpi-k" id="kpi-cases-k" data-i18n="side.activeSubtasks">活跃子任务</span></div>
     </div>
+    <!-- 画布联动（doc 03）：当前生效发布版本的 DAG 缩略 + 每节点近 24h 流转 -->
+    <div id="canvas-panel" class="canvas hidden">
+      <div class="canvas-head">
+        <span data-i18n="canvas.title">编排画布</span>
+        <span id="canvas-watermark" class="mono"></span>
+      </div>
+      <svg id="canvas-map" viewBox="0 0 1200 460" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
+      <div class="canvas-legend">
+        <span><i class="cd done"></i><span data-i18n="canvas.legendDone">近24h 有完成</span></span>
+        <span><i class="cd run"></i><span data-i18n="canvas.legendRun">正在执行</span></span>
+        <span><i class="cd blocked"></i><span data-i18n="canvas.legendBlocked">近24h 有卡点</span></span>
+        <span><i class="cd idle"></i><span data-i18n="canvas.legendIdle">无流转</span></span>
+      </div>
+    </div>
     <div id="event-log" class="scroll"></div>
   </aside>
 

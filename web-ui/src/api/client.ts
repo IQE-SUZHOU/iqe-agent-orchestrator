@@ -197,6 +197,27 @@ export const api = {
       { method: "PUT", body: JSON.stringify(body) },
     ),
 
+  /** 发布草稿为新版本并立即接管执行（此后新任务钉住这一版） */
+  publishWorkflowDraft: (key: string, note?: string) =>
+    request<{ ok: boolean; version: number; version_name: string; sha256: string; step_count: number; active: boolean }>(
+      `/api/workflows/drafts/${encodeURIComponent(key)}/publish`,
+      { method: "POST", body: JSON.stringify({ note }) },
+    ),
+  workflowVersions: () =>
+    request<{ key: string; takeover: boolean; items: T.WorkflowVersion[] }>("/api/workflows/versions"),
+  activateWorkflowVersion: (version: number) =>
+    request<{ ok: boolean; version: number }>(`/api/workflows/versions/${version}/activate`, {
+      method: "POST",
+      body: "{}",
+    }),
+  deactivateWorkflow: () =>
+    request<{ ok: boolean; retired_version: number }>("/api/workflows/deactivate", {
+      method: "POST",
+      body: "{}",
+    }),
+  /** 当前接管状态（画布徽标；WorkflowPage 与大屏共用） */
+  workflowActive: () => request<T.WorkflowActive>("/api/workflows/active"),
+
   dlq: (limit = 20) => request<{ items: T.DlqItem[] }>(`/api/dlq${q({ limit })}`),
 
   /** 只读配置快照（GET /api/config） */

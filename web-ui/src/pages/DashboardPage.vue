@@ -221,6 +221,52 @@ function speedTitle(r: { avg_ms: number | null; done_n: number; late_n: number; 
   if (r.blocked_n) bits.push(`blocked ${r.blocked_n}`);
   return bits.join(" · ");
 }
+
+/* ── 画布联动（doc 03）：生效发布版本的 DAG 缩略，数据吃 snapshot.workflow ── */
+
+const CF_W = 150;
+const CF_H = 46;
+const canvasFlow = computed(() => {
+  const wf = snapshot.value?.workflow;
+  if (!wf || !wf.nodes?.length) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const placed = wf.nodes.map((n) => {
+    const x = Number(n.x) || 0;
+    const y = Number(n.y) || 0;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x + CF_W);
+    maxY = Math.max(maxY, y + CF_H);
+    return { ...n, x, y };
+  });
+  if (!Number.isFinite(minX)) return null;
+  const byId = new Map(placed.map((n) => [n.id, n]));
+  const edges = (wf.edges || [])
+    .map((e) => {
+      const a = byId.get(e.from);
+      const b = byId.get(e.to);
+      if (!a || !b) return null;
+      return { ...e, x1: a.x + CF_W, y1: a.y + CF_H / 2, x2: b.x, y2: b.y + CF_H / 2 };
+    })
+    .filter((e) => e !== null);
+  const nodes = placed.map((n) => ({
+    ...n,
+    state: n.blocked24 > 0 ? "blocked" : n.inflight > 0 ? "run" : n.done24 > 0 ? "done" : "idle",
+    short: (n.mode || n.id).split(".").slice(-1)[0],
+    badges: [n.done24 ? `✓${n.done24}` : "", n.blocked24 ? `✕${n.blocked24}` : "", n.inflight ? `▶${n.inflight}` : ""]
+      .filter(Boolean)
+      .join("  ") || "·",
+  }));
+  return {
+    ...wf,
+    nodes,
+    edges,
+    viewBox: `${minX - 24} ${minY - 20} ${maxX - minX + 48} ${maxY - minY + 40}`,
+  };
+});
 const e2eText = computed(() => {
   const ms = snapshot.value?.e2e_avg_ms ?? totals.value?.e2e_avg_ms;
   if (ms === null || ms === undefined) return t("dash.e2eUnknown");
@@ -709,6 +755,36 @@ onBeforeUnmount(stopTimer);
       </NoteCard>
     </div>
 
+    <!-- ══ 画布联动：生效版本的 DAG 缩略 + 近 24h 流转徽标 ══════════════ -->
+    <template v-if="canvasFlow">
+      <SectionHeader :title="t('dash.canvasFlow')" :count="canvasFlow.nodes.length" />
+      <div class="cf-wrap">
+        <div class="cf-meta">
+          <span class="cf-ver mono tnum">v{{ canvasFlow.version }}</span>
+          <span class="cf-sha mono">{{ canvasFlow.sha }}</span>
+          <span class="cf-run">{{ t("dash.canvasFlowRunning", { n: canvasFlow.running_tasks }) }}</span>
+          <span v-if="!canvasFlow.takeover" class="tag" data-level="warn">{{ t("dash.canvasFlowOff") }}</span>
+        </div>
+        <svg class="cf-svg" :viewBox="canvasFlow.viewBox" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+          <line
+            v-for="(e, i) in canvasFlow.edges"
+            :key="`${e.from}-${e.to}-${i}`"
+            :x1="e.x1"
+            :y1="e.y1"
+            :x2="e.x2"
+            :y2="e.y2"
+            :class="['cf-edge', e.kind]"
+          />
+          <g v-for="n in canvasFlow.nodes" :key="n.id" :class="['cf-node', n.state]">
+            <title>{{ n.mode }} · done24 {{ n.done24 }} · blocked24 {{ n.blocked24 }} · run {{ n.inflight }}</title>
+            <rect :x="n.x" :y="n.y" :width="CF_W" :height="CF_H" rx="8" />
+            <text class="cf-label" :x="n.x + 8" :y="n.y + 19">{{ n.short }}</text>
+            <text class="cf-badges" :x="n.x + 8" :y="n.y + 37">{{ n.badges }}</text>
+          </g>
+        </svg>
+      </div>
+    </template>
+
     <!-- ══ 下半页：分布明细 ════════════════════════════════════════════ -->
     <SectionHeader :title="t('dash.taskDist')" :count="taskRows.length" />
     <div v-if="taskRows.length" class="kv">
@@ -796,6 +872,76 @@ onBeforeUnmount(stopTimer);
 .none {
   font-size: var(--fs-secondary);
   color: var(--text-muted);
+}
+
+/* ── 画布联动面板（snapshot.workflow） ────────────────────────────────── */
+.cf-wrap {
+  border: 1px solid var(--border-rail);
+  border-radius: var(--r-nav);
+  background: var(--surface-subtle);
+  padding: var(--sp-8) var(--sp-12);
+}
+.cf-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+  margin-bottom: var(--sp-6);
+}
+.cf-ver {
+  font-weight: 700;
+  color: var(--accent);
+}
+.cf-svg {
+  width: 100%;
+  height: 210px;
+  display: block;
+}
+.cf-edge {
+  stroke: var(--border-rail);
+  stroke-width: 2;
+  fill: none;
+}
+.cf-edge.jump {
+  stroke: var(--warning);
+  stroke-dasharray: 6 5;
+}
+.cf-node rect {
+  fill: var(--surface-round);
+  stroke: var(--border-rail);
+  stroke-width: 1.5;
+}
+.cf-node.done rect {
+  fill: color-mix(in srgb, var(--success) 12%, transparent);
+  stroke: var(--success);
+}
+.cf-node.run rect {
+  fill: color-mix(in srgb, var(--accent) 14%, transparent);
+  stroke: var(--accent);
+}
+.cf-node.blocked rect {
+  fill: color-mix(in srgb, var(--danger) 14%, transparent);
+  stroke: var(--danger);
+}
+.cf-label {
+  fill: var(--text);
+  font-family: var(--font-mono);
+  font-size: 15px;
+}
+.cf-badges {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  fill: var(--text-muted);
+}
+.cf-node.done .cf-badges {
+  fill: var(--success);
+}
+.cf-node.run .cf-badges {
+  fill: var(--accent);
+}
+.cf-node.blocked .cf-badges {
+  fill: var(--danger);
 }
 
 /* ── 便签墙 ─────────────────────────────────────────────────────────── */

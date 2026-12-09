@@ -171,6 +171,12 @@
 | 47 | GET | `/api/dispatches` | 下发批次台账（一次 monitor 触发派生了哪些 task） | ✅ :146 | `v2.0.0` |
 | 48 | GET | `/api/trigger/{rand16}` | 只记得 taskid 最后 16 位时的反查 | ✅ :149 | `v2.0.0` |
 | 49 | GET | `/api/scans/{scan_id}` | 单轮巡检详情（scan 行 + 它的下发批次 + 这批 task） | ✅ :151 | `v2.0.0` |
+| 50 | POST | `/api/workflows/drafts/{key}/publish` | 草稿发布为新版本并立即接管执行（422 逐条违规） | ✅ :203 | `v1.3.0` |
+| 51 | GET | `/api/workflows/versions` | 画布版本列表（新→旧，含 active 标记） | ✅ :207 | `v1.3.0` |
+| 52 | POST | `/api/workflows/versions/{version}/activate` | 回滚/切换生效版本（404=不存在） | ✅ :209 | `v1.3.0` |
+| 53 | POST | `/api/workflows/deactivate` | 撤下画布接管，新任务回落内置链路 | ✅ :214 | `v1.3.0` |
+| 54 | GET | `/api/workflows/active` | 当前接管状态与生效版本（WorkflowPage 徽标/大屏共用） | ✅ :219 | `v1.3.0` |
+| 55 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -697,6 +703,58 @@ body `{"title":"…","nodes":[…],"edges":[…]}`
 | 503 | 校验过后没连库 |
 
 成功：`{"ok":true,"key":"draft","sha256":"…","draft":{…}}`。
+
+### `POST /api/workflows/drafts/{key}/publish`
+
+`since v1.3.0` · 前端在用：[client.ts:203](../../web-ui/src/api/client.ts#L203) → WorkflowPage（发布按钮）
+
+把已保存的草稿编译成执行版本并**立即生效**（发布即接管，无中间审核态）。编译链：UI 草稿 → `canvas_from_draft`（边路由折进分支：`kind:"jump"` 边 → `jump_to`，普通边 → `to`，无出线分支 → `end`）→ 全量计划校验（V0–V12；画布口径豁免 V4/V9，见 [10 篇 §14.3](../architecture/10-前端编排驱动执行与路由DSL规划.md)）。
+
+body 可选 `{"note":"…","actor":"…"}`；缺省 note 为 `publish@{时间戳}`。
+
+成功 200：
+
+```json
+{"ok":true,"version":3,"version_name":"v20261207-183012-3","sha256":"…","step_count":12,"active":true}
+```
+
+| 错误 | 触发 |
+|---|---|
+| 422 | `{"ok":false,"errors":[{"path":"$.canvas…","message":…},{"path":"$.plan…","message":…}]}`：画布结构违规（多入口/不可达/终态不合规/字段不在白名单）或计划校验违规 |
+| 404 | 草稿不存在（`draft_not_found`；`default` 内置流程可直接发布等价基线） |
+| 503 | 没连库 |
+
+发布同时把该 key 旧的 active 版本置 `retired`。版本名格式 `v{YYYYMMDD-HHMMSS}-{version}`，全局不重复。
+
+### `GET /api/workflows/versions`
+
+`since v1.3.0` · 前端在用：[client.ts:207](../../web-ui/src/api/client.ts#L207) → WorkflowPage（版本抽屉）
+
+成功 200：`{"key":"orchestration","takeover":true,"items":[{"version":3,"status":"published","active":true,"title":"…","sha256":"…","note":"…","step_count":12}, …]}`（新→旧；`takeover` = `CI_CANVAS_TAKEOVER` 开关）。503 = 没连库。
+
+### `POST /api/workflows/versions/{version}/activate`
+
+`since v1.3.0` · 前端在用：[client.ts:209](../../web-ui/src/api/client.ts#L209) → WorkflowPage（回滚）
+
+把指定历史版本设为 active（原 active 自动 `retired`）。成功 200 `{"ok":true,"version":2}`；404 = 版本不存在；503 = 没连库。进行中任务不受影响（各跑各钉住的版本），**之后**新建/重放的任务改钉新版本。
+
+### `POST /api/workflows/deactivate`
+
+`since v1.3.0` · 前端在用：[client.ts:214](../../web-ui/src/api/client.ts#L214) → WorkflowPage（撤下接管）
+
+成功 200 `{"ok":true,"retired_version":3}`：active 版本退役，之后新任务回落 registry/内置链路。404 = 当前没有 active；503 = 没连库。
+
+### `GET /api/workflows/active`
+
+`since v1.3.0` · 前端在用：[client.ts:219](../../web-ui/src/api/client.ts#L219) → WorkflowPage（徽标）；大屏走 `snapshot.workflow` 段不重复拉
+
+成功 200：`{"takeover":true,"key":"orchestration","version":3,"sha256":"…","title":"…","step_count":12,"published_at":"…"}`；没有生效版本时 `version/sha256/…` 为 null。503 = 没连库。
+
+### `POST /api/workflows/{key}/run`
+
+`since v1.1.0` · 手工/排障用（前端未调用）
+
+手动在计划层起跑一条 workflow：body `{"signal":"none|error","start_step":"…","task_id":"…"}`。画布接管开启时，`key=orchestration` 的触发按当下 active 画布版本钉住（与自动链路同一口径）。响应含 `task_id/dispatch_task_id`；503 = 引擎未就绪；422 = signal 非法。
 
 ### `GET /api/stats`
 

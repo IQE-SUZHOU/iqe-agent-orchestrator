@@ -1,6 +1,5 @@
 {
   "check": {
-    "is_regression": true,
     "baseline": "staging-pass-2026-11-24",
     "change_window": "a1b2c3d..f4e5d6a",
     "candidates": [

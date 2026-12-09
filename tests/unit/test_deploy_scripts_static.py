@@ -11,8 +11,10 @@
 
 1. 所有 ``*.sh`` 过 ``bash -n``（语法）。
 2. 独占一行的裸单词只能是流程关键字或 heredoc 终止符——粘贴/解冲突残渣的形状就是这个。
-3. 把 2026-12-01 的两个裁决钉成断言：entrypoint 逐进程传 ``AGENT_MODE``、
-   ``RUN_MOCK_AGENTS`` 默认 0、Dockerfile 仍然装 ``agents`` 与 ``bigscreen_dist``。
+3. 把 2026-12-01 与 2026-12-08 的两个裁决钉成断言：entrypoint 逐进程传 ``AGENT_MODE``；
+   **2026-12-08 收口**：agents 不再打入两个编排层镜像（root 与 allinone），
+   entrypoint 不再有 mock 启动循环，mode/账号清单从编排层自己的 bus_config 读，
+   大屏页必须烘进镜像。
 """
 
 from __future__ import annotations
@@ -151,23 +153,25 @@ def test_entrypoint_passes_agent_mode_per_process(entrypoint_text: str) -> None:
     assert "$mode_env" in body, "start_proc 没把 $mode_env 传给 runuser env（引号包死也算错）"
 
 
-def test_entrypoint_agent_loop_passes_mode(entrypoint_text: str) -> None:
-    calls = re.findall(r'^[ \t]*start_proc "agent-[^;\n]*$', entrypoint_text, re.MULTILINE)
-    assert calls, "没找到启动 mock Agent 的 start_proc 调用"
-    for call in calls:
-        assert call.rstrip().endswith('"$mode"'), f"启动 Agent 少传 mode：{call.strip()}"
+def test_entrypoint_has_no_mock_agent_startup(entrypoint_text: str) -> None:
+    """2026-12-08 收口（用户口径）：消费端不打入编排层服务。
 
-
-def test_entrypoint_mock_agents_off_by_default(entrypoint_text: str) -> None:
-    """develop 的裁决：镜像里有 Agent，但默认不起——mock 不能抢真实团队的命令。"""
-    assert 'RUN_MOCK_AGENTS="${RUN_MOCK_AGENTS:-0}"' in entrypoint_text, "RUN_MOCK_AGENTS 默认值不是 0"
-    assert 'if [ "$RUN_MOCK_AGENTS" = "1" ]; then' in entrypoint_text, "Agent 启动循环没有 RUN_MOCK_AGENTS 开关"
-    assert entrypoint_text.count("RUN_MOCK_AGENTS") >= 3, "RUN_MOCK_AGENTS 只在赋值处出现，开关大概率被删了"
+    旧断言（RUN_MOCK_AGENTS 默认 0 + 开关包住循环）随裁决一起作废；
+    新契约是更硬的：整个 entrypoint 里不允许存在 agent 启动路径。
+    """
+    assert "RUN_MOCK_AGENTS=" not in entrypoint_text, "RUN_MOCK_AGENTS 开关应该已删除（只允许出现在历史注释里）"
+    assert re.search(r'^[ \t]*start_proc "agent-', entrypoint_text, re.MULTILINE) is None, \
+        "entrypoint 仍在起 agent 进程"
+    code_only = "\n".join(line for line in _lines(REPO / "deploy/allinone/entrypoint.sh") if not line.strip().startswith("#"))
+    assert "iqe_agents." not in code_only, "非注释代码里还在引用 iqe_agents——镜像里已经没有这个包了"
 
 
 def test_entrypoint_reads_mode_list_from_bus_queues(entrypoint_text: str) -> None:
-    """进程清单只能有 bus-queues.json 这一份来源，抄第二份必然漂移。"""
+    """进程清单只能有 bus-queues.json 这一份来源，抄第二份必然漂移。
+    2026-12-08 起读方换成编排层自己的 bus_config（镜像里不再有 iqe_agents 可 import）。"""
     assert "mode_keys()" in entrypoint_text, "entrypoint 不再从 bus_config 读 mode 清单"
+    assert "from iqe_orchestrator.common import bus_config" in entrypoint_text, \
+        "mode 清单还在从 iqe_agents 的 bus_config 读——那个包已不进镜像"
     code_only = "\n".join(
         line for line in _lines(REPO / "deploy/allinone/entrypoint.sh")
         if not line.strip().startswith("#")
@@ -186,18 +190,21 @@ def dockerfile_text() -> str:
     return p.read_text(encoding="utf-8")
 
 
-def test_allinone_image_ships_agents_and_bigscreen(dockerfile_text: str) -> None:
-    """RUN_MOCK_AGENTS=1 的前提是镜像里 import 得到 iqe_agents；大屏页必须烘进镜像。
+@pytest.mark.parametrize("dockerfile", ["Dockerfile", "deploy/allinone/Dockerfile"])
+def test_images_exclude_agents_and_ship_bigscreen(dockerfile: str) -> None:
+    """2026-12-08 收口：两个编排层镜像都不再安装 agents（消费端是外部服务）；
+    大屏页必须烘进镜像——线上没有仓库根目录，bigscreen_dist 是唯一命中路径。
 
-    2026-11-30 develop 把 Agent 从镜像里删了（去 Agent 打包），2026-12-01 合并时的裁决是
-    "装但默认不起"：行为与不含 Agent 的镜像一致，要演示才起进程。
+    历史：2026-11-30 develop 首次「去 Agent 打包」；2026-12-01 合并短暂回装
+    （装但默认不起，RUN_MOCK_AGENTS 开关）；2026-12-08 用户终裁：不打入。
     """
-    assert re.search(r"^COPY agents/src", dockerfile_text, re.MULTILINE), "镜像不再安装 agents 代码"
-    assert re.search(r"pip install.*\./agents", dockerfile_text), "pip install 没带上 ./agents"
+    text = _text(dockerfile)
+    assert re.search(r"^COPY agents/", text, re.MULTILINE) is None, f"{dockerfile} 仍在拷装 agents"
+    assert re.search(r"pip install[^\n]*\./agents", text) is None, f"{dockerfile} 的 pip install 还带着 ./agents"
     assert (
-        re.search(r"^COPY bigscreen3d\s+./orchestrator/src/iqe_orchestrator/bigscreen_dist", dockerfile_text, re.MULTILINE)
+        re.search(r"^COPY bigscreen3d\s+./orchestrator/src/iqe_orchestrator/bigscreen_dist", text, re.MULTILINE)
         is not None
-    ), "3D 大屏静态页没烘进镜像，线上 /bigscreen3d/ 会 404"
+    ), f"{dockerfile} 的 3D 大屏静态页没烘进镜像，线上 /bigscreen3d/ 会 404"
 
 
 # ---------------------------------------------------------------- 构建指纹接线

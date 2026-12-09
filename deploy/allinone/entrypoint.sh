@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# 全自包含演示镜像的入口：Postgres → RabbitMQ（vhost/账号）→ 编排层 →（可选）12 个 mock Agent。
+# 全自包含演示镜像的入口：Postgres → RabbitMQ（vhost/账号）→ 编排层。消费端不在本镜像（见第 4 节）。
 #
 # 设计取舍：
 # - PG / RabbitMQ 用系统包自带的守护方式起（pg_ctlcluster / rabbitmq-server -detached），
 #   不引入 supervisord；进程少、日志直接落文件，排障时 docker exec 一看就懂。
 # - 拓扑（4 exchange + 27 队列 = 12 命令 + 12 回程 + 1 DLQ，另 2 条审计镜像队列）由编排层声明；
 #   per-mode 账号（ci_agent_<stage>_<mode>）永远建齐——外部真实 Agent 要用，与本地起不起 mock 无关。
-# - **Agent 进程默认不起**（RUN_MOCK_AGENTS=0，2026-11-30 的决定：业务自主对接，mock 不能抢真团队的命令）。
-#   演示/验收要容器内自证全链路时设 RUN_MOCK_AGENTS=1，容器里就起 12 个按 mode 拆分的 mock Agent。
-# - python 进程（编排层 1 个，加上可选的 12 个 Agent）统一用 appuser(10001) 跑，
+# - **本镜像不含 agent 代码、不起 agent 进程**（2026-12-08 收口：消费端不打入编排层服务）。
+#   q.agent.* 没人消费时，扫描/巡检案件会停在「等待补料」；要跑消费闭环，外部起 agent 服务
+#   （用仓库 agents/ 单独构建，连同一个 broker 即可——13 个账号星型权限照建）。
+# - python 进程只有编排层 1 个，用 appuser(10001) 跑，
 #   PG/MQ 用各自的系统用户。
 set -euo pipefail
 
@@ -22,24 +23,23 @@ MGMT_PORT="${MGMT_PORT:-15672}"
 # vhost 名就是 ci：AMQP URI amqp://user:pw@host/ci 里的路径首段是分隔符，
 # 带斜杠的 "/ci" 是另一个 vhost 名字（不存在）。rabbitmqctl -p 要用不带斜杠的这个。
 VHOST="${MQ_VHOST:-ci}"
-# 进程清单 = bus-queues.json 的 modes 表（12 个 mode，一 mode 一进程一队列一账号），每行 "mode_key:port"。
-# 镜像里不能抄第二份清单：抄了就必然出现「编排层认识新 mode、entrypoint 没起这个进程」，
-# 而 allinone 是单容器，缺进程不会报错，只会让命令在队列里过夜。
+# 账号/队列清单 = bus-queues.json 的 modes 表（12 个 mode，一 mode 一队列一账号；进程不在本容器里），每行 "mode_key:port"。
+# 镜像里不能抄第二份清单：抄了就必然出现「编排层认识新 mode、账号没建对」，
+# 现象是外部 Agent 连上来第一步 passive 声明 403 ACCESS_REFUSED。
 MODES=()
 while IFS=: read -r _mk _port; do
   [ -n "${_mk:-}" ] && MODES+=("$_mk:$_port")
 done < <("$PYTHON" - <<'PY'
-from iqe_agents.common import bus_config
+from iqe_orchestrator.common import bus_config
 
 for _k in bus_config.mode_keys():
     print(f"{_k}:{bus_config.mode(_k).get('http_port')}")
 PY
 )
-# 默认 0：容器只跑编排层，q.agent.* 留给外部真实 Agent 消费（业务自主对接）。
-# 设 1 时镜像里的 12 个 mock Agent 会起来把链路跑通——演示、冒烟、上线自证用这个。
-RUN_MOCK_AGENTS="${RUN_MOCK_AGENTS:-0}"
-if [ "$RUN_MOCK_AGENTS" = "1" ] && [ ${#MODES[@]} -eq 0 ]; then
-  die "读不到 mode 清单：镜像里的 bus-queues.json 没有 modes 表（打镜像时代码不对）"
+# port 列今天只剩排障可读性（容器内不再起 agent 进程）；账号名仍按 stage/mode 拆。
+if [ ${#MODES[@]} -eq 0 ]; then
+  printf '[entrypoint] FATAL: 读不到 mode 清单：镜像里的 bus-queues.json 没有 modes 表（打镜像时代码不对）\n'
+  exit 1
 fi
 
 log() { printf '[entrypoint] %s\n' "$*"; }
@@ -215,34 +215,13 @@ done
 curl -fsS -m 2 "http://127.0.0.1:${HTTP_PORT}/readyz" >/dev/null 2>&1 \
   || die "编排层 /readyz 未就绪（拓扑没声明成功）"
 
-# ------------------------------------------------------------------ 4) 12 个 mock Agent（默认不起）
-# 端口取自 bus-queues.json（8101..8112），与 scripts/run_local.sh 同源，不再各写一份。
-if [ "$RUN_MOCK_AGENTS" = "1" ]; then
-  for entry in "${MODES[@]}"; do
-    mk="${entry%%:*}"; port="${entry##*:}"
-    stage="${mk%%.*}"; mode="${mk#*.}"
-    start_proc "agent-$mk" "iqe_agents.$stage.main" "$(amqp "ci_agent_${stage}_${mode}")" "$port" "agent-$mk" "$mode"
-  done
-
-  for entry in "${MODES[@]}"; do
-    mk="${entry%%:*}"; port="${entry##*:}"
-    for _ in $(seq 1 60); do
-      curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1 && break
-      sleep 1
-    done
-    # 端口没起来说明该 Agent 已经死了（常见原因：口令不对 / 账号没有那条队列的权限 / 队列不存在），必须 fail-fast
-    curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1 \
-      || die "agent-$mk /healthz(:$port) 未就绪"
-  done
-  log "RUN_MOCK_AGENTS=1：${#MODES[@]} 个 mock Agent 已就绪（q.agent.* 的消费者是容器内 mock，别与真实团队并存）"
-fi
+# ------------------------------------------------------------------ 4) 消费端说明（本镜像不含 agent，2026-12-08 收口）
+# 历史上这里有个 RUN_MOCK_AGENTS 开关，开着时起 12 个 mock；用户口径：消费端不需要打入编排层服务。
+# 现在 q.agent.* 的消费者只有外部 agent 服务（agents/ 单独构建，用 ci_agent_<stage>_<mode>
+# 账号连本容器 :5672，星型权限已配好）。没人消费时扫描/巡检案件停在「等待补料」，这是状态不是故障。
 log "全部就绪：UI http://127.0.0.1:${HTTP_PORT}/ · MQ 管理台 :15672（ci_integration / \$CI_DEMO_PASS；guest 已废）· PG :5432"
-if [ "$RUN_MOCK_AGENTS" = "1" ]; then
-  log "Agent：容器内 12 个 mock（RUN_MOCK_AGENTS=1）。演示链路完整，但真实团队的 Agent 不能再连同一个 broker。"
-else
-  log "Agent：未启动（RUN_MOCK_AGENTS=0，默认）。q.agent.* 由外部 Agent 进程消费；未接入前，扫描案件会停在 blocked（等待补料）。"
-fi
-log "跑一次演示扫描：curl -s -XPOST localhost:${HTTP_PORT}/api/scan -H 'content-type: application/json' -d '{\"scenario\":\"new_failure\",\"wait\":true}'"
+log "消费端：不在本镜像（13 个 ci_agent_* 账号已建好，等外部 agent 接入）。未接入前，扫描/巡检案件会停在 blocked（等待补料）。"
+log "跑一次演示扫描（出案件与台账，任务等外部消费）：curl -s -XPOST localhost:${HTTP_PORT}/api/scan -H 'content-type: application/json' -d '{}'"
 
 # ------------------------------------------------------------------ 5) 前台守候
 tail -n +1 -F "$LOG_DIR"/*.log &
