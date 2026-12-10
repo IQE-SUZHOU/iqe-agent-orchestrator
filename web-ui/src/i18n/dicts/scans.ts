@@ -127,10 +127,10 @@ const dict = {
     en: "Up to 20 entries. With an environment selected, path names are enough (its credentials are attached on dispatch); without one, enter full URLs.",
   },
   "scans.dispatchAddresses": { zh: "③ 下发地址与构建号", en: "③ Dispatch addresses & build" },
-  "scans.buildPlaceholder": { zh: "构建号（留空=扫描）", en: "Build no. (empty = scan)" },
+  "scans.buildPlaceholder": { zh: "构建号（正整数或 auto）", en: "Build no. (number or auto)" },
   "scans.watchNote": {
-    zh: "构建号留空 = 按回看窗口扫描；填数字 = 盯这个构建；填 auto = 盯最新构建。盯构建的计划只能有 1 条地址：job 还在跑就按策略继续复查，跑完自动停。",
-    en: "Empty build = scan the lookback window; a number = watch that build; \"auto\" = watch the latest build. A watch plan takes exactly 1 address: it keeps rechecking per policy while the job runs, then stops itself when done.",
+    zh: "填数字 = 盯这个构建；填 auto = 盯最新构建。job 还在跑就按策略继续复查，跑完自动停这条计划。",
+    en: "A number = watch that build; \"auto\" = watch the latest build. It keeps rechecking per policy while the job runs, then stops the plan itself when done.",
   },
   "scans.unresolvedShort": {
     zh: "拼不出地址：选个环境，或改成完整 URL",
@@ -147,6 +147,21 @@ const dict = {
   "scans.watchExclusive": {
     zh: "盯构建（watch）计划只能有 1 条地址，不能和窗口扫描条目混在一起",
     en: "A watch plan can only have 1 address; it cannot mix with window-scan entries",
+  },
+  "scans.planKind": { zh: "类型", en: "Type" },
+  "scans.kindClassic": { zh: "传统巡检", en: "Classic scan" },
+  "scans.kindTriager": { zh: "triager（盯构建）", en: "triager (watch build)" },
+  "scans.kindClassicNote": {
+    zh: "按回看窗口扫描各地址的新构建，可同时盯多条地址。",
+    en: "Scans each address for new builds in the lookback window; multiple entries allowed.",
+  },
+  "scans.kindTriagerNote": {
+    zh: "盯一个构建直到跑完（building=false 自动停计划）；一个计划只能填 1 条地址 + 构建号（数字或 auto）。",
+    en: "Watches one build until it finishes (plan auto-stops when building=false); exactly 1 address plus its build number (a number or auto).",
+  },
+  "scans.needBuildToken": {
+    zh: "「{name}」还要填构建号（正整数或 auto）",
+    en: "Build number still required for \"{name}\" (positive integer or auto)",
   },
 
   /* ── 表单：策略参数 ── */

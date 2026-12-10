@@ -156,6 +156,14 @@ const fAt = ref("");
 const fCron = ref("30 9 * * 1-5");
 const fLookback = ref("24h");
 const fEnabled = ref(true);
+/** 计划类型（分类只影响表单形态，后端仍按 build 有无分流）：
+ *  classic=传统巡检（窗口扫描，可多条）；triager=盯构建（1 条地址 + 必填构建号）。 */
+const fKind = ref<"classic" | "triager">("classic");
+
+watch(fKind, (k) => {
+  // 切回传统：清掉构建号输入，避免带着没看见的 watch 值保存
+  if (k === "classic") fBuild.value = {};
+});
 
 const selectedPipelines = computed(() => {
   const manual = fManual.value
@@ -197,12 +205,14 @@ function openCreate() {
   fCron.value = "30 9 * * 1-5";
   fLookback.value = "24h";
   fEnabled.value = true;
+  fKind.value = "classic";
   formOpen.value = true;
 }
 
 function openEdit(p: InspectionPlan) {
   editingId.value = p.plan_id;
   fName.value = p.name;
+  fKind.value = p.watched ? "triager" : "classic";
   // 条目形状 {url, build?, env_id?}：带环境的还原成芯片名（重新按环境解析地址），
   // 手填 URL 的进手填框；build 回填到对应行的构建号输入。
   fEnvId.value = null;
@@ -484,13 +494,15 @@ watch(fEnvId, () => {
 });
 
 /** 保存形状：条目 {url, build?, env_id?}，url 必须有（手填 URL 原样；名字按环境/Jenkins 清单解析）。
- *  构建号输入：空=窗口扫描；数字/watch；"auto"=盯最新。watch 条目一个计划只能有 1 条，
- *  且不能与扫描条目混排——客户端先挡，后端 parse_plan_entry 再兜底 422。 */
+ *  类型分类在表单侧收敛：传统 = 全部条目 build 留空（窗口扫描，可多条）；
+ *  triager = 恰好 1 条地址且构建号必填（数字/watch；"auto"=盯最新）。
+ *  后端仍按 build 有无分流（parse_plan_entry 兜底 422）。 */
 const planEntryDraft = computed<{ items: InspectionPipelineItem[]; problems: string[] }>(() => {
   const items: InspectionPipelineItem[] = [];
   const problems: string[] = [];
   const seen = new Set<string>();
   let watchCount = 0;
+  const kind = fKind.value;
   for (const name of selectedPipelines.value) {
     const url = resolveUrl(name, fEnvId.value, pipelines.value);
     if (!url) {
@@ -499,7 +511,11 @@ const planEntryDraft = computed<{ items: InspectionPipelineItem[]; problems: str
     }
     let build: number | "auto" | undefined;
     const token = (fBuild.value[name] ?? "").trim();
-    if (token) {
+    if (kind === "triager") {
+      if (!token) {
+        problems.push(t("scans.needBuildToken", { name }));
+        continue;
+      }
       if (/^auto$/i.test(token)) build = "auto";
       else if (/^\d+$/.test(token) && Number(token) >= 1) build = Number(token);
       else {
@@ -754,6 +770,32 @@ onBeforeUnmount(() => {
         <input v-model="fName" class="input" :placeholder="t('scans.namePlaceholder')" maxlength="80" />
       </div>
 
+      <!-- 计划分类：传统（窗口扫描，可多条）/ triager（盯一个构建，自动停） -->
+      <div class="field column">
+        <span class="field-label">{{ t("scans.planKind") }}</span>
+        <div class="chips">
+          <button
+            class="chip"
+            type="button"
+            :aria-pressed="fKind === 'classic'"
+            @click="fKind = 'classic'"
+          >
+            {{ t("scans.kindClassic") }}
+          </button>
+          <button
+            class="chip"
+            type="button"
+            :aria-pressed="fKind === 'triager'"
+            @click="fKind = 'triager'"
+          >
+            {{ t("scans.kindTriager") }}
+          </button>
+        </div>
+        <span class="field-note">
+          {{ fKind === "classic" ? t("scans.kindClassicNote") : t("scans.kindTriagerNote") }}
+        </span>
+      </div>
+
       <!-- ① Jenkins 环境：下拉选已有 + 内联新建子表单 + 连通性测试（三层的第一层） -->
       <div class="field column">
         <span class="field-label">{{ t("scans.jenkinsEnv") }}</span>
@@ -840,6 +882,7 @@ onBeforeUnmount(() => {
                 {{ pipelineAddress(name) || t("scans.unresolvedShort") }}
               </span>
               <input
+                v-if="fKind === 'triager'"
                 v-model="fBuild[name]"
                 class="input build"
                 :placeholder="t('scans.buildPlaceholder')"
@@ -847,7 +890,7 @@ onBeforeUnmount(() => {
               />
             </li>
           </ul>
-          <span class="field-note">{{ t("scans.watchNote") }}</span>
+          <span v-if="fKind === 'triager'" class="field-note">{{ t("scans.watchNote") }}</span>
           <p v-if="planEntryDraft.problems.length" class="build-err">
             {{ planEntryDraft.problems.join(", ") }}
           </p>
