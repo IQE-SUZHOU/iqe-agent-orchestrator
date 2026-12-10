@@ -25,6 +25,14 @@ const dict = {
   "checkpoints.tabWaiting": { zh: "待复核", en: "Waiting" },
   "checkpoints.tabAll": { zh: "全部", en: "All" },
   "checkpoints.emptyPauses": { zh: "暂无暂停记录", en: "No pause records" },
+  "checkpoints.emptyPausesTask": {
+    zh: "该任务暂无暂停记录",
+    en: "No pauses recorded for this task",
+  },
+  "checkpoints.histTip": {
+    zh: "在 {step} 前曾暂停 ×{n} · 最近 {time} · {action}",
+    en: "Paused ×{n} before {step} · last {time} · {action}",
+  },
   "checkpoints.pauseDesc": {
     zh: "{mode} · 第 {attempt} 次尝试 · 暂停 {time}",
     en: "{mode} · attempt {attempt} · paused {time}",
