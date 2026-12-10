@@ -418,3 +418,22 @@ NFS 上持久化带过来的。新一轮部署之后 DLQ 没有新增，不用�
 
 `MODE=restore CONFIRM=yes BRANCH=develop bash deploy/deploy_allinone.sh`
 （按 `deploy/.allinone_prev` 恢复形态 A 的副本数）。**别去动 30099**，它从形态 B 上线起就没有后端。
+
+---
+
+## 追加记（2026-12-08）：本文的 mock 消费端口径已被新一轮裁决取代
+
+本文 §5.4 与 L13 的结论（「巡检依赖消费者，`30-allinone.yaml` 必须显式 `RUN_MOCK_AGENTS=1`」）
+在当天是线上实测出来的真话，但当天晚些时候用户终裁推翻了它的处置方式：**mock 消费端不需要
+打入编排层服务**。落地为：
+
+* 两个编排层镜像（根 `Dockerfile` 与 `deploy/allinone/Dockerfile`）都不再安装 `agents`；
+* `entrypoint.sh` 的 mock 启动循环与 `RUN_MOCK_AGENTS` 开关删除；mode/账号清单改从
+  `iqe_orchestrator.common.bus_config` 读（13 账号星型权限照建，供外部 agent 用）；
+* `30-allinone.yaml` 删 env；`30-allinone` 起没人消费时案件停在 `blocked`（等待补料）——
+  §5.4 描述的「blocked + timeout」现象现在是**预期状态**而不是待修故障；
+* 静态守门测试同步换契约（`test_deploy_scripts_static.py`：禁止 agent 启动路径、
+  禁止镜像拷装 agents）；`build_image.sh` 镜像内自检去掉 `iqe_agents` 依赖。
+
+「没有消费者时该报 no_consumer 归因」这条 L13 遗留依然有效，只是优先级降了。
+当前口径看 [deploy/allinone/README.md](../deploy/allinone/README.md) §1/§5。

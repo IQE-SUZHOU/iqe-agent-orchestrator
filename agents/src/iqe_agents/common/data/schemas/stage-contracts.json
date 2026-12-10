@@ -678,6 +678,8 @@
               "duplicate_ticket",
               "wrong_owner",
               "mock_reject",
+              "mock_observe_only",
+              "mock_no_db",
               "loop_exhausted"
             ]
           },
@@ -1076,8 +1078,7 @@
       "output": {
         "required": [
           "task_id",
-          "mode",
-          "is_regression"
+          "mode"
         ],
         "properties": {
           "task_id": {
@@ -1988,6 +1989,8 @@
                 "duplicate_ticket",
                 "wrong_owner",
                 "mock_reject",
+                "mock_observe_only",
+                "mock_no_db",
                 "loop_exhausted"
               ]
             },
@@ -2126,13 +2129,6 @@
               "type": "array",
               "maxItems": 20
             },
-            "decision": {
-              "enum": [
-                "internal",
-                "external",
-                "none"
-              ]
-            },
             "gate": {
               "enum": [
                 "gate1",
@@ -2162,6 +2158,8 @@
                 "duplicate_ticket",
                 "wrong_owner",
                 "mock_reject",
+                "mock_observe_only",
+                "mock_no_db",
                 "loop_exhausted"
               ]
             },
@@ -2183,7 +2181,6 @@
           },
           "required": [
             "checks",
-            "decision",
             "gate",
             "notes",
             "quality_scores",
@@ -2302,13 +2299,6 @@
               "type": "array",
               "maxItems": 20
             },
-            "decision": {
-              "enum": [
-                "internal",
-                "external",
-                "none"
-              ]
-            },
             "gate": {
               "enum": [
                 "gate1",
@@ -2338,6 +2328,8 @@
                 "duplicate_ticket",
                 "wrong_owner",
                 "mock_reject",
+                "mock_observe_only",
+                "mock_no_db",
                 "loop_exhausted"
               ]
             },
@@ -2359,7 +2351,6 @@
           },
           "required": [
             "checks",
-            "decision",
             "gate",
             "notes",
             "quality_scores",
@@ -2875,9 +2866,6 @@
               ],
               "maxLength": 64
             },
-            "bisected": {
-              "type": "boolean"
-            },
             "candidates": {
               "type": "array",
               "maxItems": 20
@@ -2892,44 +2880,6 @@
             "evidence": {
               "type": "array",
               "maxItems": 30
-            },
-            "guilty_patch": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "properties": {
-                "commit": {
-                  "type": "string",
-                  "maxLength": 64
-                },
-                "pr": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "maxLength": 64
-                },
-                "author": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "maxLength": 64
-                },
-                "confidence": {
-                  "type": "number",
-                  "minimum": 0,
-                  "maximum": 1
-                },
-                "rationale": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "maxLength": 500
-                }
-              }
             },
             "is_regression": {
               "type": [
@@ -2953,11 +2903,9 @@
           },
           "required": [
             "baseline",
-            "bisected",
             "candidates",
             "change_window",
             "evidence",
-            "guilty_patch",
             "is_regression",
             "mode",
             "notes",
@@ -3111,12 +3059,6 @@
                 }
               }
             },
-            "is_regression": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "mode": {
               "enum": [
                 "check",
@@ -3138,7 +3080,6 @@
             "change_window",
             "evidence",
             "guilty_patch",
-            "is_regression",
             "mode",
             "notes",
             "task_id"

@@ -4,6 +4,7 @@ const dict = {
   "nav.chat": { zh: "助手", en: "Assistant" },
   "nav.dashboard": { zh: "工作台", en: "Workbench" },
   "nav.tasks": { zh: "任务", en: "Tasks" },
+  "nav.checkpoints": { zh: "检查点与暂停", en: "Checkpoints & pauses" },
   "nav.plans": { zh: "计划", en: "Plans" },
   "nav.scans": { zh: "巡检", en: "Inspections" },
   "nav.reports": { zh: "日报", en: "Daily report" },

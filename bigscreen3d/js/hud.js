@@ -191,6 +191,8 @@ export class Hud {
     $("kpi-cases").textContent = live ? fmt(sim.activeCases) : sim.activeCases;
     $("kpi-cases").title = t(live ? "tip.casesLive" : "tip.casesSim");
 
+    this._canvas(sim);
+
     // 仪表条的分母跟着真实量程走：后端累计值很大，固定 /24 会让所有条常年顶满
     const depths = NODES.map((n) => { const d = live ? sim.nodes[n.id].depth : sim.nodes[n.id].inQueue.length; return d == null ? 0 : d; });
     const outs = NODES.map((n) => sim.nodes[n.id].outCount || 0);
@@ -227,6 +229,101 @@ export class Hud {
       const estimated = live && st.status === "processing" && st.progressReal == null;
       $("drawer-status").textContent = `${STATUS_TEXT[st.status] || st.status}${estimated ? t("drawer.progressNoTruth") : ""}`;
       this.paintBroker(this.selected);
+    }
+  }
+
+  /**
+   * 画布联动（doc 03）：生效发布版本的 DAG 缩略 + 每节点近 24h 流转徽标。
+   * sim.workflow = snapshot.workflow（null = 没有生效画布，面板隐藏，不硬造）。
+   * update() 每帧都调：内容签名没变就不重建 SVG。
+   */
+  _canvas(sim) {
+    const panel = $("canvas-panel");
+    const wf = sim.workflow;
+    if (!wf || !Array.isArray(wf.nodes) || !wf.nodes.length) {
+      panel.classList.add("hidden");
+      this._canvasSig = "";
+      return;
+    }
+    const sig = JSON.stringify([
+      wf.version, wf.sha, wf.takeover, wf.running_tasks,
+      wf.nodes.map((n) => [n.id, n.done24, n.blocked24, n.late24, n.inflight]),
+      wf.edges.map((e) => [e.from, e.to, e.kind]),
+    ]);
+    if (sig === this._canvasSig) return;
+    this._canvasSig = sig;
+
+    panel.classList.remove("hidden");
+    const stamp = wf.takeover === false ? t("canvas.off", { v: wf.version }) : t("canvas.watermark", { v: wf.version });
+    $("canvas-watermark").textContent = `${stamp} · ${t("canvas.running", { n: wf.running_tasks ?? 0 })}`;
+
+    const svg = $("canvas-map");
+    const NS = "http://www.w3.org/2000/svg";
+    svg.replaceChildren();
+    const W = 150;
+    const H = 46;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const byId = new Map();
+    for (const n of wf.nodes) {
+      const x = Number(n.x) || 0;
+      const y = Number(n.y) || 0;
+      byId.set(String(n.id), { ...n, x, y });
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x + W);
+      maxY = Math.max(maxY, y + H);
+    }
+    if (!Number.isFinite(minX)) return;
+    svg.setAttribute("viewBox", `${minX - 24} ${minY - 20} ${maxX - minX + 48} ${maxY - minY + 40}`);
+
+    const cy = (n) => n.y + H / 2;
+    // 先画线再画节点：节点盖住线头，缩略图才干净
+    for (const e of wf.edges || []) {
+      const a = byId.get(String(e.from));
+      const b = byId.get(String(e.to));
+      if (!a || !b) continue;
+      const line = document.createElementNS(NS, "line");
+      line.setAttribute("x1", a.x + W);
+      line.setAttribute("y1", cy(a));
+      line.setAttribute("x2", b.x);
+      line.setAttribute("y2", cy(b));
+      line.setAttribute("class", `ce ${e.kind === "jump" ? "jump" : "fwd"}`);
+      svg.appendChild(line);
+    }
+    for (const n of byId.values()) {
+      const state = n.blocked24 > 0 ? "blocked" : n.inflight > 0 ? "run" : n.done24 > 0 ? "done" : "idle";
+      const g = document.createElementNS(NS, "g");
+      g.setAttribute("class", `cn ${state}`);
+      const title = document.createElementNS(NS, "title");
+      title.textContent = `${n.mode} · done ${n.done24} · blocked ${n.blocked24} · run ${n.inflight} · avg ${fmt(n.avg_ms)}ms`;
+      g.appendChild(title);
+      const rect = document.createElementNS(NS, "rect");
+      rect.setAttribute("x", n.x);
+      rect.setAttribute("y", n.y);
+      rect.setAttribute("width", W);
+      rect.setAttribute("height", H);
+      rect.setAttribute("rx", 8);
+      g.appendChild(rect);
+      const label = document.createElementNS(NS, "text");
+      label.setAttribute("x", n.x + 8);
+      label.setAttribute("y", n.y + 19);
+      label.setAttribute("class", "cn-label");
+      label.textContent = String(n.mode || n.id).split(".").slice(-1)[0];
+      g.appendChild(label);
+      const badges = document.createElementNS(NS, "text");
+      badges.setAttribute("x", n.x + 8);
+      badges.setAttribute("y", n.y + 37);
+      badges.setAttribute("class", "cn-badges");
+      badges.textContent = [
+        n.done24 ? `✓${n.done24}` : "",
+        n.blocked24 ? `✕${n.blocked24}` : "",
+        n.inflight ? `▶${n.inflight}` : "",
+      ].filter(Boolean).join("  ") || "·";
+      g.appendChild(badges);
+      svg.appendChild(g);
     }
   }
 }

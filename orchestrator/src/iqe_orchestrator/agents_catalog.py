@@ -894,6 +894,8 @@ def validate_draft(draft: Any) -> list[dict]:
             )
             continue
         used[(src, branch)] = dst
+        if edge.get("kind") == "jump":
+            continue  # 回炉边不参与禁环：回炉本来就该指回更早的节点（编译层再查方向）
         order.setdefault(src, []).append(dst)
 
     cycle = _has_cycle(order)
@@ -923,6 +925,8 @@ def normalize_draft(draft: dict, *, key: str, source: str) -> dict:
                         "op": b.get("op", "exists"),
                         "value": b.get("value", ""),
                         "fallback": bool(b.get("fallback")),
+                        **({"set_status": b["set_status"]} if b.get("set_status") else {}),
+                        **({"max_loops": b["max_loops"]} if b.get("max_loops") is not None else {}),
                     }
                     for b in (node.get("branches") or [])
                     if isinstance(b, dict)
@@ -935,6 +939,7 @@ def normalize_draft(draft: dict, *, key: str, source: str) -> dict:
             "from": e.get("from"),
             "branch": e.get("branch"),
             "to": e.get("to"),
+            **({"kind": e["kind"]} if e.get("kind") else {}),
         }
         for i, e in enumerate(edges)
         if isinstance(e, dict)

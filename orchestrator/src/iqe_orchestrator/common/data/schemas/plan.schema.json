@@ -8,7 +8,7 @@
   "properties": {
     "plan_id": { "type": "string", "pattern": "^[0-9A-Z]{26}$" },
     "version": { "const": 1 },
-    "source": { "enum": ["workflow", "llm"] },
+    "source": { "enum": ["workflow", "llm", "canvas"] },
     "workflow_key": { "type": ["string", "null"], "maxLength": 64 },
     "degraded": { "type": "boolean", "default": false },
     "created_at": { "type": "string", "format": "date-time" },

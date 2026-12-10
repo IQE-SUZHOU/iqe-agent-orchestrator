@@ -132,6 +132,29 @@ class DB:
             )
             return row is not None
 
+    async def cached_result(self, key: str) -> dict | None:
+        """本地缓存的完整 result envelope（agents migrations/002）；没有则 None。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("select result from msg_dedup where dedup_key=$1", key)
+        return row["result"] if row else None
+
+    async def remember_result(self, key: str, result: dict) -> None:
+        """执行完先落结果再 publish；崩溃窗口内重投凭它重发。"""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "update msg_dedup set result=$2::jsonb where dedup_key=$1",
+                key,
+                json.dumps(result, ensure_ascii=False),
+            )
+
+    async def stage_output_by_key(self, key: str) -> dict | None:
+        """迁移前旧数据兜底：从编排层 stage_runs 的 done 行取 output 重建 result。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select output from stage_runs where idempotency_key=$1 and status='done'", key
+            )
+        return row["output"] if row else None
+
     # ---------- 证据 ----------
     async def save_evidence(
         self,
@@ -293,6 +316,151 @@ class DB:
             )
         return [dict(r) for r in rows]
 
+    # ---------- 评审暂停（per-task 断点 + 暂停台账；见 migrations/008_review_pauses.sql） ----------
+    async def add_breakpoint(self, task_id: str, step_id: str) -> None:
+        """下断点，幂等 upsert。"""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "insert into review_breakpoints(task_id, step_id) values($1,$2) "
+                "on conflict (task_id, step_id) do nothing",
+                task_id,
+                step_id,
+            )
+
+    async def get_breakpoint(self, task_id: str, step_id: str) -> dict | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select * from review_breakpoints where task_id=$1 and step_id=$2",
+                task_id,
+                step_id,
+            )
+        return dict(row) if row else None
+
+    async def list_breakpoints(self, task_id: str | None = None) -> list[dict]:
+        async with self.pool.acquire() as conn:
+            if task_id is None:
+                rows = await conn.fetch(
+                    "select * from review_breakpoints order by created_at"
+                )
+            else:
+                rows = await conn.fetch(
+                    "select * from review_breakpoints where task_id=$1 "
+                    "order by created_at",
+                    task_id,
+                )
+        return [dict(r) for r in rows]
+
+    async def delete_breakpoint(self, task_id: str, step_id: str) -> bool:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "delete from review_breakpoints where task_id=$1 and step_id=$2 "
+                "returning task_id",
+                task_id,
+                step_id,
+            )
+        return row is not None
+
+    async def create_pause(
+        self,
+        *,
+        pause_id: str,
+        task_id: str,
+        gen: int,
+        step_id: str,
+        attempt: int,
+        mode: str,
+        agent_output: dict,
+    ) -> None:
+        """重入不覆盖已有 decision/status（唯一键 task_id,gen,step_id,attempt）。"""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """insert into review_pauses(pause_id, task_id, gen, step_id, attempt,
+                                             mode, agent_output)
+                   values($1,$2,$3,$4,$5,$6,$7::jsonb)
+                   on conflict (task_id, gen, step_id, attempt) do nothing""",
+                pause_id,
+                task_id,
+                gen,
+                step_id,
+                attempt,
+                mode,
+                json.dumps(agent_output, ensure_ascii=False),
+            )
+
+    async def get_pause(self, pause_id: str) -> dict | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select * from review_pauses where pause_id=$1", pause_id
+            )
+        return dict(row) if row else None
+
+    async def list_pauses(
+        self, status: str | None = None, limit: int = 50
+    ) -> list[dict]:
+        async with self.pool.acquire() as conn:
+            if status is None:
+                rows = await conn.fetch(
+                    "select * from review_pauses order by created_at desc "
+                    "limit $1",
+                    limit,
+                )
+            else:
+                rows = await conn.fetch(
+                    "select * from review_pauses where status=$1 "
+                    "order by created_at desc limit $2",
+                    status,
+                    limit,
+                )
+        return [dict(r) for r in rows]
+
+    async def list_pauses_by_task(self, task_id: str, limit: int = 200) -> list[dict]:
+        """A5 交叉视图（doc 16 §3.2）：某 task 的全部暂停行（含历史 gen），旧→新。
+
+        checkpoint_id 不在这张表——业务表只存引用关联，快照链从 checkpointer 读。
+        """
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "select * from review_pauses where task_id=$1 "
+                "order by created_at, pause_id limit $2",
+                task_id,
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+    async def pause_waiting_stats(self) -> tuple[int, float]:
+        """(waiting 行数, 最老 waiting 行距現在秒数)；无等待时 (0, 0.0)。
+
+        供 /metrics 暴露 gauge；直接库测避免进程内计数在重启/多副本下漂移。
+        """
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select count(*)::int as n, "
+                "extract(epoch from (now() - min(created_at)))::float8 as oldest "
+                "from review_pauses where status='waiting'"
+            )
+        n = int(row["n"] or 0)
+        return n, float(row["oldest"]) if row["oldest"] is not None else 0.0
+
+    async def claim_pause(self, pause_id: str, decision: dict) -> bool:
+        """原子 waiting→resuming，decision 落库后不可变；并发只有一个能赢。"""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "update review_pauses set status='resuming', decision=$2::jsonb, "
+                "decided_at=now() where pause_id=$1 and status='waiting' "
+                "returning pause_id",
+                pause_id,
+                json.dumps(decision, ensure_ascii=False),
+            )
+        return row is not None
+
+    async def finish_pause(self, pause_id: str) -> None:
+        """业务写入完成后 resuming→done。"""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "update review_pauses set status='done' "
+                "where pause_id=$1 and status='resuming'",
+                pause_id,
+            )
 
     # ---------- stage_runs（编排层唯一写者） ----------
     async def stage_run_open(
@@ -841,6 +1009,24 @@ class DB:
                 key,
             )
         return dict(row) if row else None
+
+    async def workflow_deactivate(self, *, key: str, actor: str | None = None) -> int:
+        """撤下画布接管：当前 active 版本转 retired（版本保留，可再 activate 回来）。
+
+        返回被撤下的版本号；没有 active 时返回 0。撤下后新任务回落 registry/builtin 链路。
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "update workflow_revisions set active=false, status='retired', "
+                "actor=coalesce($2, actor) where key=$1 and active returning version",
+                key,
+                actor,
+            )
+            if row:
+                await conn.execute(
+                    "update workflows set enabled=false, updated_at=now() where key=$1", key
+                )
+        return int(row["version"]) if row else 0
 
     async def workflow_revision(self, key: str, version: int) -> dict | None:
         """按版本号取整份快照（排障与回滚用：这条 case 跑的到底是哪一版）。"""

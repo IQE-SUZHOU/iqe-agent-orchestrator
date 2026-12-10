@@ -127,9 +127,18 @@ class Config:
     max_inflight_tasks: int = field(default_factory=lambda: _i("MAX_INFLIGHT_TASKS", 4))
     recursion_limit: int = field(default_factory=lambda: _i("RECURSION_LIMIT", 40))
     ttl_ms: int = field(default_factory=lambda: _i("TTL_MS", 900_000))
+    # A3 启动恢复扫描（设计稿 §5.2）：默认关闭，开启后重启时续跑有 checkpoint 的非终态 task
+    resume_on_start: bool = field(default_factory=lambda: _b("RESUME_ON_START", False))
+    # 评审暂停（设计稿 §6）：per-task 定点断点，默认关；关闭时断点行被忽略（R0）
+    review_pauses_enabled: bool = field(
+        default_factory=lambda: _b("REVIEW_PAUSES_ENABLED", False)
+    )
 
     # --- 计划层 ---
     plan_mode: str = field(default_factory=lambda: _s("PLAN_MODE", "auto"))  # auto|strict|llm_only
+    #: 画布接管执行（doc 03）：on = DB 里 active 的画布编译版本进入计划选择链首位
+    #: （钉住 > 画布 active > registry YAML > builtin/LLM）；off = 回到旧行为（安全阀）。
+    canvas_takeover: bool = field(default_factory=lambda: _b("CI_CANVAS_TAKEOVER", True))
     plan_llm_endpoint: str = field(default_factory=lambda: _s("PLAN_LLM_ENDPOINT", ""))
     plan_model: str = field(default_factory=lambda: _s("PLAN_MODEL", "mock-planner/v1"))
     plan_mock_enabled: bool = field(default_factory=lambda: _b("MOCK_LLM_ENABLED", True))
@@ -172,6 +181,10 @@ class Config:
     repro_max_runs: int = field(default_factory=lambda: _i("REPRO_MAX_RUNS", 3))
     ticket_autocreate: bool = field(default_factory=lambda: _b("TICKET_AUTOCREATE", True))
     ticket_backend: str = field(default_factory=lambda: _s("TICKET_BACKEND", "jira-mock"))
+    # 2026-12-08 裁决（feature/jsd_debug）：mock agent 只连 MQ，不连编排层的 PG。
+    # 默认开：agent 不起 DB 连接池，evidence 随 evidence_refs 内联回传（不落 evidence 表）。
+    # 置 0 回到旧行为：agent 直写 evidence + 库内 claim/has_result 幂等（真实团队接入时可用）。
+    agent_no_db: bool = field(default_factory=lambda: _b("AGENT_NO_DB", True))
 
     # --- 服务 ---
     http_port: int = field(default_factory=lambda: _i("HTTP_PORT", 8080))

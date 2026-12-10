@@ -1,0 +1,803 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useDialog, useMessage } from "naive-ui";
+import PageLayout from "../components/ui/PageLayout.vue";
+import PageHeader from "../components/ui/PageHeader.vue";
+import SectionHeader from "../components/ui/SectionHeader.vue";
+import TabsBar from "../components/ui/TabsBar.vue";
+import SpecSwitch from "../components/ui/SpecSwitch.vue";
+import StatusTag from "../components/ui/StatusTag.vue";
+import ListItem from "../components/ui/ListItem.vue";
+import Icon from "../components/ui/Icon.vue";
+import { api, ApiError } from "../api/client";
+import type { ReviewBreakpoint, ReviewPause, TaskRow } from "../api/types";
+import { fmtTime } from "../utils/format";
+import { sortTasksByTimeDesc, taskStages, type StageCell } from "../utils/stageChain";
+import { t } from "../i18n";
+
+/** 检查点与暂停（review-pauses 分支）：
+ *  - 上半：选中任务的阶段链（链 = 编排层 progress.plan_steps，本页不造链），
+ *    横线（入边）点击 = 设/拆断点（per-task per-step，已完成步骤后端拒绝，禁点），
+ *    线中点常驻 ghost 胶囊钮做发现性引导（hover 转 accent + 白底气泡 tooltip），
+ *    首次进入有聚光灯引导（localStorage 记忆，看过不再出现），圆圈只做状态展示；
+ *    「等待审核」也挂在入边（暂停发生在该步派发前，不是节点跑完待审）：
+ *    实色橙章盖在胶囊钮上 + pill 挂横线下方正中；节点圆圈只反映真实运行状态，
+ *    没跑过的步骤不背「等待审核」（2026-12-10 改，回归见 tests/css-regression.mjs）；
+ *  - 下半：暂停台账收件箱，waiting 行展开可 confirm / override（写接口，二次确认）。
+ *  断点是一次性的：命中即拆（graph 命中即 delete_breakpoint），同一步再进入不会二次暂停。 */
+
+const REFRESH_MS = 3000;
+const ACTOR_KEY = "iqe.ui.reviewActor";
+const TOUR_KEY = "iqe.ui.chainTourSeen";
+
+const tasks = ref<TaskRow[]>([]);
+const pauses = ref<ReviewPause[]>([]);
+const bps = ref<ReviewBreakpoint[]>([]);
+const selectedId = ref("");
+const tab = ref<"waiting" | "all">("waiting");
+const auto = ref(true);
+const busy = ref(false);
+const expanded = ref("");
+const loadError = ref("");
+const overrideDraft = ref<Record<string, string>>({});
+const reasonDraft = ref<Record<string, string>>({});
+
+function readActor(): string {
+  try {
+    return localStorage.getItem(ACTOR_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+const actor = ref(readActor());
+function saveActor(): void {
+  try {
+    localStorage.setItem(ACTOR_KEY, actor.value.trim());
+  } catch {
+    /* ignore */
+  }
+}
+
+const dialog = useDialog();
+const msg = useMessage();
+
+function errText(e: unknown): string {
+  return e instanceof ApiError ? e.message : String(e);
+}
+
+const selectedTask = computed(() => tasks.value.find((x) => x.task_id === selectedId.value) ?? null);
+const chain = computed(() => (selectedTask.value ? taskStages(selectedTask.value) : []));
+const bpSteps = computed(() => new Set(bps.value.map((b) => b.step_id)));
+const waitingCount = computed(() => pauses.value.filter((p) => p.status === "waiting").length);
+/** 最老 waiting 行距今时长；与 /metrics 的 review_pauses_oldest_waiting_seconds 同源口径。 */
+const oldestWaitLabel = computed(() => {
+  const waiting = pauses.value.filter((p) => p.status === "waiting");
+  if (!waiting.length) return t("checkpoints.noWait");
+  const oldest = Math.min(...waiting.map((p) => new Date(p.created_at).getTime()));
+  const secs = Math.max(0, Math.floor((Date.now() - oldest) / 1000));
+  if (secs < 60) return `${secs}s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
+  return `${Math.floor(secs / 3600)}h${Math.floor((secs % 3600) / 60)}m`;
+});
+const displayPauses = computed(() =>
+  tab.value === "waiting" ? pauses.value.filter((p) => p.status === "waiting") : pauses.value,
+);
+const tabs = computed(() => [
+  { key: "waiting", label: t("checkpoints.tabWaiting") },
+  { key: "all", label: t("checkpoints.tabAll") },
+]);
+
+function waitingFor(stepId: string): ReviewPause[] {
+  return pauses.value.filter(
+    (p) => p.task_id === selectedId.value && p.step_id === stepId && p.status === "waiting",
+  );
+}
+
+async function loadBps(): Promise<void> {
+  if (!selectedId.value) {
+    bps.value = [];
+    return;
+  }
+  try {
+    bps.value = (await api.reviewBreakpoints(selectedId.value)).items;
+  } catch (e) {
+    loadError.value = t("checkpoints.loadFailed", { msg: errText(e) });
+  }
+}
+
+async function load(): Promise<void> {
+  try {
+    const [tr, pr] = await Promise.all([
+      api.tasks({ limit: 50 }),
+      api.reviewPauses(tab.value === "waiting" ? "waiting" : undefined, 50),
+    ]);
+    tasks.value = sortTasksByTimeDesc(tr.items);
+    pauses.value = pr.items;
+    loadError.value = "";
+    if (auto.value) {
+      // 自动模式跟随最新：优先一条正在等审核的任务，否则最新一条；手动选择后切到手动模式
+      const waiting = tasks.value.find((x) => x.status === "waiting_review");
+      const next = (waiting ?? tasks.value[0])?.task_id ?? "";
+      if (next && next !== selectedId.value) selectedId.value = next;
+    }
+    await loadBps();
+  } catch (e) {
+    loadError.value = t("checkpoints.loadFailed", { msg: errText(e) });
+  }
+}
+
+watch(selectedId, () => void loadBps());
+watch(tab, () => void load());
+
+let timer: number | undefined;
+onMounted(() => {
+  void load();
+  timer = window.setInterval(() => {
+    if (document.hidden || !auto.value) return;
+    void load();
+  }, REFRESH_MS);
+});
+onBeforeUnmount(() => window.clearInterval(timer));
+
+async function toggleBp(c: StageCell): Promise<void> {
+  if (!selectedId.value || busy.value) return;
+  // 已完成的步骤后端会 409（step_already_completed），直接禁点
+  if (c.state === "done") return;
+  busy.value = true;
+  try {
+    if (bpSteps.value.has(c.key)) {
+      await api.deleteReviewBreakpoint(selectedId.value, c.key);
+      msg.success(t("checkpoints.bpRemoved", { step: c.stage }));
+    } else {
+      await api.addReviewBreakpoint(selectedId.value, c.key);
+      msg.success(t("checkpoints.bpAdded", { step: c.stage }));
+    }
+    await loadBps();
+  } catch (e) {
+    msg.error(errText(e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+function onTab(key: string): void {
+  tab.value = key === "all" ? "all" : "waiting";
+}
+
+function setAuto(v: boolean): void {
+  auto.value = v;
+  if (v) void load();
+}
+
+function toggleExpand(p: ReviewPause): void {
+  expanded.value = expanded.value === p.pause_id ? "" : p.pause_id;
+}
+
+function pauseTitle(p: ReviewPause): string {
+  return `${p.task_id}#${p.gen} · ${p.step_id}`;
+}
+function pauseDesc(p: ReviewPause): string {
+  if (p.decided_at) {
+    return t("checkpoints.pauseDescDecided", {
+      mode: p.mode,
+      attempt: p.attempt,
+      pausedAt: fmtTime(p.created_at, "md"),
+      decidedAt: fmtTime(p.decided_at, "md"),
+    });
+  }
+  return t("checkpoints.pauseDesc", {
+    mode: p.mode,
+    attempt: p.attempt,
+    time: fmtTime(p.created_at, "md"),
+  });
+}
+function pauseToneValue(status: string): string {
+  if (status === "waiting") return "waiting_review";
+  if (status === "resuming") return "running";
+  if (status === "done") return "passed";
+  return status;
+}
+function pauseStatusLabel(status: string): string {
+  if (status === "waiting") return t("checkpoints.stateWaiting");
+  if (status === "resuming") return t("checkpoints.stateResuming");
+  if (status === "done") return t("checkpoints.stateDone");
+  return status;
+}
+function actionLabel(action: string): string {
+  if (action === "confirm") return t("checkpoints.actionConfirm");
+  if (action === "override") return t("checkpoints.actionOverride");
+  if (action === "reject") return t("checkpoints.actionReject");
+  return action;
+}
+function pauseTagLabel(p: ReviewPause): string {
+  const status = pauseStatusLabel(p.status);
+  const action = p.decision?.action;
+  return action ? `${status} · ${actionLabel(String(action))}` : status;
+}
+function decidedLine(p: ReviewPause): string {
+  const d = p.decision ?? {};
+  return t("checkpoints.decidedLine", {
+    action: actionLabel(String(d.action ?? "-")),
+    actor: String(d.actor ?? "-"),
+    time: fmtTime(p.decided_at, "md"),
+  });
+}
+function optionLabel(row: TaskRow): string {
+  return `${row.task_id} · ${row.status}${row.job ? ` · ${row.job}` : ""}`;
+}
+function jsonText(v: unknown): string {
+  return JSON.stringify(v ?? null, null, 2);
+}
+
+function resume(pause: ReviewPause, action: "confirm" | "override" | "reject"): void {
+  if (!actor.value.trim()) {
+    msg.error(t("checkpoints.actorMissing"));
+    return;
+  }
+  let output: Record<string, unknown> | undefined;
+  if (action === "override") {
+    try {
+      const parsed: unknown = JSON.parse(overrideDraft.value[pause.pause_id] ?? "");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("shape");
+      output = parsed as Record<string, unknown>;
+    } catch {
+      msg.error(t("checkpoints.jsonBad"));
+      return;
+    }
+  }
+  const rejecting = action === "reject";
+  dialog.warning({
+    title: t(rejecting ? "checkpoints.rejectDialogTitle" : "checkpoints.dialogTitle"),
+    content: t(
+      rejecting ? "checkpoints.rejectDialogBody" : "checkpoints.dialogBody",
+      { pause: pause.pause_id, action },
+    ),
+    positiveText: t("checkpoints.dialogOk"),
+    negativeText: t("checkpoints.dialogCancel"),
+    onPositiveClick: async () => {
+      try {
+        await api.resumeReview(pause.pause_id, {
+          action,
+          actor: actor.value.trim(),
+          reason: reasonDraft.value[pause.pause_id]?.trim() || undefined,
+          output,
+        });
+        saveActor();
+        msg.success(t("checkpoints.resumeOk"));
+        expanded.value = "";
+        await load();
+      } catch (e) {
+        msg.error(errText(e));
+      }
+    },
+  });
+}
+
+function linkAria(c: StageCell): string {
+  if (c.state === "done") return t("checkpoints.linkDone");
+  if (waitingFor(c.key).length) return t("checkpoints.linkWaiting", { step: c.stage });
+  return bpSteps.value.has(c.key)
+    ? t("checkpoints.linkBpRemove", { step: c.stage })
+    : t("checkpoints.linkBpAdd", { step: c.stage });
+}
+
+/* 首次进入聚光灯引导（手绘 Driver.js 式，无依赖）：挖窗罩住整条链，
+   点任意处关闭并记忆（localStorage），之后不再出现。 */
+const chainEl = ref<HTMLElement | null>(null);
+const tour = ref(false);
+const tourRect = ref({ top: 0, left: 0, width: 0, height: 0 });
+const tourCardBelow = ref(true);
+
+function tourSeen(): boolean {
+  try {
+    return localStorage.getItem(TOUR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function maybeShowTour(): void {
+  if (tourSeen() || tour.value || !chainEl.value) return;
+  const r = chainEl.value.getBoundingClientRect();
+  tourRect.value = { top: r.top - 8, left: r.left - 8, width: r.width + 16, height: r.height + 16 };
+  tourCardBelow.value = r.bottom + 200 < window.innerHeight;
+  tour.value = true;
+}
+
+function closeTour(): void {
+  tour.value = false;
+  try {
+    localStorage.setItem(TOUR_KEY, "1");
+  } catch {
+    /* ignore */
+  }
+}
+
+const tourHoleStyle = computed(() => ({
+  top: `${tourRect.value.top}px`,
+  left: `${tourRect.value.left}px`,
+  width: `${tourRect.value.width}px`,
+  height: `${tourRect.value.height}px`,
+}));
+const tourCardStyle = computed(() =>
+  tourCardBelow.value
+    ? {
+        top: `${tourRect.value.top + tourRect.value.height + 16}px`,
+        left: `${tourRect.value.left}px`,
+      }
+    : {
+        top: `${tourRect.value.top - 16}px`,
+        left: `${tourRect.value.left}px`,
+        transform: "translateY(-100%)",
+      },
+);
+
+watch(
+  () => chain.value.length,
+  (n, old) => {
+    if (n > 0 && old === 0) void nextTick(() => maybeShowTour());
+  },
+);
+</script>
+
+<template>
+  <PageLayout type="B">
+    <template #head>
+      <PageHeader
+        :title="t('checkpoints.title')"
+        :subtitle="t('checkpoints.subtitle')"
+        :hint="t('checkpoints.hint')"
+      >
+        <template #actions>
+          <SpecSwitch
+            :checked="auto"
+            :label="t('checkpoints.autoRefresh')"
+            @update:checked="setAuto"
+          />
+          <button
+            type="button"
+            class="btn-icon"
+            :aria-label="t('checkpoints.refresh')"
+            @click="load()"
+          >
+            <Icon name="refresh" :size="18" />
+          </button>
+        </template>
+      </PageHeader>
+    </template>
+
+    <p v-if="loadError" class="error-line">{{ loadError }}</p>
+
+    <SectionHeader :title="t('checkpoints.chainTitle')" />
+    <p v-if="!tasks.length" class="muted">{{ t("checkpoints.taskNone") }}</p>
+    <template v-else>
+      <div class="task-bar">
+        <label class="task-label" for="cp-task-select">{{ t("checkpoints.taskLabel") }}</label>
+        <select id="cp-task-select" v-model="selectedId" class="input select-el" @change="auto = false">
+          <option v-for="row in tasks" :key="row.task_id" :value="row.task_id">
+            {{ optionLabel(row) }}
+          </option>
+        </select>
+      </div>
+
+      <div v-if="chain.length" ref="chainEl" class="chain">
+        <template v-for="c in chain" :key="c.key">
+          <!-- 断点设在步骤入边（横线）上：暂停点 = 该步派发前，圆圈只做状态展示；
+               等待审核（该步派发前被拦）同样挂在入边，暂停期间设/拆断点都无意义，禁点 -->
+          <button
+            type="button"
+            class="link"
+            :data-bp="bpSteps.has(c.key)"
+            :data-waiting="waitingFor(c.key).length > 0"
+            :disabled="busy || c.state === 'done' || waitingFor(c.key).length > 0"
+            :aria-label="linkAria(c)"
+            @click="toggleBp(c)"
+          >
+            <span
+              class="link-glyph"
+              :data-ghost="!bpSteps.has(c.key) && !waitingFor(c.key).length"
+              :data-tip="linkAria(c)"
+            >
+              <Icon name="pause" :size="12" />
+            </span>
+            <span v-if="waitingFor(c.key).length" class="wait-pill">
+              {{ t("checkpoints.waitingBadge") }}
+            </span>
+          </button>
+          <span class="node" :data-state="c.state">
+            <span class="circle"></span>
+            <span class="node-name mono">{{ c.stage }}</span>
+          </span>
+        </template>
+      </div>
+      <p v-else class="muted">{{ t("checkpoints.chainEmpty") }}</p>
+    </template>
+
+    <SectionHeader :title="t('checkpoints.sectionPauses')" :count="waitingCount" />
+    <p class="metrics-line">
+      {{ t("checkpoints.metricsLine", { n: waitingCount, age: oldestWaitLabel }) }}
+    </p>
+    <TabsBar :items="tabs" :active="tab" @update:active="onTab" />
+    <p v-if="!displayPauses.length" class="muted">{{ t("checkpoints.emptyPauses") }}</p>
+    <div v-else class="list">
+      <div v-for="p in displayPauses" :key="p.pause_id">
+        <ListItem
+          icon="pause"
+          tone="warning"
+          interactive
+          :title="pauseTitle(p)"
+          :description="pauseDesc(p)"
+          @click="toggleExpand(p)"
+        >
+          <template #badge>
+            <StatusTag :value="pauseToneValue(p.status)" :label="pauseTagLabel(p)" />
+          </template>
+        </ListItem>
+
+        <div v-if="expanded === p.pause_id" class="pause-detail">
+          <p class="detail-label">{{ t("checkpoints.outputLabel") }}</p>
+          <pre class="json-view">{{ jsonText(p.agent_output) }}</pre>
+
+          <template v-if="p.status === 'waiting'">
+            <div class="form-row">
+              <span class="task-label">{{ t("checkpoints.actorLabel") }}</span>
+              <input v-model="actor" class="input" type="text" />
+            </div>
+            <div class="form-row">
+              <span class="task-label">{{ t("checkpoints.reasonLabel") }}</span>
+              <input v-model="reasonDraft[p.pause_id]" class="input" type="text" />
+            </div>
+            <p class="detail-label">{{ t("checkpoints.overrideLabel") }}</p>
+            <textarea
+              v-model="overrideDraft[p.pause_id]"
+              class="input code-area"
+              rows="6"
+            ></textarea>
+            <div class="actions-row">
+              <button
+                type="button"
+                class="btn-secondary"
+                :disabled="busy"
+                @click="resume(p, 'confirm')"
+              >
+                {{ t("checkpoints.confirmBtn") }}
+              </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                :disabled="busy"
+                @click="resume(p, 'override')"
+              >
+                {{ t("checkpoints.overrideBtn") }}
+              </button>
+              <button
+                type="button"
+                class="btn-secondary btn-danger"
+                :disabled="busy"
+                @click="resume(p, 'reject')"
+              >
+                {{ t("checkpoints.rejectBtn") }}
+              </button>
+            </div>
+          </template>
+          <template v-else-if="p.decision">
+            <p class="muted">{{ decidedLine(p) }}</p>
+            <pre class="json-view">{{ jsonText(p.decision) }}</pre>
+          </template>
+        </div>
+      </div>
+    </div>
+  </PageLayout>
+
+  <!-- 首次进入聚光灯引导：挖窗罩住整条链，气泡放挖窗下方（放不下则上方） -->
+  <Teleport to="body">
+    <div v-if="tour" class="tour-scrim" @click="closeTour">
+      <div class="tour-hole" :style="tourHoleStyle"></div>
+      <div class="tour-card" :style="tourCardStyle" @click.stop>
+        <p class="tour-title">{{ t("checkpoints.tourTitle") }}</p>
+        <p class="tour-text">{{ t("checkpoints.tourBody") }}</p>
+        <div class="tour-actions">
+          <button type="button" class="btn-secondary" @click="closeTour">
+            {{ t("checkpoints.tourOk") }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.error-line {
+  margin-top: var(--sp-12);
+  font-size: var(--fs-secondary);
+  color: var(--status-danger);
+}
+.muted {
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+}
+.task-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+}
+.task-label {
+  flex: none;
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+}
+.select-el {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 720px;
+  font-family: var(--font-mono);
+}
+
+/* 圆圈链：圆 34、连线 2px 对齐圆心（线中心 = 34/2 = 17px）；断点设在入边横线上，圆圈只做状态展示。
+   node 宽度被步骤名撑大（圆居中、左右留 inset），横线若只连到 node 边缘就碰不到圆——
+   用伪元素把线两端各延伸 34px（= 圆直径）钻进相邻圆圈底下，圆圈 z-index 更高把线截在圆边；
+   伪元素不占 flex 布局，node 间距不受影响。名字宽度 43~90px（inset 5~28）时 34 恰好覆盖。
+   命中区隐形加高：上下各 8px padding 撑大可点范围（WCAG 最小命中目标 24px 量级），
+   background-clip: content-box 把底色裁回 2px 视觉线；margin-top 相应 16→8 保线心不动。 */
+.chain {
+  display: flex;
+  align-items: flex-start;
+  margin-top: var(--sp-24);
+  /* 顶部 32px 给气泡 tooltip 留头、底部 32px 给「等待审核」pill 留尾（pill 绝对定位
+     挂在横线下方，不占布局；overflow 裁剪边界是 padding box，不留白就会被裁） */
+  padding: var(--sp-32) 0 var(--sp-32);
+  overflow-x: auto;
+}
+.node {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.link {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 24px;
+  /* 全局 box-sizing: border-box，height 18px 含上下 padding：content 恰好 2px，
+     background-clip: content-box 才有 2px 的绘制区（写 2px 会被 padding 吃成 0，
+     线只剩两端伪元素，hover 变色也画不到中间——已实测踩坑）。 */
+  height: 18px;
+  margin-top: 8px;
+  padding: 8px 0;
+  border: none;
+  background: var(--text-secondary);
+  background-clip: content-box;
+  cursor: pointer;
+}
+.link::before,
+.link::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  width: 34px;
+  height: 2px;
+  background: inherit;
+}
+.link::before {
+  right: 100%;
+}
+.link::after {
+  left: 100%;
+}
+/* hover 用 background-color（不是 shorthand）：shorthand 会把 background-clip 重置回
+   border-box，整条 18px 按钮都会被涂色，变成一根没连到圆的粗黑棒（已实测踩坑）。 */
+.link:hover:not(:disabled):not([data-bp="true"]) {
+  background-color: var(--accent);
+}
+.link:disabled {
+  cursor: default;
+}
+.link[data-bp="true"] {
+  background-color: transparent;
+  background-image: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 10px);
+}
+/* 已完成步骤：全线常驻 pill 保持视觉一致，灰显禁点（text-faint 只用于禁用，合规） */
+.link:disabled .link-glyph {
+  border-color: var(--border);
+  color: var(--text-faint);
+}
+.link-glyph {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-pill);
+  color: var(--accent);
+}
+/* ghost 胶囊钮（React Flow「边中点按钮」式）：未设断点时线中点常驻白底描边圆钮，
+   hover 转 accent；与已设断点的实色圆章靠描边/虚线区分。 */
+.link-glyph[data-ghost="true"] {
+  transition: border-color var(--t-hover), color var(--t-hover);
+}
+.link:hover:not(:disabled) .link-glyph[data-ghost="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* 自制气泡 tooltip（替代原生 title）：白底 1px 描边，挂在 glyph 上方。 */
+.link-glyph::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  font-size: var(--fs-min);
+  color: var(--text);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-hover);
+  z-index: 3;
+}
+.link:hover:not(:disabled) .link-glyph::after,
+.link:focus-visible .link-glyph::after {
+  opacity: 1;
+}
+.circle {
+  position: relative;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-pill);
+  border: 1.5px solid var(--border);
+  background: var(--bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: border-color var(--t-hover), background var(--t-hover), color var(--t-hover);
+}
+.node-name {
+  font-size: var(--fs-aux);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+/* 「等待审核」pill：挂在等待中那条入边的横线下方正中（绝对定位，不占 flex 布局；
+   暂停点在这条入边上，不在节点上——没跑过的节点不背「等待审核」）。
+   偏移 40px：从横线正下方退到节点名行之下（节点名收在链顶 32+34+6+~18≈90px），
+   挂太近（8px）会压住左右相邻节点名（2026-12-10 实测截图反馈） */
+.wait-pill {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + var(--sp-40));
+  transform: translateX(-50%);
+  font-size: var(--fs-min);
+  color: var(--status-orange);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: var(--r-pill);
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.node[data-state="done"] .circle {
+  background: var(--status-green);
+  border-color: var(--status-green);
+}
+.node[data-state="running"] .circle {
+  border-width: 2px;
+  border-color: var(--status-blue);
+  color: var(--status-blue);
+}
+.node[data-state="failed"] .circle {
+  border-width: 2px;
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+/* 等待审核挂在入边：实色橙章盖在胶囊钮上（断点命中即拆后由它接管这条线，
+   禁点态由 .link:disabled 兜底）；节点圆圈只反映真实运行状态（pending = 没跑过） */
+.link[data-waiting="true"] .link-glyph {
+  background: var(--status-orange);
+  border-color: var(--status-orange);
+  color: var(--text-inverse);
+}
+
+.pause-detail {
+  margin-left: var(--sp-24);
+  padding: var(--sp-8) var(--sp-16) var(--sp-16);
+  border-left: 2px solid var(--border);
+}
+.detail-label {
+  margin-top: var(--sp-16);
+  font-size: var(--fs-secondary);
+  font-weight: 600;
+  color: var(--text);
+}
+.json-view {
+  margin-top: var(--sp-8);
+  padding: var(--sp-12);
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre;
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux);
+  color: var(--text);
+}
+.form-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  margin-top: var(--sp-12);
+}
+.form-row .input {
+  flex: 1 1 auto;
+}
+.code-area {
+  display: block;
+  width: 100%;
+  min-height: 260px;
+  margin-top: var(--sp-8);
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux);
+  resize: vertical;
+}
+.actions-row {
+  display: flex;
+  gap: var(--sp-12);
+  margin-top: var(--sp-16);
+  flex-wrap: wrap;
+}
+.metrics-line {
+  margin: var(--sp-8) 0 0;
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+}
+.btn-danger {
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+
+/* 首次进入聚光灯引导（手绘 Driver.js 式）：遮罩 = 挖窗 box-shadow，无依赖；
+   点任意处关闭并记忆（localStorage），之后不再出现。 */
+.tour-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+.tour-hole {
+  position: absolute;
+  border-radius: var(--r-tile);
+  box-shadow: 0 0 0 9999px var(--scrim);
+  pointer-events: none;
+}
+.tour-card {
+  position: absolute;
+  max-width: 440px;
+  padding: var(--sp-16) var(--sp-20);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  box-shadow: var(--elev-float);
+}
+.tour-title {
+  font-size: var(--fs-row);
+  font-weight: 600;
+  color: var(--text);
+}
+.tour-text {
+  margin-top: var(--sp-8);
+  font-size: var(--fs-secondary);
+  color: var(--text-secondary);
+}
+.tour-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--sp-16);
+}
+</style>

@@ -21,8 +21,8 @@
 # 定点替换生成（只换 namespace、资源名、NFS 目录前缀、NodePort、镜像 tag）。
 # 不要复制出三份 yaml——那玩意一改就漏改，三环境的隔离靠这张表，不靠自觉。
 #
-# 每套都是「一个容器里自带 PG + RabbitMQ + 编排层」（12 个 mock Agent 进程默认不起，
-# 要整链路演示时设 RUN_MOCK_AGENTS=1，见 deploy/allinone/entrypoint.sh），所以：
+# 每套都是「一个容器里自带 PG + RabbitMQ + 编排层」（2026-12-08 收口：agents 不再打入镜像，
+# 消费端 = 外部 agent 服务，用 ci_agent_* 账号连各套的 AMQP NodePort），所以：
 # - 三套 broker 彼此不通气，q.agent.* 同名也不冲突（各自的容器网络命名空间）。
 # - 但 dev 与形态 A（20-orchestrator.yaml 那套，共用集群 infra-database 的 MQ）互斥，
 #   同时跑会让 q.agent.* 出现两个消费者。dev 与形态 A 只能活一个。

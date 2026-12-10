@@ -302,7 +302,8 @@
           "properties": {
             "action": { "const": "mode" },
             "timeout_s": { "type": ["number", "null"] },
-            "max_attempts": { "type": ["integer", "null"] }
+            "max_attempts": { "type": ["integer", "null"] },
+            "review_pause": { "type": "boolean" }
           }
         },
         "input": {

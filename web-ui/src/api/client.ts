@@ -197,6 +197,27 @@ export const api = {
       { method: "PUT", body: JSON.stringify(body) },
     ),
 
+  /** 发布草稿为新版本并立即接管执行（此后新任务钉住这一版） */
+  publishWorkflowDraft: (key: string, note?: string) =>
+    request<{ ok: boolean; version: number; version_name: string; sha256: string; step_count: number; active: boolean }>(
+      `/api/workflows/drafts/${encodeURIComponent(key)}/publish`,
+      { method: "POST", body: JSON.stringify({ note }) },
+    ),
+  workflowVersions: () =>
+    request<{ key: string; takeover: boolean; items: T.WorkflowVersion[] }>("/api/workflows/versions"),
+  activateWorkflowVersion: (version: number) =>
+    request<{ ok: boolean; version: number }>(`/api/workflows/versions/${version}/activate`, {
+      method: "POST",
+      body: "{}",
+    }),
+  deactivateWorkflow: () =>
+    request<{ ok: boolean; retired_version: number }>("/api/workflows/deactivate", {
+      method: "POST",
+      body: "{}",
+    }),
+  /** 当前接管状态（画布徽标；WorkflowPage 与大屏共用） */
+  workflowActive: () => request<T.WorkflowActive>("/api/workflows/active"),
+
   dlq: (limit = 20) => request<{ items: T.DlqItem[] }>(`/api/dlq${q({ limit })}`),
 
   /** 只读配置快照（GET /api/config） */
@@ -254,5 +275,35 @@ export const api = {
   busChanges: (limit = 20, stage?: string) =>
     request<T.BusChangesResponse>(
       `/api/bus/changes?limit=${limit}${stage ? `&stage=${encodeURIComponent(stage)}` : ""}`,
+    ),
+
+  /* 评审暂停（review-pauses）：断点 per-task per-step；pause_id 含 #，路径里必须 encodeURIComponent。
+     设断点可能 409（任务已闭环 / 步骤已完成）、422（step 不在 plan_steps 里），错误信息直接透出。 */
+  reviewBreakpoints: (taskId?: string) =>
+    request<{ items: T.ReviewBreakpoint[] }>(`/api/review-breakpoints${q({ task_id: taskId })}`),
+  addReviewBreakpoint: (taskId: string, stepId: string) =>
+    request<{ ok: boolean }>("/api/review-breakpoints", {
+      method: "POST",
+      body: JSON.stringify({ task_id: taskId, step_id: stepId }),
+    }),
+  deleteReviewBreakpoint: (taskId: string, stepId: string) =>
+    request<{ ok: boolean }>(
+      `/api/review-breakpoints/${encodeURIComponent(taskId)}/${encodeURIComponent(stepId)}`,
+      { method: "DELETE" },
+    ),
+  reviewPauses: (status?: string, limit = 50) =>
+    request<{ items: T.ReviewPause[] }>(`/api/review-pauses${q({ status, limit })}`),
+  resumeReview: (
+    pauseId: string,
+    body: {
+      action: "confirm" | "override" | "reject";
+      actor: string;
+      reason?: string;
+      output?: Record<string, unknown>;
+    },
+  ) =>
+    request<{ status: string; pause_id: string }>(
+      `/api/review-pauses/${encodeURIComponent(pauseId)}/resume`,
+      { method: "POST", body: JSON.stringify(body) },
     ),
 };

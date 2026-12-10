@@ -14,6 +14,12 @@ export const router = createRouter({
     { path: "/tasks", name: "tasks", component: () => import("./pages/TasksPage.vue") },
     // job 级分诊任务（原 Case）详情：/ui/tasks/:id；旧 /ui/cases/:id 书签回落到这里
     { path: "/tasks/:id", name: "task", component: () => import("./pages/TaskDetailPage.vue") },
+    // 检查点与暂停（review-pauses 分支）：任务链上设断点 + 待裁决收件箱
+    {
+      path: "/checkpoints",
+      name: "checkpoints",
+      component: () => import("./pages/CheckpointsPage.vue"),
+    },
     {
       path: "/cases/:id",
       redirect: (to) => ({ name: "task", params: { id: to.params.id } }),

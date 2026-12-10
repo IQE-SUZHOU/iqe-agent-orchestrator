@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, TypedDict
+from typing import Any, ClassVar, TypedDict, cast
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.contracts import validate_stage_contract
@@ -30,6 +32,8 @@ from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common import node_registry as node_reg
 
 from .dispatch import BusGateway
+from . import workflow_compile as wc
+from . import workflow_runtime as wf_rt
 from .plan import (
     LLMPlanner,
     Plan,
@@ -65,6 +69,10 @@ class TaskState(TypedDict, total=False):
     plan_id: str
     plan_source: str
     workflow_key: str | None
+    #: 画布接管（doc 03）：钉住版本的 {step_id: [归一化分支...]}；非画布计划为 None/缺省。
+    plan_branches: dict[str, list[dict]]
+    #: 画布接管：钉住的 workflow_revisions.version（观察与排障用）。
+    workflow_version: int | None
     degraded: bool
     plan_violations: list[str]
     cursor: int
@@ -110,6 +118,8 @@ class TaskEngine:
         self.sem = asyncio.Semaphore(cfg.max_inflight_tasks)
         self.graph = self._build_graph().compile(checkpointer=saver)
         self.tasks: set[asyncio.Task] = set()
+        # 同一 task#gen 至多一个 worker（设计稿 §5.2）：启动扫描据此跳过在跑线程
+        self.workers: dict[str, asyncio.Task] = {}
 
     # ------------------------------------------------------------- 对外入口
     async def start_task(
@@ -133,9 +143,30 @@ class TaskEngine:
         # 手动触发：显式钉住 workflow 与起始节点（origin_step）。不钉的话 _resolve_plan
         # 会按 signal 重新 match，把「从中间节点起跑」演成整链重跑。
         pinned_plan: Plan | None = None
+        pinned_branches: dict[str, list[dict]] = {}
+        pinned_version: int | None = None
+        pinned_source = "workflow"
         start_cursor = 0
         if plan_key:
-            pinned_plan = self.resolver.plan_by_key(plan_key, signal=signal)
+            # 手动触发画布：钉当下 active 的画布编译版本（与自动链路口径一致）
+            canvas_row = await self._active_canvas() if plan_key == wc.WORKFLOW_KEY else None
+            if canvas_row:
+                pinned_plan = plan_from_dict(
+                    {
+                        "plan_id": ulid(),
+                        "source": "canvas",
+                        "workflow_key": canvas_row["key"],
+                        "steps": canvas_row["steps"],
+                        "signal": signal,
+                        "rationale": f"manual canvas v{canvas_row['version']}",
+                        "created_at": now_iso(),
+                    }
+                )
+                pinned_branches = canvas_row.get("branch_map") or {}
+                pinned_version = canvas_row["version"]
+                pinned_source = "canvas"
+            else:
+                pinned_plan = self.resolver.plan_by_key(plan_key, signal=signal)
             if pinned_plan is None:
                 raise ValueError(f"workflow 不存在或已停用：{plan_key}")
             start_cursor = resolve_start_cursor(pinned_plan, start_step)
@@ -185,8 +216,10 @@ class TaskEngine:
                 {
                     "plan": pinned_plan.to_dict(),
                     "plan_id": pinned_plan.plan_id,
-                    "plan_source": "workflow",
+                    "plan_source": pinned_source,
                     "workflow_key": pinned_plan.workflow_key,
+                    "plan_branches": pinned_branches,
+                    "workflow_version": pinned_version,
                     "degraded": False,
                     "plan_pinned": True,
                     "cursor": start_cursor,
@@ -209,6 +242,7 @@ class TaskEngine:
         task = asyncio.create_task(self._run(task_id, state, resume=False))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+        self.workers[f"{task_id}#1"] = task
         return task_id
 
     async def replay_task(self, task_id: str) -> dict:
@@ -259,9 +293,189 @@ class TaskEngine:
         task = asyncio.create_task(self._run(task_id, state, resume=False))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+        self.workers[f"{task_id}#{gen}"] = task
         return {"ok": True, "task_id": task_id, "gen": gen}
 
-    async def _run(self, task_id: str, state: TaskState, *, resume: bool) -> dict:
+    async def replay_from_checkpoint(
+        self, task_id: str, checkpoint_id: str, *, include_pauses: bool | None = None
+    ) -> dict:
+        """A4 时间旅行重放（doc 16 §3.2）：同 gen 从指定 checkpoint 续跑。
+
+        LangGraph 语义（use-time-travel#replay）：以 None 输入 + 带 checkpoint_id 的
+        config invoke——checkpoint 之前的节点不重跑（结果已存），之后的所有节点重放，
+        interrupt 必然重新触发等新的 Command(resume)。include_pauses 只是显式入参位：
+        「继承旧暂停」策略待拍板（doc 16 §6-2），本实现不改变暂停行为。
+        """
+        row = await self.db.get_task(task_id)
+        if not row:
+            return {"ok": False, "reason": "task_not_found"}
+        gen = int((row.get("progress") or {}).get("gen", 1))
+        thread = f"{task_id}#{gen}"
+        busy = self.workers.get(thread)
+        if busy is not None and not busy.done():
+            return {"ok": False, "reason": "busy"}
+        config: RunnableConfig = {
+            "configurable": {"thread_id": thread, "checkpoint_id": checkpoint_id}
+        }
+        snap = await self.graph.aget_state(config)
+        # 查无此 checkpoint 时 aget_state 回显请求 config，以 created_at 为空判不存在
+        if snap.created_at is None:
+            return {"ok": False, "reason": "checkpoint_not_found"}
+        # 续跑输入是 None：状态全部来自 checkpoint；这份 state 只供日志与 pin
+        state = cast(TaskState, {
+            "task_id": task_id,
+            "run_id": row.get("run_id"),
+            "scan_id": row.get("scan_id"),
+            "signal": row.get("signal") or "error",
+            "gen": gen,
+        })
+        task = asyncio.create_task(
+            self._run(task_id, state, resume=True, from_checkpoint_id=checkpoint_id)
+        )
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        self.workers[thread] = task
+        log_with(
+            log,
+            "info",
+            "replay_from_checkpoint",
+            task_id=task_id,
+            thread=thread,
+            gen=gen,
+            checkpoint_id=checkpoint_id,
+            include_pauses=include_pauses,
+        )
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "gen": gen,
+            "mode": "from_checkpoint",
+            "checkpoint_id": checkpoint_id,
+        }
+
+    #: 不参与启动恢复扫描的状态：终态 + 恢复失败；waiting_external 是设计内等待而非中断；
+    #: waiting_review 只能由人工放行（resume_review），重启不得自动续跑
+    _SCAN_EXCLUDE: ClassVar[frozenset[str]] = frozenset(
+        {
+            "closed",
+            "closed_rejected",
+            "rejected",
+            "recovery_failed",
+            "waiting_external",
+            "waiting_review",
+        }
+    )
+
+    async def resume_incomplete(self) -> dict:
+        """A3 启动恢复扫描（设计稿 §5.2）。resume_on_start=False 时 no-op（R0）。"""
+        summary = {
+            "enabled": cfg.resume_on_start,
+            "scanned": 0,
+            "resumed": 0,
+            "recovery_failed": 0,
+            "skipped_busy": 0,
+        }
+        if not cfg.resume_on_start:
+            return summary
+        for row in await self.db.list_tasks(limit=500):
+            if (row.get("status") or "") in self._SCAN_EXCLUDE:
+                continue
+            summary["scanned"] += 1
+            task_id = row["task_id"]
+            progress = row.get("progress") or {}
+            gen = int(progress.get("gen", 1))
+            thread = f"{task_id}#{gen}"
+            busy = self.workers.get(thread)
+            if busy is not None and not busy.done():
+                summary["skipped_busy"] += 1
+                continue
+            snap = await self.saver.aget_tuple({"configurable": {"thread_id": thread}})
+            reason = None
+            if snap is None:
+                reason = "no_checkpoint"
+            else:
+                pinned = progress.get("nodes_version")
+                if pinned and pinned != node_reg.current().version:
+                    reason = "nodes_version_mismatch"
+            if reason:
+                await self.db.set_task_status(task_id, "recovery_failed", blocked_reason=reason)
+                summary["recovery_failed"] += 1
+                counters.inc("tasks_recovery_failed_total")
+                log_with(
+                    log,
+                    "warning",
+                    "resume_recovery_failed",
+                    task_id=task_id,
+                    gen=gen,
+                    reason=reason,
+                )
+                continue
+            # 续跑输入是 None：状态全部来自 checkpoint；这份 state 只供日志与 pin 检查
+            state = cast(TaskState, {
+                "task_id": task_id,
+                "run_id": row.get("run_id"),
+                "scan_id": row.get("scan_id"),
+                "signal": row.get("signal") or "error",
+                "gen": gen,
+            })
+            task = asyncio.create_task(self._run(task_id, state, resume=True))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            self.workers[thread] = task
+            summary["resumed"] += 1
+            log_with(log, "info", "resume_started", task_id=task_id, thread=thread)
+        log_with(log, "info", "resume_scan", **summary)
+        return summary
+
+    async def resume_review(self, task_id: str, decision: dict) -> dict:
+        """人工放行入口（设计稿 §6.2）：同 gen 从 checkpoint 断点续跑。
+
+        decision 已由 API 层 claim_pause 原子落库；这里只管 worker 单飞与启动。
+        """
+        row = await self.db.get_task(task_id)
+        if not row:
+            raise RuntimeError("task_not_found")
+        gen = int((row.get("progress") or {}).get("gen", 1))
+        thread = f"{task_id}#{gen}"
+        busy = self.workers.get(thread)
+        if busy is not None and not busy.done():
+            raise RuntimeError("busy")
+        state = cast(TaskState, {
+            "task_id": task_id,
+            "run_id": row.get("run_id"),
+            "scan_id": row.get("scan_id"),
+            "signal": row.get("signal") or "error",
+            "gen": gen,
+        })
+        task = asyncio.create_task(
+            self._run(task_id, state, resume=True, review_decision=decision)
+        )
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        self.workers[thread] = task
+        parts = str(decision.get("pause_id") or "").split(":")
+        log_with(
+            log,
+            "info",
+            "review_resume_started",
+            task_id=task_id,
+            thread=thread,
+            gen=gen,
+            step_id=parts[1] if len(parts) > 1 else "",
+            attempt=int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0,
+            pause_id=str(decision.get("pause_id") or ""),
+        )
+        return {"ok": True, "thread": thread}
+
+    async def _run(
+        self,
+        task_id: str,
+        state: TaskState,
+        *,
+        resume: bool,
+        review_decision: dict | None = None,
+        from_checkpoint_id: str | None = None,
+    ) -> dict:
         async with self.sem:
             thread = f"{task_id}#{state.get('gen', 1)}"
             # task 级 pin（doc 09 D2）：整轮只认这一代节点配置。中途发布新版本只影响
@@ -275,15 +489,24 @@ class TaskEngine:
                 task_id=task_id,
                 signal=state["signal"],
                 thread=thread,
+                from_checkpoint_id=from_checkpoint_id or "",
             )
             try:
-                final = await self.graph.ainvoke(
-                    dict(state),
-                    config={
-                        "configurable": {"thread_id": thread},
-                        "recursion_limit": cfg.recursion_limit,
-                    },
+                # 四态输入：人工放行 Command(resume) / 时间旅行（None + checkpoint 配置）/
+                # 崩溃续跑 None / 首跑初始 state
+                graph_input: Any = (
+                    Command(resume=review_decision)
+                    if review_decision is not None
+                    else (None if resume or from_checkpoint_id else dict(state))
                 )
+                configurable: dict[str, Any] = {"thread_id": thread}
+                if from_checkpoint_id:
+                    configurable["checkpoint_id"] = from_checkpoint_id
+                run_config: RunnableConfig = {
+                    "configurable": configurable,
+                    "recursion_limit": cfg.recursion_limit,
+                }
+                final = await self.graph.ainvoke(graph_input, config=run_config)
             except Exception as exc:
                 counters.inc("ci_case_graph_crashes_total")
                 log_with(log, "error", "case_graph_crash", task_id=task_id, err=repr(exc)[:400])
@@ -313,11 +536,37 @@ class TaskEngine:
                 "plan_id": final.get("plan_id"),
                 "plan_source": final.get("plan_source"),
                 "workflow_key": final.get("workflow_key"),
+                "workflow_version": final.get("workflow_version"),
                 "degraded": final.get("degraded", False),
                 "terminal_from": final.get("terminal_from"),
                 "nodes_version": final.get("nodes_version") or node_reg.current().version,
                 "finished_at": now_iso(),
             }
+            if "__interrupt__" in final:
+                # 原生 interrupt：暂停态已落 checkpoint；不标终态、不发完成事件
+                progress.pop("finished_at", None)
+                await self.db.set_task_status(
+                    task_id, "waiting_review", progress=progress
+                )
+                # 日志五字段（§12/§22）：从 interrupt 载荷取 pause_id/step_id，
+                # 供重启/多 gen 时把暂停与恢复串成一条因果链；DB 仍是裁决事实源。
+                ivals = final.get("__interrupt__") or []
+                ipayload = getattr(ivals[0], "value", {}) if ivals else {}
+                ipayload = ipayload if isinstance(ipayload, dict) else {}
+                pause_id = str(ipayload.get("pause_id") or "")
+                parts = pause_id.split(":")
+                log_with(
+                    log,
+                    "info",
+                    "review_paused",
+                    task_id=task_id,
+                    thread=thread,
+                    gen=int(final.get("gen", 1)),
+                    step_id=str(ipayload.get("step_id") or (parts[1] if len(parts) > 1 else "")),
+                    attempt=int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0,
+                    pause_id=pause_id,
+                )
+                return {"status": "waiting_review"}
             await self.db.set_task_status(
                 task_id,
                 final.get("status", "closed"),
@@ -364,6 +613,20 @@ class TaskEngine:
         return b
 
     # ------------------------------------------------------------- 节点
+    async def _active_canvas(self) -> dict | None:
+        """当下生效的画布编译版本（workflow_revisions）。没库/没 active 版本 → None。
+
+        查询失败只降级不炸：画布接管是计划来源之一，不是链路的前提条件。
+        """
+        if self.db is None:
+            return None
+        try:
+            row = await self.db.workflow_active(wc.WORKFLOW_KEY)
+        except Exception as exc:
+            log.warning("workflow_active_query_failed err=%s", str(exc)[:200])
+            return None
+        return row if row and row.get("steps") else None
+
     async def _resolve_plan(self, s: TaskState) -> dict:
         if s.get("plan_pinned") and s.get("plan"):
             # 手动触发显式钉住的计划：起始节点由调用方指定，这里不再按 signal 重新匹配
@@ -377,6 +640,40 @@ class TaskEngine:
             )
             return {}
         signal, job, sig = s["signal"], s["job"], s.get("signature")
+        # 画布接管（doc 03）：任务创建时钉住当下 active 的画布编译版本；此后发布/回滚
+        # 只影响之后新建的 case（本任务在内存里跑完自己钉的那一版）。
+        canvas_row = await self._active_canvas() if cfg.canvas_takeover else None
+        if canvas_row:
+            plan = plan_from_dict(
+                {
+                    "plan_id": ulid(),
+                    "source": "canvas",
+                    "workflow_key": canvas_row["key"],
+                    "steps": canvas_row["steps"],
+                    "signal": signal,
+                    "rationale": f"canvas active v{canvas_row['version']}",
+                    "created_at": now_iso(),
+                }
+            )
+            log_with(
+                log,
+                "info",
+                "plan_resolved",
+                task_id=s["task_id"],
+                source="canvas",
+                workflow_key=canvas_row["key"],
+                workflow_version=canvas_row["version"],
+                steps=[x.id for x in plan.steps],
+            )
+            return {
+                "plan": plan.to_dict(),
+                "plan_id": plan.plan_id,
+                "plan_source": "canvas",
+                "workflow_key": canvas_row["key"],
+                "workflow_version": canvas_row["version"],
+                "plan_branches": canvas_row.get("branch_map") or {},
+                "degraded": False,
+            }
         wf = self.resolver.match(signal=signal, job=job, signature=sig)
         if wf and cfg.plan_mode != "llm_only":
             plan = self.resolver.plan_for(signal=signal, job=job, signature=sig)
@@ -451,7 +748,8 @@ class TaskEngine:
 
     async def _validate_plan(self, s: TaskState) -> dict:
         plan_dict = s["plan"]
-        violations = validate_plan(plan_dict)
+        # 画布计划：运行期与编译期同一豁免口径（V4/V9 设计规则不吃 on 表，执行吃 branch_map）
+        violations = validate_plan(plan_dict, canvas_exempt=s.get("plan_source") == "canvas")
         if violations:
             counters.inc("ci_plan_rejected_total")
             log_with(
@@ -602,7 +900,49 @@ class TaskEngine:
                     return merged
                 verb = node_reg.resolve_verb(node, res.output)
                 step_status[step_id] = "done"
-                route = self._route_for(raw, verb)
+                if s.get("plan_source") == "canvas":
+                    # 画布接管模式（doc 03）：按钉住版本的 branch_map 求值，产出与
+                    # on 查表同形的 route；jump/回炉/invalidation 全走 _advance 原机制。
+                    branches = (s.get("plan_branches") or {}).get(step_id)
+                    if branches:
+                        branch, eval_notes = wf_rt.pick_branch(branches, res.output, verb)
+                        for n in eval_notes:
+                            trace.append(
+                                {
+                                    "at": now_iso(),
+                                    "event": f"canvas_eval:{step_id}:{n['branch']}:{n['note']}",
+                                }
+                            )
+                        if branch is None:
+                            # 出参合法但没有 when 命中且无 fallback：阻断（不进 DLQ 不重试）
+                            step_status[step_id] = "blocked"
+                            counters.inc("ci_canvas_branch_unmatched_total", stage=stage, mode=mode)
+                            counters.inc("ci_steps_blocked_total", stage=stage, mode=mode)
+                            merged = {
+                                **self._progress(s, outputs, attempts, step_status, trace),
+                                "terminated": True,
+                                "status": "blocked",
+                                "cursor": idx,
+                                "blocked_reason": f"画布分支没有命中 step={step_id}（{mode} 出参"
+                                "不满足任何 when 条件，也没有 fallback 分支）"[:300],
+                                "pending_verb": None,
+                                "pending_route": None,
+                            }
+                            await self._persist({**dict(s), **merged})
+                            return merged
+                        route = wf_rt.route_from_branch(branch) or {}
+                        trace.append(
+                            {
+                                "at": now_iso(),
+                                "event": f"canvas_route:{step_id}:{branch.get('id') or 'uncond'}",
+                            }
+                        )
+                        # 同一步多条分支的回炉预算要可区分：动词缺失时用分支 id 顶位
+                        verb = verb or str(branch.get("id") or "canvas")
+                    else:
+                        route = {}  # 画布线性步：顺序前进（_advance 的 cursor+1 支路）
+                else:
+                    route = self._route_for(raw, verb)
                 status = (route or {}).get("set_status") or node["status_on_success"] or s["status"]
                 break
             if res.status in ("retryable", "timeout") and attempt < max_attempts:
@@ -633,6 +973,108 @@ class TaskEngine:
             await self._persist({**dict(s), **merged})
             return merged
 
+        # 评审暂停（设计稿 §6）：ok 后、业务写入前；原生 interrupt 存进度下班，
+        # 重入重发 dispatch 由 A1 缓存吸收；开关关或无断点 = 零变化（R0）。
+        pause_id = None
+        decision = None
+        candidate = (
+            f"{s['task_id']}#{s.get('gen', 1)}:{step_id}:{attempts[step_id]}"
+        )
+        existing = await self.db.get_pause(candidate)
+        # 新断点命中受开关管（R0）；存量 waiting/resuming/done+override 不受
+        # 开关影响（§11/R1：中途关开关不得静默丢弃已裁决 decision）。
+        has_api = (
+            await self.db.get_breakpoint(s["task_id"], step_id)
+            if cfg.review_pauses_enabled
+            else None
+        )
+        declared = bool((node.get("dispatch") or {}).get("review_pause"))
+        # 声明式岗哨常驻（危险工序每次 attempt 都要人看）；API 断点一次性。
+        # 两种语义刻意不同，但共用同一总开关与同一台账。
+        has_bp = cfg.review_pauses_enabled and (declared or has_api is not None)
+        # 重入守卫：断点已删但 pause 还在 waiting/resuming → 仍须进 interrupt
+        # 才能收到 Command(resume) 的 decision；done+override/reject 的崩溃重入（P7）
+        # 直接复用已落库 decision，不再暂停。
+        if has_bp or (existing and existing["status"] in ("waiting", "resuming")):
+            pause_id = candidate
+            if existing is None:
+                await self.db.create_pause(
+                    pause_id=pause_id,
+                    task_id=s["task_id"],
+                    gen=s.get("gen", 1),
+                    step_id=step_id,
+                    attempt=attempts[step_id],
+                    mode=f"{stage}:{mode}",
+                    agent_output=outputs[step_id],
+                )
+            if has_api is not None:
+                # API 断点一次性（用户拍板 2026-12-09）：命中即拆，重试/回环再进同一步不再停。
+                # 声明式岗哨常驻不拆；同一次暂停不重复由重入守卫 + pause_id 含 attempt 吸收。
+                # create 与 delete 之间崩溃由重投递的下一轮在这里补删（幂等）。
+                await self.db.delete_breakpoint(s["task_id"], step_id)
+            log_with(
+                log,
+                "info",
+                "review_pause_waiting",
+                task_id=s["task_id"],
+                gen=s.get("gen", 1),
+                step_id=step_id,
+                attempt=attempts[step_id],
+                pause_id=pause_id,
+            )
+            decision = interrupt(
+                {
+                    "pause_id": pause_id,
+                    "task_id": s["task_id"],
+                    "step_id": step_id,
+                    "agent_output": outputs[step_id],
+                    "verb": verb,
+                }
+            )
+        elif (
+            existing
+            and existing["status"] == "done"
+            and (existing.get("decision") or {}).get("action") in ("override", "reject")
+        ):
+            decision = existing["decision"]
+        if decision is not None and decision.get("action") == "reject":
+            # 人工废弃：不写业务产物、不发事件、不推进路由；图按 blocked 终态收尾。
+            # pause 仍落 done，复用统一 _persist + finish_pause 出口。
+            reason = str(decision.get("reason") or "")
+            merged = {
+                **self._progress(s, outputs, attempts, step_status, trace),
+                "terminated": True,
+                "status": "blocked",
+                "blocked_reason": f"human rejected: {reason}"[:300],
+                "pending_verb": None,
+                "pending_route": None,
+                "cursor": idx,
+            }
+            await self._persist(cast(TaskState, {**dict(s), **merged}))
+            if pause_id:
+                await self.db.finish_pause(pause_id)
+            log_with(
+                log,
+                "info",
+                "review_rejected",
+                task_id=s["task_id"],
+                gen=s.get("gen", 1),
+                step_id=step_id,
+                attempt=attempts[step_id],
+                pause_id=pause_id or "",
+            )
+            return merged
+        if decision is not None and decision.get("action") == "override":
+            outputs[step_id] = decision["output"]
+            self._check_output(stage, mode, outputs[step_id], s["task_id"])
+            verb = node_reg.resolve_verb(node, outputs[step_id])
+            route = self._route_for(raw, verb)
+            status = (
+                (route or {}).get("set_status")
+                or node["status_on_success"]
+                or s["status"]
+            )
+
         evidence_count = len(await self.db.evidence(s["task_id"]))
         await self._store_artifacts(s, node, outputs.get(step_id) or {}, status)
         completed = [sid for sid in s.get("completed", []) if sid != step_id] + [step_id]
@@ -641,7 +1083,8 @@ class TaskEngine:
             correlation_id=s["task_id"],
             data={"stage": stage, "mode": mode, "step_id": step_id, "verb": verb},
         )
-        route = self._route_for(raw, verb or "")
+        if s.get("plan_source") != "canvas":
+            route = self._route_for(raw, verb or "")
         log_with(
             log,
             "info",
@@ -672,6 +1115,8 @@ class TaskEngine:
                 }
             )
         await self._persist({**dict(s), **merged})
+        if pause_id:
+            await self.db.finish_pause(pause_id)
         return merged
 
     async def _advance(self, s: TaskState) -> dict:
@@ -818,6 +1263,7 @@ class TaskEngine:
             "plan_id": s.get("plan_id"),
             "plan_source": s.get("plan_source"),
             "workflow_key": s.get("workflow_key"),
+            "workflow_version": s.get("workflow_version"),
             "degraded": s.get("degraded", False),
             "updated_at": now_iso(),
         }

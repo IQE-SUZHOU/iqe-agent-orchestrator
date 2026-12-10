@@ -7,6 +7,111 @@
 
 ---
 
+## 未发布（checkpoint 标准 API A1–A5：快照链 / 时间旅行 / 暂停上下文 / replay 三态 / 交叉视图）— 目标 `v1.4.0`
+
+> 分支：`feature/zx_review-pauses`。规格：`docs/architecture/16-Checkpoint-Pause-Review标准API与测试策略.md` §3.2。
+> 原则：以 LangGraph 原语为准（get_state_history / get_state / checkpoint_id），不自造 second source of truth。
+> 契约冻结：`thread_id = task_id#gen`、`pause_id = task_id#gen:step_id:attempt`；`checkpoint_id` 由 checkpointer 生成。
+
+### 🆕 ADDED（4 个端点，编号 61–64）
+
+- `GET /api/tasks/{task_id}/checkpoints`（A1）：状态快照链——`get_state_history(thread_id=task_id#gen)`
+  倒序全量，`?gen=` 选代（缺省 progress.gen）、`?limit=`（默认 100）。trace 页「状态快照链」数据源，
+  与 `stage_runs` 按 `(task_id, gen, step_id, attempt)` 对齐。
+- `GET /api/tasks/{task_id}/checkpoints/{checkpoint_id}`（A2）：时间旅行查看任意快照——
+  `get_state(config with checkpoint_id)`，单项形状同 A1。⚠️ checkpointer 查无此 checkpoint 时
+  config 回显请求值，判真实性看 `created_at`。
+- `GET /api/review-pauses/{pause_id}`（A3）：待裁决卡片完整上下文——pause 行 + task 行 +
+  `get_state.tasks[].interrupts` 载荷（pause_id/agent_output/step_id/verb）+ 节点声明（nodes.json）+
+  断点来源（declarative / api_breakpoint / reentry）。`pause_id` 含 `#`，URL 须 percent-encode。
+- `GET /api/tasks/{task_id}/pauses`（A5）：`review_pauses` 交叉视图——每次暂停交叉出
+  `checkpoint_id`（来自快照历史 interrupt 载荷，含已裁决行）与 `checkpoint_thread_id`。
+
+### ♻️ COMPAT（`POST /api/tasks/{task_id}/replay` 三态扩展）
+
+- Body 新增可选 `{"mode":"new_gen|from_checkpoint|golden_dataset", "from_checkpoint_id"?, "include_pauses"?}`；
+  **不带 body 的老调用方行为零变化**（= new_gen）。
+- `mode=from_checkpoint`：同 gen 时间旅行重放（`from_checkpoint_id` 必填）——checkpoint 之前不重跑、
+  之后全重放（interrupt 重新触发），响应含 `mode/checkpoint_id`，gen 不变。
+- `mode=golden_dataset` → 422（归 D2 批量评测，契约 IC-D-02 不混用参数空间）。
+- **暂停中任务（waiting_review）replay 一律 409**（`paused_task_replay_policy_tbd`）：
+  继承/放行策略待拍板（doc 16 §6-2），本轮不实现；`include_pauses` 仅显式入参位。
+- **前端动作**：现有 replay 调用无需改动；若要做「从快照重放」入口，先调 61 拿 checkpoint_id，
+  处理新增的 409（暂停中）/404（checkpoint_not_found）/422 分支。
+
+### 📝 DOCS（同批）
+
+- README §2 索引表补 61–64、replay（#18）条目改写；新增「checkpoint 标准 API（观测面）」正文节。
+- `orchestrator/src/iqe_orchestrator/app.md` / `graph.md`、`orchestrator/tests/test_checkpoint_api.py.md`
+  旁路文档同步；`docs/architecture/07-通信契约总表.md` 补 4 行。
+
+---
+
+## 未发布（评审暂停：断点 + 人工裁决 confirm/override/reject + 可观测指标）— 目标 `v1.4.0`
+
+> 分支：`feature/zx_review-pauses`。设计稿 §6/§7/§12（本地留档，不入库）。端点形状不变（5 个），
+> 本轮语义扩展：`resume` 的 `action` 从 `confirm|override` 增加 `reject`。
+
+### ♻️ COMPAT（行为口径）
+
+- `POST /api/review-pauses/{pause_id}/resume` 的 `action` 新增 **`reject`**：人工废弃任务——
+  不写业务产物、不推进路由，任务转终态 `blocked`（`blocked_reason=human rejected: <reason>`），
+  pause 落 `done`，decision 完整审计。reject 不得带 `output`（带了 422）；reject 后任务为终态，
+  再次 resume 返回 **409**。confirm / override 既有语义零变化。
+- 首次 claim 路径补终态守卫：`task` 非 `waiting_review` 时 resume 返回 **409**（此前只在幂等重投递分支检查）。
+- `/metrics` 新增 4 个指标：`review_pauses_waiting`、`review_pauses_oldest_waiting_seconds`、
+  `review_pauses_decisions_total{action}`、`tasks_recovery_failed_total`。响应格式不变，纯新增行。
+- **前端动作**：checkpoints 页已在用这 5 个端点，需把 `resumeReview` 的 `action` 类型扩为含 `reject`
+  并提供废弃入口；其他页面无需改动。
+
+### 📝 DOCS（同批）
+
+- 补登记 5 个此前 UNDOC 的端点（`POST/GET /api/review-breakpoints`、`DELETE /api/review-breakpoints/{task_id}/{step_id}`、
+  `GET /api/review-pauses`、`POST /api/review-pauses/{pause_id}/resume`），消除本特性 UNDOC 与 UI-CALL。
+
+---
+
+## 未发布（画布接管执行：草稿发布 → 版本钉住 → 引擎 branch_map 路由 → 大屏联动）— 目标 `v1.3.0`
+
+> 分支：`feature/jsd_canvas_exec`。全链路与口径见 [10 篇 §14](../architecture/10-前端编排驱动执行与路由DSL规划.md)、大屏帧见 [13 篇 §5.2](../architecture/13-3D大屏后端接口实现与差异裁决.md)。
+> **一句话**：WorkflowPage 的画布草稿从「保存回显」变成「发布即接管执行」——新版本落 `workflow_revisions` 并立即 active，
+> 之后每个新任务（含重放）钉住当下 active 版本，按画布 branch_map 路由；大屏 snapshot 帧带画布节点流转。
+
+### 🆕 ADDED（5 个端点）
+
+| # | 端点 | 说明 |
+|---|---|---|
+| A20 | `POST /api/workflows/drafts/{key}/publish` | 草稿 → 编译形状（`canvas_from_draft`）→ 全量校验（V0–V12，画布口径豁免 V4/V9）→ 新版本立即生效。版本名 `v{YYYYMMDD-HHMMSS}-{version}`（不重复）。422 回 `{ok:false,errors:[{path,message}]}`（`$.canvas` 画布违规 / `$.plan` 计划违规），发布按钮逐条展示 |
+| A21 | `GET /api/workflows/versions` | `{key,takeover,items:[{version,status,active,title,sha256,note,step_count}]}`，新→旧 |
+| A22 | `POST /api/workflows/versions/{version}/activate` | 回滚/切换生效版本（404 = 版本不存在） |
+| A23 | `POST /api/workflows/deactivate` | 撤下接管：active → retired，之后新任务回落内置/registry 链路 |
+| A24 | `GET /api/workflows/active` | `{takeover,key,version,sha256,title,step_count,published_at}`；WorkflowPage 徽标与大屏共用 |
+
+### 🆕 ADDED（wire 形状，只加不减）
+
+- `snapshot` 帧（WS 首帧 + `GET /api/bigscreen/snapshot`）新增 **`workflow`** 段：`{version,title,sha,published_at,takeover,running_tasks,nodes[],edges[]}`；无生效画布/无库 = `null` 键恒在。3D 右栏与 2D 驾驶舱的「编排画布」面板只吃这一段。
+- 草稿 `branches[]` 透传可选 `set_status`/`max_loops`；`edges[]` 新增可选 `kind:"jump"`（回炉线不参与草稿成环检测，编译成 `jump_to` 分支）。
+- `task.progress` 新增 `workflow_version`（画布计划任务）；`plan.source` 枚举新增 `canvas`。
+
+### ♻️ COMPAT（行为口径）
+
+- **默认无变化**：没发布过画布版本前，新建任务仍走内置/registry 链路；开关 `CI_CANVAS_TAKEOVER`（默认开）关掉即整链回落。
+- 画布任务的分支没命中 → 任务 `blocked`（`画布分支没有命中 step=…`），不做内置兜底；回炉耗尽 → `blocked`（`{key} 回炉超过 {n} 轮`）。
+- `validate_plan` 新增关键字参数 `canvas_exempt`（仅画布链路传 True，豁免 V4/V9；V5/V6 照常）；外部调用方不传 = 行为不变。
+- **部署口径追加（2026-12-08）：消费端不再打入编排层镜像**。两个编排层镜像（根与 allinone）不再安装 `agents`，
+  allinone 的 `RUN_MOCK_AGENTS` 开关删除——k8s 里 `q.agent.*` 的消费者数从 12 变 0，案件在外部 agent 接入前
+  停在 `blocked`（等待补料）。API 形状不变；`/api/bus/topology`、`/api/bus/queues` 的 consumers 字段成为第一排障入口。
+- **mock agent 只连 MQ（2026-12-08 同日追加，feature/jsd_debug）**：`AGENT_NO_DB` 默认开——agent 进程不连 PG，
+  库内幂等改由编排层 `mark_late` 兜底。结果信封的 `evidence_refs[]` 条目新增可选 `body`/`truncated`/`scan_id`
+  （无库模式下正文内联回传；有库模式不变）。巡检台账在无消费者线上的正常终态为 `blocked`+`error.code=timeout`。
+
+### 📝 DOCS（同批）
+
+- 架构 [10 篇](../architecture/10-前端编排驱动执行与路由DSL规划.md) 新增 §14「画布接管执行的落地」；[13 篇](../architecture/13-3D大屏后端接口实现与差异裁决.md) §5.2 增 `snapshot.workflow` 键说明。
+- 测试：`test_workflow_runtime.py`（38）/ `test_workflows_publish.py`（10）/ `test_graph_canvas.py`（6）/ `test_bigscreen_workflow.py`（4）。
+
+---
+
 ## 未发布（MQ 消息 payload 两段式：orchestrator 区 / agent 区）— 目标 `v2.0.0`（与任务标识换代同批发布）
 
 > 分支：`feature/jsd_contract_format_v3`。格式声明的权威真源是 `stage-contracts.json` 顶层 `x-payload-format` 键；
