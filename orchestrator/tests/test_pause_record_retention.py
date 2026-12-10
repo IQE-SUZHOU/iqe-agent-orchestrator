@@ -348,38 +348,34 @@ def test_r8_global_truncation_hides_old_task_rows() -> None:
 # ── R9：created_at 打平排序稳定——已知缺陷固化（strict xfail）────────────────
 
 
-@pytest.mark.xfail(
-    reason="已知缺陷：真实 db.list_pauses 同秒无 tiebreaker，见 test_pause_record_retention.md",
-    strict=True,
-)
 def test_r9_same_timestamp_ordering_tiebreaker() -> None:
-    """R9：created_at 完全相同的多行 → 排序必须确定（打平时由 pause_id 决胜负）。
+    """R9：created_at 完全相同的多行 → 排序确定（打平时由 pause_id desc 决胜负）。
 
-    现状两处偏差：真实 db.list_pauses 只有 order by created_at desc，无次级键，
-    同秒行顺序由 PG 随缘，截断窗口边缘会抖动；FakeDB 用自增 _seq 隐式稳定（比真实库
-    强），导致单测长期测不出真库的不确定序。本用例按「未来修复目标」断言 tiebreaker
-    =（created_at desc, pause_id asc，对齐 list_pauses_by_task 的排序习惯），构造
-    _seq 序与 pause_id 序相反的行使现状必 RED；真库加键 + FakeDB 对齐后转 XPASS，
-    strict 标记提醒摘除。
+    真实 db.list_pauses 排序为（created_at desc, pause_id desc），次级键与整体倒序
+    同向：列表头部是「最新且 id 最大」；FakeDB 按 (created_at, pause_id) 对齐真库，
+    不再用自增 _seq 隐式稳定。构造插入序与 pause_id 序相反的行钉死 tiebreaker 方向。
     """
 
     async def scenario() -> None:
         db = CkptFakeDB()
-        # 插入序（_seq）刻意与 pause_id 字典序相反；真实 ULID 无字典序语义，
-        # 用可读 id 让 tiebreaker 期望一目了然
+        # 插入序刻意与 pause_id 字典序相反；step 必须显式给值——uniq 是
+        # (task_id, gen, step_id, attempt)，同 task 两行 step 同值会撞 uniq 被
+        # on conflict do nothing 吞掉（台账只剩 2 行，RED 原因就不再是排序）
         rows = [
-            ("t-alpha#1:g1:1", "t-alpha"),
-            ("t-beta#1:g1:1", "t-beta"),
-            ("t-alpha#1:g2:1", "t-alpha"),
+            ("t-alpha#1:g1:1", "t-alpha", "g1"),
+            ("t-beta#1:g1:1", "t-beta", "g1"),
+            ("t-alpha#1:g2:1", "t-alpha", "g2"),
         ]
-        for pid, tid in rows:
-            await _seed_pause(db, pid, tid)  # 三行同一 created_at：真实库会打平
+        for pid, tid, step in rows:
+            await _seed_pause(db, pid, tid, step=step)  # 三行同一 created_at：真实库会打平
         first = await db.list_pauses()
         second = await db.list_pauses()
-        # 确定性底线（现状已满足）：重复调用不许抖动
+        # 确定性底线：重复调用不许抖动
         assert [p["pause_id"] for p in first] == [p["pause_id"] for p in second]
-        # 修复目标（现状 RED）：打平时由 pause_id 决定稳定次序
-        assert [p["pause_id"] for p in first] == sorted(pid for pid, _ in rows)
+        # 打平时由 pause_id desc 决定稳定次序（与 created_at desc 同向）
+        assert [p["pause_id"] for p in first] == sorted(
+            (pid for pid, _, _ in rows), reverse=True
+        )
 
     asyncio.run(scenario())
 

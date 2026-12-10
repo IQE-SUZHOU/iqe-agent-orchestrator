@@ -429,14 +429,14 @@ class DB:
         async with self.pool.acquire() as conn:
             if status is None:
                 rows = await conn.fetch(
-                    "select * from review_pauses order by created_at desc "
-                    "limit $1",
+                    "select * from review_pauses order by created_at desc, "
+                    "pause_id desc limit $1",
                     limit,
                 )
             else:
                 rows = await conn.fetch(
                     "select * from review_pauses where status=$1 "
-                    "order by created_at desc limit $2",
+                    "order by created_at desc, pause_id desc limit $2",
                     status,
                     limit,
                 )
