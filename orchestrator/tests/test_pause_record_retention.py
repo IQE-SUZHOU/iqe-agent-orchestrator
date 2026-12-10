@@ -297,22 +297,17 @@ def test_r7_limit_boundary_exact_window() -> None:
     asyncio.run(scenario())
 
 
-# ── R8：limit 截断语义——已知缺陷固化（strict xfail）─────────────────────────
+# ── R8：limit 截断语义——机制固化（2026-12-10 修复后转正）─────────────────────
 
 
-@pytest.mark.xfail(
-    reason="已知缺陷：全局列表截断导致 UI 不可见，见 test_pause_record_retention.md",
-    strict=True,
-)
 def test_r8_global_truncation_hides_old_task_rows() -> None:
-    """R8：台账 203 行 > UI limit=200 → 老任务行仍在库（by-task 可查）但全局列表不可见。
+    """R8：台账 203 行 > limit 200 → 老任务行跌出全局窗口，但数据没丢（by-task 可回放）。
 
-    前端 CheckpointsPage.vue load() 固定 api.reviewPauses(undefined, 200) 拉全局最新
-    200 行再按选中任务过滤——老任务整段落出窗口，UI 呈现「记录消失」（用户抱怨的
-    直接来源）。本用例先证数据没丢（by-task 全量可查），再按修复后应满足的不变量
-    断言「老任务行必须在全局窗口内可见」；现状 RED，strict xfail 固化缺陷证据。
-    「全局列表拿不到旧行」这一现状事实由上面 all==new_tid 断言顺手钉死，不单独断言
-    它当 PASS——那会把缺陷测成绿。
+    修复路径（spec §2 F-A）：前端「全部」tab 已改走 A5 by-task 端点全量回放
+    （CheckpointsPage.vue loadTaskPauses），全局窗口不再当回放数据源——所以
+    「旧行不在全局窗口内」是后端既定语义（最新 N 行），不再是不变量；数据不丢
+    （by-task 可查）与窗口确定性（重复调用一致）仍是不变量，钉在这里防回归。
+    全局列表截断语义由 Task 1 的 tiebreaker 保证稳定（同秒行不再抖动）。
     """
 
     async def scenario() -> None:
@@ -336,13 +331,13 @@ def test_r8_global_truncation_hides_old_task_rows() -> None:
             by_task = (await c.get(f"/api/tasks/{old_tid}/pauses")).json()
             assert by_task["count"] == 3
             assert {it["step_id"] for it in by_task["items"]} == {"g1", "g2", "g3"}
-            # UI 同款调用：全局最新 200 行
+            # UI 同款口径（待复核收件箱仍走全局 waiting；此处验证全局窗口语义）：
+            # 窗口 = 最新 200 行，老任务行落出窗口是既定语义，重复调用必须一致
             items = (await c.get("/api/review-pauses", params={"limit": 200})).json()["items"]
             assert len(items) == 200
-            assert {it["task_id"] for it in items} == {new_tid}  # 现状：旧行整段落出窗口
-            # 不变量（现状 RED）：台账行不该因截断从全局列表消失
-            ui_visible = [it for it in items if it["task_id"] == old_tid]
-            assert len(ui_visible) == 3
+            assert {it["task_id"] for it in items} == {new_tid}
+            again = (await c.get("/api/review-pauses", params={"limit": 200})).json()["items"]
+            assert [it["pause_id"] for it in again] == [it["pause_id"] for it in items]
 
     asyncio.run(scenario())
 
