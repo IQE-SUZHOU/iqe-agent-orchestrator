@@ -133,8 +133,8 @@ const kpis = computed(() => {
       label: t("checkpoints.kpiHit"),
       val: fmtPct(st.hit_rate),
       tip: t("checkpoints.kpiHitTip", {
+        hits: st.hit_rate_factors?.hits ?? "-",
         placed: st.hit_rate_factors?.placed ?? "-",
-        pauses: st.hit_rate_factors?.pauses_total ?? "-",
       }),
       ok: false,
     });

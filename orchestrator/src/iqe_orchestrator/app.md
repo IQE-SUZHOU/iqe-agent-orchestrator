@@ -37,6 +37,7 @@ FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 
 | `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 `agent_output`） | — |
 | `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}`（waiting 首次 claim；或 resuming 同 decision 重试的幂等重投递） | pause 不存在 404；action/actor 非法、reject 带 output、override output 过不了 mode output schema 422；非 waiting / claim 竞态失败 / resuming 不同 decision / task 非 waiting_review / worker busy 409 |
 | `GET /api/review-pauses/stats` | 200 `{hit_rate, latency_seconds:{p50,p90,samples}, recovery:{scanned,resumed,success_rate}}`（效能口径，见下） | —（无 404；db 缺席时 latency 全 null、recovery 仍回计数实际值） |
+| `GET /api/review-pauses/counts` | 200 `{items:[{task_id, waiting, done, latest_created_at}]}`（按 latest 倒序；resuming 等过渡态不计入口径但 task 行仍出现） | —（无 404；空台账回空 items）。任务下拉「暂停×N」徽标数据源；**必须注册在 `{pause_id}` 路由之前**（FastAPI 注册序匹配，落在后面 "counts" 被当 pause_id 吞掉） |
 
 `action` 三态（12-09 增补 §6.6）：`confirm` / `override` / `reject`。reject 不得带 output（422），
 任务转终态 `blocked` 后不可再 resume（409，首次 claim 路径也补了 task 状态守卫）。
@@ -97,9 +98,11 @@ checkpointer（`graph.aget_state_history` / `graph.aget_state`）读，业务表
 时延 P50/P90 来自 `db.pause_decided_lags`（排除 replay 放行的 `abandoned_by_replay` 作废行）；
 恢复 scanned/resumed 读 `graph.resume_incomplete` 里的进程内计数器（`tasks_resume_*_total`），
 **重启归零**，别当持久指标；命中率已接真值（N5，migrations/009 软删审计）：
-分子 = `review_pauses` 行数，分母 = `review_breakpoints` 全表行数（`db.breakpoint_hit_stats`，
-命中拆 reason=hit / 手工拆 reason=manual 留痕，拆后再设复活同一行不涨分母）；
-分母 0（全新库）为 null，前端 null 整枚隐藏。仅 API 一次性断点计入，声明式岗哨常驻不落表。
+分子 = 命中拆除的岗（`removed_reason='hit'`），分母 = `review_breakpoints` 全表行数
+（`db.breakpoint_hit_stats`，命中拆 reason=hit / 手工拆 reason=manual 留痕，拆后再设复活
+同一行清 reason 不涨分母）；**≤100% 恒成立**——刻意不用 review_pauses 行数当分子（台账
+混声明式岗哨暂停与旧数据，会爆表，实测 733%）；分母 0（全新库）为 null，前端 null 整枚隐藏。
+仅 API 一次性断点计入，声明式岗哨常驻不落表。
 
 辅助函数：`_snapshot_to_dict`（StateSnapshot → JSON，serde 值 default=str 兜底）、
 `_interrupt_at`（最新快照按 pause_id 找 interrupt）、`_history_interrupt_map`

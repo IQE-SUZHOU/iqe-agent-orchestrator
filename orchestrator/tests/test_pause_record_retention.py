@@ -47,16 +47,18 @@ async def _seed_pause(
     created_at: datetime = _T0,
     step: str = "g1",
     attempt: int = 1,
+    gen: int = 1,
 ) -> None:
     """直灌一行台账（不跑图）：字段与 graph.create_pause 调用同构，时间戳显式给值。
 
     真库由列默认值填 created_at；FakeDB 不模拟默认值，灌行时显式传才能对齐
-    「插入序 = created_at 序」的真实语义。
+    「插入序 = created_at 序」的真实语义。gen 必须随 pid 同步给值——uniq 是
+    (task_id, gen, step_id, attempt)，pause_id 写 #2 而 gen 传 1 会撞 uniq 被吞。
     """
     await db.create_pause(
         pause_id=pid,
         task_id=tid,
-        gen=1,
+        gen=gen,
         step_id=step,
         attempt=attempt,
         mode="reviewer:gate1",
@@ -433,5 +435,78 @@ def test_r10_read_paths_contract_after_decisions(monkeypatch: pytest.MonkeyPatch
             # ④ 快照链：终态后历史仍可读（观测面不随业务推进丢历史）
             hist = (await c.get(f"/api/tasks/{tid}/checkpoints")).json()
             assert hist["count"] >= 1 and hist["thread_id"] == f"{tid}#1"
+
+    asyncio.run(scenario())
+
+
+# ── C1/C2：GET /api/review-pauses/counts —— 任务下拉「暂停×N」徽标数据源 ──────
+
+
+def test_c1_pause_counts_groups_by_task() -> None:
+    """C1：跨 gen 合并进同一 task 行；waiting/done 分口径；按 latest 倒序。
+
+    徽标要一眼定位「哪些任务有台账」：聚合必须按 task 分组（gen 只是 pause_id
+    的一段），且不能因台账行数多而漏 task——这正是 R8 截断缺陷的徽标面解药。
+    """
+
+    async def scenario() -> None:
+        db = CkptFakeDB()
+        old_tid, new_tid = "task-old-ledger", "task-new-bulk"
+        # 老任务 gen1 三步 + gen2 一步，全部已复核；新任务两行 waiting
+        for i, step in enumerate(("g1", "g2", "g3")):
+            await _seed_pause(
+                db, f"{old_tid}#1:{step}:1", old_tid, step=step,
+                created_at=_T0 + timedelta(minutes=i),
+            )
+        await _seed_pause(
+            db, f"{old_tid}#2:g1:1", old_tid, step="g1", gen=2,
+            created_at=_T0 + timedelta(minutes=3),
+        )
+        await _seed_pause(
+            db, f"{new_tid}#1:g1:1", new_tid,
+            created_at=_T0 + timedelta(minutes=10),
+        )
+        await _seed_pause(
+            db, f"{new_tid}#1:g1:2", new_tid, attempt=2,
+            created_at=_T0 + timedelta(minutes=11),
+        )
+        for pid in (f"{old_tid}#1:g1:1", f"{old_tid}#1:g2:1", f"{old_tid}#1:g3:1"):
+            assert await db.claim_pause(pid, _CONFIRM)
+            await db.finish_pause(pid)
+        assert await db.claim_pause(f"{old_tid}#2:g1:1", _CONFIRM)
+        await db.finish_pause(f"{old_tid}#2:g1:1")
+        counts = await db.pause_counts_by_task()
+        assert [r["task_id"] for r in counts] == [new_tid, old_tid]  # latest 倒序
+        by = {r["task_id"]: r for r in counts}
+        assert by[old_tid]["done"] == 4 and by[old_tid]["waiting"] == 0  # 跨 gen 合并
+        assert by[new_tid]["waiting"] == 2 and by[new_tid]["done"] == 0
+
+    asyncio.run(scenario())
+
+
+def test_c2_pause_counts_endpoint_shape() -> None:
+    """C2：HTTP 契约——{"items":[…]}，latest 序列化为 ISO 串，顺序与直查一致。
+
+    端点必须注册在 /api/review-pauses/{pause_id} 之前：FastAPI 按注册序匹配，
+    落在后面会被 {pause_id}="counts" 吞掉变成 404/单查语义。
+    """
+
+    async def scenario() -> None:
+        db = CkptFakeDB()
+        await _seed_pause(db, "t-alpha#1:g1:1", "t-alpha", created_at=_T0)
+        await _seed_pause(
+            db, "t-beta#1:g1:1", "t-beta", created_at=_T0 + timedelta(minutes=1)
+        )
+        # t-alpha 推进成 done：done 口径与 waiting 口径各覆盖一行
+        assert await db.claim_pause("t-alpha#1:g1:1", _CONFIRM)
+        await db.finish_pause("t-alpha#1:g1:1")
+        async with _api(db, _engine(db, FakeGateway(), MemorySaver())) as c:
+            r = await c.get("/api/review-pauses/counts")
+            assert r.status_code == 200
+            items = r.json()["items"]
+            assert [it["task_id"] for it in items] == ["t-beta", "t-alpha"]
+            assert items[0]["waiting"] == 1 and items[0]["done"] == 0
+            assert items[1]["waiting"] == 0 and items[1]["done"] == 1
+            assert items[0]["latest_created_at"] > items[1]["latest_created_at"]
 
     asyncio.run(scenario())

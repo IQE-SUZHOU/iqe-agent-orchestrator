@@ -23,13 +23,35 @@
   `review_not_ready`（503）。前端动作：无需（`CheckpointsPage` 已按 code 映射文案，
   未知码回落原样 detail）。
 
+### 🆕 ADDED（台账聚合，编号 66）
+
+- `GET /api/review-pauses/counts`：按 task 聚合暂停台账——
+  200 → `{"items": [{"task_id","waiting","done","latest_created_at"}]}`，按
+  `latest_created_at` 倒序；resuming 等过渡态不计入 waiting/done 口径，但 task 行
+  仍出现（group by 语义）。全量分组不分页（行数 = 有台账的 task 数）。
+  **前端动作**：任务下拉「暂停×N」徽标数据源（`client.ts` 新增 `reviewPauseCounts`）；
+  与「待复核」收件箱（全局 waiting 列表）口径互补，对账走 /metrics。
+  ⚠️ 端点注册在 `/api/review-pauses/{pause_id}` 之前（FastAPI 按注册序匹配）。
+
+### 📝 DOCS（文档欠账补登 + api-audit 工具修复，2026-12-10）
+
+- 补登记 Jenkins 环境 5 端点（`GET/POST /api/jenkins/envs`、`PUT/DELETE
+  /api/jenkins/envs/{env_id}`、`POST /api/jenkins/envs/{env_id}/test`，路由在
+  `jenkins_env_api.py` 经 include_router 挂载，此前审计扫描不到）；`/api/bus/queues`
+  索引补「前端在调」标记。前端动作：无需。
+- `tools/api_doc_audit.py` 两处修复：① 后端路由扫描清单补入 `jenkins_env_api.py`
+  （此前该模块路由全盲，登记后反报 GONE）；② 路径模板插值归一化把反引号模板里的
+  三元查询串（`` `?prefix=…` ``）误判成 `{}` 幽灵路径——引号类字符补反引号。
+
 ### ♻️ COMPAT（stats 命中率接真值 + review_breakpoints 软删审计 N5，2026-12-10）
 
 - `GET /api/review-pauses/stats` 的 `hit_rate` 从恒 null 变为真实值：
-  `round(review_pauses 行数 / review_breakpoints 全表行数, 4)`，分母 0 仍回 null。
-  同批新增 `hit_rate_factors`（`{placed, pauses_total}` 分子分母原样下发，前端 hover
-  口径气泡展示真实设岗/暂停数；db 缺席为 null）。
-  口径仅覆盖 API 一次性断点；声明式岗哨常驻不落表、不计入。
+  `round(命中拆除的岗（removed_reason=hit） / review_breakpoints 全表行数, 4)`，≤100%，
+  分母 0 仍回 null。口径仅覆盖 API 一次性断点；声明式岗哨常驻不落表、不计入。
+  ⚠️ 刻意不用 review_pauses 行数当分子：台账混着声明式岗哨暂停与 N5 前旧数据，
+  会算出爆表值（实测 733%），2026-12-10 已修正。
+  同批新增 `hit_rate_factors`（`{placed, hits}` 分子分母原样下发，前端 hover
+  口径气泡展示真实命中/设岗数；db 缺席为 null）。
 - 支撑改动（`POST/DELETE /api/review-breakpoints` **形状零变化**）：`review_breakpoints`
   改软删除（migrations/009，`status/removed_at/removed_reason`），命中拆 `reason=hit`、
   手工拆 `reason=manual`，拆后再设同一 (task, step) = 复活同一行不涨分母；

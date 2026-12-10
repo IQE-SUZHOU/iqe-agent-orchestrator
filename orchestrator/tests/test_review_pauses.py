@@ -122,7 +122,7 @@ class ReviewFakeDB:
         return {
             "placed": len(rows),
             "standing": sum(1 for r in rows if r["status"] == "standing"),
-            "pauses_total": len(self.pauses),
+            "hits": sum(1 for r in rows if r.get("removed_reason") == "hit"),
         }
 
     # -- 暂停台账（008 review_pauses）--
@@ -144,6 +144,25 @@ class ReviewFakeDB:
 
     async def get_pause(self, pause_id: str) -> dict | None:
         return self.pauses.get(pause_id)
+
+    async def pause_counts_by_task(self) -> list[dict]:
+        """按 task 聚合台账（waiting/done/latest，latest 倒序），语义与真库一致。
+
+        resuming 等过渡态不计入 waiting/done，但 task 行仍出现（group by 语义）。
+        """
+        by: dict[str, dict] = {}
+        for p in self.pauses.values():
+            row = by.setdefault(
+                p["task_id"],
+                {"task_id": p["task_id"], "waiting": 0, "done": 0, "latest_created_at": None},
+            )
+            if p["status"] == "waiting":
+                row["waiting"] += 1
+            elif p["status"] == "done":
+                row["done"] += 1
+            if row["latest_created_at"] is None or p["created_at"] > row["latest_created_at"]:
+                row["latest_created_at"] = p["created_at"]
+        return sorted(by.values(), key=lambda r: r["latest_created_at"], reverse=True)
 
     async def list_pauses(self, status: str | None = None, limit: int = 50) -> list[dict]:
         rows = [p for p in self.pauses.values() if status is None or p["status"] == status]
@@ -538,12 +557,8 @@ def test_breakpoint_soft_delete_audit_revive() -> None:
         tid = ulid()
         await db.add_breakpoint(tid, "g1")
         await db.add_breakpoint(tid, "g2")
-        await db.create_pause(
-            pause_id=f"{tid}#1:g1:1", task_id=tid, gen=1, step_id="g1", attempt=1,
-            mode="reviewer:gate1", agent_output={},
-        )
         assert await db.breakpoint_hit_stats() == {
-            "placed": 2, "standing": 2, "pauses_total": 1,
+            "placed": 2, "standing": 2, "hits": 0,
         }
         # 命中拆（engine）：留痕不删行；二次拆 = API 404 语义
         assert await db.delete_breakpoint(tid, "g1", reason="hit") is True
@@ -551,18 +566,18 @@ def test_breakpoint_soft_delete_audit_revive() -> None:
         assert await db.get_breakpoint(tid, "g1") is None  # 重入守卫只认 standing
         assert [bp["step_id"] for bp in await db.list_breakpoints(tid)] == ["g2"]
         assert await db.breakpoint_hit_stats() == {
-            "placed": 2, "standing": 1, "pauses_total": 1,
+            "placed": 2, "standing": 1, "hits": 1,
         }
-        # 手工拆（DELETE API）同样留痕，仍计入 placed
+        # 手工拆（DELETE API）留痕但不计入命中
         assert await db.delete_breakpoint(tid, "g2", reason="manual") is True
         assert await db.breakpoint_hit_stats() == {
-            "placed": 2, "standing": 0, "pauses_total": 1,
+            "placed": 2, "standing": 0, "hits": 1,
         }
-        # 拆后再设 = 复活同一行：placed 不涨
+        # 拆后再设 = 复活同一行：placed 不涨、命中清零（复活清 reason）
         await db.add_breakpoint(tid, "g2")
         assert await db.get_breakpoint(tid, "g2") is not None
         assert await db.breakpoint_hit_stats() == {
-            "placed": 2, "standing": 1, "pauses_total": 1,
+            "placed": 2, "standing": 1, "hits": 1,
         }
 
     asyncio.run(scenario())

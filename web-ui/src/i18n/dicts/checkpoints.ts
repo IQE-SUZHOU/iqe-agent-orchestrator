@@ -143,8 +143,8 @@ const dict = {
   "checkpoints.kpiLatency": { zh: "人工响应时延 · 中位", en: "Median response" },
   "checkpoints.kpiRecovery": { zh: "恢复成功率", en: "Recovery" },
   "checkpoints.kpiHitTip": {
-    zh: "命中率 = 实际暂停 ÷ 设岗次数\n设岗 {placed} · 暂停 {pauses}（仅 API 一次性断点）",
-    en: "Hit rate = actual pauses ÷ breakpoints placed\n{placed} placed · {pauses} pauses (API one-shot breakpoints only)",
+    zh: "命中率 = 命中拆除的岗 ÷ 总设岗数（≤100%）\n命中 {hits} / 设岗 {placed}（仅 API 一次性断点）",
+    en: "Hit rate = fired breakpoints ÷ breakpoints placed (≤100%)\n{hits} fired / {placed} placed (API one-shot breakpoints only)",
   },
   "checkpoints.kpiLatencyTip": {
     zh: "时延 = 复核落账 − 暂停创建（不含 replay 作废行）\nP50 {p50} · P90 {p90} · 样本 {samples}",

@@ -351,22 +351,19 @@ def test_review_pause_stats_latency_recovery_shape(monkeypatch: pytest.MonkeyPat
 
 
 def test_review_pause_stats_hit_rate_denominator() -> None:
-    """N5 软删审计后 hit_rate 接真值：分母 = 全部设岗行（含已拆），分子 = pause 行数。"""
+    """N5 软删审计后 hit_rate 接真值：分子 = 命中拆除的岗，分母 = 全部设岗行（≤100%）。"""
 
     async def scenario() -> None:
         db, gw, saver = CkptFakeDB(), FakeGateway(), MemorySaver()
         await db.add_breakpoint("tA", "g1")
         await db.add_breakpoint("tA", "g2")
-        # 未命中手工拆的岗也计入分母（N5 留痕）
+        # 未命中手工拆的岗计入分母但不计入分子
         assert await db.delete_breakpoint("tA", "g2", reason="manual") is True
-        await db.create_pause(
-            pause_id="p0", task_id="tA", gen=1, step_id="g1", attempt=1,
-            mode="reviewer:g1", agent_output={},
-        )
+        assert await db.delete_breakpoint("tA", "g1", reason="hit") is True
         async with _api(db, _engine(db, gw, saver)) as c:
             body = (await c.get("/api/review-pauses/stats")).json()
             assert body["hit_rate"] == 0.5
-            assert body["hit_rate_factors"] == {"placed": 2, "pauses_total": 1}
+            assert body["hit_rate_factors"] == {"placed": 2, "hits": 1}
 
     asyncio.run(scenario())
 

@@ -161,13 +161,18 @@
 | 37 | GET | `/api/inspection-executions` | 跨计划的执行台账 | ✅ :99 | `v1.2.0` |
 | 38 | GET | `/api/jenkins/status` | Jenkins 配了没 / 连得上没 | ✅ :100 | `v1.2.0` |
 | 39 | GET | `/api/jenkins/pipelines` | 建计划时选的 pipeline | ✅ :103 | `v1.2.0` |
+| 67 | GET | `/api/jenkins/envs` | 巡检环境清单（三层第一层，路由在 jenkins_env_api.py，include_router 挂载） | ✅ :106 | `v1.4.0` |
+| 68 | POST | `/api/jenkins/envs` | 新建巡检环境（201） | ✅ :108 | `v1.4.0` |
+| 69 | PUT | `/api/jenkins/envs/{env_id}` | 更新巡检环境 | ✅ :110 | `v1.4.0` |
+| 70 | DELETE | `/api/jenkins/envs/{env_id}` | 删除巡检环境 | ✅ :115 | `v1.4.0` |
+| 71 | POST | `/api/jenkins/envs/{env_id}/test` | 环境连通性测试：拉 job 树数 job（新建环境子表单实时用） | ✅ :118 | `v1.4.0` |
 | 40 | POST | `/api/dev/agents/{stage}/send` | 「点我试试」投一条自定义数据 | ✅ :240 | `v1.2.0` |
 | 41 | GET | `/api/bus/topology` | 交换机 / 12 条边界 / 死信现值 | ✅ :249 | `v1.2.0` |
 | 42 | PUT | `/api/bus/agents/{key}` | 下发某条边界的队列配置 | ✅ :257 | `v1.2.0` |
-| 43 | GET | `/api/bus/queues` | broker 队列堆积现值 | — | `v1.2.0` |
-| 44 | GET | `/api/bus/queues/{queue}/peek` | 队列里最近几条命令（内存摘要） | — | `v1.2.0` |
-| 45 | GET | `/api/bus/changes` | 总线配置变更审计 | — | `v1.2.0` |
-| 46 | GET | `/api/bigscreen/snapshot` | 大屏一帧全量快照 | — | `v1.2.0` |
+| 43 | GET | `/api/bus/queues` | broker 队列堆积现值 | ✅ :265 | `v1.2.0` |
+| 44 | GET | `/api/bus/queues/{queue}/peek` | 队列里最近几条命令（内存摘要） | ✅ :271 | `v1.2.0` |
+| 45 | GET | `/api/bus/changes` | 总线配置变更审计 | ✅ :277 | `v1.2.0` |
+| 46 | GET | `/api/bigscreen/snapshot` | 大屏一帧全量快照 | ✅ :65 | `v1.2.0` |
 | 47 | GET | `/api/dispatches` | 下发批次台账（一次 monitor 触发派生了哪些 task） | ✅ :146 | `v2.0.0` |
 | 48 | GET | `/api/trigger/{rand16}` | 只记得 taskid 最后 16 位时的反查 | ✅ :149 | `v2.0.0` |
 | 49 | GET | `/api/scans/{scan_id}` | 单轮巡检详情（scan 行 + 它的下发批次 + 这批 task） | ✅ :151 | `v2.0.0` |
@@ -187,6 +192,7 @@
 | 63 | GET | `/api/review-pauses/{pause_id}` | 待裁决卡片完整上下文（pause + task + interrupt + 节点声明 + 断点来源） | — | `v1.4.0` |
 | 64 | GET | `/api/tasks/{task_id}/pauses` | 暂停台账 × checkpoint 交叉视图（每次暂停的 checkpoint_id 与决定） | — | `v1.4.0` |
 | 65 | GET | `/api/review-pauses/stats` | 效能口径（doc 16 §5.3）：响应时延 P50/P90 + 恢复扫描累计 + 命中率（N5 软删审计后接真值，全新库为 null） | ✅ :297 | `v1.4.0` |
+| 66 | GET | `/api/review-pauses/counts` | 按 task 聚合暂停台账（waiting/done/latest，latest 倒序）：任务下拉「暂停×N」徽标数据源 | — | `v1.4.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -1134,6 +1140,24 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | `red` / `red_anime` | 最近一次失败 / 正在跑 |
 | `notbuilt` / `disabled` / `aborted` / `yellow` | 没构建过 / 已禁用 / 中止 / 不稳定（unstable） |
 
+### Jenkins 环境（巡检三层第一层，路由在 `jenkins_env_api.py`，`include_router` 挂载）
+
+`since v1.4.0` · 前端在用：[client.ts:106-118](../../web-ui/src/api/client.ts#L106) → Agent settings/巡检的环境子表单
+
+环境 = 一组 Jenkins 地址 + 凭据（user/token 落库）。**token 永不回显**：所有响应只给
+`has_token`；更新时 `token` 留空/缺省 = 保留原值。`base_url` 拒绝内嵌凭据
+（`http://user:pass@host` 一律 422），凭据只走 user/token 字段。
+
+| 端点 | 成功 | 失败 |
+|---|---|---|
+| `GET /api/jenkins/envs` | 200 `{"items":[env]}` | — |
+| `POST /api/jenkins/envs` | 201 env | name 空 / base_url 非法 422；同名 409 |
+| `PUT /api/jenkins/envs/{env_id}` | 200 env（PUT 增量，只改出现的字段） | 不存在 404；同名 409；非法 422 |
+| `DELETE /api/jenkins/envs/{env_id}` | 200 `{"deleted"}` | 不存在 404；被巡检计划引用 409（回执列出引用计划） |
+| `POST /api/jenkins/envs/{env_id}/test` | 200 `{"ok":true,"jobs":N,"names":[…]}`（拉 job 树数 job，folder 展开两层） | 404；连不通/认证失败**仍 200** `{"ok":false,"jobs":0,"names":[],"error":"人话原因"}` |
+
+env 形状：`{"env_id","name","base_url","user","has_token","created_at","updated_at"}`。
+
 ---
 
 ## 11. 消息总线、调试投递与大屏（v1.2.0）
@@ -1548,10 +1572,10 @@ Query：`gen?`（选代，缺省取 `progress.gen`）、`limit`（默认 100，�
 200 →：
 
 ```jsonc
-{"hit_rate": 0.5,                      // 命中率 = review_pauses 行数 ÷ review_breakpoints 全表行数
-                                        //   （migrations/009 软删审计后可回溯；仅 API 一次性断点，
-                                        //    声明式岗哨不计入）；分母 0（全新库）为 null
- "hit_rate_factors": {"placed": 2, "pauses_total": 1},   // 分子分母原样下发（hover 口径用）；db 缺席 null
+{"hit_rate": 0.5,                      // 命中率 = 命中拆除的岗（removed_reason=hit）÷ 全部设岗行，≤100%
+                                        //   （migrations/009 软删审计；仅 API 一次性断点，声明式岗哨不计入；
+                                        //    分母 0（全新库）为 null）
+ "hit_rate_factors": {"placed": 2, "hits": 1},   // 分子分母原样下发（hover 口径用）；db 缺席 null
  "latency_seconds": {                   // 已裁决暂停的响应时延（秒）；排除 replay 作废行 abandoned_by_replay
    "p50": 120.0, "p90": 240.0,          // 1 位小数；无样本时 null
    "samples": 2},                       // 参与分位的样本数
@@ -1561,6 +1585,22 @@ Query：`gen?`（选代，缺省取 `progress.gen`）、`limit`（默认 100，�
 ```
 
 无 404 分支；db 缺席（未就绪）时 latency 全 null、samples 0、hit_rate null，recovery 仍回进程内计数实际值。
+
+### `GET /api/review-pauses/counts`
+
+`since v1.4.0` · 任务下拉「暂停×N」徽标数据源（按 task 全量聚合，不分页）
+
+200 → `{"items":[…]}`，按 `latest_created_at` 倒序，每行：
+
+```jsonc
+{"task_id": "task_…",                   // 有台账的 task（跨 gen 合并进同一行）
+ "waiting": 2,                          // waiting 行数；resuming 等过渡态不计入
+ "done": 3,                             // done 行数（含 reject / abandoned_by_replay）
+ "latest_created_at": "2026-12-10T07:38:07Z"}   // 该 task 最近一次暂停时间
+```
+
+无 404 分支；空台账回 `{"items": []}`。⚠️ 注册序在 `/api/review-pauses/{pause_id}` 之前，
+否则 "counts" 被当 pause_id 吞掉。
 
 ---
 
