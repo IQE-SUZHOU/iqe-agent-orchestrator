@@ -7,6 +7,30 @@
 
 ---
 
+## 未发布（聊天页选模型：`/api/chat` 多一个可选 `model`）
+
+> **一句话**：聊天页 Composer 右侧多一枚模型选择器，选哪一份由「设置 → 模型」已发布的模型池决定；
+> 请求体多一个可选 `model`，**前端不点名就一个字节都不发**。
+> 前端侧的完整口径（含 `session.model` 与 `localStorage["iqe.chat.model.v1"]`）见
+> [chat-contract.md](../../web-ui/docs/chat-contract.md) §4。
+
+### 🆕 ADDED
+
+| # | 变更 | 细节 | 前端动作 |
+|---|---|---|---|
+| A1 | 🆕 `POST /api/chat` 请求体新增可选 `model`（≤128 字符） | 值取 `GET /api/llm/config` 的 `models` 里的某个**键名**，或 `iqe-active`（默认那一份）。缺省 = 不发这个键，由助手用它的启动配置。**名字必须在助手侧模型目录里**（目录由网关 `/v1/models` 同步），否则这一轮流内回「助手没有声明模型「X」」——**不会静默换成别的一份** | 选择器只列池内名字 + 「跟随已发布默认」（存 `null`，等价于不发）；池里那份被停用/删掉后本会话不会自动改选，pill 打标「已失效」并说明 |
+
+### 📝 DOCS
+
+| # | 变更 | 细节 |
+|---|---|---|
+| D1 | `chat-contract.md`：请求体表补 `model` 行、`ChatSession` 补 `model`、`reasoning` 帧写清「只存档不渲染成正文」 | 页面目前没有思考块，那就不假装渲染了 |
+
+测试：`tests/unit/test_chat_api.py` 新增 4 条（点名才多一个 `model` 键且名字原样送 / `null` 等价于不指定 /
+超长名字门口 422 不送助手 / 原有「助手侧只收 q 与 session_id」那条补上这个例外的说明）。
+
+---
+
 ## 未发布（巡检统一：下发条目 {url,build?} + 盯构建 watch 自动停）— 目标 `v1.4.0`
 
 > 分支：`feature/jsd_Inspection`。口径全览见 [15 篇](../architecture/15-巡检统一下发条目与盯构建自动停止.md)。

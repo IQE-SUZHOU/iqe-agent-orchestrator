@@ -6,6 +6,7 @@ import PageLayout from "../components/ui/PageLayout.vue";
 import TabsBar from "../components/ui/TabsBar.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import { useChat, type ChatMessage } from "../stores/chat";
+import { useChatModels, DEFAULT_MODEL_ALIAS, type ChatModelOption } from "../stores/chatModels";
 import type { ChatTraceStep, ChatUsage } from "../api/chat";
 import { fmtTime } from "../utils/format";
 import { renderMarkdown } from "../utils/markdown";
@@ -15,9 +16,20 @@ import { t } from "../i18n";
 /** A 型会话页（规范 §4.1 §5.9 §8.1）：首页预留给聊天。
  *  缺省走真后端（httpAdapter，SSE 流式）；`VITE_CHAT_BACKEND=mock` 才是本地演练。
  *  页面挂载时探测 /api/chat/health，未启用就在状态行里说明白并退回本地演练。
- *  布局仍然是单列 + Composer：接入后端不改布局（契约 §7）。 */
+ *  布局仍然是单列 + Composer：接入后端不改布局（契约 §7）。
+ *
+ *  只有两处参照 DeepSeek Harness 的对话页：
+ *  1. 用户说的话右对齐（浅强调底气泡），助手回答保持左侧开放排版；
+ *  2. Composer 右侧的模型选择器 —— 选哪一份由「设置 → 模型」已发布的模型池决定。 */
 const router = useRouter();
 const chat = useChat();
+const {
+  options: modelOptions,
+  activeModelName,
+  loaded: modelsLoaded,
+  error: modelsError,
+  loadChatModels,
+} = useChatModels();
 
 // 标签文案存键，切语言时重算
 const TABS = computed(() => [
@@ -45,6 +57,63 @@ function md(m: ChatMessage): string {
     renderCache.set(m.text, html);
   }
   return html;
+}
+
+/* ---------------- 模型选择（数据来自已发布的模型池） ---------------- */
+
+const modelMenu = ref(false);
+const modelWrap = ref<HTMLElement | null>(null);
+
+/** 本会话点名的那一份；空 = 跟随默认那一份（网关别名 iqe-active）。 */
+const sessionModel = computed(() => chat.active.value?.model ?? null);
+/** 菜单里打勾的那一项：没点名就是别名项。 */
+const currentModel = computed(() => sessionModel.value ?? DEFAULT_MODEL_ALIAS);
+/** 触发器上显示的名字：点名了就显示点名的那份，否则显示当前默认那份的真名。 */
+const modelLabel = computed(
+  () => sessionModel.value ?? activeModelName.value ?? t("chat.modelDefault"),
+);
+
+/** 会话点名的那一份还在不在池里：设置页换一代配置、把那份停用、或把它删掉，都会让它掉出去。
+ *  掉出去之后每一轮都会失败（助手回「助手没有声明模型「X」」），所以要在门口就说得清，
+ *  而不是让用户对着一条看不懂的红色错误猜是不是模型的问题。
+ *  这里**不自动换一份**：契约的口径是"不静默换"——静默回退会让用户以为还在用自己选的那份。
+ *  模型池没读到时不算失效（读不到 ≠ 池里没有），那种情况由菜单里的读取失败说明。 */
+const modelStale = computed(
+  () =>
+    modelsLoaded.value &&
+    !!sessionModel.value &&
+    !modelOptions.value.some((o) => o.name === sessionModel.value && o.enabled),
+);
+
+function toggleModelMenu() {
+  if (chat.sending.value) return;
+  modelMenu.value = !modelMenu.value;
+  // 每次打开都顺手刷新：设置页刚发布完，这里立刻能看到新池子
+  if (modelMenu.value) void loadChatModels();
+}
+
+/** 菜单每条的第二行：「跟随默认」那条写它会落到哪一份，池内那条写上游模型串。
+ *  两条副标题必须能区分——都写成同一个模型串的话，这一行等于没有信息。 */
+function subOf(opt: ChatModelOption): string {
+  if (opt.fallback) {
+    return opt.defaultName
+      ? t("chat.modelFollowSub", { name: opt.defaultName })
+      : t("chat.modelMenuTitle");
+  }
+  return opt.upstream || "—";
+}
+
+function pickModel(opt: ChatModelOption) {
+  if (!opt.enabled || chat.sending.value) return;
+  // 别名项存成 null：以后设置页换默认，这个会话跟着换
+  chat.setModel(opt.fallback ? null : opt.name);
+  modelMenu.value = false;
+}
+
+function onDocPointerDown(e: MouseEvent) {
+  if (!modelMenu.value) return;
+  if (modelWrap.value?.contains(e.target as Node)) return;
+  modelMenu.value = false;
 }
 
 /* ---------------- 会话轨迹 Tab（按当前选中会话渲染） ---------------- */
@@ -110,7 +179,8 @@ const assistantNote = computed(() => {
     return t("chat.assistantMockBuild", { label: chat.adapter.value.label });
   }
   if (enabled === null) return t("chat.assistantProbing");
-  return t("chat.assistantOn", { model: chat.assistantModel.value ?? t("chat.modelServer") });
+  // 探不到具体模型名时不编一个名字出来：说清它跟着「设置 → 模型」的已发布默认走
+  return t("chat.assistantOn", { model: chat.assistantModel.value ?? t("chat.modelDefault") });
 });
 
 /** 页头运行态：/readyz 通过只说明「服务就绪」，聊天通道是另一件事。
@@ -135,13 +205,6 @@ const statusLine = computed(() => {
   const parts = [assistantNote.value, t("chat.enterToSend"), t("chat.shiftEnter")];
   if (chat.aborting.value) parts.push(t("chat.stopping"));
   return parts.join(" · ");
-});
-
-/** Composer 里那行「模型：…」：探测到 model 名就报真名，报不到才退回身份描述。 */
-const modelNote = computed(() => {
-  const known = chat.adapter.value.id === "http" ? chat.assistantModel.value : null;
-  const label = known ?? (chat.adapter.value.live ? t("chat.modelServer") : t("chat.modelLocal"));
-  return t("chat.modelLine", { model: label });
 });
 
 async function submit() {
@@ -195,10 +258,14 @@ onMounted(() => {
   // 助手是否启用要问后端才知道：挂载就问，别等用户按下发送才暴露不通。
   // 构建期已经显式选了本地演练（VITE_CHAT_BACKEND=mock）就不必探测——探测结果不该覆盖用户的构建选择。
   if (chat.adapter.value.id === "http") void chat.probeAssistant();
+  // 模型清单同样挂载就取：触发器上要显示「现在用的是哪一份」，不能等用户点开菜单才填
+  void loadChatModels();
   if (!chat.active.value) chat.newSession();
+  document.addEventListener("pointerdown", onDocPointerDown);
 });
 
 onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onDocPointerDown);
   // 落盘是节流的，离开这一页前补最后一笔
   chat.flushChatSessions();
 });
@@ -229,7 +296,7 @@ onBeforeUnmount(() => {
         </template>
       </EmptyState>
 
-      <article v-for="m in messages" :key="m.id" class="msg">
+      <article v-for="m in messages" :key="m.id" class="msg" :data-role="m.role">
         <p class="msg-who">
           <span>{{ m.role === "user" ? t("chat.you") : t("nav.chat") }}</span>
           <span class="msg-time tnum">{{ fmtTime(m.created_at, "hms") }}</span>
@@ -285,7 +352,57 @@ onBeforeUnmount(() => {
             <Icon name="plus" :size="16" />
           </button>
           <span class="tool-text">{{ t("chat.contextLocal") }}</span>
-          <span class="tool-text">{{ modelNote }}</span>
+
+          <div ref="modelWrap" class="model-pick">
+            <button
+              type="button"
+              class="model-btn"
+              :disabled="chat.sending.value"
+              :aria-expanded="modelMenu"
+              :aria-label="t('chat.modelPickerAria')"
+              :data-stale="modelStale"
+              @click="toggleModelMenu"
+            >
+              <Icon name="layers" :size="14" />
+              <span class="model-name">{{ modelLabel }}</span>
+              <span v-if="modelStale" class="model-stale">{{ t("chat.modelStaleTag") }}</span>
+              <Icon name="chevronDown" :size="14" />
+            </button>
+
+            <div v-if="modelMenu" class="model-menu" role="listbox">
+              <p class="menu-head">{{ t("chat.modelMenuTitle") }}</p>
+              <button
+                v-for="opt in modelOptions"
+                :key="opt.name"
+                type="button"
+                class="menu-item"
+                role="option"
+                :aria-selected="currentModel === opt.name"
+                :data-current="currentModel === opt.name"
+                :disabled="!opt.enabled || chat.sending.value"
+                @click="pickModel(opt)"
+              >
+                <span class="menu-label">
+                  <span class="menu-name">{{ opt.fallback ? t("chat.modelDefault") : opt.name }}</span>
+                  <span class="menu-sub mono">{{ subOf(opt) }}</span>
+                </span>
+                <span class="menu-tags">
+                  <span v-if="opt.active" class="tag">{{ t("chat.modelActive") }}</span>
+                  <span v-if="!opt.enabled" class="tag" data-off="true">
+                    {{ t("chat.modelDisabled") }}
+                  </span>
+                  <Icon v-if="currentModel === opt.name" name="check" :size="14" />
+                </span>
+              </button>
+              <p v-if="modelsError" class="menu-foot err-text">{{ modelsError }}</p>
+              <p v-else-if="modelStale" class="menu-foot err-text">
+                {{ t("chat.modelStaleHint", { name: sessionModel ?? "" }) }}
+              </p>
+              <p v-else-if="!modelsLoaded" class="menu-foot">{{ t("chat.modelsLoading") }}</p>
+              <p v-else class="menu-foot">{{ t("chat.modelSwitchHint") }}</p>
+            </div>
+          </div>
+
           <button
             v-if="chat.sending.value"
             type="button"
@@ -347,6 +464,11 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding-top: 0;
 }
+.msg {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
 .msg + .msg {
   margin-top: var(--sp-40);
 }
@@ -361,6 +483,28 @@ onBeforeUnmount(() => {
 }
 .msg .md-body :deep(a) {
   color: var(--accent-strong);
+}
+/* 用户说的话靠右，用浅强调底气泡包起来（参照 DeepSeek Harness 的对话页）：
+   只有这一侧有气泡，助手回答仍是左侧开放排版——两边形状不同，
+   一眼就能分出「我说的」和「它答的」，比给两边都加气泡更省视觉噪音。 */
+.msg[data-role="user"] {
+  align-items: flex-end;
+}
+.msg[data-role="user"] .msg-who {
+  justify-content: flex-end;
+  gap: var(--sp-8);
+}
+.msg[data-role="user"] .md-body {
+  max-width: 82%;
+  padding: 10px 14px;
+  border-radius: 18px;
+  background: var(--accent-bg);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+/* 气泡里的段间距按气泡收紧：正文那套 24px 是给整页阅读的 */
+.msg[data-role="user"] .md-body :deep(> * + *) {
+  margin-top: var(--sp-8);
 }
 .streaming {
   font-size: var(--fs-secondary);
@@ -487,14 +631,152 @@ onBeforeUnmount(() => {
   font-size: var(--fs-aux);
   color: var(--text-muted);
 }
-.tools .btn-send {
+.tools .model-pick {
   margin-left: auto;
+}
+.tools .btn-send {
+  margin-left: 0;
 }
 /* 停止钮复用发送钮的尺寸与位置（工具区不因为接入后端而变样），
    但底色换成中性灰：它是「取消这一轮」，不是第二个主操作。 */
 .tools .btn-send[data-stop="true"] {
   background: var(--surface-selected);
   color: var(--text);
+}
+
+/* ── 模型选择：触发器一枚 pill，菜单往上弹（Composer 贴底，往下弹会被切掉） ── */
+.model-pick {
+  position: relative;
+  min-width: 0;
+}
+.model-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 300px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-field);
+  border-radius: var(--r-pill);
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-aux);
+  transition: background var(--t-hover), color var(--t-hover);
+}
+.model-btn:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+.model-btn:disabled {
+  color: var(--text-faint);
+}
+.model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 会话点名的那一份掉出池子：pill 直接变红并打标——这一轮注定失败，
+   不该让用户自己从一条流内错误里猜出"是模型没了"。 */
+.model-btn[data-stale="true"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.model-stale {
+  flex: none;
+  font-size: var(--fs-min);
+  letter-spacing: 0.02em;
+}
+.model-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  width: 340px;
+  max-width: 80vw;
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  box-shadow: var(--elev-float);
+}
+.menu-head {
+  padding: 6px 10px;
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--r-code);
+  background: none;
+  text-align: left;
+}
+.menu-item:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+.menu-item[data-current="true"] {
+  background: var(--surface-selected);
+}
+.menu-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.menu-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.menu-name {
+  font-size: var(--fs-body);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-sub {
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-tags {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface-round);
+  color: var(--text-muted);
+  font-size: var(--fs-min);
+}
+.tag[data-off="true"] {
+  color: var(--danger);
+}
+.menu-foot {
+  margin-top: 4px;
+  padding: 8px 10px 4px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+.menu-foot.err-text {
+  color: var(--danger);
 }
 
 /* 状态行：24 高，12 灰，`·` 分隔，居中 */

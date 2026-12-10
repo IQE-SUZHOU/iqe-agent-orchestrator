@@ -138,6 +138,35 @@ const dict = {
   "chat.usageOut": { zh: "输出 {n} tokens", en: "{n} output tokens" },
   "chat.usageTotal": { zh: "合计 {n} tokens", en: "{n} tokens total" },
   "chat.usageElapsed": { zh: "用时 {ms} ms", en: "{ms} ms elapsed" },
+  /* ---- 模型选择（Composer 右侧那枚 pill + 弹层）：数据来自 GET /api/llm/config ---- */
+  "chat.modelPickerAria": { zh: "选择模型", en: "Choose model" },
+  "chat.modelMenuTitle": { zh: "本次会话使用的模型", en: "Model for this session" },
+  "chat.modelFollowSub": {
+    zh: "跟随默认：{name}",
+    en: "Follows default: {name}",
+  },
+  /* 别名项：不点名具体一份，跟着「设置 → 模型」里的 active 走 */
+  "chat.modelDefault": { zh: "跟随已发布默认", en: "Published default" },
+  "chat.modelActive": { zh: "当前默认", en: "Default" },
+  "chat.modelDisabled": { zh: "已停用", en: "Disabled" },
+  "chat.modelSwitchHint": {
+    zh: "换模型会让助手重开这一段上下文（历史消息仍留在本页）。",
+    en: "Switching models restarts the assistant's context for this conversation (history stays on this page).",
+  },
+  "chat.modelsLoading": { zh: "正在读取模型池…", en: "Loading the model pool…" },
+  "chat.modelsLoadFailed": {
+    zh: "读不到模型池：{msg}",
+    en: "Cannot read the model pool: {msg}",
+  },
+  /* 会话点名的那一份掉出模型池（被停用 / 被删 / 换了一代配置）：pill 上打标，菜单里说清 */
+  "chat.modelStaleTag": { zh: "已失效", en: "unavailable" },
+  "chat.modelStaleHint": {
+    zh: "「{name}」已不在模型池里（被停用或已删）。这一轮会失败——选「跟随已发布默认」或另选一份。",
+    en: "{name} is no longer in the model pool (disabled or removed). This turn will fail — pick Published default, or another entry.",
+  },
+
+  /* ---- 思考块（reasoning + 工具调用）：折叠在正文上方 ---- */
+
   "chat.placeholder": {
     zh: "描述要排查的问题，或粘贴异常线索…",
     en: "Describe the problem to investigate, or paste an anomaly lead…",
@@ -145,8 +174,8 @@ const dict = {
   "chat.inputAria": { zh: "输入消息", en: "Message input" },
   "chat.contextLocal": { zh: "上下文：本地会话", en: "Context: local session" },
   "chat.modelLine": { zh: "模型：{model}", en: "Model: {model}" },
-  "chat.modelServer": { zh: "服务端配置", en: "server-side config" },
-  "chat.modelLocal": { zh: "本地模拟", en: "local simulation" },
+  // chat.modelServer / chat.modelLocal 已删：唯一用到它们的「模型：…」那行被模型选择器取代，
+  // 留着是两条没人认领的词条（i18n 审计只查"用了没定义"，查不出这种反向孤儿）。
   "chat.sendAria": { zh: "发送", en: "Send" },
 } satisfies Record<string, { zh: string; en: string }>;
 

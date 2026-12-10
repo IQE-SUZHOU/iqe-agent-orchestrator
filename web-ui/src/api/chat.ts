@@ -12,6 +12,9 @@ export interface ChatContext {
   /** 可选上下文：把某个任务带进对话。前端模型里叫 taskId（对齐 api/types.ts），
    *  发到后端的字段名是 `subtask_id`（编排层的任务实体是 subtask，见契约 §4 的命名换代说明）。 */
   taskId?: string | null;
+  /** 本轮用哪一份模型：取「设置 → 模型」已发布模型池里的名字；
+   *  空 = 不指定，由服务端走默认那一份（`iqe-active`）。 */
+  model?: string | null;
 }
 
 /** 一帧里的外部调用记录。后端只保证 kind/name/at；`at` 在适配器里归一成 ISO，页面直接交给 fmtTime。 */
@@ -280,6 +283,9 @@ const httpAdapter: ChatAdapter = {
           session_id: ctx.sessionId,
           message: input,
           subtask_id: ctx.taskId ?? null,
+          // 不指定就不发这个键：老后端 `extra="forbid"` 会拒掉多余字段，
+          // 而「默认那一份」本来就该由服务端解析，不必前端替它写死。
+          ...(ctx.model ? { model: ctx.model } : {}),
         }),
         signal,
       });

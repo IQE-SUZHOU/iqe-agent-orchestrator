@@ -245,11 +245,58 @@ def test_畸形请求在进助手之前就被拦下(monkeypatch, payload: dict[s
 
 def test_助手侧只收q与session_id两个键(monkeypatch) -> None:
     """我们不把页面的字段原样透传：subtask_id 进正文，别的都不给。给多了上游只会忽略，
-    留着一个没人负责的字段比不给更容易日后出错。"""
+    留着一个没人负责的字段比不给更容易日后出错。
+
+    唯一例外是 `model`：它不是页面自己的字段，是助手侧 /ask 契约里的键（见 openHarness
+    profiles/webfetch-webapi/web-integration.mjs），只有用户真点名了才发——见下一条。"""
     handler = _handler_of([_ev("done", {"answer": "ok"})])
     client = _make_client(monkeypatch, handler)
     client.post("/api/chat", json={"message": "你好", "session_id": "s1", "subtask_id": "task_x_y_0"})
     assert set(json.loads(handler.requests[0].content)) == {"q", "session_id"}  # type: ignore[attr-defined]
+
+
+def test_点名模型时才多带一个model键且原样送(monkeypatch) -> None:
+    """点名 = 用户在聊天页选了模型池里的某一份。三件事要钉住：
+    1. 不点名就不发这个键（老助手 / 助手用自己的启动配置，都不该被我们替它写死）；
+    2. 名字**原样**送：模型池的键允许中文与空格，网关与助手目录用的就是这些键，
+       在这里"规范化"一次就等于把能用的名字改成不能用；
+    3. 送出去的是 `model`，不是 `provider` 或别的别名。"""
+    frames = [_ev("meta", {"session_id": "s1", "provider": "iqe-llm", "model": "本机 Qwen（低温）"}), _ev("done", {"answer": "ok"})]
+    handler = _handler_of(frames)
+    client = _make_client(monkeypatch, handler)
+
+    r = client.post("/api/chat", json={"message": "你好", "session_id": "s1", "model": "本机 Qwen（低温）"})
+    assert r.status_code == 200
+    sent = json.loads(handler.requests[0].content)  # type: ignore[attr-defined]
+    assert set(sent) == {"q", "session_id", "model"}
+    assert sent["model"] == "本机 Qwen（低温）"
+    # 助手回给我们的 meta 里那份模型，原样翻给页面（页面据此确认"用的真是我选的那份"）
+    assert _frames(r.text)[0]["meta"]["model"] == "本机 Qwen（低温）"
+
+    # 不点名：同一个客户端再发一轮，上游不该看到 model
+    handler2 = _handler_of([_ev("done", {"answer": "ok"})])
+    client2 = _make_client(monkeypatch, handler2)
+    client2.post("/api/chat", json={"message": "再来一轮", "session_id": "s1"})
+    assert "model" not in json.loads(handler2.requests[0].content)  # type: ignore[attr-defined]
+
+
+def test_model传null等价于不指定(monkeypatch) -> None:
+    """前端"跟随默认"那一项存的就是 null：到 wire 上必须等于"不发这个键"，
+    不能让助手收到一个空模型名去建会话。"""
+    handler = _handler_of([_ev("done", {"answer": "ok"})])
+    client = _make_client(monkeypatch, handler)
+    client.post("/api/chat", json={"message": "你好", "session_id": "s1", "model": None})
+    assert "model" not in json.loads(handler.requests[0].content)  # type: ignore[attr-defined]
+
+
+def test_模型名过长直接422不送助手(monkeypatch) -> None:
+    """池里的键是人在设置页手打的。超长名字必然不在助手目录里，与其让助手回一句
+    「助手没有声明模型〈200 个字符〉」，不如在门口就拦掉（和 message 超 4000 同一处理）。"""
+    handler = _handler_of([_ev("done", {"answer": "ok"})])
+    client = _make_client(monkeypatch, handler)
+    r = client.post("/api/chat", json={"message": "你好", "model": "x" * 129})
+    assert r.status_code == 422
+    assert handler.requests == []  # type: ignore[attr-defined]
 
 
 # --------------------------------------------------------------------------- 上游出事

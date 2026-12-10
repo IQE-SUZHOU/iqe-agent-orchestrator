@@ -20,6 +20,9 @@ export interface ChatMessage {
   created_at: string;
   streaming?: boolean;
   error?: string;
+  /** 这一轮的思考链（reasoning 帧）：只进「思考」折叠块，**不进正文**——
+   *  推理不是结论，混进正文会让用户把猜测当成事实。 */
+  reasoning?: string;
   /** 这一轮的外部调用轨迹：trace 帧按到达顺序存，「会话轨迹」Tab 按它渲染 */
   trace?: ChatTraceStep[];
   /** 这一轮实际用的模型（meta 帧）；空 = 后端没告诉过我们 */
@@ -38,6 +41,8 @@ export interface ChatSession {
   created_at: string;
   updated_at: string;
   task_id?: string | null;
+  /** 本会话选的那一份模型（模型池里的名字）；空 = 跟随服务端默认（`iqe-active`） */
+  model?: string | null;
   messages: ChatMessage[];
   /** 还没发过第一条消息（标题还是默认值）；老数据没这个字段，见 isUntitled */
   untitled?: boolean;
@@ -51,7 +56,27 @@ export function isUntitled(s: ChatSession): boolean {
 }
 
 const STORE_KEY = "iqe.chat.sessions.v1";
+/** 上一次选过的模型：新会话沿用同一个选择，别让用户每开一个会话重挑一次。 */
+export const MODEL_KEY = "iqe.chat.model.v1";
 const MAX_SESSIONS = 50;
+
+function loadDefaultModel(): string | null {
+  try {
+    const raw = localStorage.getItem(MODEL_KEY);
+    return raw && raw.trim() !== "" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveDefaultModel(model: string | null): void {
+  try {
+    if (model && model.trim() !== "") localStorage.setItem(MODEL_KEY, model);
+    else localStorage.removeItem(MODEL_KEY);
+  } catch {
+    /* 隐私模式 / 配额不足：只在内存里生效 */
+  }
+}
 
 const uid = (n: number) =>
   `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 2 + n)}`;
@@ -137,6 +162,7 @@ function newSession(taskId?: string | null): ChatSession {
     created_at: now,
     updated_at: now,
     task_id: taskId ?? null,
+    model: loadDefaultModel(),
     messages: [],
   };
   sessions.value = [s, ...sessions.value].slice(0, MAX_SESSIONS);
@@ -146,6 +172,16 @@ function newSession(taskId?: string | null): ChatSession {
 
 function select(id: string) {
   activeId.value = id;
+}
+
+/** 选本会话要用的模型（模型池里的名字；`null` = 跟随服务端默认那一份）。
+ *  换模型会让服务端重开上下文（助手那边按模型建 agent），这里的既有一轮不受影响。 */
+function setModel(model: string | null) {
+  const s = ensureSession();
+  s.model = model && model.trim() !== "" ? model : null;
+  s.updated_at = new Date().toISOString();
+  saveDefaultModel(s.model ?? null);
+  flushChatSessions();
 }
 
 function remove(id: string) {
@@ -195,10 +231,15 @@ async function send(input: string, taskId?: string | null): Promise<void> {
   const ac = new AbortController();
   currentAbort = ac;
 
-  const ctx: ChatContext = { sessionId: s.id, taskId: taskId ?? s.task_id ?? null };
+  const ctx: ChatContext = {
+    sessionId: s.id,
+    taskId: taskId ?? s.task_id ?? null,
+    model: s.model ?? null,
+  };
   try {
     for await (const delta of adapter.value.send(text, ctx, ac.signal)) {
       if (delta.text) live.text += delta.text;
+      if (delta.reasoning) live.reasoning = (live.reasoning ?? "") + delta.reasoning;
       if (delta.trace) {
         const steps = Array.isArray(delta.trace) ? delta.trace : [delta.trace];
         live.trace = [...(live.trace ?? []), ...steps];
@@ -250,6 +291,7 @@ export function useChat() {
     probeAssistant,
     newSession,
     select,
+    setModel,
     remove,
     send,
     stop,
