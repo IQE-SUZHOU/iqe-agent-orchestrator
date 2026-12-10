@@ -26,9 +26,16 @@ const dict = {
   "checkpoints.tabAll": { zh: "全部", en: "All" },
   "checkpoints.emptyPauses": { zh: "暂无暂停记录", en: "No pause records" },
   "checkpoints.pauseDesc": {
-    zh: "{mode} · 第 {attempt} 次尝试 · {time}",
-    en: "{mode} · attempt {attempt} · {time}",
+    zh: "{mode} · 第 {attempt} 次尝试 · 暂停 {time}",
+    en: "{mode} · attempt {attempt} · paused {time}",
   },
+  "checkpoints.pauseDescDecided": {
+    zh: "{mode} · 第 {attempt} 次尝试 · 暂停 {pausedAt} · 复核 {decidedAt}",
+    en: "{mode} · attempt {attempt} · paused {pausedAt} · decided {decidedAt}",
+  },
+  "checkpoints.actionConfirm": { zh: "确认放行", en: "confirmed" },
+  "checkpoints.actionOverride": { zh: "改判放行", en: "overridden" },
+  "checkpoints.actionReject": { zh: "废弃任务", en: "rejected" },
   "checkpoints.outputLabel": { zh: "暂停时的 agent 输出", en: "Agent output at pause" },
   "checkpoints.overrideLabel": {
     zh: "覆盖输出 JSON（仅改判需要，须通过该 mode 的契约校验）",
@@ -38,11 +45,22 @@ const dict = {
   "checkpoints.reasonLabel": { zh: "理由（可选）", en: "Reason (optional)" },
   "checkpoints.confirmBtn": { zh: "确认按原输出继续", en: "Confirm & continue" },
   "checkpoints.overrideBtn": { zh: "改判：用覆盖输出继续", en: "Override & continue" },
+  "checkpoints.rejectBtn": { zh: "废弃任务", en: "Reject task" },
   "checkpoints.dialogTitle": { zh: "投递人工决定", en: "Send decision" },
   "checkpoints.dialogBody": {
     zh: "将对 {pause} 投递 {action} 决定，任务从该步继续跑。",
     en: "Send a {action} decision for {pause}; the task resumes from this step.",
   },
+  "checkpoints.rejectDialogTitle": { zh: "废弃这个任务？", en: "Reject this task?" },
+  "checkpoints.rejectDialogBody": {
+    zh: "废弃后任务直接进终态「已阻断」，不再写业务产物、不再往下跑；此操作不可撤销（可人工重放开新代次）。将对 {pause} 投递 reject。",
+    en: "Rejecting sends the task to a terminal blocked state: no business writes, no further routing. This cannot be undone (a manual replay starts a new generation). Sends reject for {pause}.",
+  },
+  "checkpoints.metricsLine": {
+    zh: "当前等待 {n} 项 · 最老等待 {age}",
+    en: "{n} waiting · oldest {age}",
+  },
+  "checkpoints.noWait": { zh: "无", en: "none" },
   "checkpoints.dialogOk": { zh: "确认投递", en: "Send" },
   "checkpoints.dialogCancel": { zh: "取消", en: "Cancel" },
   "checkpoints.resumeOk": { zh: "决定已投递，任务恢复中", en: "Decision sent; task resuming" },
@@ -64,10 +82,14 @@ const dict = {
   "checkpoints.linkBpAdd": { zh: "在 {step} 前设断点", en: "Set breakpoint before {step}" },
   "checkpoints.linkBpRemove": { zh: "拆掉 {step} 前的断点", en: "Remove breakpoint before {step}" },
   "checkpoints.linkDone": { zh: "已完成，不可设断点", en: "Step completed; breakpoints disabled" },
+  "checkpoints.linkWaiting": {
+    zh: "「{step}」派发前暂停，等待人工审核",
+    en: "Paused before {step}; awaiting human review",
+  },
   "checkpoints.tourTitle": { zh: "怎么在链上设断点？", en: "How to set a breakpoint?" },
   "checkpoints.tourBody": {
-    zh: "点两步之间的横线，可让流程在这一步派发前暂停一次；线中点圆钮转虚线章表示已设断点，引擎命中即自动拆除。",
-    en: "Click the line between two steps to pause the run once before that step dispatches; a dashed badge on the line marks a set breakpoint, consumed the moment it fires.",
+    zh: "点两步之间的横线，可让流程在这一步派发前暂停一次；线中点圆钮转虚线章表示已设断点，引擎命中即自动拆除——命中后线上转实色橙章、下方挂「等待审核」，复核后任务从这一步继续。",
+    en: "Click the line between two steps to pause the run once before that step dispatches; a dashed badge marks a set breakpoint, consumed the moment it fires — the line then shows a solid orange seal with a \"Needs review\" pill until a human decides.",
   },
   "checkpoints.tourOk": { zh: "知道了", en: "Got it" },
 } satisfies Record<string, { zh: string; en: string }>;

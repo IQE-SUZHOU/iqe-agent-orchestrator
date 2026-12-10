@@ -296,7 +296,7 @@ export const api = {
   resumeReview: (
     pauseId: string,
     body: {
-      action: "confirm" | "override";
+      action: "confirm" | "override" | "reject";
       actor: string;
       reason?: string;
       output?: Record<string, unknown>;

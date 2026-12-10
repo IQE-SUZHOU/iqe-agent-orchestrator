@@ -1,5 +1,5 @@
 /** 检查点页连线几何回归测试（零依赖，node 直跑）。
- *  拦两个 2026-12-09 实测踩过的陷阱，见旁路文档 css-regression.md 与 TC 文档 TC1/TC6。
+ *  拦三个实测踩过的陷阱，见旁路文档 css-regression.md 与 TC 文档 TC1/TC6。
  *  用法：npm run test:css（或 node tests/css-regression.mjs）。 */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -66,9 +66,28 @@ expect('.link:disabled .link-glyph',
   { must: ['--text-faint'] },
   '全线 pill 一致性：已完成步骤的胶囊钮必须灰显（text-faint 仅限禁用态）');
 
+// 陷阱三（2026-12-10）：「等待审核」pill 绝对定位挂在入边横线下方——
+// chain 底部留白不足会被 overflow-x:auto 的裁剪边界（padding box）裁掉，pill 凭空消失。
+expect('.chain {',
+  { must: ['padding: var(--sp-32) 0 var(--sp-32)'], not: ['var(--sp-32) 0 var(--sp-8)'] },
+  '陷阱三（pill 被裁）：chain 底部必须给横线下方的「等待审核」pill 留白（--sp-32）');
+
+// 配套断言：等待语义只挂在入边，节点面不许回流。
+expect('.wait-pill',
+  { must: ['position: absolute', 'top: calc(100% + var(--sp-8))'] },
+  '入边 pill：必须绝对定位挂在横线下方正中（暂停点在入边，不在节点上）');
+
+expect('.link[data-waiting="true"] .link-glyph',
+  { must: ['--status-orange', '--text-inverse'] },
+  '等待橙章：实色 status-orange + text-inverse 前景，取代命中即拆的虚线断点章');
+
+if (style.includes('.node[data-waiting')) {
+  failures.push('节点面回归：.node[data-waiting] 样式应已移除——没跑过的节点不背「等待审核」');
+}
+
 if (failures.length) {
   console.error(`css-regression FAIL（${failures.length} 条）：\n`);
   for (const f of failures) console.error(`- ${f}\n`);
   process.exit(1);
 }
-console.log('css-regression PASS：几何陷阱回归断言全过（4 组规则体核验）。');
+console.log('css-regression PASS：几何陷阱回归断言全过（7 条规则体/结构核验）。');
