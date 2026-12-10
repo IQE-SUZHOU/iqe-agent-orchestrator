@@ -171,6 +171,8 @@ bash deploy/allinone_env.sh deploy dev <TAG>        # dev / dev_red / dev_blue
 
 | 文档 | 读它来回答 |
 |---|---|
+| **[docs/功能说明.md](docs/功能说明.md)** | 界面上有什么、每个功能怎么用（逐页截图讲解） |
+| **[docs/架构说明.md](docs/架构说明.md)** | 4+1 视图总架构：场景/逻辑/进程/开发/物理，一图流 + 指针 |
 | [docs/README.md](docs/README.md) | 文档总索引（架构 / 接口 / 运行手册三层） |
 | [docs/architecture/](docs/architecture/README.md) | 架构文档 00–15：总览、总线契约、LangGraph、Mock Agent、数据模型、mode 拆分边界、3D 大屏、巡检 watch、部署链路 |
 | [docs/api/README.md](docs/api/README.md) | 北向 HTTP 接口总表（前端对接唯一入口）+ [CHANGELOG](docs/api/CHANGELOG.md) 变更标记 |
