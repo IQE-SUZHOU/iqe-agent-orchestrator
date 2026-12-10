@@ -128,6 +128,10 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
     #: 会话绑定的任务 id（可空）。只用于给助手加上下文，不做校验
     subtask_id: str | None = Field(default=None, max_length=64)
+    #: 本轮用哪一份模型：「设置 → 模型」已发布模型池里的名字，或 `iqe-active`（默认那一份）。
+    #: 缺省 = 不指定，由网关解析成当前 active。池外名字不在这里拒——网关那边的 400
+    #: 已经带着「可写哪些名字」的清单，两处各判一次只会让两边口径漂移。
+    model: str | None = Field(default=None, max_length=128)
 
     # 多给的字段直接 422：页面以后加字段要走契约文档，不要靠后端宽容地吞掉
     model_config = ConfigDict(extra="forbid")
@@ -346,6 +350,9 @@ async def chat(req: ChatRequest) -> StreamingResponse:
             body: dict[str, Any] = {"q": _question(req)}
             if req.session_id:
                 body["session_id"] = req.session_id
+            # 只有前端真的点名了才发：缺省让助手用它的启动配置（DSH_LLM_MODEL）
+            if req.model:
+                body["model"] = req.model
 
             pump = asyncio.create_task(_pump_upstream(queue, cfg, body, headers))
             pump.add_done_callback(_drain_pump)

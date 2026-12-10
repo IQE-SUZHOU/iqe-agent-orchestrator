@@ -176,7 +176,7 @@ export function apply(ctx, config) {
   const modelHint = (wanted, error) => {
     const raw = error?.message ?? String(error)
     if (/UNKNOWN_MODEL|no configured model/i.test(raw)) {
-      return `助手没有声明模型「${wanted}」：模型目录由 model-catalog-sync 按 IQE 已发布模型池热同步，稍等一下再试；若迟迟不出现，看助手日志里有没有 [model-catalog-sync] 的同步行（启动期的目录来自 scripts/start-webapi-iqe.sh） DSH_IQE_MODELS）。`
+      return `助手没有声明模型「${wanted}」：模型目录由 model-catalog-sync 按 IQE 已发布模型池热同步（每 15 秒一轮），稍等一下再试；迟迟不出现就看助手日志里的 [model-catalog-sync] 同步行（启动期的目录来自 scripts/start-webapi-iqe.sh 的 DSH_IQE_MODELS）。`
     }
     return `无法用模型「${wanted}」建会话：${raw}`
   }
@@ -279,6 +279,12 @@ export function apply(ctx, config) {
     if (rec.lastError !== null) {
       // 失败原文交回页面。网关本来就写得很可操作（「不在模型池里，可写 iqe-active 或：…」），
       // 吞掉它等于让用户对着一片空白猜——实测就是这个形状：HTTP 200、0.05s、done 里没有答案。
+      // 例外：这个名字助手侧没声明时，pi-ai 的原话是英文 jargon
+      // （pi-ai provider "iqe-llm" has no configured model "X"），页面上没人能从它推出
+      // 「是聊天页选的那一份没同步过来」；这一类换成 modelHint 那句能操作的话。
+      if (/UNKNOWN_MODEL|no configured model/i.test(rec.lastError)) {
+        throw new Error(modelHint(wanted, new Error(rec.lastError)))
+      }
       throw new Error(`本轮出错：${rec.lastError}`)
     }
 

@@ -37,6 +37,7 @@ VITE_CHAT_BACKEND=mock npm run build   # 只有显式 mock 才是本地演练
 export interface ChatContext {
   sessionId: string;
   taskId?: string | null;   // 把某个任务带进对话；wire 上的字段名是 subtask_id（见 §4.1）
+  model?: string | null;    // 本轮用哪一份模型：模型池里的名字；空 = 跟随默认（iqe-active）
 }
 
 export interface ChatTraceStep { kind?: string; name: string; at?: string }  // at 已归一成 ISO
@@ -79,13 +80,17 @@ export interface ChatAdapter {
 ```ts
 ChatMessage {
   id; role: "user" | "assistant"; text; created_at; streaming?; error?;
+  reasoning?: string;        // 思考增量：只累加存档，当前不吃进正文（页面没有思考块时不要假装渲染了）
   trace?: ChatTraceStep[];   // 本轮外部调用（会话轨迹 Tab 按它渲染）
   model?: string;            // 本轮实际模型（meta 帧）
   interrupted?: boolean;     // 本轮被停止：正文保留 + 明确标注
   contextReset?: boolean;    // 服务端上下文重开过（meta.new_session 且此前有历史消息）
   usage?: ChatUsage;         // 本轮用量
 }
-ChatSession { id; title; created_at; updated_at; task_id?; messages: ChatMessage[] }
+ChatSession { id; title; created_at; updated_at; task_id?; model?: string | null; messages: ChatMessage[] }
+
+- `session.model`：这个会话点名的那一份（模型池里的名字）；空 = 跟随默认那一份。
+  选择会记到 `localStorage["iqe.chat.model.v1"]`，新会话沿用它；发请求时进 `ChatContext.model`。
 ```
 
 - 持久化：`localStorage` 键 `iqe.chat.sessions.v1`，**上限 50 个会话**；写入失败（隐私模式/配额）只降级为内存态，不报错。
@@ -105,7 +110,7 @@ ChatSession { id; title; created_at; updated_at; task_id?; messages: ChatMessage
 请求：
 
 ```json
-{ "session_id": "mq3x9k2a", "message": "最近哪些任务被 blocked？", "subtask_id": null }
+{ "session_id": "mq3x9k2a", "message": "最近哪些任务被 blocked？", "subtask_id": null, "model": "本机 Qwen（低温精简）" }
 ```
 
 | 字段 | 必填 | 约束 | 语义 |
@@ -113,6 +118,7 @@ ChatSession { id; title; created_at; updated_at; task_id?; messages: ChatMessage
 | `message` | ✅ | 1–4000 字符 | 问题原文。超长直接 422，不会静默截断 |
 | `session_id` | ❌ | ≤64 字符 | 页面会话 id；送 `null` 让助手新建一个，新 id 在首帧 `meta` 里回来 |
 | `subtask_id` | ❌ | ≤64 字符 | 本轮问题绑定的任务 id，**只作为上下文拼进问题文本**，后端不据此改任何数据 |
+| `model` | ❌ | ≤128 字符 | 本轮用哪一份模型：`GET /api/llm/config` 里 `models` 的某个键，或 `iqe-active`（默认那一份）。缺省 = 不指定，服务端走启动配置。**名字必须在助手侧已声明**，否则这一轮报「助手没有声明模型 X」，不会静默换一份 |
 
 命名换代说明：这个字段以前叫 `case_id`（编排层把 Case 改名为 Task/Subtask 之后，代码早已发的是
 `subtask_id`，文档滞后至今）。现在**只认 `subtask_id`**，`case_id` 不再出现在请求里；
@@ -127,7 +133,7 @@ ChatSession { id; title; created_at; updated_at; task_id?; messages: ChatMessage
 | --- | --- | --- |
 | `data: {"meta":{"provider":"local-jsd-flash-next","model":"qwen3.8-flash-next-iq3_xxs","new_session":true}}` | 本轮模型身份；`new_session: true` = 服务端上下文重开 | 记到当前 assistant 消息；若该会话此前已有历史消息，气泡顶部显示「服务端上下文已重置…」 |
 | `data: {"text":"正文增量"}` | 正文增量（Markdown） | 逐块追加并渲染 |
-| `data: {"reasoning":"思考增量"}` | 思考增量（可选） | **默认不渲染成正文**（思考链不是结论） |
+| `data: {"reasoning":"思考增量"}` | 思考增量（可选） | 只累加到 `ChatMessage.reasoning` 存档（供后续查看/导出），当前页面不渲染。**不混进正文**（思考链 不是结论） |
 | `data: {"trace":{"kind":"tool","name":"web_fetch","at":1733385600}}` | 一次外部调用 | 按顺序存进当前 assistant 消息 →「会话轨迹」Tab |
 | `data: {"usage":{"input_tokens":123,"output_tokens":45,"total_tokens":168,"elapsed_ms":8123}}` | 本轮用量与耗时 | 存进消息，轨迹 Tab 那轮末尾显示（有则显示） |
 | `data: {"error":"可读的错误文案"}` | 流内错误 | 助手气泡下方红字（`--danger`），这一轮可以继续 |

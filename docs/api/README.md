@@ -183,8 +183,8 @@
 | 59 | POST | `/api/jenkins/envs/{env_id}/test` | 连通性测试（连不上也 200，ok:false） | ✅ :120 | `v1.4.0` |
 | 60 | GET | `/api/jenkins/builds` | triager 刷新构建号（手填 job 地址 → 最近构建倒序；连不上也 200，ok:false） | ✅ :105 | `v1.4.0` |
 | 61 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
-| 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
-| 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
+| 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:279 | 未发布 |
+| 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:99 | 未发布 |
 | 64 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | ✅ client.ts:281 | 🆕 `v1.2.0` |
 | 65 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | ✅ client.ts:284 | 🆕 `v1.2.0` |
 | 66 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | ✅ client.ts:290 | 🆕 `v1.2.0` |
@@ -1464,7 +1464,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 ### `POST /api/chat`
 
-`未发布` · 前端在用：[chat.ts:276](../../web-ui/src/api/chat.ts#L276) → ChatPage
+`未发布` · 前端在用：[chat.ts:279](../../web-ui/src/api/chat.ts#L279) → ChatPage
 
 **有副作用但不写业务数据**：它会在助手侧开/续一个会话（内存里的上下文，不落库），
 并允许助手去调本编排层的**只读**接口取数。它**不是第二条写数据的通道**：
@@ -1477,6 +1477,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | `message` | string | 1–4000 字符 | 问题原文。超过 4000 直接 422（粘整页日志进聊天框会被助手读成看不懂的输入） |
 | `session_id` | string\|null | ≤64 | 页面侧会话 id；`null` = 让助手新建一个会话，新 id 在首帧 `meta` 里回来 |
 | `subtask_id` | string\|null | ≤64 | 会话绑定的任务 id（命名换代后的历史字段名，见 §5 与 [chat-contract.md](../../web-ui/docs/chat-contract.md)）。**只作为上下文拼进问题文本**，不校验、不据此改数据 |
+| `model` | string\|null | ≤128 | 本轮用哪一份模型：`GET /api/llm/config` 里 `models` 的某个**键名**，或 `iqe-active`。**不发 / 发 `null` = 不指定**（助手用自己的启动配置）。名字必须在助手侧模型目录里，否则这一轮流内回「助手没有声明模型「X」」——**不会静默换一份**；超长直接 422，不送助手 |
 
 响应恒为 **200 + `text/event-stream`**，一帧一行 `data: <json>`，收尾 `data: [DONE]`：
 
@@ -1524,7 +1525,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 ### `GET /api/chat/health`
 
-`未发布` · 前端在用：[chat.ts:96](../../web-ui/src/api/chat.ts#L96) → ChatPage（挂载时探一次）
+`未发布` · 前端在用：[chat.ts:99](../../web-ui/src/api/chat.ts#L99) → ChatPage（挂载时探一次）
 
 **只读、无副作用**。页面挂载时问一次，据此决定聊天页是真助手还是本地演练——
 `dist` 是构建期产物，所以「用不用助手」必须是运行时可判定的，不能靠重新打镜像。
