@@ -17,6 +17,11 @@
 | [12 · 队列按 mode 拆分与跨团队强制边界](architecture/12-队列按mode拆分与跨团队强制边界.md) | 为什么靠字段约束挡不住跨团队越权？12+12 队列 / 12 个进程（8101–8112）/ 星型账号权限，L1 不可路由、L2 越权 403、L3 回程独占怎么现网自证？ |
 | [13 · 3D 大屏后端接口实现与差异裁决](architecture/13-3D大屏后端接口实现与差异裁决.md) | 大屏要的快照 / WS 实时通道 / 队列速率 / peek / e2e 怎么落地？两份接口文档冲突时怎么裁决（D1–D10）？ |
 | [14 · 合并 jsd_web_ui_3d 与巡检深度验收](architecture/14-合并jsd_web_ui_3d与巡检深度验收.md) | 巡检五种策略的真语义、深度测试矩阵与实测数、抓出的 4 类真缺陷（含镜像漏装大屏）、线上形态与部署口径真相、无人值守部署实况 |
+| [15 · 巡检统一下发条目与盯构建自动停止](architecture/15-巡检统一下发条目与盯构建自动停止.md) | `{url, build?}` 统一下发形状怎么定？watch（盯构建）的状态机、自动停与 `watch_bad_output` 契约验收怎么落地？ |
+| [07 · 通信契约总表](architecture/07-通信契约总表.md) | 消息 + 北向接口的全景索引表（权威定义在各专项文档） |
+| [08 · 后端请求与编排逻辑](architecture/08-后端请求与编排逻辑.md) | 一个 HTTP 请求进来后，编排层内部走哪几步？ |
+| [09 · 编排层节点元数据化与热更新方案](architecture/09-编排层节点元数据化与热更新方案.md) | 图节点怎么从硬编码变成元数据驱动、配置热更新怎么做？ |
+| [10 · 前端编排驱动执行与路由 DSL 规划](architecture/10-前端编排驱动执行与路由DSL规划.md) | 画布草稿接管执行：发布即生效、版本钉住、`branch_map` 路由 |
 | [06 · 边界与待确认](architecture/06-边界与待确认.md) | 非目标、风险清单、开放问题、从 Mock 到真实实现的替换点 |
 
 > 文档里的路径一律按**当前代码布局**书写：`common/data/schemas/` 指包内资源目录
@@ -26,17 +31,19 @@
 
 | 文档 | 读它来回答 |
 |---|---|
-| [api/README · 北向接口总表](api/README.md) | 24 个 HTTP 端点的请求/响应字段、错误码、真实样例；前端对接的唯一入口 |
+| [api/README · 北向接口总表](api/README.md) | 全部 HTTP 端点的请求/响应字段、错误码、真实样例；前端对接的唯一入口 |
 | [api/CHANGELOG · 接口变更日志](api/CHANGELOG.md) | 本版接口改了什么（🆕/♻️/⚠️/🗑️/❌ 标记），前端要跟着改哪几处 |
 | `api/openapi.snapshot.json` | 上次被认可的 OpenAPI 基线，审计工具用它做参数级 diff |
 
 > 改了 `app.py` / `web.py` / `web-ui/src/api` 就跑 `make api-audit`：**未标注的变更会被拦下**（退出 1）。
 
-## 运行手册
+## 设计与运行手册
 
 | 文档 | 内容 |
 |---|---|
+| [design/llm-config-dsh-gateway.md](design/llm-config-dsh-gateway.md) | LLM 配置推送：IQE 发布 → 模型网关 → DSH 免重启跟着走 |
 | [operations.md](operations.md) | 场景表、演示步骤、权限矩阵、验收数据、历史踩坑记录 |
+| [../deploy/THREE_ENVS.md](../deploy/THREE_ENVS.md) | dev / dev_red / dev_blue 三环境矩阵、部署与回滚实况 |
 
 ## 与代码同步的约定
 
