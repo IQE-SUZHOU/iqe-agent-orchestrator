@@ -43,9 +43,21 @@
   处理新增的 409（暂停中 + from_checkpoint）/404（checkpoint_not_found）/422 分支；
   暂停任务的 replay 入口不再需要拦截弹窗（后端已放行并作废旧暂停，前端可展示「将作废旧暂停」提示）。
 
+### 🆕 ADDED（效能口径，编号 65）
+
+- `GET /api/review-pauses/stats`（doc 16 §5.3）：检查点页副标题行内联 KPI 的数据源，一行三枚指标。
+  200 → `{"hit_rate": null, "latency_seconds": {"p50","p90","samples"}, "recovery": {"scanned","resumed","success_rate"}}`。
+  - `latency_seconds`：已裁决暂停的响应时延 P50/P90（秒，1 位小数；排除 replay 放行作废行
+    `abandoned_by_replay`——系统瞬时落账不代表人工响应速度，见 `db.pause_decided_lags`）。
+  - `recovery`：`resume_incomplete` 启动恢复扫描的 scanned/resumed 累计——**进程内计数器，重启归零**，
+    不是持久指标；`success_rate = resumed/scanned`（分母 0 时 null）。
+  - `hit_rate`：恒 null——分母需 N5 设岗审计列（断点谁设的），落地前不下发假数据（前端 null 整枚隐藏）。
+- **前端动作**：CheckpointsPage 副标题行内联三枚指标（断点命中率 / 人工响应时延 · 中位 / 恢复成功率），
+  hover 浮出口径说明；`hit_rate` 为 null 时整枚隐藏；`success_rate`、p50/p90 为 null 时同规则。
+
 ### 📝 DOCS（同批）
 
-- README §2 索引表补 61–64、replay（#18）条目改写；新增「checkpoint 标准 API（观测面）」正文节。
+- README §2 索引表补 61–65、replay（#18）条目改写；新增「checkpoint 标准 API（观测面）」正文节。
 - `orchestrator/src/iqe_orchestrator/app.md` / `graph.md`、`orchestrator/tests/test_checkpoint_api.py.md`
   旁路文档同步；`docs/architecture/07-通信契约总表.md` 补 4 行。
 

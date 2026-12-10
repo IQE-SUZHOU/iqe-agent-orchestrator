@@ -462,6 +462,22 @@ class DB:
                 pause_id,
             )
 
+    async def pause_decided_lags(self, limit: int = 5000) -> list[float]:
+        """效能口径（16 号 §5.3）：已裁决暂停的响应时延秒数（最新在前取 limit）。
+
+        排除 replay 放行的作废行——它们由系统瞬时落账，不代表人工响应速度。
+        """
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """select extract(epoch from (decided_at - created_at)) as secs
+                   from review_pauses
+                   where decided_at is not null
+                     and coalesce(decision->>'action', '') <> 'abandoned_by_replay'
+                   order by decided_at desc limit $1""",
+                limit,
+            )
+        return [float(r["secs"]) for r in rows if r["secs"] is not None]
+
     # ---------- stage_runs（编排层唯一写者） ----------
     async def stage_run_open(
         self,

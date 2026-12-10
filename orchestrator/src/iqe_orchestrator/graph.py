@@ -381,6 +381,7 @@ class TaskEngine:
             if (row.get("status") or "") in self._SCAN_EXCLUDE:
                 continue
             summary["scanned"] += 1
+            counters.inc("tasks_resume_scanned_total")
             task_id = row["task_id"]
             progress = row.get("progress") or {}
             gen = int(progress.get("gen", 1))
@@ -423,6 +424,7 @@ class TaskEngine:
             task.add_done_callback(self.tasks.discard)
             self.workers[thread] = task
             summary["resumed"] += 1
+            counters.inc("tasks_resume_resumed_total")
             log_with(log, "info", "resume_started", task_id=task_id, thread=thread)
         log_with(log, "info", "resume_scan", **summary)
         return summary

@@ -954,6 +954,39 @@ async def api_resume_review(pause_id: str, req: ReviewResumeRequest):
     return {"status": "resuming", "pause_id": pause_id}
 
 
+@app.get("/api/review-pauses/stats")
+async def api_review_pause_stats():
+    """效能口径（doc 16 §5.3），供检查点页副标题行内联展示。
+
+    - latency：已裁决暂停的响应时延 P50/P90（排除 replay 作废行，见 db.pause_decided_lags）
+    - recovery：resume_incomplete 自本进程启动以来的 scanned/resumed 累计（进程重启归零）
+    - hit_rate：命中率 = 实际暂停 ÷ 设岗次数——分母需 N5 设岗审计列，落地前恒为 null
+    """
+    lags = sorted(await RT.db.pause_decided_lags()) if RT.db is not None else []
+
+    def _pct(vals: list[float], q: float) -> float | None:
+        if not vals:
+            return None
+        idx = min(len(vals) - 1, round(q * (len(vals) - 1)))
+        return round(vals[idx], 1)
+
+    scanned = int(counters.c.get(("tasks_resume_scanned_total", ()), 0))
+    resumed = int(counters.c.get(("tasks_resume_resumed_total", ()), 0))
+    return {
+        "hit_rate": None,
+        "latency_seconds": {
+            "p50": _pct(lags, 0.5),
+            "p90": _pct(lags, 0.9),
+            "samples": len(lags),
+        },
+        "recovery": {
+            "scanned": scanned,
+            "resumed": resumed,
+            "success_rate": round(resumed / scanned, 4) if scanned else None,
+        },
+    }
+
+
 # ------------------------------------------------------- checkpoint 标准 API（观测面）
 # doc 16 §3.2：以 LangGraph 原语为准（get_state_history / get_state / checkpoint_id），
 # 不自造 second source of truth——快照链从 checkpointer 读，业务表只做索引与审计。
