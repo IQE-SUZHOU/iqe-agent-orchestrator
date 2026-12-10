@@ -235,16 +235,21 @@ async function loadBps(): Promise<void> {
   }
 }
 
-/** 选中任务的台账全量回放（A5 交叉视图端点）：失败不白屏，走页头错误行。 */
+/** 选中任务的台账全量回放（A5 交叉视图端点）：失败不白屏，走页头错误行。
+ *  竞态守卫：切任务/快速连切时旧响应后到会覆盖新数据、旧任务的 ×N 历史章会短暂
+ *  挂到新任务链上（终审 Important 项）——序号只认最新请求 + watch 切换即清空。 */
+let taskPausesSeq = 0;
 async function loadTaskPauses(): Promise<void> {
+  const seq = ++taskPausesSeq;
   if (!selectedId.value) {
     taskPauses.value = [];
     return;
   }
   try {
-    taskPauses.value = (await api.taskPauses(selectedId.value)).items;
+    const items = (await api.taskPauses(selectedId.value)).items;
+    if (seq === taskPausesSeq) taskPauses.value = items;
   } catch (e) {
-    loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
+    if (seq === taskPausesSeq) loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
   }
 }
 
@@ -304,6 +309,7 @@ async function load(): Promise<void> {
 }
 
 watch(selectedId, () => {
+  taskPauses.value = []; // 切任务即时清空：旧任务的历史章/等待章不许挂到新任务链上
   void loadBps();
   void loadTaskPauses();
 });
@@ -986,7 +992,9 @@ watch(
 }
 
 /* 效能三口径内联 KPI：续在副标题句尾，只占一行；hover 浮深色口径气泡（含公式高亮）。
-   提示文案里的 \n 用 pre-line 折行；最后一枚气泡右对齐防止溢出视口。 */
+   提示文案里的 \n 用 pre-line 折行；最后一枚气泡右对齐防止溢出视口。
+   气泡向下开：指标条在页头副标题行，上方就是视口顶（向上开被裁掉，2026-12-10 截图反馈），
+   下方是页面主体，空间充裕。 */
 .kpis {
   display: inline-flex;
   align-items: center;
@@ -1020,7 +1028,7 @@ watch(
 }
 .kpi-tip {
   position: absolute;
-  bottom: calc(100% + 7px);
+  top: calc(100% + 7px);
   left: 50%;
   transform: translateX(-50%);
   padding: 7px 11px;
@@ -1030,11 +1038,15 @@ watch(
   line-height: 1.7;
   text-align: left;
   white-space: pre-line;
+  /* width:max-content：left:50% 的绝对定位元素 shrink-to-fit 会被父容器剩余空间卡成半宽，
+     文字逐字换行；max-content 让气泡按文案自然行宽展开（2026-12-10 截图反馈） */
+  width: max-content;
+  max-width: 280px;
   border-radius: var(--r-btn);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--t-hover);
-  z-index: 9;
+  z-index: 30;
 }
 .kpi:last-child .kpi-tip {
   left: auto;
@@ -1044,11 +1056,11 @@ watch(
 .kpi-tip::after {
   content: '';
   position: absolute;
-  top: 100%;
+  bottom: 100%;
   left: 50%;
   transform: translateX(-50%);
   border: 5px solid transparent;
-  border-top-color: var(--text);
+  border-bottom-color: var(--text);
 }
 .kpi:last-child .kpi-tip::after {
   left: auto;

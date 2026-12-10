@@ -53,9 +53,15 @@ reject 后不可再 resume（409），可人工 replay 重开新 gen。
 
 - 链上历史章：入边上深灰「×N」章标记曾在此暂停（台账 `done` 行按 step 聚合），
   悬停看最近一次的暂停时间与复核动作；断点蓝虚线 / 等待橙章优先。
-- 台账历史可达：「全部」tab 只显示当前任务的记录；任务进终态
+- 台账历史可达：「全部」tab 只显示当前任务的记录（数据源 = A5 by-task 端点全量
+  回放，台账再大也不丢行——2026-12-10 修复，此前走全局最新 200 行客户端过滤，
+  台账超 200 行时老任务记录整段跌出窗口）；任务进终态
   （`blocked` / `closed` / `closed_rejected`）自动切「全部」；「待复核」保持全局收件箱口径。
-- 用例：`web-ui/docs/checkpoints-ui-testcases.md` TC7 / TC8。
+- 任务下拉「暂停×N」徽标：`GET /api/review-pauses/counts`（编号 66）按 task 聚合，
+  有台账的任务一眼可辨；自动跟随改粘性——正看着的任务不进终态不换选
+  （waiting_review 任务出现时优先切换；手动选择仍关闭自动）。
+- 用例：`web-ui/docs/checkpoints-ui-testcases.md` TC7 / TC8；
+  台账留存守卫 `orchestrator/tests/test_pause_record_retention.py`（R1–R10 + C1/C2）。
 
 ## 使用说明（curl 三步）
 
