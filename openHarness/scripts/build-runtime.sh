@@ -183,6 +183,12 @@ for round in $(seq 1 "$MAX_ROUNDS"); do
     echo "终检补一步：第三方声明闭包"
     python3 "$(dirname "$(readlink -f "$0")")/tree-closure-audit.py" "$TARGET" --fix --profile "$PROFILE" || {
       echo "  ⚠ 第三方闭包没补干净：见上面的清单"; exit 1; }
+    # 再来一遍另一个视角：不查 package.json 的声明，查**代码里写死的 import**。
+    # 实测漏过的那次就是这种：dsh-hmr → @babel/code-frame → @babel/helper-validator-identifier，
+    # 声明闭包那一步当时也没兜住，装配日志里只剩一行「1 entry did not activate」。
+    echo "终检补一步：静态 import 视角"
+    node "$(dirname "$(readlink -f "$0")")/audit-runtime-deps.mjs" "$TARGET" || {
+      echo "  ⚠ 有包被静态 import 却不在树里：按上面的清单从完整 DSH 安装补齐"; exit 1; }
     echo "  ✅ 终检：自建代码 import 的裸包 + CLI + webserver 全部在位"
     echo "运行时：$(find "$TARGET/node_modules" -mindepth 2 -maxdepth 3 -name package.json | wc -l) 个包，$(du -sh "$TARGET/node_modules" | cut -f1)"
     exit 0

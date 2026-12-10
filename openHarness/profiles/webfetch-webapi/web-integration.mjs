@@ -168,14 +168,15 @@ export function apply(ctx, config) {
   /**
    * 把「模型没声明」翻成能操作的一句话。
    *
-   * DSH 的模型目录是启动期装配的：provider 的 models 清单里没有这个名字，创建会话
-   * 就直接失败（UNKNOWN_MODEL）。这个错对用户毫无意义，对运维却是关键信息，
+   * DSH 的模型目录来自 provider 的 models 清单：名字不在里面，创建会话就直接失败
+   * （UNKNOWN_MODEL）。启动期装配一次，之后由 model-catalog-sync 插件按网关实况热更新
+   * （同目录 model-catalog-sync.mjs）。这个错对用户毫无意义，对运维却是关键信息，
    * 所以两件事都要说清楚：这个模型没被本助手声明，以及怎么让它出现。
    */
   const modelHint = (wanted, error) => {
     const raw = error?.message ?? String(error)
     if (/UNKNOWN_MODEL|no configured model/i.test(raw)) {
-      return `助手没有声明模型「${wanted}」：IQE 设置页发布后需要重启助手（启动时按已发布模型池生成 DSH_IQE_MODELS）。`
+      return `助手没有声明模型「${wanted}」：模型目录由 model-catalog-sync 按 IQE 已发布模型池热同步，稍等一下再试；若迟迟不出现，看助手日志里有没有 [model-catalog-sync] 的同步行（启动期的目录来自 scripts/start-webapi-iqe.sh） DSH_IQE_MODELS）。`
     }
     return `无法用模型「${wanted}」建会话：${raw}`
   }

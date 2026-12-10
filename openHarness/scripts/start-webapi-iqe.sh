@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # 起 webfetch-webapi 助手服务，并把「IQE 已发布模型池」同步成 DSH 的模型目录。
 #
-# 为什么要有这一步：DSH 的模型目录是**启动期装配**的（没声明的名字直接 UNKNOWN_MODEL），
-# 而模型池是 IQE 设置页随时能改的。两边对上只有一个办法——启动时从网关读一次，
-# 写进 DSH_IQE_MODELS，让 profile 用 `!!js` 生成 iqe-llm 的 models 清单。
-# 代价：发布**新增**模型之后要重跑这个脚本（重启助手），聊天页才能点名那一份；
-# 只改「哪一份是默认」（active）不需要重启，网关每次请求现读。
+# 为什么要有这一步：DSH 的模型目录来自 provider 的 models 清单（没声明的名字直接 UNKNOWN_MODEL），
+# 而模型池是 IQE 设置页随时能改的。启动时先从网关读一次，写进 DSH_IQE_MODELS，
+# 让 profile 用 `!!js` 生成 iqe-llm 的 models 清单——这样助手一起来就有一份对得上的目录。
+# 发布**新增**模型之后不用再重跑这个脚本：profiles/webfetch-webapi/model-catalog-sync.mjs
+# 会轮询网关、把新池写进运行中的那一行，免重启就能点名（证明：scripts/test-model-catalog-sync.sh）。
+# 这一步仍然留着，两个用处：插件没挂上或被关掉时至少有启动期的目录；以及那份 `!!js` 表达式
+# 在下次解析（重启）时看到的也是同一份池。只改「哪一份是默认」（active）本来就不用重启。
 #
 # 用法（前台）：  scripts/start-webapi-iqe.sh
 # 用法（后台）：  setsid nohup scripts/start-webapi-iqe.sh > .dsh/logs/webapi.log 2>&1 &

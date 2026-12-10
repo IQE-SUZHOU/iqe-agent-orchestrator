@@ -33,6 +33,7 @@
 |---|---|---|
 | `settings.yaml` | ❌ 启动时注册，改了必须重启 | 技能 `dsh-ai-model-config`；`llm-pi-ai` 在启动装配里注册路由 |
 | `cordis.patch.yml` 里写 `providers:`（我们三档 profile 就是这么配的） | 装载时生效；**改文件不会自动热生效** | 实测：克隆一路 provider + 把 `agent-default-model.provider` 指过去，90 s 内 `/health.provider` 不变、pid 不变、stdout 0 字节 |
+| `ctx.settings.update` / `ctx.configEditor.edit`（DSH 自己的运行时写通道） | ❌ 对**带 `!!js` 的行**必拒：`$.providers.local-jsd-flash-next.baseURL expected string but got [object Object]`（先校验后 `resolveConfig`，`dsh-settings:503-508`、`dsh-config-editor:82-83`） | 2026-12-10 实测，见 §7 |
 | `dsh-hmr` 文件监听 | 代码里确实监听 `profile.patchPath` 与 `join(profile.home, "cordis.patch.yml")`，且带 `appReady` 前置与 `readProfileManifest` 判定 | `dsh-hmr/lib/index.js:340-376`；但**我们的助手档实测没触发 reload** |
 | DSH GUI 的模型设置（运行时通道） | ✅ 走 `cosmokit.volatile.write` + `remote.llm`/`remote.settings`/`remote.credentials` → `loader/volatile-update` → `llm-pi-ai` 的 `ensureRegistrationFacts()` → **`registration.replace(routes)`** | `dsh-llm-pi-ai/lib/index.js:2614-2631`、`dsh-client-ui-settings-models/lib/client.js` |
 | `agent-default-model` 插件的 `provider`/`model` | ✅ 两个字段都是 `.volatile()` | `dsh-agent-default-model/lib/index.js:21-24` |
@@ -165,3 +166,18 @@ IQE 网关 ──读当前 published 那一代──► 选 models[active]（或
 `make api-audit`：新增的三条网关端点已从「UNDOC（文档没登记）」变成有登记，但仍报 `🆕 ADDED 路径新增`——
 它是与 `docs/api/openapi.snapshot.json` 比对的产物，**这条在 HEAD 上就已经存在**（`/api/chat`、`/api/llm/config` 那四条同样在列），
 要消掉需要 `make api-audit-update` 刷新基线，而按仓库纪律那一步要等前端确认吸收后才做。
+
+---
+
+## 7. 补充（2026-12-10）：池里新增/撤掉一份模型，也免重启了
+
+§2.3 当时写的代价是「池里新增/改名一份模型，DSH 侧要能指名选它，得重启助手」。这条已经消掉了：
+插件 `openHarness/profiles/webfetch-webapi/model-catalog-sync.mjs` 轮询网关 `/v1/models`，把新池写进
+**运行中的** `llm-pi-ai` 那一行（`Entry.evaluate` 解 `!!js` → 只换 `providers.iqe-llm.models` → `row.update`）。
+实测与全部细节、代价、诊断口径在 [openHarness/README.md §14.6.2](../openHarness/README.md)；
+端到端证明是 `openHarness/scripts/test-model-catalog-sync.sh`（6 项全过）。
+
+这里只留对**设计**有影响的一条：§1.3 那两条硬约束仍然成立——文件监听不可靠、IQE 不去写 DSH 的配置文件。
+新增的是第三条：**DSH 的运行时写通道不能用在那种带 `!!js` 的行上**。所以 §2.1 的「provider 定义本身不随
+模型池变化」这条要补一句：清单仍然可以从 IQE 现读，但**搬运它的插件不能拿那份表达式去重解析**，
+必须先把它求成值（用 loader 自己的 `Entry.evaluate`），否则四条运行时通道全断在同一处校验上。

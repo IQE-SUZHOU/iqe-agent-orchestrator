@@ -1374,6 +1374,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: http://evil.example.com' ht
 | [tests/contract/test_chat_contract.py](../tests/contract/test_chat_contract.py)（19 条） | 前端送的键后端全认（`extra=forbid`）、必填键都送、`case_id` 绝迹、每类帧在 `chat-contract.md` 有登记、四步文档仪式（索引表 / 正文 / 变更日志 / 通信契约总表）都留了痕迹、闸门每条正则都命中真实路由、G1 只收 POST、黑白名单不冲突、语义只读的 `validate` 必须在白名单、默认配置必须是关闭 |
 | [openHarness/tests/guard.test.mjs](tests/guard.test.mjs)（13 条） | 判定顺序（G2 赢过 G1 与逃生开关）、`http://db/` 上的写全拒、大小写与旧口径、坏 URL 拒、`${VAR}` / `${VAR:-缺省}` 展开 |
 | `make ui-check` / `web-ui` 的 typecheck+build | 前端契约与类型；`dist` 构建产物 |
+| [tests/model-catalog-sync.test.mjs](tests/model-catalog-sync.test.mjs)（9 条） | 池的解析（保序去重、脏响应给空池）、`modelsFor` 抄共用字段与「别名那一份永远在」、`resolveExpressions` 只换 `!!js` 节点不动 raw、网关基址优先级 |
+| [scripts/test-model-catalog-sync.sh](scripts/test-model-catalog-sync.sh) | 端到端：真发布一代 → 助手不重启 → 点名新模型答得出来 → 撤掉 → 同一个进程里点不动。全 6 项 |
+| [scripts/audit-runtime-deps.mjs](scripts/audit-runtime-deps.mjs) | 精简运行时：有没有包被静态 import 却不在树里（这类缺口只会表现为 `failed to import` / `did not activate`） |
 
 ### 14.6 模型配置从 IQE 那一侧走：一个旋钮 + 免重启（实测跑通）
 
@@ -1421,3 +1424,59 @@ DSH 允许「故意不带凭据」的 route，可 openai-completions 这一层�
 补一行 `Authorization: Bearer iqe-gateway` 就通了（网关本来也不看它）。**教训**：档位里每路 provider
 都必须能回答「请求时凭据从哪来」，这条已经锁成 `scripts/check-provider-auth.py`；
 而且 DSH 的日志不在 stdout——查这类问题要去 scratch HOME 的 `.dsh/sessions/` 里翻会话记录，别看 stdout。
+
+#### 14.6.2 池里新增或撤掉一份模型，也免重启了（2026-12-10 实测）
+
+§14.6 那句「免重启」当时只覆盖**换默认那一份**（`iqe-active` 每次请求现读）。池里**新增**一份模型时，
+DSH 的目录是启动期生成的，聊天页点名它仍要重启助手。这一节补上它现在的做法与代价。
+
+**先记实测，因为四条路里有三条断在同一个地方**（都是在这棵精简运行时 + 本机档位上跑出来的）：
+
+| 试过的路 | 结果 | 依据 |
+|---|---|---|
+| 只改 env / 只 touch patch 文件 / 只改注释 | 不算这行变了，什么都不发生 | `cordis-plugin-loader/lib/index.js:376-383` 按**解析后的行值**做深比较 |
+| `dsh-hmr` 的文件监听 | 没把改动送到这一行：启动后手工改 `$DSH_HOME/cordis.patch.yml`（合法 YAML、同一进程），9 秒后点名新名字仍是本地 `no configured model` | 这棵树里 hmr 起初还 `failed to import`，真因是缺 `@babel/helper-validator-identifier`（`@babel/code-frame` 的依赖）；补齐依赖后监听仍不可靠 |
+| 插件自己调 `reconcileProfilePatches` | 调用成功、零告警，那一行没动，`loader/volatile-update` 也没发过 | `dsh-app-boot/lib/index.js:3468-3496` |
+| `ctx.settings.update` / `ctx.configEditor.edit` | **拒** | 同一句校验错误，见下 |
+
+那一句校验错误是这整件事的钥匙：
+
+```
+$.providers.local-jsd-flash-next.baseURL expected string but got [object Object]
+```
+
+含义是**带 `!!js` 的行不能被重新解析**：重解析时 schema 看到的是表达式节点（`{__jsExpr}`）而不是值。
+`settings.write`（`dsh-settings/lib/index.js:503-508`）与 `configEditor.edit`（`dsh-config-editor/lib/index.js:82-83`）
+都是先跑 `internal/config` 校验、后 `resolveConfig`，顺序反了所以必拒；而同一处失败走 volatile 通道时
+只 `logger.warn`（`cordis-plugin-loader:400-404`），在这个 headless 装配里连 warn 都不落文件——
+所以外部看起来就是「改了没反应」。三条路断在这里，不是各自独立的 bug。
+
+**于是最后一版不碰那份表达式**：[profiles/webfetch-webapi/model-catalog-sync.mjs](profiles/webfetch-webapi/model-catalog-sync.mjs)
+每 15 秒读一次网关 `/v1/models`，池变了就——
+
+1. 写当前进程的 `DSH_IQE_MODELS`（文件里那份 `!!js` 下次解析时看到同一份池）；
+2. 用 loader 自己的求值器 `Entry.evaluate` 把 raw 配置里的 `!!js` 节点当场解成值（`cordis-plugin-loader:350-352`），
+   只替换 `providers.iqe-llm.models`（共用字段从目录里现有的 `iqe-active` 那一份抄，不写死数字）；
+3. `row.update({ config })` → `_commitVolatile` 这次过得去（值合法）→ 重注册 provider + 重建目录
+   （`dsh-llm-pi-ai/lib/index.js:1051` 的 `providers` 整段是 `.volatile()`；`cordis-plugin-loader:393-425` → `dsh-llm-pi-ai:2628-2634`）。
+
+**实测（同一个进程 pid 未变，真发布、真推理引擎）**：`设置 → 模型` 发布新增一份 → 日志
+「模型目录同步：2 份 → 3 份（新增 同步自检…）」 → `/ask model=同步自检` → `ok:true`；
+经由编排层 `POST :8081/api/chat` 转发同一条也通（完整 SSE 流，`text:"收到"`）。
+撤掉那一份 → 日志「3 份 → 2 份（移除 同步自检）」 → 同一个进程点名它 →
+本地 `pi-ai provider "iqe-llm" has no configured model "同步自检"`（本地就拒，不必打到网关）。
+复现脚本：[scripts/test-model-catalog-sync.sh](scripts/test-model-catalog-sync.sh)（改池用 [scripts/llm-pool-edit.py](scripts/llm-pool-edit.py)）。
+
+**代价，三条都说实话**：
+
+- 运行时那一行拿到的是**解析后的值**：本轮之后改 `DSH_MODEL_BASE_URL` 之类不会立刻跟上来，要等下次重启
+  （文件里的表达式下次解析自然生效）。仓库里那个 profile 文件一个字都不改——清单、内网地址、密钥都不进 git。
+- 那一行是**整行重新激活**（dispose → apply），落定要十几秒；这期间请求可能短暂 500，或仍按旧目录打到网关
+  （网关侧自己是立刻新的，会回 400「不在模型池里」）。**这条差别是诊断用的**：网关 400 = DSH 目录还有这个名字（旧）；
+  本地 `no configured model` = DSH 目录没有它（新的）。
+- 生效窗口取决于 `everyMs`（默认 15 s）+ 重激活耗时，证明脚本因此给的是「等到落定」而不是「下一跳立刻」。
+
+顺带收掉一个埋了很久的坑：`dsh-hmr` 起初 `failed to import` 的原因——精简运行时里缺了它依赖链上的包——
+已经锁成 [scripts/audit-runtime-deps.mjs](scripts/audit-runtime-deps.mjs)，接在 `scripts/build-runtime.sh` 的终检里。
+它扫的是「代码里写死的 import」而不是 `package.json` 的声明（后者会报一堆只在类型里用到的包）；
+当前树干净（239 个包、2743 个 js 文件、0 缺口），确认过的「走不到」的包写在脚本里的 `OPTIONAL_OK` 并逐条写明理由。

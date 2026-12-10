@@ -27,13 +27,27 @@
       # ── IQE 模型网关这一路 ─────────────────────────────────────────────────
       # 模型池、默认哪一份、api_key 全在 IQE 那边；DSH 这边只是「名字的目录」：
       #   * iqe-active  永远存在，永远指向当前 active 那一份 —— 设置页换默认不用重启；
-      #   * 池内名字    由启动期环境变量 DSH_IQE_MODELS（JSON 数组，元素 {id,name}）生成，
+      #   * 池内名字    由环境变量 DSH_IQE_MODELS（JSON 数组，元素 {id,name}）生成，
       #                 聊天页才能点名用「设置 → 模型」里的某一份。
-      # DSH 的模型目录是启动期装配的（未声明的名字会直接 UNKNOWN_MODEL），所以**发布新增
-      # 模型后要重启一次助手**；启动脚本 scripts/start-webapi-iqe.sh 会自动从网关同步这份清单。
-      # 设计：docs/design/llm-config-dsh-gateway.md；端到端证明：scripts/test-llm-hotreload.sh。
-      # 下面这一段是「表达式」而不是列表：`!!js` 在加载时求值一次，缺省仍只有 iqe-active。
-      # 路由级默认值补上每份模型共用的字段，清单里只需要 id（name 可选）。
+      # 目录是启动期装配的，但**改动可以热生效**：providers 整段是 volatile
+      # （dsh-llm-pi-ai/lib/index.js:1051），那一行的值一变就重注册 provider + 重建目录，
+      # 不重启助手、不断在跑的会话（cordis-plugin-loader:393-425、dsh-llm-pi-ai:2628-2634）。
+      # 卡点在「怎么让这一行的值变」。四条路实测过，后三条断在同一处：
+      #   * 只改 env、只 touch 文件、只改注释：loader 不算这行变了（cordis-plugin-loader:376-383）。
+      #   * hmr 的文件监听：这棵精简树里起初缺依赖（@babel/helper-validator-identifier）import 失败；
+      #     补齐依赖后监听也没把改动送到这一行（手工改 home 层同样没触发重载）。
+      #   * ctx.settings.update、ctx.configEditor.edit、插件自己调 reconcileProfilePatches：都拒，
+      #     报同一句 `$.providers.local-jsd-flash-next.baseURL expected string but got [object Object]`
+      #     ——带 `!!js` 的行**不能被重新解析**，校验看到的是表达式节点而不是值。同一处失败在
+      #     volatile 通道里只 warn，于是看着就像「改了没反应」（cordis-plugin-loader:400-404）。
+      # 所以下面的 model-catalog-sync 不拿这份表达式去重解析：它轮询网关，用 Entry.evaluate 把 raw
+      # 里的 `!!js` 当场解成值，只换 providers.iqe-llm.models，再 row.update。清单照旧不进仓库。
+      # 效果：设置页新增或撤掉一份模型 → 一分钟内点名得上或点不动，不用重启助手
+      # （那一行是整行重新激活，落定要十几秒，期间请求可能短暂 500）。
+      # 设计：docs/design/llm-config-dsh-gateway.md；免重启换默认：scripts/test-llm-hotreload.sh；
+      # 免重启点名新模型：scripts/test-model-catalog-sync.sh。
+      # 下面这一段是「表达式」而不是列表：`!!js` 在每次 config 解析时求值（不是只求值一次），
+      # 缺省仍只有 iqe-active。路由级默认值补上每份模型共用的字段，清单里只需要 id。
       iqe-llm:
         displayName: IQE 已发布的 LLM 配置（模型网关）
         api: openai-completions
@@ -53,6 +67,26 @@
     # 一个旋钮决定用哪一路模型：本机那一路（默认）或 IQE 网关那一路（DSH_LLM_PROVIDER=iqe-llm）。
     provider: !!js process.env.DSH_LLM_PROVIDER || 'local-jsd-flash-next'
     model: !!js process.env.DSH_LLM_MODEL || 'qwen3.8-flash-next-iq3_xxs'
+
+# ── 1b. 模型目录同步：设置页新增/改名模型后，免重启就能点名 ──────────────
+# 见上面 iqe-llm 那段说明：它轮询网关拿当前模型池，把 raw 配置里的 `!!js` 用 Entry.evaluate
+# 当场解成值，只换 providers.iqe-llm.models，然后 row.update 那一行。它不往仓库里写清单，
+# 也不改 home 层（home 层放了这一行会让 configEditor 直接拒绝，dsh-config-editor:122）。
+# 顺带把新池写进当前进程的 env，这样上面那份表达式在下次解析（重启）时看到的也是同一份池。
+- insert:
+    - id: model-catalog-sync
+      name: './model-catalog-sync.mjs'
+      config:
+        # 网关地址留空 = 跟 iqe-llm 那一行同一口径从环境推（IQE_GATEWAY_BASE / IQE_ORCH_HOST）。
+        # 两处口径必须一致，否则「同步到的池」和「实际打的上游」会各自漂移。
+        gatewayBase: ''
+        everyMs: 15000
+        modelsEnv: DSH_IQE_MODELS
+        rowId: llm-pi-ai
+        providerKey: iqe-llm
+        alias: iqe-active
+        # 要不要把新池写进运行中的那一行（免重启点名）。false = 只同步 env，退回「发布新增模型要重启助手」。
+        applyModels: true
 
 # ── 2. 只开 web_fetch，关掉 web_search 与其 provider ─────────────────────
 # siteops：自定义抓取 provider —— 内网可达 / 可在 URL 里指定方法与请求体 / 凭据宿主侧注入
@@ -244,6 +278,12 @@
         # 这一代形态里浏览器不直连助手，WS 口不开（少一个面）
         enableWs: false
 
-# 服务态不需要前端热更新
-- id: hmr
-  disabled: true
+# hmr 在这个 profile 里的作用**不是**「前端热更新」，而是它监听 cordis.patch.yml
+# （dsh-hmr/lib/index.js:339-376：watch 的是 profile 层与 home 层两份 patch）。
+# 这里原来写的是 `disabled: true` + 「服务态不需要前端热更新」——把两件事当成一件事，
+# 代价是「设置页新增/改名模型必须重启助手」，而且没有任何报错。现在交回 base 缺省
+# （带 --profile 就启用），额外的前端 watcher 由 base 的 config.root 控制，缺省空列表。
+# 但要如实讲：本机这棵精简树里 hmr 一开始 import 就失败（缺 @babel/helper-validator-identifier，
+# @babel/code-frame 的依赖，已补进 runtime/node_modules），补齐后它监听的 patch 改动也没送到
+# llm-pi-ai 那一行（实测：手工往 home 层那一行加一个模型名，9 秒后点名仍是本地 no configured model）。
+# 所以 model-catalog-sync 不依赖它，走 ctx.settings 那条必定 reconcile 的路。
