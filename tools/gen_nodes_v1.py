@@ -380,6 +380,11 @@ def build_state() -> dict[str, Any]:
     return out
 
 
+#: 声明式断点（设计稿 §6.7）：列为真的节点是常驻人审岗哨；默认空表 = 零变化。
+#: 与 API 断点互补：岗哨每次 attempt 都停，API 断点命中即拆。
+REVIEW_PAUSE_STEPS: dict[str, bool] = {}
+
+
 def build_node(node_key: str) -> dict[str, Any]:
     stage, mode = node_key.split(".", 1)
     status = legacy.STATUS_AFTER.get((stage, mode))
@@ -394,7 +399,12 @@ def build_node(node_key: str) -> dict[str, Any]:
             "input_check": "hard",
             "output_check": "warn",
         },
-        "dispatch": {"action": "mode", "timeout_s": None, "max_attempts": None},
+        "dispatch": {
+            "action": "mode",
+            "timeout_s": None,
+            "max_attempts": None,
+            **({"review_pause": True} if REVIEW_PAUSE_STEPS.get(node_key) else {}),
+        },
         "input": {"allow_extra": False, "fields": INPUT_BINDINGS[node_key]},
         "verb": copy.deepcopy(VERB_BINDINGS[node_key]),
         "status_on_success": status,

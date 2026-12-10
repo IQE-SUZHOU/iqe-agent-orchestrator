@@ -413,6 +413,34 @@ class DB:
                 )
         return [dict(r) for r in rows]
 
+    async def list_pauses_by_task(self, task_id: str, limit: int = 200) -> list[dict]:
+        """A5 交叉视图（doc 16 §3.2）：某 task 的全部暂停行（含历史 gen），旧→新。
+
+        checkpoint_id 不在这张表——业务表只存引用关联，快照链从 checkpointer 读。
+        """
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "select * from review_pauses where task_id=$1 "
+                "order by created_at, pause_id limit $2",
+                task_id,
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+    async def pause_waiting_stats(self) -> tuple[int, float]:
+        """(waiting 行数, 最老 waiting 行距現在秒数)；无等待时 (0, 0.0)。
+
+        供 /metrics 暴露 gauge；直接库测避免进程内计数在重启/多副本下漂移。
+        """
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select count(*)::int as n, "
+                "extract(epoch from (now() - min(created_at)))::float8 as oldest "
+                "from review_pauses where status='waiting'"
+            )
+        n = int(row["n"] or 0)
+        return n, float(row["oldest"]) if row["oldest"] is not None else 0.0
+
     async def claim_pause(self, pause_id: str, decision: dict) -> bool:
         """原子 waiting→resuming，decision 落库后不可变；并发只有一个能赢。"""
         async with self.pool.acquire() as conn:

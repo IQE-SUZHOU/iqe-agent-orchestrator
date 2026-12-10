@@ -110,7 +110,7 @@
 
 ---
 
-## 2. 端点索引（49 个）
+## 2. 端点索引（64 个）
 
 > **taskid 换代（目标 `v2.0.0`）**：任务台账只有一级，`/api/cases*` 与 `/api/subtasks*` 这两族路径都已下线（已废弃）
 > （前者是 004 之前的历史名，后者是 004~007 之间的历史名），现名一律是 `/api/tasks/{task_id}/…`。
@@ -122,16 +122,16 @@
 
 | # | 方法 | 路径 | 用途 | UI | 标记 |
 |---|---|---|---|---|---|
-| 1 | GET | `/healthz` | 进程活着 | ✅ :48 | `v1.0.0` |
-| 2 | GET | `/readyz` | 依赖就绪（探针用） | ✅ :49 | `v1.0.0` |
+| 1 | GET | `/healthz` | 进程活着 | ✅ :53 | `v1.0.0` |
+| 2 | GET | `/readyz` | 依赖就绪（探针用） | ✅ :54 | `v1.0.0` |
 | 3 | GET | `/metrics` | Prometheus 文本 | — | `v1.0.0` |
-| 4 | GET | `/api/counters` | 同上，给页面用 | ✅ :50 | `v1.0.0` |
-| 5 | GET | `/api/config` | 开关快照 + 节点世代 + 构建指纹（版本 / 构建号） | ✅ :152 | `v1.0.0` |
-| 6 | POST | `/api/scan` | 触发一轮巡检（下发 monitor，派生 task） | ✅ :62 | `v1.0.0` |
-| 7 | GET | `/api/scans` | 扫描历史 | ✅ :56 | `v1.0.0` |
-| 8 | GET | `/api/scenarios` | 可用 mock 场景清单 | ✅ :52 | `v1.0.0` |
-| 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :92 | `v1.0.0` |
-| 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :155 | `v1.0.0` |
+| 4 | GET | `/api/counters` | 同上，给页面用 | ✅ :55 | `v1.0.0` |
+| 5 | GET | `/api/config` | 开关快照 + 节点世代 + 构建指纹（版本 / 构建号） | ✅ :224 | `v1.0.0` |
+| 6 | POST | `/api/scan` | 触发一轮巡检（下发 monitor，派生 task） | ✅ :75 | `v1.0.0` |
+| 7 | GET | `/api/scans` | 扫描历史 | ✅ :67 | `v1.0.0` |
+| 8 | GET | `/api/scenarios` | 可用 mock 场景清单 | ✅ :57 | `v1.0.0` |
+| 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :121 | `v1.0.0` |
+| 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :227 | `v1.0.0` |
 | 11 | GET | `/api/tasks` | task 台账（过滤） | ✅ :131 | `v1.0.0` 起（`v2.0.0` 改名，旧名 `/api/cases` 已废弃） |
 | 12 | GET | `/api/tasks/{task_id}` | 单条 task（行 + plan/trace/evidence） | ✅ :141 | `v1.0.0` 起（`v2.0.0` 改名） |
 | 13 | GET | `/api/tasks/{task_id}/detail` | 详情页一次取齐（11 段） | ✅ :144 | `v1.0.0` 起（`v2.0.0` 改名） |
@@ -139,31 +139,31 @@
 | 15 | GET | `/api/tasks/{task_id}/plan` | 只要封存计划 | — | `v1.0.0` 起（`v2.0.0` 改名） |
 | 16 | GET | `/api/tasks/{task_id}/plan.yaml` | 计划原文 YAML | ✅ :156 | `v1.0.0` 起（`v2.0.0` 改名） |
 | 17 | GET | `/api/tasks/{task_id}/evidence` | 只要证据 | — | `v1.0.0` 起（`v2.0.0` 改名） |
-| 18 | POST | `/api/tasks/{task_id}/replay` | 重跑一代（gen+1） | ✅ :153 | `v1.0.0` 起（`v2.0.0` 改名） |
-| 19 | GET | `/api/plans` | 计划列表 | ✅ :107 | `v1.0.0` |
-| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :114 | `v1.0.0` |
-| 21 | GET | `/api/stats` | 8 组分组统计 | ✅ :54 | `v1.0.0` |
-| 22 | GET | `/api/totals` | 首页 5 个 KPI | ✅ :53 | `v1.0.0` |
-| 23 | GET | `/api/dlq` | 死信队列 | ✅ :149 | `v1.0.0` |
-| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | ✅ :159 | `v1.0.0` |
-| 25 | GET | `/api/agents/contracts` | 12 个 agent 默认字段 + demos 样例 | ✅ :117 | `v1.1.0` |
-| 26 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向的契约 | ✅ :125 | `v1.1.0` |
-| 27 | POST | `/api/agents/contracts/validate` | 契约字段校验（不落库） | ✅ :133 | `v1.1.0` |
-| 28 | GET | `/api/workflows/modes` | 画布 palette + 内置默认流程 | ✅ :139 | `v1.1.0` |
-| 29 | GET | `/api/workflows/drafts/{key}` | 读编排草稿（`default` 只读） | ✅ :142 | `v1.1.0` |
-| 30 | PUT | `/api/workflows/drafts/{key}` | 保存编排草稿 | ✅ :145 | `v1.1.0` |
-| 31 | GET | `/api/inspections` | 巡检计划列表 + 策略清单 | ✅ :65 | `v1.2.0` |
-| 32 | POST | `/api/inspections` | 建巡检计划（201） | ✅ :67 | `v1.2.0` |
-| 33 | PUT | `/api/inspections/{plan_id}` | 改计划 / 启停 | ✅ :69 | `v1.2.0` |
-| 34 | DELETE | `/api/inspections/{plan_id}` | 删计划 | ✅ :74 | `v1.2.0` |
-| 35 | POST | `/api/inspections/{plan_id}/run` | 人工立刻跑一轮 | ✅ :78 | `v1.2.0` |
-| 36 | GET | `/api/inspections/{plan_id}/execs` | 某计划的执行台账 | ✅ :83 | `v1.2.0` |
-| 37 | GET | `/api/inspection-executions` | 跨计划的执行台账 | ✅ :86 | `v1.2.0` |
-| 38 | GET | `/api/jenkins/status` | Jenkins 配了没 / 连得上没 | ✅ :87 | `v1.2.0` |
-| 39 | GET | `/api/jenkins/pipelines` | 建计划时选的 pipeline | ✅ :89 | `v1.2.0` |
-| 40 | POST | `/api/dev/agents/{stage}/send` | 「点我试试」投一条自定义数据 | ✅ :167 | `v1.2.0` |
-| 41 | GET | `/api/bus/topology` | 交换机 / 12 条边界 / 死信现值 | ✅ :176 | `v1.2.0` |
-| 42 | PUT | `/api/bus/agents/{key}` | 下发某条边界的队列配置 | ✅ :184 | `v1.2.0` |
+| 18 | POST | `/api/tasks/{task_id}/replay` | 重跑一代（gen+1）；`mode=from_checkpoint` 时间旅行重放 / `golden_dataset` 422 | ✅ :153 | `v1.0.0` 起（`v2.0.0` 改名；三态扩展 `v1.4.0`） |
+| 19 | GET | `/api/plans` | 计划列表 | ✅ :158 | `v1.0.0` |
+| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :165 | `v1.0.0` |
+| 21 | GET | `/api/stats` | 8 组分组统计 | ✅ :59 | `v1.0.0` |
+| 22 | GET | `/api/totals` | 首页 5 个 KPI | ✅ :58 | `v1.0.0` |
+| 23 | GET | `/api/dlq` | 死信队列 | ✅ :221 | `v1.0.0` |
+| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | ✅ :231 | `v1.0.0` |
+| 25 | GET | `/api/agents/contracts` | 12 个 agent 默认字段 + demos 样例 | ✅ :168 | `v1.1.0` |
+| 26 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向的契约 | ✅ :176 | `v1.1.0` |
+| 27 | POST | `/api/agents/contracts/validate` | 契约字段校验（不落库） | ✅ :184 | `v1.1.0` |
+| 28 | GET | `/api/workflows/modes` | 画布 palette + 内置默认流程 | ✅ :190 | `v1.1.0` |
+| 29 | GET | `/api/workflows/drafts/{key}` | 读编排草稿（`default` 只读） | ✅ :193-196 | `v1.1.0` |
+| 30 | PUT | `/api/workflows/drafts/{key}` | 保存编排草稿 | ✅ :193-196 | `v1.1.0` |
+| 31 | GET | `/api/inspections` | 巡检计划列表 + 策略清单 | ✅ :78-80 | `v1.2.0` |
+| 32 | POST | `/api/inspections` | 建巡检计划（201） | ✅ :78-80 | `v1.2.0` |
+| 33 | PUT | `/api/inspections/{plan_id}` | 改计划 / 启停 | ✅ :82-87 | `v1.2.0` |
+| 34 | DELETE | `/api/inspections/{plan_id}` | 删计划 | ✅ :82-87 | `v1.2.0` |
+| 35 | POST | `/api/inspections/{plan_id}/run` | 人工立刻跑一轮 | ✅ :91 | `v1.2.0` |
+| 36 | GET | `/api/inspections/{plan_id}/execs` | 某计划的执行台账 | ✅ :96 | `v1.2.0` |
+| 37 | GET | `/api/inspection-executions` | 跨计划的执行台账 | ✅ :99 | `v1.2.0` |
+| 38 | GET | `/api/jenkins/status` | Jenkins 配了没 / 连得上没 | ✅ :100 | `v1.2.0` |
+| 39 | GET | `/api/jenkins/pipelines` | 建计划时选的 pipeline | ✅ :103 | `v1.2.0` |
+| 40 | POST | `/api/dev/agents/{stage}/send` | 「点我试试」投一条自定义数据 | ✅ :240 | `v1.2.0` |
+| 41 | GET | `/api/bus/topology` | 交换机 / 12 条边界 / 死信现值 | ✅ :249 | `v1.2.0` |
+| 42 | PUT | `/api/bus/agents/{key}` | 下发某条边界的队列配置 | ✅ :257 | `v1.2.0` |
 | 43 | GET | `/api/bus/queues` | broker 队列堆积现值 | — | `v1.2.0` |
 | 44 | GET | `/api/bus/queues/{queue}/peek` | 队列里最近几条命令（内存摘要） | — | `v1.2.0` |
 | 45 | GET | `/api/bus/changes` | 总线配置变更审计 | — | `v1.2.0` |
@@ -177,6 +177,15 @@
 | 53 | POST | `/api/workflows/deactivate` | 撤下画布接管，新任务回落内置链路 | ✅ :214 | `v1.3.0` |
 | 54 | GET | `/api/workflows/active` | 当前接管状态与生效版本（WorkflowPage 徽标/大屏共用） | ✅ :219 | `v1.3.0` |
 | 55 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
+| 56 | POST | `/api/review-breakpoints` | 给运行中任务的某一步设一次性断点（201） | ✅ :283-285 | `v1.4.0` |
+| 57 | GET | `/api/review-breakpoints` | 查断点清单（可按 task_id 过滤） | ✅ :283-285 | `v1.4.0` |
+| 58 | DELETE | `/api/review-breakpoints/{task_id}/{step_id}` | 拆断点（404=不存在） | ✅ :291 | `v1.4.0` |
+| 59 | GET | `/api/review-pauses` | 查暂停台账（可按 status/limit 过滤，含 agent_output） | ✅ :295 | `v1.4.0` |
+| 60 | POST | `/api/review-pauses/{pause_id}/resume` | 人工决定：confirm / override / reject（202=已接受，非已跑完） | ✅ :306 | `v1.4.0` |
+| 61 | GET | `/api/tasks/{task_id}/checkpoints` | 状态快照链（get_state_history，`?gen=&limit=`，最新在前） | — | `v1.4.0` |
+| 62 | GET | `/api/tasks/{task_id}/checkpoints/{checkpoint_id}` | 时间旅行查看任意快照（get_state with checkpoint_id） | — | `v1.4.0` |
+| 63 | GET | `/api/review-pauses/{pause_id}` | 待裁决卡片完整上下文（pause + task + interrupt + 节点声明 + 断点来源） | — | `v1.4.0` |
+| 64 | GET | `/api/tasks/{task_id}/pauses` | 暂停台账 × checkpoint 交叉视图（每次暂停的 checkpoint_id 与决定） | — | `v1.4.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -551,20 +560,34 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 ### `POST /api/tasks/{task_id}/replay`
 
-`since v1.0.0`（旧名已废弃） · 前端在用：[client.ts:152-155](../../web-ui/src/api/client.ts#L152)
+`since v1.0.0`（旧名已废弃；`v1.4.0` 扩展三态） · 前端在用：[client.ts:152-155](../../web-ui/src/api/client.ts#L152)
 
-重跑一代（[graph.py:214-262](../../orchestrator/src/iqe_orchestrator/graph.py#L214) `replay_task`）：
-`gen+1`、新 LangGraph 线程 `{task_id}#{gen}`（[graph.py:266](../../orchestrator/src/iqe_orchestrator/graph.py#L266)）、
-`attempts` 从库里 `max_attempt_by_step` 续排、状态打回 `created`。接口内 `sleep(0.2)` + `drain()`，**响应可能数秒**。
+**A4 三态 replay**（[doc 16 §3.2](../architecture/16-Checkpoint-Pause-Review标准API与测试策略.md)）。
+Body 可选（老调用方不带 body = `mode:new_gen`，行为零变化）：
+`{"mode":"new_gen|from_checkpoint|golden_dataset", "from_checkpoint_id"?:str, "include_pauses"?:bool}`。
 
-> ⚠️ 换代后要注意：重放会把 `progress` **整体覆盖**成 `{"gen":…, "replayed_at":…}`（[graph.py:258-260](../../orchestrator/src/iqe_orchestrator/graph.py#L258)），
+- `new_gen`（默认）：重跑一代（[graph.py](../../orchestrator/src/iqe_orchestrator/graph.py) `replay_task`）：
+  `gen+1`、新 LangGraph 线程 `{task_id}#{gen}`、`attempts` 从库里 `max_attempt_by_step` 续排、状态打回 `created`。
+- `from_checkpoint`：**同 gen 时间旅行重放**（`replay_from_checkpoint`）——
+  `from_checkpoint_id` 必填（61 端点拿 checkpoint_id）；checkpoint 之前的节点不重跑，
+  之后全重放（dispatch 重发由 A1 缓存吸收，interrupt 重新触发等新的人工决定）。
+- `golden_dataset`：422，归 D2 批量评测未实现（契约 IC-D-02）。
+- **暂停中任务（waiting_review）一律 409**：继承/放行策略待拍板（doc 16 §6-2）；
+  `include_pauses` 目前仅显式入参位，不改变暂停行为。
+
+接口内 `sleep(0.2)` + `drain()`，**响应可能数秒**。
+
+> ⚠️ 换代（new_gen）会把 `progress` **整体覆盖**成 `{"gen":…, "replayed_at":…}`，
 > 旧的 `cursor` / `step_status` / `loops` 键先清空、随着下一步 `_persist` 再长回来。详情页读 `progress` 要按"键可能缺"处理。
 
 | 结果 | HTTP | Body |
 |---|---|---|
-| 成功 | 200 | `{"ok":true,"task_id":"…","gen":2}` |
+| new_gen 成功 | 200 | `{"ok":true,"task_id":"…","gen":2}` |
+| from_checkpoint 成功 | 200 | `{"ok":true,"task_id":"…","gen":1,"mode":"from_checkpoint","checkpoint_id":"…"}` |
 | task 不存在 | **404** | `{"detail":"task_not_found"}` |
-| 其它失败 | 404 | `{"detail":"replay_failed"}` |
+| from_checkpoint 且 checkpoint 不属于该 task 当前 gen | 404 | `{"detail":"checkpoint_not_found"}` |
+| 暂停中任务 / worker busy | 409 | `{"detail":"paused_task_replay_policy_tbd: …"}` / `{"detail":"busy"}` |
+| mode 非法 / golden_dataset / 缺 from_checkpoint_id / from_checkpoint_id 出现在 new_gen | 422 | `{"detail":"…"}` |
 
 > ⚠️ 成功响应 `ok:true` **不代表跑成功**，只代表已启动。真结果要回查 `GET /api/tasks/{task_id}`（`progress.gen` 与 `status`）。
 
@@ -1373,6 +1396,138 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 404：`{"detail":"scan_not_found"}`。
 `dispatch_task_ids` 的对账口径：**以 `tasks` 表为准**，`scans.dispatch_task_ids` 是 007 之后补写的列；
 007 之前建立的旧库这一列可能是 `[]`，端点会退回从 `tasks.dispatch_task_id` 聚合（代码注释里写明了这个取舍）。
+
+---
+
+## 评审暂停（review-pauses，v1.4.0）
+
+> 这组端点由编排层`<REVIEW_PAUSES_ENABLED>`开关门控；开关关时设断点仍能落库但引擎不命中。
+> 设计与状态码矩阵见 [C2 设计稿 §6/§7](../../docs/superpowers/specs/2026-12-04-checkpointing-review-pauses-design.md)（本地留档）。
+
+### `POST /api/review-breakpoints`
+
+`since v1.4.0` · 前端在用：[client.ts:285](../../web-ui/src/api/client.ts#L285)
+
+给运行中任务的某一步设**一次性**断点（命中即拆）。Body：`{"task_id":"…","step_id":"…"}`。
+
+| 结果 | HTTP | Body |
+|---|---|---|
+| 成功 | 201 | `{ok:true, task_id, step_id}` |
+| task 不存在 | 404 | `{detail:"task_not_found"}` |
+| task 终态/不再自动推进 | 409 | `{detail:"task 处于 …，不再自动推进，不设断点"}` |
+| step 不在 `progress.plan_steps` | 422 | `{detail:"step_not_in_plan"}` |
+| step 已在 `progress.completed` | 409 | `{detail:"step_already_completed"}` |
+
+### `GET /api/review-breakpoints`
+
+`since v1.4.0` · 前端在用：[client.ts:283](../../web-ui/src/api/client.ts#L283)
+
+Query：`task_id?`。200 → `{items:[{task_id, step_id, created_at?}…]}`。
+
+### `DELETE /api/review-breakpoints/{task_id}/{step_id}`
+
+`since v1.4.0` · 前端在用：[client.ts:291](../../web-ui/src/api/client.ts#L291)
+
+拆断点：200 `{ok:true}`；不存在 404 `{detail:"breakpoint_not_found"}`。
+
+### `GET /api/review-pauses`
+
+`since v1.4.0` · 前端在用：[client.ts:295](../../web-ui/src/api/client.ts#L295)
+
+Query：`status?`（waiting/resuming/done）、`limit`（默认 50）。200 → `{items:[…]}`，每行含
+`pause_id/task_id/gen/step_id/attempt/mode/agent_output/status/decision/created_at/decided_at`。
+`agent_output` 是暂停瞬间的原判定存档，永不改写。
+
+### `POST /api/review-pauses/{pause_id}/resume`
+
+`since v1.4.0` · 前端在用：[client.ts:306](../../web-ui/src/api/client.ts#L306)
+
+人工决定。Body：`{"action":"confirm|override|reject", "output"?:{…}, "actor":"…", "reason"?:string}`。
+
+| 结果 | HTTP | Body |
+|---|---|---|
+| 已接受（非已跑完） | 202 | `{status:"resuming", pause_id}` |
+| 未知 pause | 404 | `{detail:"pause_not_found"}` |
+| action 非法 / actor 空 / reject 带 output / override 缺 output 或契约校验失败 | 422 | `{detail:"…"}` |
+| pause 非 waiting、claim 竞态失败、task 非 `waiting_review`、worker busy | 409 | `{detail:"…"}` |
+
+语义：`confirm` 按原输出续跑；`override` 用 `output` 覆盖并重算路由（须通过该 mode 的 output schema）；
+`reject` 废弃任务——不写业务产物、不推进路由，任务转终态 `blocked`（`blocked_reason` 记 `human rejected` + reason），
+reject 后不可再 resume（409）。`pause_id` 含 `#`，URL 路径须 percent-encode（`%23`）。
+同 decision 重试幂等（202 重投递），不同 decision 409（不可变）。
+
+### 配套可观测指标（`/metrics`）
+
+`review_pauses_waiting`（当前等待数）、`review_pauses_oldest_waiting_seconds`（最老等待秒数）、
+`review_pauses_decisions_total{action}`（确认/改判/废弃计数）、`tasks_recovery_failed_total`（启动恢复失败数）。
+
+---
+
+## checkpoint 标准 API（观测面，v1.4.0）
+
+> 规格见 [doc 16 §3.2](../architecture/16-Checkpoint-Pause-Review标准API与测试策略.md)：
+> **以 LangGraph 原语为准，不自造 second source of truth**——快照链一律从 checkpointer
+> （`get_state_history` / `get_state`）读，业务表只做索引与审计。
+> 契约冻结：`thread_id = task_id#gen`、`pause_id = task_id#gen:step_id:attempt`；
+> `checkpoint_id` 由 checkpointer 生成，业务侧只存引用。
+> `StateSnapshot` 字段语义（官方 checkpointers 文档）：`values`=状态通道值、`next`=待执行节点、
+> `metadata`={source,writes,step}、`tasks[].interrupts`=待裁决 interrupt、`created_at`、`parent_config`。
+
+### `GET /api/tasks/{task_id}/checkpoints`
+
+`since v1.4.0` · 前端未调用（trace 页「状态快照链」数据源，A1）
+
+Query：`gen?`（选代，缺省取 `progress.gen`）、`limit`（默认 100，上限 500）。
+200 → `{"task_id, gen, thread_id, count, items":[…]}`，**最新在前**（官方倒序语义）；
+404 `task_not_found`。每项（与 A2 单项同形状）：
+
+```jsonc
+{"checkpoint_id":"1ef6…","thread_id":"<task_id>#1","parent_checkpoint_id":"1ef5…"|null,
+ "next":["step"],                       // 待执行节点（终态快照为 []）
+ "metadata":{"source":"loop","step":3,"writes":{…}},
+ "created_at":"2026-12-10T…+00:00",
+ "values":{…该时刻完整状态通道…},         // serde 值以 default=str 兜底，个别值可能是字符串化的对象
+ "tasks":[{"id":"…","name":"step","error":null,"interrupts":[{"id":"…","value":{…}}]}]}
+```
+
+### `GET /api/tasks/{task_id}/checkpoints/{checkpoint_id}`
+
+`since v1.4.0` · 前端未调用（时间旅行查看任意快照，A2）
+
+200 → 与 A1 单项同形状；`?gen=` 选代（checkpoint_id 只在对应 gen 的 thread 里有效）。
+404 `task_not_found` / `checkpoint_not_found`。
+⚠️ 陷阱：checkpointer 查无此 checkpoint 时 `get_state` **回显请求 config**（config 里 checkpoint_id 恒非空），
+以响应里的 `created_at` 判断真实性。
+
+### `GET /api/review-pauses/{pause_id}`
+
+`since v1.4.0` · 前端未调用（待裁决卡片完整上下文，A3）
+
+`pause_id` 含 `#` 与 `:`，URL 路径须 percent-encode（`%23`），与 resume 端点同坑。
+200 →：
+
+```jsonc
+{"pause_id":"<tid>#1:g1:1","thread_id":"<tid>#1",
+ "pause":{…review_pauses 行，同 59 端点…},
+ "task":{…tasks 行（可 null：task 行被清时的防御形状）…},
+ "interrupt":{          // 最新快照里 pause_id 匹配的待裁决 interrupt；已裁决/无快照时 null
+   "checkpoint_id":"1ef6…","langgraph_task_id":"…","task_name":"step","interrupt_id":"…",
+   "payload":{"pause_id":"…","task_id":"…","step_id":"g1","agent_output":{…},"verb":"…"}},
+ "node_decl":{…nodes.json 节点声明（stage/mode/dispatch/…）…},
+ "breakpoint_source":{"declarative":false,"api_breakpoint":null,"reentry":true}}
+ // declarative=节点声明 dispatch.review_pause；api_breakpoint=当前断点行（命中即拆，waiting 行多半已 null）；
+ // reentry=pause 仍 waiting/resuming（重入守卫依赖的事实）
+```
+
+404 `pause_not_found`。启动未就绪 503。
+
+### `GET /api/tasks/{task_id}/pauses`
+
+`since v1.4.0` · 前端未调用（业务表 × checkpoint 交叉视图，A5）
+
+200 → `{"task_id, count, items":[…]}`：该 task 全部暂停行（含历史 gen，旧→新），每行 = 59 端点行
++ 交叉字段 `checkpoint_id`（来自快照历史的 interrupt 载荷，已裁决 pause 仍能交叉出当初的快照）
+与 `checkpoint_thread_id`；无匹配快照时为 null（如 checkpointer 已清理）。404 `task_not_found`。
 
 ---
 

@@ -1,6 +1,6 @@
 {
   "x_api_version": "v1.0.0",
-  "generated_at": "2026-12-07T12:36:08Z",
+  "generated_at": "2026-12-10T06:42:05Z",
   "source": "code（无参数级信息，建议带 --live 再刷新）",
   "paths": {
     "/api/inspections/{}": {
@@ -9,6 +9,12 @@
         "body": ""
       },
       "PUT": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/review-breakpoints/{}": {
+      "DELETE": {
         "params": [],
         "body": ""
       }
@@ -119,6 +125,28 @@
         "body": ""
       }
     },
+    "/api/review-breakpoints": {
+      "GET": {
+        "params": [],
+        "body": ""
+      },
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/review-pauses": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/review-pauses/{}": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
     "/api/scans": {
       "GET": {
         "params": [],
@@ -155,6 +183,18 @@
         "body": ""
       }
     },
+    "/api/tasks/{}/checkpoints": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/tasks/{}/checkpoints/{}": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
     "/api/tasks/{}/detail": {
       "GET": {
         "params": [],
@@ -162,6 +202,12 @@
       }
     },
     "/api/tasks/{}/evidence": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/tasks/{}/pauses": {
       "GET": {
         "params": [],
         "body": ""
@@ -274,6 +320,12 @@
       }
     },
     "/api/report/daily": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/review-pauses/{}/resume": {
       "POST": {
         "params": [],
         "body": ""

@@ -138,6 +138,10 @@ class ReviewFakeDB:
         if row is not None and row["status"] == "resuming":
             row["status"] = "done"
 
+    async def pause_waiting_stats(self) -> tuple[int, float]:
+        waiting = [p for p in self.pauses.values() if p["status"] == "waiting"]
+        return len(waiting), 0.0
+
 
 def _engine(db: ReviewFakeDB, gw: FakeGateway, saver: MemorySaver) -> TaskEngine:
     resolver = PlanResolver()
@@ -149,6 +153,37 @@ _OBS = {"job": "os-staging-driver", "build": 100, "signal": "error", "source": "
 
 
 # ── RP1：断点命中 → 业务写入前暂停，信号量释放 ─────────────
+
+
+def test_review_paused_log_carries_five_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "review_pauses_enabled", True)
+        from iqe_orchestrator import graph as graph_mod
+
+        seen: list[dict] = []
+        orig = graph_mod.log_with
+
+        def spy(logger, level, event, **ctx):  # type: ignore[no-untyped-def]
+            if event == "review_paused":
+                seen.append(ctx)
+            return orig(logger, level, event, **ctx)
+
+        monkeypatch.setattr(graph_mod, "log_with", spy)
+        db, saver, gw = ReviewFakeDB(), MemorySaver(), FakeGateway()
+        e = _engine(db, gw, saver)
+        tid = ulid()
+        await _pause_at(db, e, tid, "g1")
+
+        assert len(seen) == 1
+        ctx = seen[0]
+        assert ctx["task_id"] == tid
+        assert ctx["gen"] == 1
+        assert ctx["step_id"] == "g1"
+        assert ctx["attempt"] == 1
+        assert ctx["pause_id"] == f"{tid}#1:g1:1"
+        assert ctx["thread"] == f"{tid}#1"
+
+    asyncio.run(scenario())
 
 
 def test_rp1_breakpoint_pauses_before_business_write(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -650,5 +685,107 @@ def test_r1_flag_off_existing_pause_honors_decision(
             "reporting:subtask",
         ]
         assert (await db.get_pause(f"{tid}#1:g2:1"))["status"] == "done"
+
+    asyncio.run(scenario())
+
+
+# ── RP7：reject 废弃任务（设计稿 §6.6）─────────────────────
+
+
+_REJECT = {"action": "reject", "actor": "reviewer-a", "reason": "证据造假"}
+
+
+def test_rp7_reject_marks_blocked_without_write_or_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "review_pauses_enabled", True)
+        db, saver, gw = ReviewFakeDB(), MemorySaver(), FakeGateway()
+        e = _engine(db, gw, saver)
+        tid = ulid()
+        await _pause_at(db, e, tid, "g1")
+        before = list(gw.calls)
+
+        assert await db.claim_pause(f"{tid}#1:g1:1", _REJECT)
+        await e.resume_review(tid, _REJECT)
+        await asyncio.gather(*list(e.tasks))
+
+        row = await db.get_task(tid)
+        assert row["status"] == "blocked"
+        assert row["blocked_reason"].startswith("human rejected: 证据造假")
+        # reject 不写业务产物、不推进路由：只有重跑暂停步自身一次 dispatch
+        assert gw.calls[len(before) :] == ["reviewer:gate1"]
+        assert not any(w == "review" for w, _ in db.save_calls)
+        assert "g1" not in row["progress"]["completed"]
+        pause = await db.get_pause(f"{tid}#1:g1:1")
+        assert pause["status"] == "done"
+        assert pause["decision"] == _REJECT
+
+    asyncio.run(scenario())
+
+
+def test_api_resume_reject_with_output_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "review_pauses_enabled", True)
+        db, saver, gw = ReviewFakeDB(), MemorySaver(), FakeGateway()
+        tid = ulid()
+        e2 = await _paused_engine(db, saver, gw, tid)
+        pid = f"{tid}#1:g1:1"
+        url = f"/api/review-pauses/{quote(pid, safe='')}/resume"
+        async with _api(db, e2) as c:
+            r = await c.post(url, json={**_REJECT, "output": {"verdict": "approve"}})
+            assert r.status_code == 422
+            assert db.pauses[pid]["status"] == "waiting"
+
+    asyncio.run(scenario())
+
+
+def test_api_resume_after_reject_409(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "review_pauses_enabled", True)
+        db, saver, gw = ReviewFakeDB(), MemorySaver(), FakeGateway()
+        tid = ulid()
+        e2 = await _paused_engine(db, saver, gw, tid)
+        pid = f"{tid}#1:g1:1"
+        url = f"/api/review-pauses/{quote(pid, safe='')}/resume"
+        async with _api(db, e2) as c:
+            r = await c.post(url, json=_REJECT)
+            assert r.status_code == 202
+            await asyncio.gather(*list(e2.tasks))
+            assert db.tasks[tid]["status"] == "blocked"
+            # reject 后任务为终态：第二次 resume 409（task 非 waiting_review）
+            r2 = await c.post(url, json=_CONFIRM)
+            assert r2.status_code == 409
+
+    asyncio.run(scenario())
+
+
+# ── R2：可观测指标（设计稿 §12）─────────────────────────────
+
+
+def test_metrics_exposes_review_pauses_indicators(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "review_pauses_enabled", True)
+        # 决议计数是进程全局：换一个空计数器隔离本用例，避免受前面用例影响。
+        from iqe_orchestrator.common.logs import Counters
+
+        monkeypatch.setattr(app_mod, "counters", Counters())
+        db, saver, gw = ReviewFakeDB(), MemorySaver(), FakeGateway()
+        tid = ulid()
+        e2 = await _paused_engine(db, saver, gw, tid)
+        pid = f"{tid}#1:g1:1"
+        url = f"/api/review-pauses/{quote(pid, safe='')}/resume"
+        async with _api(db, e2) as c:
+            m = await c.get("/metrics")
+            assert m.status_code == 200
+            assert "review_pauses_waiting 1\n" in m.text
+            assert "review_pauses_oldest_waiting_seconds 0.000\n" in m.text
+            assert (await c.post(url, json=_CONFIRM)).status_code == 202
+            await asyncio.gather(*list(e2.tasks))
+            m2 = await c.get("/metrics")
+            assert 'review_pauses_decisions_total{action="confirm"}1.0' in m2.text
+            assert "review_pauses_waiting 0\n" in m2.text
 
     asyncio.run(scenario())

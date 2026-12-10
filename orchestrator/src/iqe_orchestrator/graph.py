@@ -16,6 +16,7 @@ import asyncio
 import logging
 from typing import Any, ClassVar, TypedDict, cast
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -295,6 +296,63 @@ class TaskEngine:
         self.workers[f"{task_id}#{gen}"] = task
         return {"ok": True, "task_id": task_id, "gen": gen}
 
+    async def replay_from_checkpoint(
+        self, task_id: str, checkpoint_id: str, *, include_pauses: bool | None = None
+    ) -> dict:
+        """A4 时间旅行重放（doc 16 §3.2）：同 gen 从指定 checkpoint 续跑。
+
+        LangGraph 语义（use-time-travel#replay）：以 None 输入 + 带 checkpoint_id 的
+        config invoke——checkpoint 之前的节点不重跑（结果已存），之后的所有节点重放，
+        interrupt 必然重新触发等新的 Command(resume)。include_pauses 只是显式入参位：
+        「继承旧暂停」策略待拍板（doc 16 §6-2），本实现不改变暂停行为。
+        """
+        row = await self.db.get_task(task_id)
+        if not row:
+            return {"ok": False, "reason": "task_not_found"}
+        gen = int((row.get("progress") or {}).get("gen", 1))
+        thread = f"{task_id}#{gen}"
+        busy = self.workers.get(thread)
+        if busy is not None and not busy.done():
+            return {"ok": False, "reason": "busy"}
+        config: RunnableConfig = {
+            "configurable": {"thread_id": thread, "checkpoint_id": checkpoint_id}
+        }
+        snap = await self.graph.aget_state(config)
+        # 查无此 checkpoint 时 aget_state 回显请求 config，以 created_at 为空判不存在
+        if snap.created_at is None:
+            return {"ok": False, "reason": "checkpoint_not_found"}
+        # 续跑输入是 None：状态全部来自 checkpoint；这份 state 只供日志与 pin
+        state = cast(TaskState, {
+            "task_id": task_id,
+            "run_id": row.get("run_id"),
+            "scan_id": row.get("scan_id"),
+            "signal": row.get("signal") or "error",
+            "gen": gen,
+        })
+        task = asyncio.create_task(
+            self._run(task_id, state, resume=True, from_checkpoint_id=checkpoint_id)
+        )
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        self.workers[thread] = task
+        log_with(
+            log,
+            "info",
+            "replay_from_checkpoint",
+            task_id=task_id,
+            thread=thread,
+            gen=gen,
+            checkpoint_id=checkpoint_id,
+            include_pauses=include_pauses,
+        )
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "gen": gen,
+            "mode": "from_checkpoint",
+            "checkpoint_id": checkpoint_id,
+        }
+
     #: 不参与启动恢复扫描的状态：终态 + 恢复失败；waiting_external 是设计内等待而非中断；
     #: waiting_review 只能由人工放行（resume_review），重启不得自动续跑
     _SCAN_EXCLUDE: ClassVar[frozenset[str]] = frozenset(
@@ -342,7 +400,15 @@ class TaskEngine:
             if reason:
                 await self.db.set_task_status(task_id, "recovery_failed", blocked_reason=reason)
                 summary["recovery_failed"] += 1
-                log_with(log, "warning", "resume_recovery_failed", task_id=task_id, reason=reason)
+                counters.inc("tasks_recovery_failed_total")
+                log_with(
+                    log,
+                    "warning",
+                    "resume_recovery_failed",
+                    task_id=task_id,
+                    gen=gen,
+                    reason=reason,
+                )
                 continue
             # 续跑输入是 None：状态全部来自 checkpoint；这份 state 只供日志与 pin 检查
             state = cast(TaskState, {
@@ -387,7 +453,18 @@ class TaskEngine:
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         self.workers[thread] = task
-        log_with(log, "info", "review_resume_started", task_id=task_id, thread=thread)
+        parts = str(decision.get("pause_id") or "").split(":")
+        log_with(
+            log,
+            "info",
+            "review_resume_started",
+            task_id=task_id,
+            thread=thread,
+            gen=gen,
+            step_id=parts[1] if len(parts) > 1 else "",
+            attempt=int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0,
+            pause_id=str(decision.get("pause_id") or ""),
+        )
         return {"ok": True, "thread": thread}
 
     async def _run(
@@ -397,6 +474,7 @@ class TaskEngine:
         *,
         resume: bool,
         review_decision: dict | None = None,
+        from_checkpoint_id: str | None = None,
     ) -> dict:
         async with self.sem:
             thread = f"{task_id}#{state.get('gen', 1)}"
@@ -411,21 +489,24 @@ class TaskEngine:
                 task_id=task_id,
                 signal=state["signal"],
                 thread=thread,
+                from_checkpoint_id=from_checkpoint_id or "",
             )
             try:
-                # 三态输入：人工放行 Command(resume) / 崩溃续跑 None / 首跑初始 state
+                # 四态输入：人工放行 Command(resume) / 时间旅行（None + checkpoint 配置）/
+                # 崩溃续跑 None / 首跑初始 state
                 graph_input: Any = (
                     Command(resume=review_decision)
                     if review_decision is not None
-                    else (None if resume else dict(state))
+                    else (None if resume or from_checkpoint_id else dict(state))
                 )
-                final = await self.graph.ainvoke(
-                    graph_input,
-                    config={
-                        "configurable": {"thread_id": thread},
-                        "recursion_limit": cfg.recursion_limit,
-                    },
-                )
+                configurable: dict[str, Any] = {"thread_id": thread}
+                if from_checkpoint_id:
+                    configurable["checkpoint_id"] = from_checkpoint_id
+                run_config: RunnableConfig = {
+                    "configurable": configurable,
+                    "recursion_limit": cfg.recursion_limit,
+                }
+                final = await self.graph.ainvoke(graph_input, config=run_config)
             except Exception as exc:
                 counters.inc("ci_case_graph_crashes_total")
                 log_with(log, "error", "case_graph_crash", task_id=task_id, err=repr(exc)[:400])
@@ -467,7 +548,24 @@ class TaskEngine:
                 await self.db.set_task_status(
                     task_id, "waiting_review", progress=progress
                 )
-                log_with(log, "info", "review_paused", task_id=task_id, thread=thread)
+                # 日志五字段（§12/§22）：从 interrupt 载荷取 pause_id/step_id，
+                # 供重启/多 gen 时把暂停与恢复串成一条因果链；DB 仍是裁决事实源。
+                ivals = final.get("__interrupt__") or []
+                ipayload = getattr(ivals[0], "value", {}) if ivals else {}
+                ipayload = ipayload if isinstance(ipayload, dict) else {}
+                pause_id = str(ipayload.get("pause_id") or "")
+                parts = pause_id.split(":")
+                log_with(
+                    log,
+                    "info",
+                    "review_paused",
+                    task_id=task_id,
+                    thread=thread,
+                    gen=int(final.get("gen", 1)),
+                    step_id=str(ipayload.get("step_id") or (parts[1] if len(parts) > 1 else "")),
+                    attempt=int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0,
+                    pause_id=pause_id,
+                )
                 return {"status": "waiting_review"}
             await self.db.set_task_status(
                 task_id,
@@ -885,11 +983,17 @@ class TaskEngine:
         existing = await self.db.get_pause(candidate)
         # 新断点命中受开关管（R0）；存量 waiting/resuming/done+override 不受
         # 开关影响（§11/R1：中途关开关不得静默丢弃已裁决 decision）。
-        has_bp = cfg.review_pauses_enabled and await self.db.get_breakpoint(
-            s["task_id"], step_id
+        has_api = (
+            await self.db.get_breakpoint(s["task_id"], step_id)
+            if cfg.review_pauses_enabled
+            else None
         )
+        declared = bool((node.get("dispatch") or {}).get("review_pause"))
+        # 声明式岗哨常驻（危险工序每次 attempt 都要人看）；API 断点一次性。
+        # 两种语义刻意不同，但共用同一总开关与同一台账。
+        has_bp = cfg.review_pauses_enabled and (declared or has_api is not None)
         # 重入守卫：断点已删但 pause 还在 waiting/resuming → 仍须进 interrupt
-        # 才能收到 Command(resume) 的 decision；done+override 的崩溃重入（P7）
+        # 才能收到 Command(resume) 的 decision；done+override/reject 的崩溃重入（P7）
         # 直接复用已落库 decision，不再暂停。
         if has_bp or (existing and existing["status"] in ("waiting", "resuming")):
             pause_id = candidate
@@ -903,11 +1007,21 @@ class TaskEngine:
                     mode=f"{stage}:{mode}",
                     agent_output=outputs[step_id],
                 )
-            if has_bp:
-                # 一次性断点（用户拍板 2026-12-09）：命中即拆，重试/回环再进同一步不再停。
-                # 重入守卫只依赖 pause 行（见上），删后 waiting/resuming 仍会进 interrupt；
+            if has_api is not None:
+                # API 断点一次性（用户拍板 2026-12-09）：命中即拆，重试/回环再进同一步不再停。
+                # 声明式岗哨常驻不拆；同一次暂停不重复由重入守卫 + pause_id 含 attempt 吸收。
                 # create 与 delete 之间崩溃由重投递的下一轮在这里补删（幂等）。
                 await self.db.delete_breakpoint(s["task_id"], step_id)
+            log_with(
+                log,
+                "info",
+                "review_pause_waiting",
+                task_id=s["task_id"],
+                gen=s.get("gen", 1),
+                step_id=step_id,
+                attempt=attempts[step_id],
+                pause_id=pause_id,
+            )
             decision = interrupt(
                 {
                     "pause_id": pause_id,
@@ -920,9 +1034,36 @@ class TaskEngine:
         elif (
             existing
             and existing["status"] == "done"
-            and (existing.get("decision") or {}).get("action") == "override"
+            and (existing.get("decision") or {}).get("action") in ("override", "reject")
         ):
             decision = existing["decision"]
+        if decision is not None and decision.get("action") == "reject":
+            # 人工废弃：不写业务产物、不发事件、不推进路由；图按 blocked 终态收尾。
+            # pause 仍落 done，复用统一 _persist + finish_pause 出口。
+            reason = str(decision.get("reason") or "")
+            merged = {
+                **self._progress(s, outputs, attempts, step_status, trace),
+                "terminated": True,
+                "status": "blocked",
+                "blocked_reason": f"human rejected: {reason}"[:300],
+                "pending_verb": None,
+                "pending_route": None,
+                "cursor": idx,
+            }
+            await self._persist(cast(TaskState, {**dict(s), **merged}))
+            if pause_id:
+                await self.db.finish_pause(pause_id)
+            log_with(
+                log,
+                "info",
+                "review_rejected",
+                task_id=s["task_id"],
+                gen=s.get("gen", 1),
+                step_id=step_id,
+                attempt=attempts[step_id],
+                pause_id=pause_id or "",
+            )
+            return merged
         if decision is not None and decision.get("action") == "override":
             outputs[step_id] = decision["output"]
             self._check_output(stage, mode, outputs[step_id], s["task_id"])

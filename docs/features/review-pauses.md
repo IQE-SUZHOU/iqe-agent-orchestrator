@@ -32,7 +32,12 @@
 | `GET /api/review-breakpoints?task_id=` | 200 `{items}` | — |
 | `DELETE /api/review-breakpoints/{task_id}/{step_id}` | 200 | 不存在 404 |
 | `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 agent_output 原输出） | — |
-| `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}` | pause 不存在 404；action/actor 非法或 override 过不了 mode 契约 422；非 waiting / claim 竞态 / worker busy 409 |
+| `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}` | pause 不存在 404；action/actor 非法、reject 带 output、override 过不了 mode 契约 422；非 waiting / task 非 waiting_review / claim 竞态 / worker busy 409 |
+
+`action` 三态：`confirm` 按原输出续跑；`override` 用 output 覆盖并重算路由；**`reject`（12-09 增补）**
+人工废弃任务——不写业务产物、不推进路由，任务转终态 `blocked`
+（`blocked_reason=human rejected: <reason>`），pause 落 done、decision 完整审计；
+reject 后不可再 resume（409），可人工 replay 重开新 gen。
 
 - `pause_id` 形如 `{task_id}#{gen}:{step_id}:{attempt}`，URL 路径里 `#` 必须 percent-encode 为 `%23`。
 - resume 顺序：校验 → `claim_pause` 原子抢锁（waiting→resuming，decision 落库不可变）

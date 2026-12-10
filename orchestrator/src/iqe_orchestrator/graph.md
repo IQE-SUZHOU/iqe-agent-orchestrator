@@ -24,6 +24,7 @@
 |---|---|
 | `start_task` | 新 task（gen=1）；可钉 workflow + 起始节点（手动试跑） |
 | `replay_task` | 新 gen 从头重跑；attempts 以历史最大值播种（新幂等键，A1 缓存不吸收） |
+| `replay_from_checkpoint` | A4 时间旅行重放（doc 16 §3.2）：**同 gen** 从指定 checkpoint 续跑，见下节 |
 | `resume_incomplete` | A3 启动恢复扫描：续跑有 checkpoint 的非终态 task；`resume_on_start=False` 时 no-op |
 | `resume_review` | 人工放行：同 gen 从 checkpoint 断点续跑（见下节） |
 | `drain` | 等所有在飞 worker 收尾 |
@@ -32,16 +33,26 @@
 `_SCAN_EXCLUDE` 是启动扫描排除词表：终态 + `recovery_failed` + `waiting_external` +
 `waiting_review`（等人审的任务重启不得自动续跑，只能 `resume_review`）。
 
-### `_run` 三态输入
+### `_run` 四态输入
 
 ```
-Command(resume=decision)  # 人工放行（review_decision 非 None）
-None                      # 崩溃续跑（resume=True，状态全来自 checkpoint）
-dict(state)               # 首跑初始状态
+Command(resume=decision)                    # 人工放行（review_decision 非 None）
+None（config 带 checkpoint_id）              # A4 时间旅行（from_checkpoint_id 非 None）
+None                                        # 崩溃续跑（resume=True，状态全来自 checkpoint）
+dict(state)                                 # 首跑初始状态
 ```
 
 `ainvoke` 返回含 `__interrupt__` → 暂停态已落 checkpoint：progress 去掉 `finished_at`、
 task 置 `waiting_review`、不发完成事件、Semaphore 随 `_run` 返回自然释放（存进度下班）。
+
+### `replay_from_checkpoint(task_id, checkpoint_id)`
+
+LangGraph 时间旅行语义（use-time-travel#replay）：`graph.aget_state` 校验 checkpoint
+属于该 task 当前 gen 的 thread（**不存在时 aget_state 回显请求 config，用
+`created_at is None` 判不存在**），然后 None 输入 + 带 checkpoint_id 的 config invoke——
+checkpoint 之前的节点不重跑，之后全重放（dispatch 重发由 A1 缓存吸收），
+interrupt 重新触发等新的 Command(resume)。worker 单飞/409 语义与 `resume_review` 同构；
+`include_pauses` 仅记日志（继承旧暂停策略待拍板，doc 16 §6-2）。
 
 ## 评审暂停（§6，REVIEW_PAUSES_ENABLED 默认 False）
 
@@ -68,6 +79,13 @@ task 置 `waiting_review`、不发完成事件、Semaphore 随 `_run` 返回自�
   override 只替换 output，verb/route 仍由 `node_reg.resolve_verb` + `_route_for` 计算
   （人工不能直接提交 verb/cursor/目标步骤）。
 - 业务写入 + `_persist` 之后 `finish_pause(pause_id)`（resuming→done）。
+- 命中条件（12-09 增补 §6.7）：开关开且（API 断点 **或** 节点声明
+  `dispatch.review_pause`）。API 断点一次性（命中即拆）；声明式岗哨常驻
+  （每次 attempt 都停，重入守卫 + pause_id 含 attempt 保证同一次暂停不重复）。
+- `reject` 决定（12-09 增补 §6.6）：在 override 分支前早退——不写业务产物、不发事件、
+  不推进路由，`_persist` 置 `terminated=True/status=blocked/blocked_reason=human rejected: …`，
+  再 `finish_pause`；P7 崩溃重入分支的 done 复用从只认 override 扩为 override|reject，
+  避免已废弃任务被重入时当普通 step 重新写入。
 
 ### `resume_review(task_id, decision)`
 

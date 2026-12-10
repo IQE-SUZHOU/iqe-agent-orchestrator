@@ -15,7 +15,8 @@ FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 
   checkpoint 池（`AsyncPostgresSaver`）→ `TaskEngine` → A3 启动恢复扫描
   （`resume_on_start` 开启时）→ 巡检/调度器 → 大屏冷启动灌数 → `/readyz` 放行。
 - **路由分组**：健康（healthz/readyz/metrics）、扫描/日报、巡检、tasks（含 replay）、
-  **评审暂停**、计划/workflow/DLQ、agents 契约、大屏、运维注入、dev 工具。
+  **评审暂停**、**checkpoint 标准 API（观测面）**、计划/workflow/DLQ、agents 契约、大屏、
+  运维注入、dev 工具。
   `bus_api` / `jenkins_env_api` / `bigscreen` 三个 router 必须排在 `mount_web_ui` 之前
   （SPA 回落会把未注册路径回 HTML）。
 
@@ -34,7 +35,12 @@ FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 
 | `GET /api/review-breakpoints?task_id=` | 200 `{items}` | — |
 | `DELETE /api/review-breakpoints/{task_id}/{step_id}` | 200 | 不存在 404 |
 | `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 `agent_output`） | — |
-| `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}`（waiting 首次 claim；或 resuming 同 decision 重试的幂等重投递） | pause 不存在 404；action/actor 非法或 override output 过不了 mode output schema 422；非 waiting / claim 竞态失败 / resuming 不同 decision / task 非 waiting_review / worker busy 409 |
+| `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}`（waiting 首次 claim；或 resuming 同 decision 重试的幂等重投递） | pause 不存在 404；action/actor 非法、reject 带 output、override output 过不了 mode output schema 422；非 waiting / claim 竞态失败 / resuming 不同 decision / task 非 waiting_review / worker busy 409 |
+
+`action` 三态（12-09 增补 §6.6）：`confirm` / `override` / `reject`。reject 不得带 output（422），
+任务转终态 `blocked` 后不可再 resume（409，首次 claim 路径也补了 task 状态守卫）。
+决议计数在 claim 成功后 `counters.inc("review_pauses_decisions_total", action=…)`，
+幂等重投递不重复计数。`/metrics` 另暴露等待数/最老等待秒数（库查询）与恢复失败数。
 
 所有端点经 `_review_ready()` 门卫：`RT.db` 或 `RT.engine` 未就绪 → 503。
 
@@ -70,3 +76,47 @@ FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 
 portal loop，请求结束 loop 关闭，202 之后的后台 worker 会被冻住；ASGITransport 不起
 lifespan、全程同一 loop，可直接 `asyncio.gather` 收尾。`RT.db`/`RT.engine` 手工注入、
 用完恢复（contextmanager），不污染其他测试的降级形态。
+
+## checkpoint 标准 API（观测面，doc 16 §3.2，端点 61–64）
+
+规格：`docs/architecture/16-Checkpoint-Pause-Review标准API与测试策略.md` §3.2。
+原则：**以 LangGraph 原语为准，不自造 second source of truth**——快照链一律从
+checkpointer（`graph.aget_state_history` / `graph.aget_state`）读，业务表只做索引与审计。
+契约冻结：`thread_id = task_id#gen`、`pause_id = task_id#gen:step_id:attempt`；
+`checkpoint_id` 由 checkpointer 生成，业务侧只存引用。
+
+| 端点 | LangGraph 原语 | 说明 |
+|---|---|---|
+| `GET /api/tasks/{task_id}/checkpoints?gen=&limit=`（A1） | `get_state_history(thread_id=task_id#gen)` | 倒序快照链，`?gen=` 选代（缺省 progress.gen）；每项含 checkpoint_id/parent_checkpoint_id/next/metadata/created_at/values/tasks[].interrupts |
+| `GET /api/tasks/{task_id}/checkpoints/{checkpoint_id}`（A2） | `get_state(config with checkpoint_id)` | 时间旅行查看任意快照；同 A1 单项形状 |
+| `GET /api/review-pauses/{pause_id}`（A3） | `get_state.tasks[].interrupts` | pause 行 + task 行 + interrupt 载荷（pause_id/agent_output/step_id）+ 节点声明（nodes.json）+ 断点来源（declarative / api_breakpoint / reentry） |
+| `GET /api/tasks/{task_id}/pauses`（A5） | 业务表 × `get_state_history` | 每次 pause 交叉出 checkpoint_id（来自历史 interrupt 载荷）与 decision |
+
+辅助函数：`_snapshot_to_dict`（StateSnapshot → JSON，serde 值 default=str 兜底）、
+`_interrupt_at`（最新快照按 pause_id 找 interrupt）、`_history_interrupt_map`
+（扫各 gen 历史建 pause_id → checkpoint_id 映射）。门卫 `_ckpt_ready()` 同 `_review_ready()`。
+
+**坑**：`aget_state` 对不存在的 checkpoint **回显请求 config**（checkpoint_id 恒非空），
+判「不存在」用 `snap.created_at is None`，不能比 config 里的 id。
+
+### A4：replay 三态扩展（`POST /api/tasks/{task_id}/replay`）
+
+`TaskReplayRequest`：`mode`（new_gen 缺省 / from_checkpoint / golden_dataset）、
+`from_checkpoint_id`、`include_pauses`。不带 body 的老调用方行为零变化。
+
+| 状态码 | 条件 |
+|---|---|
+| 200 | new_gen：`engine.replay_task`（gen+1）；from_checkpoint：`engine.replay_from_checkpoint`（同 gen 时间旅行） |
+| 404 | task 不存在；from_checkpoint 且 `checkpoint_not_found` |
+| 409 | **task 处于 waiting_review（暂停中）——一律拒绝**（继承/放行策略待拍板 doc 16 §6-2）；worker busy |
+| 422 | mode 白名单外；golden_dataset（归 D2，契约 IC-D-02）；from_checkpoint 缺 `from_checkpoint_id`；`from_checkpoint_id` 出现在非 from_checkpoint mode |
+
+`from_checkpoint` 的 LangGraph 语义（use-time-travel#replay）：None 输入 +
+带 checkpoint_id 的 config invoke——checkpoint 之前不重跑，之后全重放，
+interrupt 重新触发等新的 Command(resume)。`include_pauses` 仅显式入参位，不改变暂停行为。
+
+### 测试
+
+`orchestrator/tests/test_checkpoint_api.py`（10 条，A1–A5 覆盖矩阵见
+`test_checkpoint_api.py.md`）；基建照 test_review_pauses（MemorySaver + ReviewFakeDB
+子类 + ASGITransport），**MemorySaver 必须跨引擎共享同一实例**（快照链才可见）。

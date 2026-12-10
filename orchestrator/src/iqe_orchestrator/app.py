@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from contextlib import asynccontextmanager
 import jsonschema
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -18,6 +20,7 @@ from pydantic import BaseModel
 from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common import jenkins
+from iqe_orchestrator.common import node_registry as node_reg
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.contracts import (
     STAGES,
@@ -176,12 +179,25 @@ class ReviewBreakpointRequest(BaseModel):
 
 
 class ReviewResumeRequest(BaseModel):
-    """人工决定：confirm 确认原输出 / override 覆盖（output 须过 mode 契约）。"""
+    """人工决定：confirm 确认 / override 覆盖（须过契约）/ reject 废弃任务。"""
 
     action: str
     output: dict | None = None
     actor: str
     reason: str | None = None
+
+
+class TaskReplayRequest(BaseModel):
+    """A4 replay 三态（doc 16 §3.2，契约 IC-D-02）：mode 显式区分，不共用参数空间。
+
+    new_gen = 现状默认（gen+1）；from_checkpoint = 同 gen 时间旅行重放；
+    golden_dataset 归 D2 未实现。暂停中任务的 replay 策略（拒绝/继承/放行）
+    待拍板（doc 16 §6-2），当前一律 409 拒绝；include_pauses 仅显式入参位。
+    """
+
+    mode: str = "new_gen"
+    from_checkpoint_id: str | None = None
+    include_pauses: bool | None = None
 
 
 class Runtime:
@@ -369,7 +385,19 @@ async def readyz():
 
 @app.get("/metrics")
 async def metrics():
-    return PlainTextResponse(counters.render(), media_type="text/plain")
+    body = counters.render()
+    waiting, oldest = 0, 0.0
+    if RT.db is not None:
+        try:
+            waiting, oldest = await RT.db.pause_waiting_stats()
+        except Exception:
+            # 指标端点不可用不该拖垮 DB 查询失败：降级成 0，其余计数照常暴露。
+            log_with(log, "warning", "metrics_pause_stats_failed")
+    body += (
+        f"review_pauses_waiting {waiting}\n"
+        f"review_pauses_oldest_waiting_seconds {oldest:.3f}\n"
+    )
+    return PlainTextResponse(body, media_type="text/plain")
 
 
 # --------------------------------------------------------------------------- 扫描 / 日报
@@ -762,7 +790,42 @@ async def api_task_plan_yaml(task_id: str):
 
 
 @app.post("/api/tasks/{task_id}/replay")
-async def api_task_replay(task_id: str):
+async def api_task_replay(task_id: str, req: TaskReplayRequest | None = None):
+    """A4 三态 replay（doc 16 §3.2）。不带 body 的老调用方 = mode=new_gen，行为零变化。
+
+    暂停中任务（waiting_review）一律 409：继承/放行策略待拍板（doc 16 §6-2），
+    不静默换代把旧 gen 的 pause 变孤儿。
+    """
+    body = req or TaskReplayRequest()
+    if body.mode not in ("new_gen", "from_checkpoint", "golden_dataset"):
+        raise HTTPException(422, "mode 须为 new_gen / from_checkpoint / golden_dataset")
+    if body.mode == "golden_dataset":
+        raise HTTPException(422, "golden_dataset 归 D2 批量评测，未实现（契约 IC-D-02）")
+    if body.mode == "from_checkpoint":
+        if not (body.from_checkpoint_id or "").strip():
+            raise HTTPException(422, "mode=from_checkpoint 必须携带 from_checkpoint_id")
+    else:
+        if body.from_checkpoint_id:
+            raise HTTPException(422, "from_checkpoint_id 仅在 mode=from_checkpoint 时有效")
+    task = await RT.db.get_task(task_id) if RT.db is not None else None
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    if task.get("status") == "waiting_review":
+        raise HTTPException(
+            409,
+            "paused_task_replay_policy_tbd: 暂停中任务 replay 策略待拍板"
+            "（拒绝/继承暂停/强制放行，doc 16 §6-2），当前一律拒绝",
+        )
+    if body.mode == "from_checkpoint":
+        res = await RT.engine.replay_from_checkpoint(
+            task_id, body.from_checkpoint_id or "", include_pauses=body.include_pauses
+        )
+        if not res.get("ok"):
+            reason = res.get("reason", "replay_failed")
+            raise HTTPException(404 if reason == "checkpoint_not_found" else 409, reason)
+        await asyncio.sleep(0.2)
+        await RT.engine.drain()
+        return res
     res = await RT.engine.replay_task(task_id)
     if not res.get("ok"):
         raise HTTPException(404, res.get("reason", "replay_failed"))
@@ -829,8 +892,10 @@ async def api_resume_review(pause_id: str, req: ReviewResumeRequest):
     pause = await db.get_pause(pause_id)
     if not pause:
         raise HTTPException(404, "pause_not_found")
-    if req.action not in ("confirm", "override") or not req.actor.strip():
-        raise HTTPException(422, "action 须为 confirm/override 且 actor 非空")
+    if req.action not in ("confirm", "override", "reject") or not req.actor.strip():
+        raise HTTPException(422, "action 须为 confirm/override/reject 且 actor 非空")
+    if req.action == "reject" and req.output is not None:
+        raise HTTPException(422, "reject 不得携带 output")
     if req.action == "override":
         if not req.output:
             raise HTTPException(422, "override 必须携带 output")
@@ -861,13 +926,216 @@ async def api_resume_review(pause_id: str, req: ReviewResumeRequest):
         except RuntimeError as exc:
             raise HTTPException(409 if str(exc) == "busy" else 404, str(exc)) from exc
         return {"status": "resuming", "pause_id": pause_id}
+    task = await db.get_task(pause["task_id"])
+    if not task or task.get("status") != "waiting_review":
+        raise HTTPException(409, "task 非 waiting_review，不可 resume")
     if not await db.claim_pause(pause_id, decision):
         raise HTTPException(409, f"pause 非 waiting（{pause['status']}）或并发未获胜")
     try:
         await engine.resume_review(pause["task_id"], decision)
     except RuntimeError as exc:
         raise HTTPException(409 if str(exc) == "busy" else 404, str(exc)) from exc
+    counters.inc("review_pauses_decisions_total", action=req.action)
     return {"status": "resuming", "pause_id": pause_id}
+
+
+# ------------------------------------------------------- checkpoint 标准 API（观测面）
+# doc 16 §3.2：以 LangGraph 原语为准（get_state_history / get_state / checkpoint_id），
+# 不自造 second source of truth——快照链从 checkpointer 读，业务表只做索引与审计。
+# 契约冻结：thread_id = task_id#gen，pause_id = task_id#gen:step_id:attempt；
+# checkpoint_id 由 checkpointer 生成，业务侧只存引用。
+
+
+def _ckpt_ready() -> tuple[DB, TaskEngine]:
+    if RT.db is None or RT.engine is None:
+        raise HTTPException(503, "编排层未就绪（checkpoint 观测面依赖 engine/checkpointer）")
+    return RT.db, RT.engine
+
+
+def _jsonable(x: object) -> object:
+    """checkpoint 值经 serde 往返可能带非 JSON 对象，统一 default=str 兜底。"""
+    try:
+        return json.loads(json.dumps(x, ensure_ascii=False, default=str))
+    except (TypeError, ValueError):
+        return str(x)
+
+
+def _cfg_of(config: dict | RunnableConfig | None) -> dict:
+    return (config or {}).get("configurable") or {}
+
+
+def _snapshot_to_dict(snap: object, thread_id: str) -> dict:
+    """StateSnapshot → 可 JSON 化的快照字典（A1/A2 同形状）。
+
+    字段语义见官方 checkpointers 文档：values=状态通道、next=待执行节点、
+    metadata={source,writes,step}、tasks[].interrupts=待裁决 interrupt。
+    """
+    tasks = []
+    for t in snap.tasks or ():  # type: ignore[attr-defined]
+        tasks.append(
+            {
+                "id": t.id,
+                "name": t.name,
+                "error": t.error,
+                "interrupts": [
+                    {"id": getattr(iv, "id", None), "value": _jsonable(iv.value)}
+                    for iv in (t.interrupts or ())
+                ],
+            }
+        )
+    return {
+        "checkpoint_id": _cfg_of(snap.config).get("checkpoint_id"),  # type: ignore[attr-defined]
+        "thread_id": thread_id,
+        "parent_checkpoint_id": _cfg_of(snap.parent_config).get("checkpoint_id"),  # type: ignore[attr-defined]
+        "next": list(snap.next or ()),  # type: ignore[attr-defined]
+        "metadata": _jsonable(snap.metadata),  # type: ignore[attr-defined]
+        "created_at": snap.created_at,  # type: ignore[attr-defined]
+        "values": _jsonable(snap.values),  # type: ignore[attr-defined]
+        "tasks": tasks,
+    }
+
+
+async def _interrupt_at(engine: TaskEngine, thread_id: str, pause_id: str) -> dict | None:
+    """从该线程最新快照的 tasks[].interrupts 里找 pause_id 匹配的待裁决 interrupt。"""
+    snap = await engine.graph.aget_state({"configurable": {"thread_id": thread_id}})
+    for t in snap.tasks or ():
+        for iv in t.interrupts or ():
+            payload = iv.value if isinstance(iv.value, dict) else {}
+            if payload.get("pause_id") == pause_id:
+                return {
+                    "checkpoint_id": _cfg_of(snap.config).get("checkpoint_id"),
+                    "langgraph_task_id": t.id,
+                    "task_name": t.name,
+                    "interrupt_id": getattr(iv, "id", None),
+                    "payload": _jsonable(payload),
+                }
+    return None
+
+
+async def _history_interrupt_map(
+    engine: TaskEngine, task_id: str, gens: list[int]
+) -> dict[str, dict]:
+    """扫各 gen 的快照历史，把 interrupt 载荷里的 pause_id 映到 checkpoint_id（A5）。
+
+    倒序遍历（新→旧），setdefault 保留含该 interrupt 的最新一份快照；
+    已裁决的 pause 仍能从历史快照交叉出当初暂停时的 checkpoint。
+    """
+    out: dict[str, dict] = {}
+    for gen in gens:
+        thread = f"{task_id}#{gen}"
+        async for snap in engine.graph.aget_state_history(
+            {"configurable": {"thread_id": thread}}
+        ):
+            cid = _cfg_of(snap.config).get("checkpoint_id")
+            for t in snap.tasks or ():
+                for iv in t.interrupts or ():
+                    payload = iv.value if isinstance(iv.value, dict) else {}
+                    pid = str(payload.get("pause_id") or "")
+                    if pid:
+                        out.setdefault(pid, {"checkpoint_id": cid, "thread_id": thread})
+    return out
+
+
+@app.get("/api/tasks/{task_id}/checkpoints")
+async def api_task_checkpoints(task_id: str, gen: int | None = None, limit: int = 100):
+    """A1 状态快照链（trace 页数据源）：get_state_history(thread_id=task_id#gen)。
+
+    倒序（最新在前）；``?gen=`` 选代，缺省取 progress.gen；与 stage_runs 按
+    (task_id, gen, step_id, attempt) 对齐。
+    """
+    db, engine = _ckpt_ready()
+    task = await db.get_task(task_id)
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    g = gen if gen is not None else int((task.get("progress") or {}).get("gen", 1))
+    thread = f"{task_id}#{g}"
+    items = []
+    async for snap in engine.graph.aget_state_history(
+        {"configurable": {"thread_id": thread}}, limit=max(min(limit, 500), 1)
+    ):
+        items.append(_snapshot_to_dict(snap, thread))
+    return {
+        "task_id": task_id,
+        "gen": g,
+        "thread_id": thread,
+        "count": len(items),
+        "items": items,
+    }
+
+
+@app.get("/api/tasks/{task_id}/checkpoints/{checkpoint_id}")
+async def api_task_checkpoint(task_id: str, checkpoint_id: str, gen: int | None = None):
+    """A2 时间旅行查看任意快照：get_state(config with checkpoint_id)。"""
+    db, engine = _ckpt_ready()
+    task = await db.get_task(task_id)
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    g = gen if gen is not None else int((task.get("progress") or {}).get("gen", 1))
+    thread = f"{task_id}#{g}"
+    snap = await engine.graph.aget_state(
+        {"configurable": {"thread_id": thread, "checkpoint_id": checkpoint_id}}
+    )
+    # 查无此 checkpoint 时 aget_state 回显请求 config（checkpoint_id 恒非空），
+    # 以 created_at 为空判「不存在」，不能比 config 里的 id。
+    if snap.created_at is None:
+        raise HTTPException(404, "checkpoint_not_found")
+    return _snapshot_to_dict(snap, thread)
+
+
+@app.get("/api/review-pauses/{pause_id}")
+async def api_get_review_pause(pause_id: str):
+    """A3 待裁决卡片完整上下文：业务表行 + interrupt 载荷 + 节点声明 + 断点来源。"""
+    db, engine = _review_ready()
+    pause = await db.get_pause(pause_id)
+    if not pause:
+        raise HTTPException(404, "pause_not_found")
+    thread = f"{pause['task_id']}#{int(pause.get('gen', 1))}"
+    task = await db.get_task(pause["task_id"])
+    interrupt = await _interrupt_at(engine, thread, pause_id)
+    stage, _, mode_name = (pause.get("mode") or "").partition(":")
+    node_decl = node_reg.current().node(stage, mode_name)
+    src = {
+        # 声明式岗哨（nodes.json dispatch.review_pause）常驻；API 断点命中即拆，
+        # 所以 waiting 行的 api_breakpoint 多半已是 None——「命中即拆」是设计内事实。
+        "declarative": bool(((node_decl or {}).get("dispatch") or {}).get("review_pause")),
+        "api_breakpoint": await db.get_breakpoint(pause["task_id"], pause["step_id"]),
+        "reentry": pause.get("status") in ("waiting", "resuming"),
+    }
+    return {
+        "pause_id": pause_id,
+        "thread_id": thread,
+        "pause": pause,
+        "task": task,
+        "interrupt": interrupt,
+        "node_decl": node_decl,
+        "breakpoint_source": src,
+    }
+
+
+@app.get("/api/tasks/{task_id}/pauses")
+async def api_task_pauses(task_id: str):
+    """A5 业务表 review_pauses 交叉视图：每次暂停交叉出 checkpoint_id 与决定。
+
+    checkpoint_id 来自快照历史的 interrupt 载荷（get_state_history），业务表只存
+    pause 引用——「checkpoints 历史从 checkpointer 读，不从业务表推断」（doc 16 §3.2）。
+    """
+    db, engine = _review_ready()
+    task = await db.get_task(task_id)
+    if not task:
+        raise HTTPException(404, "task_not_found")
+    rows = await db.list_pauses_by_task(task_id)
+    ckpt = await _history_interrupt_map(
+        engine, task_id, sorted({int(r.get("gen", 1)) for r in rows})
+    )
+    items = [
+        {
+            **r,
+            "checkpoint_id": (ckpt.get(str(r["pause_id"])) or {}).get("checkpoint_id"),
+            "checkpoint_thread_id": (ckpt.get(str(r["pause_id"])) or {}).get("thread_id"),
+        }
+        for r in rows
+    ]
+    return {"task_id": task_id, "count": len(items), "items": items}
 
 
 # --------------------------------------------------------------------------- 计划 / workflow / DLQ
