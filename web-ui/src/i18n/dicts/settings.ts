@@ -151,6 +151,33 @@ const dict = {
   "settings.models.saved": { zh: "已发布新配置：{version}", en: "Published a new revision: {version}" },
   "settings.models.saveNoop": { zh: "内容无变化，未发布新版本", en: "No change; no new revision was published" },
   "settings.models.saveFailed": { zh: "发布失败：{msg}", en: "Publish failed: {msg}" },
+  "settings.models.probeNow": { zh: "测试连通性", en: "Test connectivity" },
+  "settings.models.probing": { zh: "测试中…", en: "Testing…" },
+  "settings.models.probeHint": {
+    zh: "探的是当前草稿（含还没发布的改动）：先核对上游到底服务哪些模型名，再真跑一小口。只读，不会多发布一个版本。",
+    en: "Probes the current draft (including unpublished edits): first checks which model names the upstream actually serves, then runs one tiny completion. Read-only — it never publishes a revision.",
+  },
+  "settings.models.probeSummary": {
+    zh: "探了 {n} 份：{ok} 可用 / {warn} 要留意 / {fail} 不行",
+    en: "Probed {n}: {ok} usable / {warn} to watch / {fail} broken",
+  },
+  "settings.models.probeLevelOk": { zh: "可用", en: "Usable" },
+  "settings.models.probeLevelWarn": { zh: "要留意", en: "To watch" },
+  "settings.models.probeLevelFail": { zh: "不行", en: "Broken" },
+  "settings.models.probeDocError": {
+    zh: "这份草稿现在发布不了：{msg}",
+    en: "This draft cannot be published as-is: {msg}",
+  },
+  "settings.models.probeAllOk": { zh: "{n} 份都通了", en: "All {n} entries answered" },
+  "settings.models.probeHasFail": {
+    zh: "{n} 份不行——先看下面的原因再发布",
+    en: "{n} entry(ies) broken — read the reasons below before publishing",
+  },
+  "settings.models.probeHasWarn": {
+    zh: "{n} 份要留意（不一定是坏了，看下面的原因）",
+    en: "{n} entry(ies) need a look (not necessarily broken — see the reasons)",
+  },
+  "settings.models.probeFailed": { zh: "探测没跑成：{msg}", en: "The probe itself failed: {msg}" },
   "settings.models.deleteTitle": { zh: "删除模型", en: "Delete model" },
   "settings.models.deleteBody": {
     zh: "确定删除「{name}」？删除会先落在本地草稿上，点「发布」后才整份下发给所有 Agent；删的是当前默认时会自动切到另一份。",

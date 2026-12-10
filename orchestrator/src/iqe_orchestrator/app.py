@@ -55,6 +55,7 @@ from .common.jenkins_read import recent_builds
 from .common.jenkins_url import normalize_base
 from . import workflow_compile as wc
 from . import llm_publish
+from . import llm_probe
 from .dispatch import BusGateway, UnroutableCommand
 from .graph import TaskEngine
 from .inspection import (
@@ -1623,6 +1624,13 @@ class LlmConfigRequest(BaseModel):
     actor: str = "ops"
 
 
+class LlmProbeRequest(BaseModel):
+    """要探的草稿（和发布用的同一个 doc 形状）。``deep=false`` 只探清单不占推理槽。"""
+
+    doc: dict
+    deep: bool = True
+
+
 class LlmRollbackRequest(BaseModel):
     version: str
     actor: str = "ops"
@@ -1668,6 +1676,20 @@ async def api_llm_config_publish(req: LlmConfigRequest):
             RT.db, req.doc, note=req.note, actor=req.actor, bus=RT.bus
         )
     except llm_publish.LlmPublishError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/llm/config/probe")
+async def api_llm_config_probe(req: LlmProbeRequest):
+    """发布前探一遍连通性：上游清单里有没有你写的那个 ``model``，再真跑一小口。
+
+    只读——不落库、不换指针、不推总线，探十次也不会多出一个世代。草稿形状不合法
+    也**不回 422**：错误进 ``doc_errors``，能探的照探（设置页要的正是「现在这份行不行」）。
+    上游失败同样不回错误码，只给逐份的 ``level``（ok／warn／fail）与原因。
+    """
+    try:
+        return await llm_probe.probe(req.doc, deep=req.deep)
+    except llm_probe.ProbeError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 

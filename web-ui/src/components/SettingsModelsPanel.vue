@@ -1,11 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useDialog, useMessage } from "naive-ui";
 import Icon from "./ui/Icon.vue";
 import ModelProfileCard from "./ModelProfileCard.vue";
 import { modelsDraft, type ModelsDraft } from "./modelsDraft";
 import { ApiError, api } from "../api/client";
-import type { LlmConfigDoc, LlmConfigResponse, LlmGatewayStatus, LlmProfile } from "../api/types";
+import type {
+  LlmConfigDoc,
+  LlmConfigResponse,
+  LlmGatewayStatus,
+  LlmProbeResult,
+  LlmProfile,
+} from "../api/types";
 import { t } from "../i18n";
 
 /** 「模型」分区里的模型配置：可以在服务端配多份 LLM，其中一份是默认。
@@ -192,6 +198,69 @@ async function publishDraft() {
   }
 }
 
+/* ------------------------------- 连通性探针 ------------------------------- */
+/** 探的是**当前草稿**（含还没发布的改动），不是已发布那一代：正在改的东西才是要验的东西。
+ *  探针在服务端只读——不落库、不换指针、不推总线，所以按多少次都不会多出一个世代。 */
+const probing = ref(false);
+const probeResult = ref<LlmProbeResult | null>(null);
+
+/** 草稿一改，上一次探测就对不上眼前这份配置了：清掉，不许把旧结论当新的看。 */
+watch(draftDoc, () => {
+  probeResult.value = null;
+});
+
+function probeLevelLabel(level: string): string {
+  if (level === "fail") return t("settings.models.probeLevelFail");
+  if (level === "warn") return t("settings.models.probeLevelWarn");
+  return t("settings.models.probeLevelOk");
+}
+
+const probeSummary = computed(() => {
+  const r = probeResult.value;
+  if (!r) return "";
+  return t("settings.models.probeSummary", {
+    n: r.probed,
+    ok: r.summary.ok,
+    warn: r.summary.warn,
+    fail: r.summary.fail,
+  });
+});
+
+const probeWorst = computed(() => {
+  const s = probeResult.value?.summary;
+  if (!s) return "ok";
+  if (s.fail > 0) return "fail";
+  if (s.warn > 0) return "warn";
+  return "ok";
+});
+
+/** 结果上标个时间：草稿一改结果就被清空，所以这里的旧时间只可能来自「同一份草稿」。 */
+const probeWhen = computed(() => {
+  const raw = probeResult.value?.checked_at;
+  if (!raw) return "";
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+});
+
+async function probeDraft() {
+  if (probing.value) return;
+  probing.value = true;
+  probeResult.value = null;
+  try {
+    const res = await api.llmProbe({ doc: draftDoc.value, deep: true });
+    probeResult.value = res;
+    const s = res.summary;
+    if (s.fail > 0) message.error(t("settings.models.probeHasFail", { n: s.fail }));
+    else if (s.warn > 0 || res.doc_errors.length > 0) message.warning(t("settings.models.probeHasWarn", { n: s.warn }));
+    else message.success(t("settings.models.probeAllOk", { n: s.ok }));
+  } catch (e) {
+    const msg = e instanceof ApiError ? e.message : String(e);
+    message.error(t("settings.models.probeFailed", { msg }));
+  } finally {
+    probing.value = false;
+  }
+}
+
 function discardDraft() {
   if (publishing.value) return;
   modelsDraft.value = null;
@@ -277,6 +346,15 @@ onMounted(load);
         <button v-if="dirty" class="discard" type="button" :disabled="publishing" @click="discardDraft">
           {{ t("settings.models.discard") }}
         </button>
+        <button
+          class="probe"
+          type="button"
+          :title="t('settings.models.probeHint')"
+          :disabled="probing || publishing || !rows.length"
+          @click="probeDraft"
+        >
+          {{ probing ? t("settings.models.probing") : t("settings.models.probeNow") }}
+        </button>
         <button class="publish" type="button" :disabled="!canPublish || publishing" @click="publishDraft">
           {{ publishing ? t("settings.models.publishing") : t("settings.models.publishNow") }}
         </button>
@@ -295,6 +373,26 @@ onMounted(load);
       </p>
 
       <p v-if="gatewayLine" class="hint">{{ gatewayLine }}</p>
+
+      <div v-if="probeResult" class="probe-box" :data-worst="probeWorst">
+        <p class="probe-sum">
+          {{ probeSummary }}
+          <span v-if="probeWhen" class="probe-when">{{ probeWhen }}</span>
+        </p>
+        <p v-for="d in probeResult.doc_errors" :key="d" class="probe-doc">
+          {{ t("settings.models.probeDocError", { msg: d }) }}
+        </p>
+        <ul class="probe-list">
+          <li v-for="p in probeResult.results" :key="p.name" class="probe-row" :data-level="p.level">
+            <span class="lvl">{{ probeLevelLabel(p.level) }}</span>
+            <b class="who">{{ p.name }}</b>
+            <span v-if="p.stage" class="stage">{{ p.stage }}</span>
+            <span class="why">{{ p.reason }}</span>
+            <span v-if="p.latency_ms !== null" class="ms">{{ p.latency_ms }} ms</span>
+          </li>
+        </ul>
+        <p class="probe-note">{{ probeResult.note }}</p>
+      </div>
 
       <ul class="cards">
         <li v-for="r in rows" :key="r.name" class="row">
@@ -625,6 +723,107 @@ onMounted(load);
 }
 .mono {
   font-family: var(--font-mono);
+}
+/* 连通性探针：按钮在「发布」左边，结果紧贴模型列表上方——离要改的东西近一点。 */
+.probe {
+  flex: none;
+  height: 28px;
+  padding: 0 var(--sp-12);
+  border: 1px solid var(--accent-weak);
+  border-radius: var(--r-btn);
+  background: var(--surface-selected);
+  color: var(--accent-strong);
+  font-size: var(--fs-aux);
+  cursor: pointer;
+  transition: background var(--t-hover);
+}
+.probe:hover:not(:disabled) {
+  background: var(--surface-hover-rail);
+}
+.probe:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.probe-box {
+  margin: var(--sp-12) 0 0;
+  padding: var(--sp-10) var(--sp-12);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--status-green);
+  border-radius: var(--r-tile);
+  background: var(--surface-hover-rail);
+}
+.probe-box[data-worst="warn"] {
+  border-left-color: var(--status-orange);
+}
+.probe-box[data-worst="fail"] {
+  border-left-color: var(--status-danger);
+}
+.probe-sum {
+  margin: 0;
+  font-size: var(--fs-aux);
+  color: var(--text);
+}
+.probe-when {
+  margin-left: var(--sp-8);
+  font-size: var(--fs-min);
+  color: var(--text-faint);
+}
+.probe-doc {
+  margin: var(--sp-6) 0 0;
+  font-size: var(--fs-aux);
+  color: var(--status-orange);
+}
+.probe-list {
+  list-style: none;
+  margin: var(--sp-8) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+.probe-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-8);
+  font-size: var(--fs-aux);
+}
+.probe-row .lvl {
+  font-size: var(--fs-min);
+  padding: 1px var(--sp-6);
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-subtle);
+  color: var(--status-green);
+}
+.probe-row[data-level="warn"] .lvl {
+  color: var(--status-orange);
+  border-color: color-mix(in srgb, var(--status-orange) 40%, transparent);
+}
+.probe-row[data-level="fail"] .lvl {
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 40%, transparent);
+}
+.probe-row .who {
+  color: var(--text);
+}
+.probe-row .stage {
+  font-size: var(--fs-min);
+  color: var(--text-faint);
+}
+.probe-row .why {
+  flex: 1 1 40ch;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+.probe-row .ms {
+  font-family: var(--font-mono);
+  font-size: var(--fs-min);
+  color: var(--text-faint);
+}
+.probe-note {
+  margin: var(--sp-8) 0 0;
+  font-size: var(--fs-min);
+  color: var(--text-faint);
 }
 @media (max-width: 680px) {
   .card {

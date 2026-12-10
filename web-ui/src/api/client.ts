@@ -282,6 +282,10 @@ export const api = {
   /** 发布一代：校验 → 落库 → 物化 → 换指针 → 逐 agent 总线通知；422 时 detail 是校验原因 */
   llmPublish: (body: { doc: T.LlmConfigDoc; note?: string; actor?: string }) =>
     request<T.LlmPublishResult>("/api/llm/config", { method: "POST", body: JSON.stringify(body) }),
+  /** 发布前探连通性：探的是**传进去这份草稿**（不是已发布那一代）。服务端只读——
+   *  不落库、不换指针、不推总线。上游不服务你写的那个 model 名会被判 fail 并给出真实 id。 */
+  llmProbe: (body: { doc: T.LlmConfigDoc; deep?: boolean }) =>
+    request<T.LlmProbeResult>("/api/llm/config/probe", { method: "POST", body: JSON.stringify(body) }),
   llmConfigHistory: (limit = 20) =>
     request<T.LlmConfigHistory>(`/api/llm/config/history${q({ limit })}`),
   /** 回滚 = 把历史那版内容作为新世代重新发布（走全部门，不就地翻指针） */

@@ -1065,6 +1065,37 @@ export interface LlmPublishResult {
   mq: Record<string, string>;
 }
 
+/** POST /api/llm/config/probe 的逐份结果：探的是**请求里这份草稿**，不是已发布那一代。 */
+export interface LlmProbeRow {
+  name: string;
+  /** ok=可用；warn=探不到或答得含糊（不是坏）；fail=明确不行 */
+  level: "ok" | "warn" | "fail";
+  /** 失败/警告发生在哪一步：配置 / 清单 / 模型名 / 真跑 */
+  stage: string;
+  reason: string;
+  model: string;
+  base_url: string;
+  upstream_host: string;
+  enabled: boolean;
+  /** 上游 /v1/models 给出的真实模型 id（探不到就是 null） */
+  served: string[] | null;
+  /** 真跑一小口的用时；没跑或没跑成是 null */
+  latency_ms: number | null;
+}
+
+/** POST /api/llm/config/probe：只读探测，不产生新世代。 */
+export interface LlmProbeResult {
+  probed: number;
+  deep: boolean;
+  results: LlmProbeRow[];
+  summary: { ok: number; warn: number; fail: number };
+  /** 草稿形状不合法的原因（对发布是真拦，对探针只是提示） */
+  doc_errors: string[];
+  active: string | null;
+  checked_at: string;
+  note: string;
+}
+
 /** GET /api/llm/config/history：发布历史（新→旧），doc 为打码版。 */
 export interface LlmConfigHistoryItem {
   version: string;
