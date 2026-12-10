@@ -143,7 +143,24 @@ fi
 if [ "$ENV_NAME" = "dev" ]; then
   echo "== 2) 互斥（只 dev 有这步）：记录形态 A 副本数 → $PREV，再 scale 到 0"
   ka get deploy -o jsonpath='{range .items[*]}{.metadata.name}={.spec.replicas}{"\n"}{end}' \
-    | grep -v -E '^allinone(-[A-Za-z0-9._-]+)?=' > "$PREV" || true
+    | grep -v -E '^allinone(-[A-Za-z0-9._-]+)?=' > "$PREV.now" || true
+  # 锚点取「旧值与本次观测的较大者」，不能直接覆盖（2026-12-10 连踩三次）：
+  # 第一次 all-in-one 部署把 orchestrator=1 写进锚点再 scale 到 0；此后每次部署看到的都已经是 0，
+  # 直接覆盖就把锚点写成了 orchestrator=0——MODE=restore 会「恢复」成 0，形态 A 等于被永久停用。
+  # 锚点该记的是"互斥之前它有几份"，不是"现在它有几份"。
+  # 拿不到实况（kubectl 失败/形态 A 本来就没有）就不动锚点：空锚点比旧锚点更糟，restore 会谁都不恢复。
+  if [ -s "$PREV.now" ]; then
+    if [ -f "$PREV" ]; then
+      awk -F= 'NR==FNR { if ($2+0 > 0) old[$1]=$2+0; next }
+               { n = ($1 in old && old[$1] > $2+0) ? old[$1] : $2+0; print $1 "=" n }' \
+        "$PREV" "$PREV.now" > "$PREV.merged" && mv "$PREV.merged" "$PREV"
+    else
+      mv "$PREV.now" "$PREV"
+    fi
+  else
+    echo "   ! 没拿到形态 A 的副本数实况，保留现有锚点不动"
+  fi
+  rm -f "$PREV.now" "$PREV.merged"
   cat "$PREV"
   ka scale deploy orchestrator --replicas=0 2>/dev/null || true
   ka scale deploy -l app=ci-triage-agent --replicas=0 2>/dev/null || true
