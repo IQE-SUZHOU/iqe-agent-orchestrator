@@ -35,6 +35,9 @@ from .common.envelope import (
     age_ms,
     env_from_wire,
     has_task_ref,
+    # q.cfg.<mode> 上是普通信封（msg_type=control），不走 v4 的两段式线路，
+    # 所以这一路仍用 envelope.load 直接解 body。
+    load,
     make_result,
     unwrap_input,
     wrap_output,

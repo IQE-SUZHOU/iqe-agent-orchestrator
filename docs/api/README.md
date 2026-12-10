@@ -110,7 +110,7 @@
 
 ---
 
-## 2. 端点索引（59 个）
+## 2. 端点索引（71 个）
 
 > **taskid 换代（目标 `v2.0.0`）**：任务台账只有一级，`/api/cases*` 与 `/api/subtasks*` 这两族路径都已下线（已废弃）
 > （前者是 004 之前的历史名，后者是 004~007 之间的历史名），现名一律是 `/api/tasks/{task_id}/…`。
@@ -182,23 +182,17 @@
 | 58 | DELETE | `/api/jenkins/envs/{env_id}` | 删环境（仍被计划引用 → 409） | ✅ :112 | `v1.4.0` |
 | 59 | POST | `/api/jenkins/envs/{env_id}/test` | 连通性测试（连不上也 200，ok:false） | ✅ :120 | `v1.4.0` |
 | 60 | GET | `/api/jenkins/builds` | triager 刷新构建号（手填 job 地址 → 最近构建倒序；连不上也 200，ok:false） | ✅ :105 | `v1.4.0` |
-| 55 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
-| 56 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
-| 57 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
-| 56 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | — | 🆕 `v1.2.0` |
-| 57 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | — | 🆕 `v1.2.0` |
-| 58 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | — | 🆕 `v1.2.0` |
-| 59 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | — | 🆕 `v1.2.0` |
-| 56 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | ✅ :281 | 🆕 `v1.2.0` |
-| 57 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | ✅ :284 | 🆕 `v1.2.0` |
-| 58 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | ✅ :290 | 🆕 `v1.2.0` |
-| 59 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | ✅ :293 | 🆕 `v1.2.0` |
-| 60 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
-| 61 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
-| 62 | POST | `/api/llm/gateway/v1/chat/completions` | LLM 模型网关：按当前那一代路由一次补全（OpenAI 兼容；DSH 的 provider 指这儿） | — | 🆕 未发布 |
-| 63 | GET | `/api/llm/gateway/v1/models` | 网关可见的模型名：固定 `iqe-active` ＋ 模型池里的名字（`owned_by` 带世代号） | — | 🆕 未发布 |
-| 64 | GET | `/api/llm/gateway/status` | 网关自述：挂在哪一代、池里有几份、默认是哪份、谁在用 | ✅ :299 | 🆕 未发布 |
-| 65 | POST | `/api/llm/config/probe` | 连通性探针：核对上游到底服务哪些 model 名 ＋ 真跑一小口（探的是这份草稿，只读） | ✅ :288 | 🆕 未发布 |
+| 61 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
+| 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
+| 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
+| 64 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | — | 🆕 `v1.2.0` |
+| 65 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | — | 🆕 `v1.2.0` |
+| 66 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | — | 🆕 `v1.2.0` |
+| 67 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | — | 🆕 `v1.2.0` |
+| 68 | POST | `/api/llm/gateway/v1/chat/completions` | LLM 模型网关：按当前那一代路由一次补全（OpenAI 兼容；DSH 的 provider 指这儿） | — | 🆕 未发布 |
+| 69 | GET | `/api/llm/gateway/v1/models` | 网关可见的模型名：固定 `iqe-active` ＋ 模型池里的名字（`owned_by` 带世代号） | — | 🆕 未发布 |
+| 70 | GET | `/api/llm/gateway/status` | 网关自述：挂在哪一代、池里有几份、默认是哪份、谁在用 | ✅ :299 | 🆕 未发布 |
+| 71 | POST | `/api/llm/config/probe` | 连通性探针：核对上游到底服务哪些 model 名 ＋ 真跑一小口（探的是这份草稿，只读） | ✅ :288 | 🆕 未发布 |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
