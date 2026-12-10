@@ -1345,14 +1345,20 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: http://evil.example.com' ht
 浏览器（web-ui 聊天页）
    │  POST /api/chat        {session_id?, message, subtask_id?}      ← 不带任何凭据
    ▼
-编排层 :8080  chat_api.py ──Bearer + DSH_BASE──▶ 助手 :3401  POST /ask/stream
+编排层 :8080  chat_api.py ──Bearer + DSH_BASE──▶ 助手 127.0.0.1:3401  POST /ask/stream
    │                                                 │
    └◀── 帧翻译后的事件流（meta/text/reasoning/trace/usage/error/done）◀──┘
 ```
 
+> **2026-12-10 起助手与编排层同一个镜像、同一个容器**（原先设计的"集群里独立工作负载"降级为
+> 备选形态，见 openHarness/deploy/README.md 第 1 节）。`DSH_BASE` 由 `deploy/allinone/entrypoint.sh`
+> 默认成 `http://127.0.0.1:3401`，清单里写了一份同样的值；助手进程不进 entrypoint 的 `PIDS`，
+> 它崩了由看门狗原地拉起（最多 6 次），不把整个环境带进重启循环。合并带来的直接收益：
+> 问数的 `IQE_PG_DSN` 就是 `127.0.0.1:5432`，不用为库多开任何端口。
+
 三条取舍写死在这里：
 
-1. **凭据只在服务端**。`allowOrigins` 缺省空数组、DSH 只 bind `127.0.0.1`（集群里绑 `0.0.0.0` 但不出 ClusterIP 之外）。
+1. **凭据只在服务端**。`allowOrigins` 缺省空数组、DSH 只 bind `127.0.0.1`（集群里也一样：助手与编排层同容器，不进 Service、不给 NodePort）。
    理由是 §7 与 §10.8 那条老结论：token 进浏览器 = 谁能打开页面谁就能用这个 agent 打内网。
 2. **不做 `/dsh/*` 透传**（§10 里评估过的那条路）。透传等于把 `/ask`、`/v1/chat/completions`、`/ws` 全套能力
    连同鉴权模型一起搬到编排层的端口上，而前端只需要一问一答；`SERVER_PREFIXES` 也因此不用动。

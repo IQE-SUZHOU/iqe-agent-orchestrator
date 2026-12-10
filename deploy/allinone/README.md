@@ -1,8 +1,11 @@
-# ci-triage 全自包含演示镜像（编排层 + RabbitMQ + Postgres）
+# ci-triage 全自包含演示镜像（编排层 + RabbitMQ + Postgres + DSH 助手）
 
-一个镜像里装齐编排层所需的全部中间件，`docker run` 一条命令即可跑起台账 / UI / 大屏。
+一个镜像里装齐编排层所需的全部中间件，`docker run` 一条命令即可跑起台账 / UI / 大屏 / 聊天页助手。
 **2026-12-08 收口：agents 不再打入镜像**——消费端（mock 或真实）属于外部服务，
-要闭环跑链路就把仓库 `agents/` 单独构建后连本镜像的 AMQP。**这是演示件，不是生产部署件**：
+要闭环跑链路就把仓库 `agents/` 单独构建后连本镜像的 AMQP。
+**2026-12-10 用户口径：DSH 助手并入本镜像**（原先打算做成集群里的独立工作负载，见
+`openHarness/deploy/README.md`；同镜像后助手用容器回环打编排层的模型网关与库，
+问数不再需要为 PG 多开任何端口）。**这是演示件，不是生产部署件**：
 生产口径仍是根目录 `Dockerfile`（无状态进程）+ 集群 `infra-database` 的 PG / RabbitMQ。
 
 ## 1. 镜像内容
@@ -12,6 +15,7 @@
 | Postgres | 容器内 `127.0.0.1:5432`，库 `ci_triage`，启动时自动建库 + 迁移。装的是 Debian 的 `postgresql` 元包，版本随 base 走（当前实测 17，数据目录 `/var/lib/postgresql/17/main`） |
 | RabbitMQ + management | `127.0.0.1:5672`，vhost `/ci`，管理台 `:15672`（guest/guest） |
 | 编排层 | `iqe_orchestrator.main`，API/UI `:8080`，启动时声明 4 exchange + 27 队列 |
+| DSH 助手 | `/app/openHarness`（精简运行时 + profile `webfetch-webapi` + skills），entrypoint 第 3.5 节拉起，**只听 `127.0.0.1:3401`**：不进 Service、不给 NodePort。依赖树直接解 `openHarness/vendor` 那份离线包（构建不碰 registry）。开关 `DSH_ASSISTANT=off` |
 | 消费端 | **不在本镜像**（2026-12-08 收口）。`q.agent.*` 等外部 agent 服务消费（仓库 `agents/` 单独构建）；没接入时案件停在 `blocked`（等待补料） |
 
 RabbitMQ 账号沿用星型权限模型：`ci_orch` + `ci_agent_<stage>_<mode>` 共 13 个，

@@ -10,17 +10,23 @@
 
 同目录里原有的 `dsh-webops.service`（systemd 本机常驻）与 `verify-exposure.sh`（本机暴露面自查）与本次无关，不动。
 
-**这份清单在本分支上只提交、不 apply。** 下面「上线前要解决的」每一条都没做，别照抄 `kubectl apply`。
+**形态已改（2026-12-10 用户口径）：助手并入 all-in-one 镜像，跑在同一个容器里** —— 落点是
+`deploy/allinone/Dockerfile` 的 DSH 助手块 + `deploy/allinone/entrypoint.sh` 第 3.5 节。
+本目录的 `Dockerfile.dsh-ops` + `k8s-dsh-ops.yaml` 保留为**备选形态**（独立工作负载），
+下面第 1 节写的是"当初为什么想分开"以及合并之后每一条怎么落地。
 
 ---
 
-## 1. 形态：独立 Deployment，不是 all-in-one 的 sidecar
+## 1. 形态：主形态 = 并入 all-in-one 同容器；本目录这份 = 备选（独立 Deployment）
 
-- **探针不能互相绑死**：all-in-one 的可用性由它自己的 readiness 判定。助手塞进同一个 Pod，助手起不来 → Pod NotReady → 编排层被误判为"坏了"，而它其实完全正常。
-- **爆炸半径不同**：助手是被工具闸门约束的读侧组件（只有 `skill` + `web_fetch`，写操作由 profile 的 `siteops-write-guard` 拒绝）；编排层是写侧调度核心。放同 Pod = 最不需要重启的跟着最可能重启的一起重启。
-- **资源画像不同**：助手是 Node 进程 + 一份模型上下文（内存大户）；编排层是异步 IO。所以助手 limits 有意小于编排层。
-- **仍然同 namespace `ci-triage`**：它要调的就是 `allinone:8080` / `orchestrator:8080`，同 ns 用集群内服务名就够，不需要 Ingress。
-- **只给 ClusterIP，不给 NodePort**：编排层的 `POST /api/chat` 是这条线唯一的入口。助手端口一旦出现在节点上（3401），等于把工具闸门挪到用户可直接访问的位置。参考对照：`deploy/k8s/31-allinone-nodeport.yaml` 那种 NodePort 是给业务 UI 的，不适用于助手。
+原先分体的三条理由，合并后各自的等价实现：
+
+- **探针不绑死**：容器的 readiness 仍然只看编排层自己的 `/readyz`，助手的健康不进探针。助手健康走 `GET /api/chat/health`（编排层代理到助手的 `/health`）——它坏了在界面上看得见，但不会把 Pod 判成 NotReady。
+- **爆炸半径**：助手**不进 entrypoint 的 `PIDS`**。编排层 / PG / RabbitMQ 任一退出 → 容器停；助手退出 → entrypoint 的看门狗原地拉起（最多 6 次，间隔 5 秒），不把整个环境（含 PG 数据）带进重启循环。
+- **资源画像**：同容器共用 Pod 的 limits（编排层 2 CPU / 3Gi），助手用 `DSH_MAX_CONCURRENT=1` 限自己的推理并发，不再单开一份 Pod 配额。
+- **不暴露端口**：助手 bind `127.0.0.1:3401`（entrypoint 写死），不进 Service、不给 NodePort —— 与分体方案同一个口径：助手端口一旦落到节点上，等于把工具闸门挪到用户能直接访问的位置。
+- **合并换来的实收益**：问数的 `IQE_PG_DSN` 直接就是 `127.0.0.1:5432`。分体时 all-in-one 的 PG 只对内容器监听，别的 Pod 连不上（`ci-triage` 的 Service 只有 8080/5672/15672），这条当时是卡住的。
+- **凭据**：Secret 名 `dsh-assistant`（键 `token`），由 `deploy/allinone_env.sh` 的 `ensure_ns_infra` 自动生成。必须自动生成：清单里 `secretKeyRef` 缺这份时 Pod 直接卡 `ContainerCreating`，比"助手不可用"严重得多。
 
 ## 2. 构建
 

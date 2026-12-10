@@ -90,6 +90,16 @@ export PG_DSN="${PG_DSN:-postgresql://postgres:${CI_DEMO_PASS}@127.0.0.1:5432/ci
 # 容器内同主机：默认指向编排层自己的 HTTP 口；外部 agent 部署时自行覆盖。
 export ORCH_API_URL="${ORCH_API_URL:-http://127.0.0.1:${HTTP_PORT}}"
 
+# DSH 助手（同容器）两侧的地址在这里定：
+# - 编排层这侧 DSH_BASE 为空 = 聊天页那一族直接关闭（契约见 docs/api/README.md 的 DSH_* 表），
+#   所以给默认值；想关掉就把 DSH_ASSISTANT 设成 off（下面不起助手进程）并清掉 DSH_BASE。
+# - 助手这侧 IQE_PG_DSN 复用上面那份 PG_DSN：同容器回环直连 5432，不用为问数多开任何端口。
+#   代价写明白：助手拿到的是 postgres 账号而不是专用只读账号，读侧约束目前由 siteops-fetch
+#   自己执行（readOnly: true、maxRows 50）；改成专用只读角色 + 只授 SELECT 是后续项。
+export DSH_ASSISTANT="${DSH_ASSISTANT:-on}"
+export DSH_ASSISTANT_PORT="${DSH_ASSISTANT_PORT:-3401}"
+export DSH_BASE="${DSH_BASE:-http://127.0.0.1:${DSH_ASSISTANT_PORT}}"
+
 # ------------------------------------------------------------------ 2) RabbitMQ
 # MQ 数据目录同样要处理属主（emptyDir / PVC 挂进来属主都是 root，rabbitmq 用户建不出
 # mnesia 目录，报错只会是一句含糊的 permission denied）。
@@ -229,6 +239,54 @@ for _ in $(seq 1 120); do
 done
 curl -fsS -m 2 "http://127.0.0.1:${HTTP_PORT}/readyz" >/dev/null 2>&1 \
   || die "编排层 /readyz 未就绪（拓扑没声明成功）"
+
+# ------------------------------------------------------------------ 3.5) DSH 助手（同容器，只听 127.0.0.1）
+# 崩溃语义**故意与编排层不同**：助手不进 PIDS。
+#   编排层 / PG / RabbitMQ 任一退出 → 容器停（第 5 节的 wait -n）；
+#   助手退出 → 这里的看门狗原地拉起，最多 6 次；连续快速失败才放弃并喊出来。
+#   现象区别写清楚：助手真起不来时 /api/chat/health 会一直 Not ready（界面看得见），
+#   但台账、巡检、大屏不受影响——聊天页是读侧便利，不该把整个环境（含 PG 数据）带进重启循环。
+# DSH_HOME 指到 /data/dsh-home（可写、属 appuser）：harness 的 sessions / storages 落在这里，
+# profile 目录用符号链接指回镜像里的 /app/openHarness/profiles —— 与本机 openHarness/.dsh/profiles
+# 的做法一致（那边也是 symlink）。这份状态故意不上 PVC：会话本来就是短命的。
+DSH_STATE=/data/dsh-home
+if [ "${DSH_ASSISTANT}" = "on" ]; then
+  mkdir -p "$DSH_STATE/profiles" 2>/dev/null || true
+  chown -R "$APP_USER":"$APP_USER" "$DSH_STATE" 2>/dev/null || true
+  ln -sfn /app/openHarness/profiles/webfetch-webapi "$DSH_STATE/profiles/webfetch-webapi" 2>/dev/null || true
+  (
+    n=0
+    while :; do
+      n=$((n + 1))
+      rc=0
+      # 直接跑 bin/dsh，不要写成 `node bin/dsh`：那三行是 **sh 脚本**（它自己 exec node）。
+      # 交给 node 解析会当场 SyntaxError（实测 rc=1，日志里打出来的是脚本第 2 行那句中文注释）。
+      # DSH_WORKSPACE / DSH_IQE_SKILLS 必须是绝对路径：profile 里这两项的兜底是相对路径
+      # （'openHarness' 与 'openHarness/skills'），不给就会得到
+      # 「session header cwd must be an absolute path, got "openHarness"」（2026-12-10 实测踩过）。
+      runuser -u "$APP_USER" -- env HOME="$DSH_STATE" DSH_HOME="$DSH_STATE" \
+        IQE_ORCH_HOST="127.0.0.1:${HTTP_PORT}" \
+        IQE_GATEWAY_BASE="http://127.0.0.1:${HTTP_PORT}/api/llm/gateway/v1" \
+        IQE_PG_DSN="${IQE_PG_DSN:-$PG_DSN}" \
+        DSH_WORKSPACE=/app/openHarness DSH_IQE_SKILLS=/app/openHarness/skills \
+        DSH_LLM_PROVIDER=iqe-llm DSH_LLM_MODEL=iqe-active \
+        DSH_TOKEN="${DSH_TOKEN:-}" DSH_BIND_HOST=127.0.0.1 DSH_WEB_PORT="${DSH_ASSISTANT_PORT}" \
+        DSH_MAX_CONCURRENT=1 \
+        PATH=/usr/local/bin:/usr/bin:/bin \
+        /app/openHarness/runtime/bin/dsh --profile webfetch-webapi \
+        >>"$LOG_DIR/dsh-assistant.log" 2>&1 || rc=$?
+      if [ "$n" -ge 6 ]; then
+        log "DSH 助手第 ${n} 次退出（rc=${rc}）：看门狗停止拉起，聊天页会一直 Not ready"
+        break
+      fi
+      log "DSH 助手退出（rc=${rc}），5 秒后第 $((n + 1)) 次拉起"
+      sleep 5
+    done
+  ) &
+  log "启动 DSH 助手（127.0.0.1:${DSH_ASSISTANT_PORT}，profile webfetch-webapi，模型走本容器 ${HTTP_PORT} 的模型网关，问数走 127.0.0.1:5432）"
+else
+  log "DSH_ASSISTANT=${DSH_ASSISTANT}：不起助手进程（DSH_BASE=${DSH_BASE}，聊天页那一族按它判定）"
+fi
 
 # ------------------------------------------------------------------ 4) 消费端说明（本镜像不含 agent，2026-12-08 收口）
 # 历史上这里有个 RUN_MOCK_AGENTS 开关，开着时起 12 个 mock；用户口径：消费端不需要打入编排层服务。

@@ -123,6 +123,14 @@ json.dump({"apiVersion": "v1", "kind": "Secret",
     info "  已为 ${ns} 生成随机口令 secret/allinone-credentials（不回显）"
     printf '  取口令：kubectl -n %s get secret allinone-credentials -o jsonpath="{.data.CI_DEMO_PASS}" | base64 -d\n' "$ns"
   fi
+  # 聊天页助手的凭据（30-allinone.yaml 里 DSH_TOKEN 指的就是这一份）。
+  # 为什么在这里生成、而不是"上线前手工建一次"：清单里的 secretKeyRef 缺这份时，Pod 会直接
+  # 卡在 ContainerCreating——比"助手不可用"严重得多，整个环境都起不来。新环境必须有这一份。
+  if ! kubectl -n "$ns" get secret dsh-assistant >/dev/null 2>&1; then
+    kubectl -n "$ns" create secret generic dsh-assistant \
+      --from-literal=token="$(openssl rand -hex 16)" >/dev/null
+    info "  已为 ${ns} 生成助手 token secret/dsh-assistant（不回显）"
+  fi
 }
 
 cmd_list() {
