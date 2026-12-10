@@ -235,16 +235,21 @@ async function loadBps(): Promise<void> {
   }
 }
 
-/** 选中任务的台账全量回放（A5 交叉视图端点）：失败不白屏，走页头错误行。 */
+/** 选中任务的台账全量回放（A5 交叉视图端点）：失败不白屏，走页头错误行。
+ *  竞态守卫：切任务/快速连切时旧响应后到会覆盖新数据、旧任务的 ×N 历史章会短暂
+ *  挂到新任务链上（终审 Important 项）——序号只认最新请求 + watch 切换即清空。 */
+let taskPausesSeq = 0;
 async function loadTaskPauses(): Promise<void> {
+  const seq = ++taskPausesSeq;
   if (!selectedId.value) {
     taskPauses.value = [];
     return;
   }
   try {
-    taskPauses.value = (await api.taskPauses(selectedId.value)).items;
+    const items = (await api.taskPauses(selectedId.value)).items;
+    if (seq === taskPausesSeq) taskPauses.value = items;
   } catch (e) {
-    loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
+    if (seq === taskPausesSeq) loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
   }
 }
 
@@ -304,6 +309,7 @@ async function load(): Promise<void> {
 }
 
 watch(selectedId, () => {
+  taskPauses.value = []; // 切任务即时清空：旧任务的历史章/等待章不许挂到新任务链上
   void loadBps();
   void loadTaskPauses();
 });
