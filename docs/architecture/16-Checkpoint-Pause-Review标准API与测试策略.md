@@ -105,7 +105,10 @@
 ### 5.3 效能评估口径（用户要求「评估当前效能」）
 
 建议用三个可测指标，都是已有数据、不用新埋点：
-1. **断点命中率**：设岗次数 / 实际暂停次数（查 `review_breakpoints` 删除数与 `review_pauses` 行数）。
+1. **断点命中率**：实际暂停次数（`review_pauses` 行数）÷ 设岗次数（`review_breakpoints`
+   全表行数）。✅ N5 已落地（migrations/009 软删审计 + `db.breakpoint_hit_stats`）：
+   命中即拆从硬 DELETE 改留痕（status/removed_at/removed_reason），分母可回溯；
+   仅覆盖 API 一次性断点，声明式岗哨常驻不落表、不计入。
 2. **人工响应时延**：`decided_at - created_at`（已落库，前端 13:34 已展示双时间）。
 3. **恢复成功率**：`resume_incomplete()` 的 `resumed / scanned`（D3 已 8/14 → 14/14）。
 
