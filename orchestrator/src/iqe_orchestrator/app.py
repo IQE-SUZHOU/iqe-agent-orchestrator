@@ -793,8 +793,10 @@ async def api_task_plan_yaml(task_id: str):
 async def api_task_replay(task_id: str, req: TaskReplayRequest | None = None):
     """A4 三态 replay（doc 16 §3.2）。不带 body 的老调用方 = mode=new_gen，行为零变化。
 
-    暂停中任务（waiting_review）一律 409：继承/放行策略待拍板（doc 16 §6-2），
-    不静默换代把旧 gen 的 pause 变孤儿。
+    暂停中任务（waiting_review）默认放行（2026-12-10 拍板，doc 16 §6-2）：
+    mode=new_gen 直通换代，旧 gen 的等待中暂停一并作废（pause 行走终态 done +
+    作废决定落库，堵住 replay 后跨 gen claim/resume 注入）；
+    mode=from_checkpoint 仍 409——同 gen 续跑会与在途 interrupt 抢状态，须先裁决。
     """
     body = req or TaskReplayRequest()
     if body.mode not in ("new_gen", "from_checkpoint", "golden_dataset"):
@@ -811,11 +813,24 @@ async def api_task_replay(task_id: str, req: TaskReplayRequest | None = None):
     if not task:
         raise HTTPException(404, "task_not_found")
     if task.get("status") == "waiting_review":
-        raise HTTPException(
-            409,
-            "paused_task_replay_policy_tbd: 暂停中任务 replay 策略待拍板"
-            "（拒绝/继承暂停/强制放行，doc 16 §6-2），当前一律拒绝",
-        )
+        if body.mode != "new_gen":
+            raise HTTPException(
+                409,
+                "paused_task_replay: 暂停中任务仅放行 mode=new_gen（换代作废旧暂停）；"
+                "from_checkpoint 与在途 interrupt 冲突，请先裁决（doc 16 §6-2）",
+            )
+        # 放行副作用：作废旧 gen 等待中的暂停。claim+finish 走原子状态机，
+        # 并发裁决天然互斥；决定落库不可改，审计可见。
+        for p in await RT.db.list_pauses_by_task(task_id):
+            if p.get("status") == "waiting" and await RT.db.claim_pause(
+                p["pause_id"],
+                {
+                    "action": "abandoned_by_replay",
+                    "actor": "system",
+                    "reason": "replay 放行换代，旧 gen 暂停作废",
+                },
+            ):
+                await RT.db.finish_pause(p["pause_id"])
     if body.mode == "from_checkpoint":
         res = await RT.engine.replay_from_checkpoint(
             task_id, body.from_checkpoint_id or "", include_pauses=body.include_pauses

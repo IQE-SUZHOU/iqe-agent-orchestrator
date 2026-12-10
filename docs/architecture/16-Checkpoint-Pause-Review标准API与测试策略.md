@@ -65,7 +65,9 @@
 - `checkpoint_id` 由 checkpointer 生成，**不**由业务侧分配；业务表只存引用。
 - `replay` 的三态语义：新 gen（当前） / 从 checkpoint 续（时间旅行） / golden-dataset 批量评测（D2）——
   三者不可混用同一个端点参数空间，建议用 `mode` 显式区分。
-- 暂停中的任务 replay 必须显式决策：拒绝（现状 UI 误点丢现场）/ 继承暂停 / 强制放行——待拍板。
+- 暂停中的任务 replay 默认策略已拍板（2026-12-10）：**放行**——`mode=new_gen` 直通换代，
+  旧 gen 等待中的暂停一并作废（终态 done + `abandoned_by_replay` 决定落库，防跨 gen resume 注入）；
+  `mode=from_checkpoint` 对暂停中任务仍拒绝（与在途 interrupt 冲突，须先裁决）。
 
 ## 4. 日志现状与评价
 
@@ -110,7 +112,9 @@
 ## 6. 待拍板（沟通日）
 
 1. A1–A5 标准 API 是否纳入 C2 范围，还是单独立项「checkpoint 可观测性」？
-2. `replay` 三态是否共用一个端点，以及暂停中任务 replay 的默认策略（拒绝 / 继承 / 强制放行）。
+2. ~~`replay` 三态是否共用一个端点，以及暂停中任务 replay 的默认策略（拒绝 / 继承 / 强制放行）。~~
+   **已拍板（2026-12-10）**：共用 replay 端点 + `mode` 参数区分三态；暂停中任务默认放行
+   （new_gen 换代作废旧暂停，from_checkpoint 仍拒绝）。
 3. 双合并分支（`feature/zx_review-pauses` vs `feature/zx_checkpointing_and_review-pauses`）哪条是主干。
 4. develop 的 32 提交与本轮 18 脏文件的合并窗口；谁负责解 5 个重叠文件。
 5. 负向端到端（kill -9 / 多副本 / 真 MQ 迟到）排期与演练环境归属（上海侧 shadow mode？）。

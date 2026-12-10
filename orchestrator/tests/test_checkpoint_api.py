@@ -233,31 +233,36 @@ def test_a4_replay_new_gen_default_unchanged() -> None:
     asyncio.run(scenario())
 
 
-def test_a4_replay_paused_task_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a4_replay_paused_task_released_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario() -> None:
         monkeypatch.setattr(cfg, "review_pauses_enabled", True)
         db, saver, gw = CkptFakeDB(), MemorySaver(), FakeGateway()
         tid = ulid()
         e2 = await _paused_engine(db, saver, gw, tid)
         pid = f"{tid}#1:g1:1"
-        hist = None
         async with _api(db, e2) as c:
             hist = (await c.get(f"/api/tasks/{tid}/checkpoints")).json()["items"]
             cid = hist[0]["checkpoint_id"]
-            # 暂停中任务：new_gen 与 from_checkpoint 一律 409（策略待拍板，doc 16 §6-2）
-            r1 = await c.post(f"/api/tasks/{tid}/replay")
-            assert r1.status_code == 409
-            assert r1.json()["detail"].startswith("paused_task_replay_policy_tbd")
+            # from_checkpoint 与在途 interrupt 冲突：仍 409
             r2 = await c.post(
                 f"/api/tasks/{tid}/replay",
                 json={"mode": "from_checkpoint", "from_checkpoint_id": cid},
             )
             assert r2.status_code == 409
+            assert r2.json()["detail"].startswith("paused_task_replay")
+            # 默认放行（2026-12-10 拍板，doc 16 §6-2）：new_gen 直通换代
+            r1 = await c.post(f"/api/tasks/{tid}/replay")
+            assert r1.status_code == 200
+            assert r1.json() == {"ok": True, "task_id": tid, "gen": 2}
+            # 旧 gen 等待中暂停被作废：终态 done + 作废决定落库
+            assert db.pauses[pid]["status"] == "done"
+            assert db.pauses[pid]["decision"]["action"] == "abandoned_by_replay"
+            assert db.pauses[pid]["decision"]["actor"] == "system"
         await asyncio.gather(*list(e2.tasks))
-        # 现场未被破坏：task 仍 waiting_review、pause 仍 waiting、无新 gen
-        assert db.tasks[tid]["status"] == "waiting_review"
-        assert db.tasks[tid]["progress"]["gen"] == 1
-        assert db.pauses[pid]["status"] == "waiting"
+        # 新代次跑到收尾，无残留 waiting 暂停
+        assert db.tasks[tid]["status"] == "closed"
+        assert db.tasks[tid]["progress"]["gen"] == 2
+        assert all(p["status"] == "done" for p in db.pauses.values())
 
     asyncio.run(scenario())
 
