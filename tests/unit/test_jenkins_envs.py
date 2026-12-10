@@ -1,14 +1,11 @@
-"""巡检 Jenkins 环境分层（环境 → pipeline → 地址）的回归钉。
+"""巡检 Jenkins 环境分层（环境 → pipeline 条目 {url, env_id}）的回归钉。
 
-这个特性是从一个线上 bug 长出来的：计划把手填的完整 URL 存成了纯字符串，
-下发链路把 URL 塞进 name 字段、url 恒为 null，Monitor 再按 job 名拼接，产出
-``{base}/job/http:/job/...`` 的坏地址，整轮 blocked·source_unavailable。
-所以这里的断言全部围绕三件事：
+v1.5 统一下发型后，条目就是 ``{url, build?, env_id?}``：url 硬性必填（归一化补齐尾斜杠），
+env_id 只是凭据引用。围绕三件事：
 
-1) **归一化**：无论条目是字符串、dict 还是新对象的 {env_id,name,url}，URL 必须
-   落在 url 通道上（scan._normalize_pipeline + agent 侧 _pipeline_api 双保险）；
-2) **凭据注入**：带 env_id 的 pipeline 在下发时实时查库解析成 payload.jenkins，
-   命令形状仍通过 stage-contracts 校验（可选字段 compatible 发版）；
+1) **形状严格**：坏条目（字符串旧形状、缺 url、非 http 头）一律 ValueError/StrategyError 点名；
+2) **凭据注入**：带 env_id 的条目在下发时实时查库解析成 agent.jenkins，
+   命令形状仍通过 stage-contracts 校验；
 3) **环境 API**：token 永不回显、更新留空=不改、删除查引用、base_url 拒绝内嵌凭据。
 
 离线测试：不连库、不连 Jenkins —— DB 与 job 树拉取都用假的。
@@ -26,58 +23,52 @@ from fastapi import HTTPException
 from iqe_agents.monitor import playbook as pb
 from iqe_orchestrator import jenkins_env_api as jea
 from iqe_orchestrator.common.contracts import validate_stage_contract
+from iqe_orchestrator.common.jenkins_url import normalize_base
 from iqe_orchestrator.dispatch import StepResult
-from iqe_orchestrator.inspection import InspectionRunner, _pipeline_label
-from iqe_orchestrator.scan import ScanRunner, _normalize_pipeline, _pipeline_manifest
-from iqe_orchestrator.common.mock import Fixtures
+from iqe_orchestrator.inspection import InspectionRunner
+from iqe_orchestrator.scan import ScanRunner, parse_scan_entry
 
 
-# ───────────────────────────────── 归一化（bug 修复本体） ─────────────────────────────────
+# ───────────────────────────────── 条目形状（url 唯一地址通道） ─────────────────────────────────
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "item, want_name, want_url",
+    "item, want_url",
     [
-        # 旧计划形状：纯字符串，且内容其实是完整 URL —— 曾经的坏地址之源
-        (
-            "http://172.31.0.3:30080/job/iqe-agent-orchestrator_allinone-image",
-            "http://172.31.0.3:30080/job/iqe-agent-orchestrator_allinone-image",
-            "http://172.31.0.3:30080/job/iqe-agent-orchestrator_allinone-image",
-        ),
-        ("https://j.example.com/job/a", "https://j.example.com/job/a", "https://j.example.com/job/a"),
-        # 纯 job 名：url 必须保持 None，由 agent 按 base 拼
-        ("ci-infra", "ci-infra", None),
-        # dict 形状：name 里藏着 URL 也要把 url 补上
-        ({"name": "http://h/job/x"}, "http://h/job/x", "http://h/job/x"),
-        ({"name": "a/b", "url": "http://h/job/a/job/b"}, "a/b", "http://h/job/a/job/b"),
-        # 新形状：env_id 引用 + 名字，凭据在 agent 侧按环境拼，url 仍为 None
-        ({"env_id": "E1", "name": "jobA"}, "jobA", None),
+        ({"url": "http://172.31.0.3:30080/job/a/job/b"}, "http://172.31.0.3:30080/job/a/job/b/"),
+        ({"url": "http://h/job/x/"}, "http://h/job/x/"),
+        ({"url": "http://h/trigger/", "build": None, "env_id": "E1"}, "http://h/trigger/"),
     ],
 )
-def test_normalize_pipeline_keeps_url_on_the_url_channel(item, want_name, want_url):
-    got = _normalize_pipeline(item)
-    assert got["name"] == want_name
+def test_parse_scan_entry_normalizes_url(item, want_url):
+    got = parse_scan_entry(item)
     assert got["url"] == want_url
+    assert got["build"] is None
+    assert got.get("env_id") == (item.get("env_id") or None) or "env_id" not in got
 
 
 @pytest.mark.unit
-def test_normalize_pipeline_carries_env_id_and_manifest_keeps_it():
-    got = _normalize_pipeline({"env_id": "E1", "name": "jobA", "url": "http://h/job/jobA"})
-    assert got["env_id"] == "E1"
-    manifest = _pipeline_manifest([{"env_id": "E1", "name": "jobA"}], Fixtures(), "default")
-    entry = next(m for m in manifest if m["pipeline"] == "jobA")
-    assert entry["env_id"] == "E1"
-    # 旧字符串条目：env_id 缺省 None，行为与从前一致
-    legacy = next(m for m in _pipeline_manifest(["plain-job"], Fixtures(), "default") if m["pipeline"] == "plain-job")
-    assert legacy["env_id"] is None
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "ci-infra",  # 旧字符串形状：作废
+        {"name": "jobA"},  # 缺 url：v1.5 硬性必填
+        {"url": "job/a"},  # 不是绝对地址
+        {"url": "http://h/job/a", "build": 5},  # watch 条目不走扫描通道
+        {"url": ""},
+    ],
+)
+def test_parse_scan_entry_rejects_old_and_broken_shapes(bad):
+    with pytest.raises(ValueError):
+        parse_scan_entry(bad)
 
 
 @pytest.mark.unit
-def test_pipeline_label_reads_new_and_legacy_shapes():
-    assert _pipeline_label("ci-infra") == "ci-infra"
-    assert _pipeline_label({"env_id": "E1", "name": "jobA"}) == "jobA"
-    assert _pipeline_label({"url": "http://h/job/x"}) == "http://h/job/x"
+def test_normalize_base_is_the_single_url_channel():
+    assert normalize_base("http://h/job/a") == "http://h/job/a/"
+    with pytest.raises(ValueError):
+        normalize_base("https://" + "x" * 600)
 
 
 # ───────────────────────────────── agent 侧：拼址 / 覆盖 / 脱敏 ─────────────────────────────────
@@ -204,7 +195,8 @@ def test_run_plan_injects_resolved_env_creds_and_contract_validates():
     plan = {
         "plan_id": "plan-env",
         "name": "分层巡检",
-        "pipelines": [{"env_id": "E1", "name": "jobA", "url": None}],  # 新形状
+        # 统一形状：url 必填 + env_id 凭据引用
+        "pipelines": [{"url": "http://172.31.0.3:30080/job/jobA/", "build": None, "env_id": "E1"}],
         "strategy": "once",
         "params": {},
         "lookback": "6h",
@@ -221,18 +213,18 @@ def test_run_plan_injects_resolved_env_creds_and_contract_validates():
     runner = InspectionRunner(db, ScanRunner(db, gw, FakeEngine()))
     res = asyncio.run(runner.run_plan(plan, fire_reason="manual", reschedule=False))
     assert res["status"] == "done"
-    cmd = next(d for d in gw.dispatched if d["payload"].get("pipeline") == "jobA")
+    cmd = next(d for d in gw.dispatched if d["payload"].get("url", "").endswith("/job/jobA/"))
     assert cmd["payload"]["jenkins"] == {
         "name": "内网Jenkins",
         "base_url": "http://172.31.0.3:30080",
         "username": "ci-bot",
         "token": "tok-secret",
     }, "凭据按 env_id 实时解析注入，不落进计划本身"
-    assert cmd["payload"]["jobs_filter"] == ["jobA"], "dict 形状也能出人类可读的巡检对象名"
-    # 新命令形状必须过 stage 契约（jenkins 是已发版的可选字段）
+    assert cmd["payload"]["build"] is None, "窗口扫描条目：build 恒 null"
+    # 新命令形状必须过 stage 契约（url 必填、jenkins 可选）
     jsonschema.validate(
         instance={"mode": "scan", "input": cmd["payload"]},
-        schema=validate_stage_contract("monitor", "input"),
+        schema=validate_stage_contract("monitor", "input", "scan"),
     )
 
 
@@ -243,16 +235,13 @@ def test_missing_env_degrades_to_no_jenkins_key():
     runner = ScanRunner(db, gw, FakeEngine())
     asyncio.run(
         runner.run_scan(
-            pipelines=[{"env_id": "GONE", "name": "jobA"}],
+            pipelines=[{"url": "http://h/job/jobA/", "build": None, "env_id": "GONE"}],
             lookback="6h",
-            jobs_filter=["jobA"],
         )
     )
-    cmd = next(d for d in gw.dispatched if d["payload"].get("pipeline") == "jobA")
-    assert "jenkins" not in cmd["payload"], "环境解析不到时不塞 null，agent 退回旧行为"
-    # 无 env_id 的旧条目同样不带 jenkins 键
-    old = next(d for d in gw.dispatched if d["payload"].get("pipeline") == "jobA")
-    assert old["payload"]["pipeline_url"] is None
+    cmd = gw.dispatched[0]
+    assert "jenkins" not in cmd["payload"], "环境解析不到时不塞 null，agent 按 url 直连"
+    assert cmd["payload"]["url"] == "http://h/job/jobA/"
 
 
 # ───────────────────────────────── 环境 API：CRUD / 掩码 / 引用 ─────────────────────────────────

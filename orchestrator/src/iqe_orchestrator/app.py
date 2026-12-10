@@ -49,10 +49,15 @@ from . import jenkins_env_api
 from . import workflow_compile as wc
 from .dispatch import BusGateway, UnroutableCommand
 from .graph import TaskEngine
-from .inspection import InspectionRunner, StrategyError, STRATEGIES
+from .inspection import (
+    InspectionRunner,
+    StrategyError,
+    STRATEGIES,
+    watch_signature,
+)
 from .plan import LLMPlanner, PlanResolver, PlanStore, resolve_start_cursor
 from .reporting import trigger_daily
-from .scan import ScanRunner
+from .scan import ScanRunner, parse_scan_entry
 from .scheduler import Scheduler
 from .web import mount_bigscreen3d, mount_web_ui
 
@@ -77,8 +82,8 @@ def _fixture_names(folder: str) -> list[str]:
 class ScanRequest(BaseModel):
     scenario: str | None = None
     lookback: str = "24h"
-    jobs_filter: list[str] | None = None
-    pipelines: list[dict] | None = None  # [{name, url?}]：手填完整 Jenkins pipeline URL 或名字，不校验合法性
+    #: 统一下发型条目 [{url, build?, env_id?}]：url 硬性必填；旧字符串形状与 mock 兜底已作废（v1.5）
+    pipelines: list[dict] | None = None
     wait: bool = True
 
 
@@ -107,11 +112,11 @@ class WorkflowRunRequest(BaseModel):
 
 
 class InspectionPlanRequest(BaseModel):
-    """建一条巡检计划：选哪些 pipeline + 用什么策略跑。"""
+    """建一条巡检计划：选哪些 pipeline（{url, build?, env_id?}）+ 用什么策略跑。"""
 
     name: str
-    # 对象数组 [{env_id, name, url}] 为三层新形状；旧字符串元素读取侧兼容
-    pipelines: list[str | dict]
+    #: 严格新形状：只收对象，url 必填；带 build 的 watch 条目每计划恰好 1 条（校验在 normalize_plan）
+    pipelines: list[dict]
     strategy: str
     params: dict | None = None
     lookback: str = "24h"
@@ -123,7 +128,7 @@ class InspectionPlanPatch(BaseModel):
     """改计划：只改传上来的字段（启停就是把 enabled 传进来）。"""
 
     name: str | None = None
-    pipelines: list[str | dict] | None = None
+    pipelines: list[dict] | None = None
     strategy: str | None = None
     params: dict | None = None
     lookback: str | None = None
@@ -357,11 +362,20 @@ async def metrics():
 # --------------------------------------------------------------------------- 扫描 / 日报
 @app.post("/api/scan")
 async def api_scan(req: ScanRequest):
+    # v1.5 统一形状：条目必填且必须能解析成 {url, build:null, env_id?}，没有 mock 兜底
+    if not req.pipelines:
+        raise HTTPException(
+            status_code=422,
+            detail='pipelines 必填：[{"url": "http://…/", "env_id"?}]，url 硬性必填（v1.5 起无兜底扫描）',
+        )
+    try:
+        entries = [parse_scan_entry(p) for p in req.pipelines]
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     res = await RT.runner.run_scan(
         scenario=req.scenario,
         lookback=req.lookback,
-        jobs_filter=req.jobs_filter,
-        pipelines=req.pipelines,
+        pipelines=entries,
         wait_tasks=req.wait,
     )
     return res
@@ -401,6 +415,9 @@ def _plan_public(plan: dict) -> dict:
         "plan_id": plan["plan_id"],
         "name": plan["name"],
         "pipelines": plan.get("pipelines") or [],
+        # watch 计划（条目带 build）+ 进行中的会话摘要：列表徽章「盯 #2312 · 第 5 轮」吃这个
+        "watched": watch_signature(plan.get("pipelines")) is not None,
+        "watch_state": plan.get("watch_state") or None,
         "strategy": strategy,
         "params": params,
         "strategy_text": text,

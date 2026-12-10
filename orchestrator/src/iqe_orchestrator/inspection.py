@@ -1,6 +1,7 @@
-"""巡检计划：自定义要巡检哪些 Jenkins pipeline、按什么策略巡检，到点把任务下发给 Monitor。
+"""巡检计划：自定义要巡检哪些 Jenkins pipeline（统一形状 ``{url, build}``）、按什么策略巡检，
+到点把任务下发给 Monitor。
 
-一条计划 = 一组 pipeline + 一种策略 + 参数。策略只有五种，口径写死在这里：
+一条计划 = 一组 pipeline 条目 + 一种策略 + 参数。策略只有五种，口径写死在这里：
 
 | 策略 | params | 语义 | 跑完之后 |
 |---|---|---|---|
@@ -12,25 +13,36 @@
 
 `daily` / `cron` 的时刻按 `params.tz`（IANA 名）判定，缺省用 `REPORT_TZ`；算出来的
 `next_run_at` 落库，编排层重启后仍然按它跑，不靠进程自己数秒。
+`params.max_watch_s`（默认 24h，300s ~ 7d）只对 watch 计划有意义：盯一个构建的兜底时限。
 
-到点做的事只有一件：把 `{mode:"scan", input:{scan_id, task_id, pipeline, …}}` 这条 JSON 命令
-按绑定键 `ci.cmd.monitor.scan` 发到 Monitor 的 scan mode 队列 `q.agent.monitor.scan`
-（见 dispatch.BusGateway.dispatch；一 mode 一队列，Monitor 的四个进程各收各的）；
-**计划的每条 pipeline 拆一个 task、各发一条命令**（见 scan.ScanRunner.run_scan 拆分链路）。
-巡检这一轮的取数由 Monitor 侧执行：计划指定的 pipeline 视为 Jenkins 巡检意图（source=jenkins），
-真取数读不到就整轮 blocked —— 宁可不交，也不拿夹具冒充 Jenkins 真值。
+条目形状（v1.5 统一，方案见 docs/architecture/15）：
+
+- **窗口扫描**：`{"url": "http://…/trigger/", "build": null}` —— 到点逐条目拆一条
+  `{mode:"scan", input:{scan_id, task_id, lookback, url, build:null, …}}` 按绑定键
+  `ci.cmd.monitor.scan` 发到 `q.agent.monitor.scan`，lookback 窗口内的构建回流成 observations。
+- **watch（盯一个构建）**：`build` 是正整数（manual）或字符串 `"auto"`（每轮取
+  lastBuild 定号后一直盯到完成）；**含 build 的条目每计划恰好 1 条，且不许混窗口扫描条目**。
+  状态机见 :meth:`InspectionRunner._run_watch_round`：building=true 按策略排复查；
+  false 收口（FAILURE/ABORTED 提升建 task 进 triage 链路），计划自动停
+  （`enabled=false + next_run_at=null`，可复活）；超时 blocked(watch_timeout) 同样停。
+  `"auto"` 只活在计划配置层，线上下发的 build 恒为 `null | 正整数`。
+
+`url` 硬性必填：没有登记文件、没有 mock 兜底 —— 演示假数据是 agent 侧按
+`scenario_hint` 的剧本行为，不占计划、不进契约。
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, UTC
 from zoneinfo import ZoneInfo
 
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.dates import tz as report_tz
 from iqe_orchestrator.common.envelope import ulid
+from iqe_orchestrator.common.jenkins_read import last_build_number
+from iqe_orchestrator.common.jenkins_url import normalize_base
 from iqe_orchestrator.common.logs import counters, log_with
 
 from .scan import ScanRunner
@@ -46,31 +58,69 @@ MIN_INTERVAL_S = 30
 MAX_INTERVAL_S = 30 * 24 * 3600
 OVERLAP_GRACE_S = 120  # 上一轮还没回来时，把下次时刻往后推这么多秒，不去排队堆事件
 CRON_HORIZON_DAYS = 400  # cron 最多往后找这么远（覆盖「每年 1 月 1 日」这种）
+MIN_WATCH_S = 300
+MAX_WATCH_S = 7 * 24 * 3600
+DEFAULT_MAX_WATCH_S = 24 * 3600
+# 盯完之后视为失败的构建结果（提升建 task）；SUCCESS 收口不建，其余（null/UNKNOWN）只收口。
+WATCH_FAILURE_RESULTS = ("FAILURE", "ABORTED")
 
 # 每种策略只接受自己那几个参数：给 once 传 cron 会被静默忽略，那种「存下来了但不生效」
-# 是最难查的坑，所以在入口就挡住。
+# 是最难查的坑，所以在入口就挡住。max_watch_s 对所有策略开放（只对 watch 计划生效）。
 _PARAMS_BY_STRATEGY = {
-    "once": set(),
-    "at": {"at", "tz"},
-    "interval": {"interval_s"},
-    "daily": {"daily_at", "tz"},
-    "cron": {"cron", "tz"},
+    "once": {"max_watch_s"},
+    "at": {"at", "tz", "max_watch_s"},
+    "interval": {"interval_s", "max_watch_s"},
+    "daily": {"daily_at", "tz", "max_watch_s"},
+    "cron": {"cron", "tz", "max_watch_s"},
 }
 
 _LOOKBACK_RE = re.compile(r"^(\d{1,4})([smhd])$")
 _HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
-def _pipeline_label(item: object) -> str:
-    """jobs_filter 用的展示名：字符串原样，对象取 name/url 第一个非空。"""
-    if isinstance(item, str):
-        return item
-    if isinstance(item, dict):
-        return str(item.get("name") or item.get("url") or item.get("pipeline") or "")
-    return str(item or "")
-
 class StrategyError(ValueError):
     """计划本身不合法（API 层直接 422，不落库）。"""
+
+
+# ────────────────────────── 条目形状（统一 {url, build}） ──────────────────────────
+
+
+def parse_plan_entry(item: object) -> dict:
+    """计划条目严格新形状 ``{url, build: None|int|"auto", env_id?}``；不合法 StrategyError。
+
+    - 旧字符串元素、``name``/``pipeline`` 字段一律不再解析（无存量，422 点名）；
+    - ``build``：缺省/None=窗口扫描；正整数=manual watch；"auto"=watch 盯最新。
+    """
+    if not isinstance(item, dict):
+        raise StrategyError(
+            f"pipeline 条目必须是对象 {{url, build?, env_id?}}（字符串旧形状已作废）：{item!r}"
+        )
+    try:
+        url = normalize_base(item.get("url"))
+    except ValueError as exc:
+        raise StrategyError(str(exc)) from exc
+    build = item.get("build")
+    if build is not None and build != "auto" and (
+        isinstance(build, bool) or not isinstance(build, int) or build < 1
+    ):
+        raise StrategyError(f'build 只能是正整数、"auto" 或不传：{build!r}')
+    entry: dict = {"url": url, "build": build if build is not None else None}
+    env_id = str(item.get("env_id") or "").strip()
+    if env_id:
+        entry["env_id"] = env_id
+    return entry
+
+
+def watch_signature(pipelines: object) -> tuple[str, object] | None:
+    """计划里 watch 条目的身份 (url, build)；没有 watch 条目返回 None。
+
+    update_plan 拿它比对新旧：签名变了（换 url、换号、auto↔manual）就把 watch 会话
+    清回 null，避免拿着旧会话盯新目标。
+    """
+    for item in pipelines or []:
+        if isinstance(item, dict) and item.get("build") is not None:
+            return (str(item.get("url") or ""), item.get("build"))
+    return None
 
 
 # ────────────────────────── 策略：算下次时刻 ──────────────────────────
@@ -235,37 +285,23 @@ def normalize_plan(
         raise StrategyError("计划名不能为空，且不超过 80 字")
 
     if not isinstance(pipelines, list) or not pipelines:
-        raise StrategyError("必须至少选一条 Jenkins pipeline（巡检要有明确对象）")
+        raise StrategyError("必须至少给一个 pipeline 条目 {url, build?, env_id?}（巡检要有明确对象）")
     cleaned: list = []
     for item in pipelines:
-        if isinstance(item, dict):
-            # 三层新形状 {env_id?, name, url?}：原样收敛落库，下发时按 env_id 现查凭据
-            job = str(item.get("name") or "").strip()
-            if not job:
-                continue
-            if len(job) > 128 or "\n" in job:
-                raise StrategyError(f"pipeline 名不合法（1-128 字、不能换行）：{job[:40]!r}")
-            url = str(item.get("url") or "").strip()
-            if len(url) > 512:
-                raise StrategyError(f"pipeline url 过长（≤512）：{url[:60]!r}")
-            env_id = str(item.get("env_id") or "").strip()
-            entry: dict = {"name": job, "url": url or None}
-            if env_id:
-                entry["env_id"] = env_id
-            if entry not in cleaned:
-                cleaned.append(entry)
+        entry = parse_plan_entry(item)
+        key = (entry["url"], str(entry["build"]))
+        if any((c["url"], str(c["build"])) == key for c in cleaned):
             continue
-        job = str(item or "").strip()
-        if not job:
-            continue
-        if len(job) > 128 or "\n" in job:
-            raise StrategyError(f"pipeline 名不合法（1-128 字、不能换行）：{job[:40]!r}")
-        if job not in cleaned:
-            cleaned.append(job)
+        cleaned.append(entry)
     if not cleaned:
         raise StrategyError("pipeline 列表去掉空白以后是空的")
     if len(cleaned) > MAX_PIPELINES:
-        raise StrategyError(f"一条计划最多 {MAX_PIPELINES} 个 pipeline（Monitor 契约上限）")
+        raise StrategyError(f"一条计划最多 {MAX_PIPELINES} 个条目（Monitor 契约上限）")
+    watches = [c for c in cleaned if c["build"] is not None]
+    if watches and len(cleaned) > 1:
+        raise StrategyError("watch 条目（带 build）要单独成一条计划，不能和窗口扫描混排")
+    if len(watches) > 1:
+        raise StrategyError("一条计划最多一个 watch 条目（一期口径）")
 
     if strategy not in STRATEGIES:
         raise StrategyError(f"不认识的策略 {strategy!r}（可用：{' / '.join(STRATEGIES)}）")
@@ -293,6 +329,16 @@ def normalize_plan(
     if strategy in ("daily", "cron", "at") and "tz" not in raw_params:
         # 时刻按哪个时区判定必须说清楚：UI 会把用户本地时区写进来，纯 API 调用缺省用 REPORT_TZ。
         raw_params["tz"] = cfg.report_tz
+    if "max_watch_s" in raw_params:
+        raw = raw_params["max_watch_s"]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise StrategyError(f"max_watch_s 要的是秒数（整数）：{raw!r}")
+        secs = int(raw)
+        if secs < MIN_WATCH_S or secs > MAX_WATCH_S:
+            raise StrategyError(
+                f"max_watch_s 要在 {MIN_WATCH_S} 秒到 {MAX_WATCH_S // 86400} 天之间"
+            )
+        raw_params["max_watch_s"] = secs
 
     look = str(lookback or "24h").strip()
     m = _LOOKBACK_RE.match(look)
@@ -325,7 +371,7 @@ def normalize_plan(
 
 
 class InspectionRunner:
-    """计划的读写 + 到点触发。触发本身不自己判断 CI 好坏，只把任务下发给 Monitor。"""
+    """计划的读写 + 到点触发。窗口扫描只管下发；watch 到点跑一轮状态机（§方案 §4）。"""
 
     def __init__(self, db, scan: ScanRunner):
         self.db = db
@@ -373,6 +419,10 @@ class InspectionRunner:
             # 策略一改就重新排期：否则「每 1 小时」改成「每天 09:30」以后，
             # 旧的 next_run_at 还会照老策略把这一轮触发掉。
             fields["next_run_at"] = self._schedule(plan, datetime.now(report_tz()))
+        if watch_signature(plan["pipelines"]) != watch_signature(old.get("pipelines")):
+            # watch 目标换了（换 url / 换号 / auto↔manual / 有↔无）：会话作废，
+            # 下一轮从新目标重新定号，绝不拿着旧会话盯新构建。
+            fields["watch_state"] = None
         return await self.db.inspection_plan_update(plan_id, **fields)
 
     def _schedule(self, plan: dict, now: datetime) -> datetime | None:
@@ -405,12 +455,18 @@ class InspectionRunner:
         wait: bool = False,
         reschedule: bool = True,
     ) -> dict:
-        """把这一轮巡检以 JSON 命令下发给 Monitor，并记台账；返回台账 + 本轮扫描结果。
+        """跑一轮：watch 计划进状态机，窗口扫描逐条目下发并记台账。
 
         `reschedule=False` 用于「立即执行」按钮：跑是跑了，但不因此挪动计划自己的下次时刻。
         """
-        plan_id = plan["plan_id"]
         pipelines = list(plan.get("pipelines") or [])
+        watch = next((e for e in pipelines if e.get("build") is not None), None)
+        if watch:
+            return await self._run_watch_round(
+                plan, watch, fire_reason=fire_reason, reschedule=reschedule
+            )
+
+        plan_id = plan["plan_id"]
         exec_id, scan_id = ulid(), ulid()
         strategy, params = plan["strategy"], (plan.get("params") or {})
         await self.db.inspection_exec_open(
@@ -426,10 +482,8 @@ class InspectionRunner:
                 scan_id=scan_id,
                 scenario=plan.get("scenario") or None,
                 lookback=plan.get("lookback") or "24h",
-                jobs_filter=[_pipeline_label(p) for p in pipelines],
-                # 计划的 pipeline 原样透传（字符串或 {env_id,name,url} 对象均可）：
-                # 逐 pipeline 一次下发，并视为 Jenkins 巡检意图；URL/env_id 的归一化在 scan 侧
-                pipelines=list(pipelines),
+                # 条目原样透传（严格形状 {url, build:null, env_id?}），凭据按 env_id 现查
+                pipelines=pipelines,
                 wait_tasks=wait,
                 inspection={
                     "plan_id": plan_id,
@@ -473,6 +527,217 @@ class InspectionRunner:
             "error": res.get("error"),
         }
 
+    # ---- watch 状态机（方案 §4） ----
+    async def _run_watch_round(
+        self,
+        plan: dict,
+        entry: dict,
+        *,
+        fire_reason: str,
+        reschedule: bool,
+    ) -> dict:
+        """盯一个构建的一轮：定号 → 下发 → 按 building 收口 / 排复查 / 兜底停。
+
+        会话上下文存 `inspection_plans.watch_state`（重启续盯）；building=false 或超过
+        max_watch_s 都让计划自动停（enabled=false + next_run_at=null，可复活）。
+        """
+        plan_id = plan["plan_id"]
+        exec_id = ulid()
+        scan_id = ulid()
+        now = datetime.now(UTC)
+        params = plan.get("params") or {}
+        max_watch_s = int(params.get("max_watch_s") or DEFAULT_MAX_WATCH_S)
+        await self.db.inspection_exec_open(
+            exec_id=exec_id,
+            plan_id=plan_id,
+            scan_id=scan_id,
+            fire_reason=fire_reason,
+            pipelines=[entry],
+            watched=True,
+        )
+        self._inflight.add(plan_id)
+        try:
+            return await self._watch_round_inner(
+                plan, entry, exec_id, scan_id, now,
+                max_watch_s=max_watch_s, fire_reason=fire_reason, reschedule=reschedule,
+            )
+        finally:
+            self._inflight.discard(plan_id)
+
+    async def _watch_round_inner(
+        self,
+        plan: dict,
+        entry: dict,
+        exec_id: str,
+        scan_id: str,
+        now: datetime,
+        *,
+        max_watch_s: int,
+        fire_reason: str,
+        reschedule: bool,
+    ) -> dict:
+        plan_id = plan["plan_id"]
+        url = entry["url"]
+        ws = plan.get("watch_state") if isinstance(plan.get("watch_state"), dict) else None
+        creds = await self.scan.jenkins_creds(entry.get("env_id"))
+
+        # 1) 会话判定：续盯用已定的号；新会话先定号（manual 用计划号，auto 现查 lastBuild）
+        if ws and isinstance(ws.get("build"), int):
+            build = int(ws["build"])
+            round_no = int(ws.get("round") or 0) + 1
+            session_id = str(ws.get("session") or ulid())
+            started_at = ws.get("started_at")
+        else:
+            try:
+                if entry["build"] == "auto":
+                    build = await last_build_number(url, creds)
+                else:
+                    build = int(entry["build"])
+            except Exception as exc:  # JenkinsError / 网络 / 解析
+                code = getattr(exc, "code", "watch_resolve_failed")
+                detail = getattr(exc, "detail", str(exc))
+                err = {"code": code, "detail": f"确定 watch 构建号失败：{detail}"[:400]}
+                await self.db.inspection_exec_close(exec_id, "blocked", {}, err)
+                await self._advance(plan, scan_id=scan_id, status="blocked", error=err,
+                                    reschedule=reschedule)
+                counters.inc("ci_inspection_total", plan=plan_id, status="blocked")
+                log_with(log, "warn", "watch_resolve_failed", plan_id=plan_id, url=url,
+                         code=code, err=str(detail)[:200])
+                return {"exec_id": exec_id, "scan_id": scan_id, "status": "blocked",
+                        "counts": {}, "error": err}
+            build_resolved = entry["build"] == "auto"
+            round_no, session_id, started_at = 1, ulid(), now.isoformat()
+            ws = {"build": build, "build_resolved": build_resolved}
+
+        # 2) 兜底时限：超过 max_watch_s 不再下发，直接 blocked 停计划
+        elapsed = None
+        try:
+            elapsed = (now - datetime.fromisoformat(str(started_at))).total_seconds()
+        except (TypeError, ValueError):
+            elapsed = 0
+        if elapsed is not None and elapsed > max_watch_s:
+            err = {"code": "watch_timeout",
+                   "detail": f"盯 {url}#{build} 超过 {max_watch_s}s 仍未完成，计划自动停"}
+            counts = {"round": round_no, "build": build, "building": None}
+            await self.db.inspection_exec_close(exec_id, "blocked", counts, err)
+            await self._advance(plan, scan_id=scan_id, status="blocked", error=err,
+                                reschedule=reschedule)
+            await self._stop_watch(plan_id)
+            counters.inc("ci_inspection_total", plan=plan_id, status="blocked")
+            log_with(log, "warn", "watch_timeout", plan_id=plan_id, build=build,
+                     round=round_no, elapsed_s=int(elapsed))
+            return {"exec_id": exec_id, "scan_id": scan_id, "status": "blocked",
+                    "counts": counts, "error": err}
+
+        # 3) 下发一轮检查
+        did, res = await self.scan.watch_once(
+            scan_id=scan_id,
+            run_id=ulid(),
+            url=url,
+            build=build,
+            round_no=round_no,
+            lookback=plan.get("lookback") or "24h",
+            jenkins=creds,
+            inspection={
+                "plan_id": plan_id,
+                "plan_name": plan["name"],
+                "strategy": plan["strategy"],
+                "params": plan.get("params") or {},
+                "exec_id": exec_id,
+                "fire_reason": fire_reason,
+            },
+            scenario=plan.get("scenario") or None,
+        )
+        out = res.output or {}
+        counts: dict = {
+            "round": round_no,
+            "build": build,
+            "build_resolved": bool(ws.get("build_resolved")),
+            "tasks_created": 0,
+        }
+
+        if res.status != "ok":
+            # 401/404/网络类失败：本轮 blocked，会话保留，照策略重试（时限兜底停）
+            counts.update({"building": None, "result": None})
+            await self.db.inspection_exec_close(exec_id, "blocked", counts, res.error)
+            await self._advance(plan, scan_id=scan_id, status="blocked", error=res.error,
+                                reschedule=reschedule)
+            await self._save_watch_state(plan_id, build, round_no, session_id, started_at, did)
+            counters.inc("ci_inspection_total", plan=plan_id, status="blocked")
+            log_with(log, "warn", "watch_round_blocked", plan_id=plan_id, build=build,
+                     round=round_no, err=str((res.error or {}).get("code")))
+            return {"exec_id": exec_id, "scan_id": scan_id, "status": "blocked",
+                    "counts": counts, "error": res.error}
+
+        if "building" not in out:
+            # 回执 ok 但不是 watch 分支形状：契约即验收，点名不猜
+            err = {"code": "watch_bad_output",
+                   "detail": f"monitor 回执缺 building 字段（watch 契约分支）：keys={sorted(out)[:8]}"}
+            counts.update({"building": None, "result": None})
+            await self.db.inspection_exec_close(exec_id, "blocked", counts, err)
+            await self._advance(plan, scan_id=scan_id, status="blocked", error=err,
+                                reschedule=reschedule)
+            await self._save_watch_state(plan_id, build, round_no, session_id, started_at, did)
+            return {"exec_id": exec_id, "scan_id": scan_id, "status": "blocked",
+                    "counts": counts, "error": err}
+
+        building = bool(out.get("building"))
+        result = str(out.get("result") or "").upper() or None
+        counts.update({"building": building, "result": result})
+
+        if building:
+            # 4a) 还在跑：exec 记 done（本轮检查完成），会话推进，按策略排复查
+            await self.db.inspection_exec_close(exec_id, "done", counts, None)
+            await self._advance(plan, scan_id=scan_id, status="done", error=None,
+                                reschedule=reschedule)
+            await self._save_watch_state(plan_id, build, round_no, session_id, started_at, did)
+            counters.inc("ci_inspection_total", plan=plan_id, status="watching")
+            log_with(log, "info", "watch_round_running", plan_id=plan_id, build=build,
+                     round=round_no)
+            return {"exec_id": exec_id, "scan_id": scan_id, "status": "watching",
+                    "counts": counts, "error": None}
+
+        # 4b) building=false：构建完成 → FAILURE/ABORTED 提升建 task，SUCCESS 只收口
+        task_ids: list[str] = []
+        if result in WATCH_FAILURE_RESULTS:
+            tid = await self.scan.promote_watch_failure(
+                scan_id=scan_id, run_id=ulid(), dispatch_task_id=did,
+                url=url, build=build, watch_output=out,
+            )
+            task_ids = [tid]
+            counts["tasks_created"] = 1
+        await self.db.inspection_exec_close(exec_id, "done", counts, None)
+        await self._advance(plan, scan_id=scan_id, status="done", error=None,
+                            reschedule=reschedule)
+        await self._stop_watch(plan_id)
+        counters.inc("ci_inspection_total", plan=plan_id, status="done")
+        log_with(log, "info", "watch_finished", plan_id=plan_id, build=build,
+                 round=round_no, result=result, tasks=len(task_ids))
+        return {"exec_id": exec_id, "scan_id": scan_id, "status": "done",
+                "counts": counts, "error": None, "tasks": task_ids, "watch": {
+                    "build": build, "round": round_no, "result": result, "stopped": True}}
+
+    async def _save_watch_state(
+        self, plan_id: str, build: int, round_no: int, session_id: str,
+        started_at: str, dispatch_task_id: str,
+    ) -> None:
+        await self.db.inspection_plan_update(
+            plan_id,
+            watch_state={
+                "build": build,
+                "round": round_no,
+                "session": session_id,
+                "started_at": started_at,
+                "dispatch_task_id": dispatch_task_id,
+            },
+        )
+
+    async def _stop_watch(self, plan_id: str) -> None:
+        """自动停：enabled=false + 排空下次时刻 + 清会话（复活就是把 enabled 改回来）。"""
+        await self.db.inspection_plan_update(
+            plan_id, enabled=False, next_run_at=None, watch_state=None
+        )
+
     async def _advance(
         self, plan: dict, *, scan_id: str, status: str, error: dict | None, reschedule: bool = True
     ) -> None:
@@ -515,7 +780,7 @@ class InspectionRunner:
         fired = 0
         for plan in due:
             if plan["plan_id"] in self._inflight:
-                # 上一轮还没回来：往后推一点，别让这条计划每个 tick 都堆在到期队列里
+                # 上一轮还在跑：不排队堆命令，往后推一段宽限
                 await self.db.inspection_plan_update(
                     plan["plan_id"],
                     next_run_at=datetime.now(report_tz()) + timedelta(seconds=OVERLAP_GRACE_S),

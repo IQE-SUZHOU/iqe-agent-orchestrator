@@ -30,12 +30,14 @@ import { t } from "../i18n";
 /** B 型功能列表页（规范 §4.2 §5.2–§5.8 §8.2）：巡检计划。
  *
  *  这一页管的是「什么时候把哪几条 pipeline 的巡检任务下发给 Monitor」：
- *  计划 = 选中的 pipeline + 一个策略（一次 / 指定时刻 / 固定间隔 / 每天 / cron）。
+ *  计划 = 若干条目 {url, build?} + 一个策略（一次 / 指定时刻 / 固定间隔 / 每天 / cron）。
  *  到点后编排层把 JSON 命令发到 Monitor 订阅的队列，Monitor 去 Jenkins 取真数据。
+ *  条目里 build 为空 = 窗口扫描；build 是数字或 auto = 盯一个构建（watch）：
+ *  每轮问一次 building，还在跑就按策略继续，跑完自动停计划（watch 计划只能一条地址）。
  *  页内唯一黑色主按钮 = 表单里的「保存计划」（§8.2 #4）。
  *
  *  诚实约定：Jenkins 连不上就把原因原样显示出来，计划照建但那一轮会 blocked；
- *  「一次性巡检」走夹具，来源在文案里写死是 mock-jenkins，不冒充真值。 */
+ *  「一次性巡检」同样读 Jenkins 真值，url 必须有，拼不出地址就挡住不下发。 */
 const message = useMessage();
 
 const EXEC_LIMIT = 12;
@@ -79,18 +81,45 @@ const envOf = (id: string | null): JenkinsEnv | undefined =>
   envs.value.find((e) => e.env_id === id) ?? undefined;
 const envLabel = (id: string | null): string => envOf(id)?.name ?? id ?? "";
 
-/** 人类可读的 pipeline 名（新对象形状取 name，旧字符串原样） */
-function pipeLabel(x: string | InspectionPipelineItem): string {
-  return typeof x === "string" ? x : x.name;
+/** 与后端 jenkins_url.job_path_from_url 同逻辑：…/job/a/job/b/ → "a/b"，取不到就退回原串。 */
+function jobPathFromUrl(url: string): string {
+  const segs = url.split("/");
+  const out: string[] = [];
+  for (let i = 0; i < segs.length - 1; i += 1) {
+    if (segs[i] === "job") out.push(decodeURIComponent(segs[i + 1]));
+  }
+  if (out.length) return out.join("/");
+  const tail = url.replace(/\/+$/, "").split("/").pop() ?? "";
+  if (!tail || tail === "api" || tail === "json" || /^\d+$/.test(tail)) return url;
+  return tail;
 }
 
-/** 已选 pipeline 的完整地址展示（不另存字段，保存形状不变） */
+/** 条目的展示名：job 路径 + watch 目标（#123 / auto）。 */
+function pipeLabel(x: InspectionPipelineItem): string {
+  const base = jobPathFromUrl(x.url);
+  if (x.build === "auto") return `${base} · ${t("scans.watchTargetAuto")}`;
+  if (typeof x.build === "number") return `${base} #${x.build}`;
+  return base;
+}
+
+/** 已选条目的完整下发地址：手填 URL 原样；选了环境优先用 Jenkins 清单里的 url，其次按环境拼。
+ *  拼不出（没环境又没 URL）返回 ""，界面标红、保存挡住——url 是硬要求，不静默兜底。 */
+function resolveUrl(name: string, envId: string | null, list: JenkinsPipelines | null): string {
+  const s = name.trim();
+  if (!s) return "";
+  if (/^https?:\/\//i.test(s)) return s;
+  const hit = (list?.items ?? []).find((p) => p.name === s);
+  if (hit?.url) return hit.url;
+  const env = envOf(envId);
+  if (env) {
+    const segs = s.split("/").filter((x) => x && x.toLowerCase() !== "job");
+    if (segs.length) return `${env.base_url}/job/${segs.join("/job/")}`;
+  }
+  return "";
+}
+
 function pipelineAddress(name: string): string {
-  if (/^https?:\/\//i.test(name)) return name;
-  const env = envOf(fEnvId.value);
-  if (!env) return name;
-  const segs = name.split("/").filter((x) => x && x.toLowerCase() !== "job");
-  return `${env.base_url}/job/${segs.join("/job/")}`;
+  return resolveUrl(name, fEnvId.value, pipelines.value);
 }
 
 const pipelineChoices = computed(() => {
@@ -118,6 +147,8 @@ const envTesting = ref(false);
 const envTest = ref<JenkinsEnvTestResult | null>(null);
 const fPipelines = ref<string[]>([]);
 const fManual = ref("");
+/** 每条已选地址的构建号输入（键 = 选中的名字/URL）：空=窗口扫描，数字/auto=盯构建 */
+const fBuild = ref<Record<string, string>>({});
 const fStrategy = ref<InspectionStrategy>("interval");
 const fInterval = ref(3600);
 const fDailyAt = ref("09:30");
@@ -158,6 +189,7 @@ function openCreate() {
   envTest.value = null;
   fPipelines.value = [];
   fManual.value = "";
+  fBuild.value = {};
   fStrategy.value = "interval";
   fInterval.value = 3600;
   fDailyAt.value = "09:30";
@@ -171,19 +203,27 @@ function openCreate() {
 function openEdit(p: InspectionPlan) {
   editingId.value = p.plan_id;
   fName.value = p.name;
-  // pipelines 兼容三种历史形状：字符串（旧）、{name,url} 手填、{env_id,name,url} 新对象
+  // 条目形状 {url, build?, env_id?}：带环境的还原成芯片名（重新按环境解析地址），
+  // 手填 URL 的进手填框；build 回填到对应行的构建号输入。
   fEnvId.value = null;
   const names: string[] = [];
   const manuals: string[] = [];
+  const builds: Record<string, string> = {};
   for (const it of p.pipelines) {
-    if (typeof it === "string") manuals.push(it);
-    else if (it.env_id) {
+    const url = it.url ?? "";
+    if (it.env_id) {
       fEnvId.value = fEnvId.value ?? it.env_id;
-      names.push(it.name);
-    } else manuals.push(it.url || it.name);
+      const name = jobPathFromUrl(url);
+      names.push(name);
+      if (it.build != null) builds[name] = String(it.build);
+    } else {
+      manuals.push(url);
+      if (it.build != null) builds[url] = String(it.build);
+    }
   }
   fPipelines.value = names;
   fManual.value = manuals.join(", ");
+  fBuild.value = builds;
   fStrategy.value = (STRATEGY_LABELS.some((s) => s.value === p.strategy)
     ? p.strategy
     : "interval") as InspectionStrategy;
@@ -226,10 +266,25 @@ const planName = (planId: string): string =>
   plans.value.find((p) => p.plan_id === planId)?.name ?? planId;
 
 function planEnvText(p: InspectionPlan): string {
-  const ids = Array.from(
-    new Set(p.pipelines.map((x) => (typeof x === "string" ? null : x.env_id)).filter(Boolean)),
-  ) as string[];
+  const ids = Array.from(new Set(p.pipelines.map((x) => x.env_id).filter(Boolean))) as string[];
   return ids.length ? ids.map(envLabel).join(" / ") : t("scans.globalConfig");
+}
+
+/** watch 摘要：盯的目标（会话里的号优先，其次计划里的 #N / 最新）+ 轮次 / 停没停。 */
+function watchSummary(p: InspectionPlan): string {
+  const entry = p.pipelines.find((x) => x.build != null);
+  const ws = p.watch_state ?? null;
+  const target =
+    ws?.build != null
+      ? `#${ws.build}`
+      : entry?.build === "auto"
+        ? t("scans.watchTargetAuto")
+        : entry?.build != null
+          ? `#${entry.build}`
+          : "?";
+  if (!p.enabled) return t("scans.sumWatchStopped", { target });
+  if (ws) return t("scans.sumWatchRunning", { target, round: ws.round });
+  return t("scans.sumWatchPending", { target });
 }
 
 function planDesc(p: InspectionPlan): string {
@@ -239,6 +294,7 @@ function planDesc(p: InspectionPlan): string {
     pipelineSummary(p) || t("scans.sumNoPipelines"),
     t("scans.sumLookback", { lookback: p.lookback }),
   ];
+  if (p.watched) parts.push(watchSummary(p));
   parts.push(
     p.enabled
       ? p.next_run_at
@@ -260,16 +316,24 @@ const COUNT_LABELS: Record<string, string> = {
   tasks_created: "scans.tasksCreated",
   errors_promoted: "scans.countErrorsPromoted",
   observed_only: "scans.countObservedOnly",
+  round: "scans.countRound",
+  build: "scans.countBuild",
+  build_resolved: "scans.countBuildResolved",
+  building: "scans.countBuilding",
+  result: "scans.countResult",
 };
 
-/** 台账里的计数说人话；没有计数就写「-」，不写 0（0 会被读成「这一轮很干净」）。 */
+/** 台账里的计数说人话；没有计数就写「-」，不写 0（0 会被读成「这一轮很干净」）。
+ *  watch 轮还带 round/build/building/result：布尔翻成是/否，字符串（SUCCESS 等）原样带上。 */
 function countsText(c: ScanCounts | null | undefined): string {
   if (!c) return "-";
   const parts = Object.entries(c)
     .filter(([k]) => k !== "plan_id")
     .map(([k, v]) => {
       const label = COUNT_LABELS[k] ? t(COUNT_LABELS[k]) : k;
-      return Number.isNaN(Number(v)) ? label : `${label} ${v}`;
+      if (typeof v === "boolean") return `${label} ${v ? t("scans.countYes") : t("scans.countNo")}`;
+      if (v === null || v === undefined || v === "") return label;
+      return `${label} ${v}`;
     });
   return parts.length ? parts.join(" · ") : "-";
 }
@@ -277,7 +341,7 @@ function countsText(c: ScanCounts | null | undefined): string {
 function execDesc(e: InspectionExec): string {
   const parts = [
     e.fire_reason === "manual" ? t("scans.execManual") : t("scans.execScheduled"),
-    t("scans.execPipelineCount", { n: e.pipelines.length }),
+    e.watched ? t("scans.execWatched") : t("scans.execPipelineCount", { n: e.pipelines.length }),
     countsText(e.counts),
     fmtTime(e.started_at, "md"),
   ];
@@ -419,36 +483,52 @@ watch(fEnvId, () => {
   void loadPipelines();
 });
 
-/** 保存形状：选了环境的条目存 {env_id,name,url:null}（下发时实时解析凭据）；
- *  手填的完整 URL 存 {name,url}；都没选环境的名字存 {name}。 */
-const selectedPipelineItems = computed<InspectionPipelineItem[]>(() => {
-  const out: InspectionPipelineItem[] = [];
+/** 保存形状：条目 {url, build?, env_id?}，url 必须有（手填 URL 原样；名字按环境/Jenkins 清单解析）。
+ *  构建号输入：空=窗口扫描；数字/watch；"auto"=盯最新。watch 条目一个计划只能有 1 条，
+ *  且不能与扫描条目混排——客户端先挡，后端 parse_plan_entry 再兜底 422。 */
+const planEntryDraft = computed<{ items: InspectionPipelineItem[]; problems: string[] }>(() => {
+  const items: InspectionPipelineItem[] = [];
+  const problems: string[] = [];
   const seen = new Set<string>();
-  const push = (item: InspectionPipelineItem) => {
-    const key = `${item.env_id ?? ""}|${item.url ?? ""}|${item.name}`;
-    if (!seen.has(key) && item.name) {
-      seen.add(key);
-      out.push(item);
+  let watchCount = 0;
+  for (const name of selectedPipelines.value) {
+    const url = resolveUrl(name, fEnvId.value, pipelines.value);
+    if (!url) {
+      problems.push(t("scans.unresolvedUrl", { name }));
+      continue;
     }
-  };
-  for (const name of fPipelines.value) {
-    push(fEnvId.value ? { env_id: fEnvId.value, name, url: null } : { name });
+    let build: number | "auto" | undefined;
+    const token = (fBuild.value[name] ?? "").trim();
+    if (token) {
+      if (/^auto$/i.test(token)) build = "auto";
+      else if (/^\d+$/.test(token) && Number(token) >= 1) build = Number(token);
+      else {
+        problems.push(t("scans.badBuildToken", { name, token }));
+        continue;
+      }
+      watchCount += 1;
+    }
+    if (seen.has(url)) continue;
+    seen.add(url);
+    const item: InspectionPipelineItem = { url, build: build ?? null };
+    if (fEnvId.value) item.env_id = fEnvId.value;
+    items.push(item);
   }
-  for (const raw of fManual.value.split(",")) {
-    const s = raw.trim();
-    if (!s) continue;
-    if (/^https?:\/\//i.test(s)) push({ name: s, url: s });
-    else push(fEnvId.value ? { env_id: fEnvId.value, name: s, url: null } : { name: s });
-  }
-  return out;
+  if (watchCount && items.length > 1) problems.push(t("scans.watchExclusive"));
+  return { items, problems: Array.from(new Set(problems)) };
 });
 
 async function savePlan() {
   if (saving.value) return;
+  const draft = planEntryDraft.value;
+  if (draft.problems.length) {
+    message.error(draft.problems[0]);
+    return;
+  }
   saving.value = true;
   const body = {
     name: fName.value.trim(),
-    pipelines: selectedPipelineItems.value,
+    pipelines: draft.items,
     strategy: fStrategy.value,
     params: buildParams(),
     lookback: fLookback.value,
@@ -482,9 +562,12 @@ async function runNow(p: InspectionPlan) {
   try {
     const r: ScanResult = await api.runInspection(p.plan_id, false);
     const err = r.error as { code?: string; detail?: string } | null;
-    if (r.status === "done") {
+    if (r.status === "done" || r.status === "watching") {
+      // watching = 盯构建计划复查了一轮，job 还在跑：下一轮已按策略排上
       message.success(
-        t("scans.runDone", { name: p.name, status: r.status, counts: countsText(r.counts) }),
+        r.status === "watching"
+          ? t("scans.runWatching", { name: p.name, counts: countsText(r.counts) })
+          : t("scans.runDone", { name: p.name, status: r.status, counts: countsText(r.counts) }),
       );
     } else {
       message.error(
@@ -555,30 +638,43 @@ function toggleManualPipeline(name: string) {
   else manualPipelines.value.push(name);
 }
 
-/** 选中（带 env_id 时凭据由编排层注入）+ 手填行（URL 自动识别）合并成 pipelines 参数 */
-const manualPipelinePayload = computed<InspectionPipelineItem[]>(() => {
-  const out: InspectionPipelineItem[] = [];
-  for (const name of manualPipelines.value) {
-    out.push(manualEnvId.value ? { env_id: manualEnvId.value, name, url: null } : { name });
-  }
-  for (const line of manualUrls.value.split("\n")) {
-    const s = line.trim();
-    if (!s) continue;
-    // 完整 URL 就带 url 字段；名字选了环境按该环境拼，否则交给编排层/全局配置
-    if (/^https?:\/\//i.test(s)) out.push({ name: s, url: s });
-    else out.push(manualEnvId.value ? { env_id: manualEnvId.value, name: s, url: null } : { name: s });
-  }
-  return out;
+/** 一次性巡检同样只收 {url, env_id?}（不带 build）：手填 URL 原样，名字按环境/清单解析；
+ *  拼不出地址的条目不静默丢——列出来挡住下发。 */
+const manualSelection = computed<{ items: InspectionPipelineItem[]; unresolved: string[] }>(() => {
+  const items: InspectionPipelineItem[] = [];
+  const unresolved: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string) => {
+    const s = raw.trim();
+    if (!s) return;
+    const url = resolveUrl(s, manualEnvId.value, manualPipelinesList.value);
+    if (!url) {
+      unresolved.push(s);
+      return;
+    }
+    if (seen.has(url)) return;
+    seen.add(url);
+    const item: InspectionPipelineItem = { url, build: null };
+    if (manualEnvId.value) item.env_id = manualEnvId.value;
+    items.push(item);
+  };
+  manualPipelines.value.forEach(push);
+  manualUrls.value.split("\n").forEach(push);
+  return { items, unresolved };
 });
 
 async function runOnce() {
   if (manualRunning.value) return;
+  const sel = manualSelection.value;
+  if (sel.unresolved.length) {
+    message.error(t("scans.unresolvedUrl", { name: sel.unresolved.join(", ") }));
+    return;
+  }
   manualRunning.value = true;
   try {
-    const pipelinesArg = manualPipelinePayload.value;
     const r = await api.runScan({
       lookback: manualLookback.value,
-      pipelines: pipelinesArg.length ? pipelinesArg : undefined,
+      pipelines: sel.items.length ? sel.items : undefined,
       wait: true,
     });
     const split = r.tasks?.length
@@ -735,12 +831,26 @@ onBeforeUnmount(() => {
         </div>
         <input v-model="fManual" class="input jobs" :placeholder="t('scans.manualPipelinePlaceholder')" />
         <span class="field-note">{{ t("scans.pipelineMaxNote") }}</span>
-        <!-- ③ 地址：每条已选 pipeline 展示将下发的完整地址 -->
+        <!-- ③ 地址 + 构建号：每条已选展示将下发的完整地址；填了构建号就变成「盯这个构建」 -->
         <div v-if="selectedPipelines.length" class="addr-preview">
           <span class="field-label">{{ t("scans.dispatchAddresses") }}</span>
           <ul class="addr-list">
-            <li v-for="name in selectedPipelines" :key="name" class="mono">{{ pipelineAddress(name) }}</li>
+            <li v-for="name in selectedPipelines" :key="name" class="addr-row">
+              <span class="addr mono" :class="{ bad: !pipelineAddress(name) }">
+                {{ pipelineAddress(name) || t("scans.unresolvedShort") }}
+              </span>
+              <input
+                v-model="fBuild[name]"
+                class="input build"
+                :placeholder="t('scans.buildPlaceholder')"
+                maxlength="12"
+              />
+            </li>
           </ul>
+          <span class="field-note">{{ t("scans.watchNote") }}</span>
+          <p v-if="planEntryDraft.problems.length" class="build-err">
+            {{ planEntryDraft.problems.join(", ") }}
+          </p>
         </div>
       </div>
 
@@ -859,7 +969,14 @@ onBeforeUnmount(() => {
         :tone="tileTone(p.enabled ? (p.last_error ? 'blocked' : 'done') : 'skipped')"
       >
         <template #badge>
-          <StatusTag :value="p.enabled ? 'ready' : 'skipped'" :label="p.enabled ? t('scans.stateEnabled') : t('scans.stateDisabled')" />
+          <span class="badge-group">
+            <StatusTag :value="p.enabled ? 'ready' : 'skipped'" :label="p.enabled ? t('scans.stateEnabled') : t('scans.stateDisabled')" />
+            <StatusTag
+              v-if="p.watched"
+              :value="p.enabled && p.watch_state ? 'running' : p.enabled ? 'ready' : 'skipped'"
+              :label="watchSummary(p)"
+            />
+          </span>
         </template>
         <template #control>
           <span class="row-actions">
@@ -944,10 +1061,7 @@ onBeforeUnmount(() => {
     <!-- 一次性巡检：选 pipeline 或手填 URL，每个 pipeline 拆一个 task -->
     <section class="form manual">
       <SectionHeader :title="t('scans.oneOffTitle')" />
-      <p class="field-note">
-        {{ t("scans.oneOffNoteA") }} <code>mock-jenkins</code>{{ t("scans.oneOffNoteB")
-        }}<strong>{{ t("scans.oneOffNoteC") }}</strong>{{ t("scans.oneOffNoteD") }}
-      </p>
+      <p class="field-note">{{ t("scans.oneOffNote") }}</p>
       <div class="field column">
         <span class="field-label">{{ t("scans.jenkinsEnv") }}</span>
         <select v-model="manualEnvId" class="input env-select">
@@ -1259,5 +1373,32 @@ onBeforeUnmount(() => {
   word-break: break-all;
 }
 .addr-list li { line-height: 1.7; }
-.addr-list li::before { content: "↳ "; }
+/* 地址行：↳ 地址 …… [构建号输入]；拼不出地址标红（url 是硬要求） */
+.addr-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8, 8px);
+}
+.addr-row::before { content: "↳ "; }
+.addr { flex: 1; min-width: 0; }
+.addr.bad { color: var(--danger, #d64545); }
+.build {
+  width: 150px;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux, 13px);
+}
+.build-err {
+  margin: 4px 0 0;
+  font-size: var(--fs-aux, 13px);
+  color: var(--danger, #d64545);
+  word-break: break-all;
+}
+.badge-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6, 6px);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 </style>

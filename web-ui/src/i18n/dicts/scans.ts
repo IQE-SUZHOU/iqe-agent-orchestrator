@@ -18,6 +18,10 @@ const dict = {
 
   /* ── 数据源状态行 ── */
   "scans.runDone": { zh: "{name}：{status} · {counts}", en: "{name}: {status} · {counts}" },
+  "scans.runWatching": {
+    zh: "{name}：这一轮复查完了，job 还在跑（{counts}），下一轮已按策略排上",
+    en: "{name}: recheck round done, job still running ({counts}); next round scheduled",
+  },
   "scans.runFailed": {
     zh: "{name}：{status} · {code} {detail}",
     en: "{name}: {status} · {code} {detail}",
@@ -122,7 +126,28 @@ const dict = {
     zh: "最多 20 条。选了环境写路径名即可（下发时自动带该环境凭据）；不选环境可手填完整 URL。",
     en: "Up to 20 entries. With an environment selected, path names are enough (its credentials are attached on dispatch); without one, enter full URLs.",
   },
-  "scans.dispatchAddresses": { zh: "③ 下发地址", en: "③ Dispatch addresses" },
+  "scans.dispatchAddresses": { zh: "③ 下发地址与构建号", en: "③ Dispatch addresses & build" },
+  "scans.buildPlaceholder": { zh: "构建号（留空=扫描）", en: "Build no. (empty = scan)" },
+  "scans.watchNote": {
+    zh: "构建号留空 = 按回看窗口扫描；填数字 = 盯这个构建；填 auto = 盯最新构建。盯构建的计划只能有 1 条地址：job 还在跑就按策略继续复查，跑完自动停。",
+    en: "Empty build = scan the lookback window; a number = watch that build; \"auto\" = watch the latest build. A watch plan takes exactly 1 address: it keeps rechecking per policy while the job runs, then stops itself when done.",
+  },
+  "scans.unresolvedShort": {
+    zh: "拼不出地址：选个环境，或改成完整 URL",
+    en: "No address: pick an environment or enter a full URL",
+  },
+  "scans.unresolvedUrl": {
+    zh: "拼不出下发地址（url 必填）：{name}",
+    en: "Cannot resolve dispatch URL (required): {name}",
+  },
+  "scans.badBuildToken": {
+    zh: "「{name}」的构建号「{token}」不合法：只能是正整数或 auto",
+    en: "Build \"{token}\" on \"{name}\" is invalid: only a positive integer or auto",
+  },
+  "scans.watchExclusive": {
+    zh: "盯构建（watch）计划只能有 1 条地址，不能和窗口扫描条目混在一起",
+    en: "A watch plan can only have 1 address; it cannot mix with window-scan entries",
+  },
 
   /* ── 表单：策略参数 ── */
   "scans.strategy": { zh: "策略", en: "Policy" },
@@ -205,23 +230,17 @@ const dict = {
     en: "This round produced no tasks (it may have been blocked at the data-source check).",
   },
 
-  /* ── 一次性巡检（正文含 <code>/<strong>，拆成前后片段键） ── */
+  /* ── 一次性巡检 ── */
   "scans.oneOffTitle": { zh: "一次性巡检（不建计划）", en: "One-off inspection (no plan)" },
-  "scans.oneOffNoteA": {
-    zh: "每个 pipeline 拆一个 task 进 Monitor 队列；只选/填 pipeline 不选场景时，读的是演示夹具 （观测会标",
-    en: "Each pipeline becomes one task on the Monitor queue; when pipelines are only picked or typed without a scenario, the data read is a demo fixture (observed as",
-  },
-  "scans.oneOffNoteB": { zh: "），", en: "):" },
-  "scans.oneOffNoteC": { zh: "不是 Jenkins 真值", en: "this is NOT real Jenkins data" },
-  "scans.oneOffNoteD": {
-    zh: "。要看真值就建一条巡检计划。",
-    en: ". To see real data, create an inspection plan.",
+  "scans.oneOffNote": {
+    zh: "每条地址下发一个扫描进 Monitor 队列，读的是 Jenkins 真值。url 必须有：选环境（自动拼地址并在下发时带上该环境凭据），或直接填完整 URL。",
+    en: "Each address dispatches one scan onto the Monitor queue, reading real Jenkins data. A URL is required: pick an environment (the address is composed and its credentials attached on dispatch), or enter a full URL.",
   },
   "scans.pullFromJenkins": { zh: "从 Jenkins 拉取", en: "Pull from Jenkins" },
   "scans.manualUrlsLabel": { zh: "手填 pipeline URL", en: "Manual pipeline URLs" },
   "scans.manualUrlsPlaceholder": {
-    zh: "每行一条：完整 Jenkins pipeline URL 或名字，不校验合法性，请求失败会明确回 blocked",
-    en: "One per line: a full Jenkins pipeline URL or name; not validated — failed requests clearly return blocked",
+    zh: "每行一条：完整 Jenkins pipeline URL（名字也可以，但需先选环境拼出地址）",
+    en: "One per line: a full Jenkins pipeline URL (names also work once an environment is picked)",
   },
   "scans.inspecting": { zh: "巡检中…", en: "Inspecting…" },
   "scans.manualRun": { zh: "手动跑一轮", en: "Run manually" },
@@ -241,6 +260,11 @@ const dict = {
   "scans.execManual": { zh: "人工触发", en: "Manual trigger" },
   "scans.execScheduled": { zh: "按策略到点", en: "On schedule" },
   "scans.execPipelineCount": { zh: "{n} 条 pipeline", en: "{n} pipelines" },
+  "scans.execWatched": { zh: "盯构建复查", en: "Watch recheck" },
+  "scans.watchTargetAuto": { zh: "最新构建", en: "latest build" },
+  "scans.sumWatchRunning": { zh: "盯 {target} · 第 {round} 轮", en: "Watching {target} · round {round}" },
+  "scans.sumWatchPending": { zh: "待首轮（盯 {target}）", en: "Awaiting first round (watching {target})" },
+  "scans.sumWatchStopped": { zh: "盯 {target} 已结束/已停", en: "Watching {target} finished/stopped" },
 
   /* ── 台账计数标签（COUNT_LABELS） ── */
   "scans.countTasks": { zh: "task", en: "task" },
@@ -250,6 +274,13 @@ const dict = {
   "scans.tasksCreated": { zh: "建任务", en: "Tasks created" },
   "scans.countErrorsPromoted": { zh: "错误立案", en: "Errors filed" },
   "scans.countObservedOnly": { zh: "仅观察", en: "Observed only" },
+  "scans.countRound": { zh: "轮次", en: "Round" },
+  "scans.countBuild": { zh: "构建", en: "Build" },
+  "scans.countBuildResolved": { zh: "定号", en: "Resolved build" },
+  "scans.countBuilding": { zh: "进行中", en: "Building" },
+  "scans.countResult": { zh: "结果", en: "Result" },
+  "scans.countYes": { zh: "是", en: "yes" },
+  "scans.countNo": { zh: "否", en: "no" },
 
   /* ── 提示消息（message / confirm） ── */
   "scans.envCreatedMsg": {
