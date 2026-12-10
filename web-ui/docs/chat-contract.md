@@ -44,6 +44,12 @@ export interface ChatTraceStep { kind?: string; name: string; at?: string }  // 
 export interface ChatUsage { input_tokens?: number; output_tokens?: number; total_tokens?: number; elapsed_ms?: number }
 export interface ChatMeta { provider?: string; model?: string; new_session?: boolean }
 
+/** 安静期的一口事实（中继与 `: ping` 同时发的状态帧）。只有数字与工具名：话由界面按语言说。 */
+export interface ChatProgress {
+  elapsed_s?: number; quiet_s?: number; chars?: number; reasoning_chars?: number;
+  tools?: number; last_tool?: string | null;
+}
+
 export interface ChatDelta {
   text?: string;            // 增量正文（Markdown）
   reasoning?: string;       // 思考增量：默认不渲染成正文
@@ -53,6 +59,10 @@ export interface ChatDelta {
   stopped?: boolean;        // 本轮被停掉（不是故障）
   done?: boolean;           // 本轮结束
   error?: string;           // 错误语义见 §5
+  progress?: ChatProgress;    // 安静期进度（中继的状态帧）：只在流式期间有意义
+  hint?: string;              // 跟在 error 后面的一句「接下来该怎么办」
+  recoverable?: boolean;      // 这一轮的结果可以从服务端台账取回
+  detail?: string;            // 浏览器/传输层原话：给排障看，不当界面结论
 }
 
 export interface ChatAdapter {
@@ -86,6 +96,11 @@ ChatMessage {
   interrupted?: boolean;     // 本轮被停止：正文保留 + 明确标注
   contextReset?: boolean;    // 服务端上下文重开过（meta.new_session 且此前有历史消息）
   usage?: ChatUsage;         // 本轮用量
+  progress?: ChatProgress;     // 安静期进度；本轮收尾清掉（留下来就是过期的「正在跑」）
+  hint?: string;               // 「接下来该怎么办」，不是第二句错误
+  recoverable?: boolean;       // 给不给「取回这一轮结果」按钮
+  recovered?: boolean;         // 已取回：不再给按钮，红字换成事实
+  browserDetail?: string;      // 浏览器原话（Firefox 的 "Error in input stream" 这类）
 }
 ChatSession { id; title; created_at; updated_at; task_id?; model?: string | null; messages: ChatMessage[] }
 
@@ -133,9 +148,10 @@ ChatSession { id; title; created_at; updated_at; task_id?; model?: string | null
 | --- | --- | --- |
 | `data: {"meta":{"provider":"local-jsd-flash-next","model":"qwen3.8-flash-next-iq3_xxs","new_session":true}}` | 本轮模型身份；`new_session: true` = 服务端上下文重开 | 记到当前 assistant 消息；若该会话此前已有历史消息，气泡顶部显示「服务端上下文已重置…」 |
 | `data: {"text":"正文增量"}` | 正文增量（Markdown） | 逐块追加并渲染 |
-| `data: {"reasoning":"思考增量"}` | 思考增量（可选） | 只累加到 `ChatMessage.reasoning` 存档（供后续查看/导出），当前页面不渲染。**不混进正文**（思考链 不是结论） |
+| `data: {"reasoning":"思考增量"}` | 思考增量（可选） | 累加到 `ChatMessage.reasoning`，渲染成正文上方的**折叠思考块**（`<details>`），**不进正文**：思考链不是结论 |
 | `data: {"trace":{"kind":"tool","name":"web_fetch","at":1733385600}}` | 一次外部调用 | 按顺序存进当前 assistant 消息 →「会话轨迹」Tab |
 | `data: {"usage":{"input_tokens":123,"output_tokens":45,"total_tokens":168,"elapsed_ms":8123}}` | 本轮用量与耗时 | 存进消息，轨迹 Tab 那轮末尾显示（有则显示） |
+| `data: {"status":{"elapsed_s":42.3,"quiet_s":5.0,"chars":0,"reasoning_chars":1200,"tools":2,"last_tool":"web_fetch"}}` | 安静期进度事实（与 `: ping` 同时发） | 写进 `ChatMessage.progress`，把「正在生成…」换成「正在跑 web_fetch…已 42 秒」这类一句话；本轮收尾清掉 |
 | `data: {"error":"可读的错误文案"}` | 流内错误 | 助手气泡下方红字（`--danger`），这一轮可以继续 |
 | `data: {"done":true}` 或 `data: [DONE]` | 本轮结束 | 关掉「正在生成…」，状态点转绿 |
 
@@ -147,9 +163,10 @@ ChatSession { id; title; created_at; updated_at; task_id?; model?: string | null
 - **注释行不是帧**：上游一段没东西时，服务端会补一行 `: ping`（节拍由 `DSH_KEEPALIVE_S` 控制，默认 5 秒，`0` 关掉）。
   SSE 的注释行不承载数据，前端解析只处理 `data:` 开头的行——`api/chat.ts` 现在就是这么写的，所以**前端无需动作**；
   但它也不许把注释行当成「解析失败」弹一条红字。页面想的话可以据此把「正在生成…」说成「服务端还在取数」。
-- **界面报「流中断」时先看服务端那一行**：中继每一轮都落一行 `助手转发完成：会话=… 结果=… 保活帧=… 首帧=…ms`。
-  `结果=客户端先挂` = 断在浏览器/网络这一跳（页面关了、点了停止、中继被重启）；`结果=助手不可达 / 助手这一轮超时`
-  = 断在助手服务那一跳。过去这一条完全静默，只能靠猜。
+- **安静期要有能读的一口**：只有 `: ping` 的安静期在界面上和断流一模一样（线上就是这么被读成失败的）。所以中继在补注释帧的同时补一帧 `status`；界面那句话由 `chat.progress*` 这几个键说，后端只给数字与工具名。`DSH_KEEPALIVE_S=0` 时两者一起关。
+- **断流文案不许是浏览器原话**：Firefox 报 `TypeError: Error in input stream`、Chrome 报 `network error`，说的都是「我这边连接断了」。原样甩给用户会遮住最要紧的一句：这一轮在服务端往往还在跑、**已经发生的写也不会撤回**。所以界面说「浏览器把这一条流断了」+ 一句「先别重发『确认』」，原话只进 `browserDetail` 那行小字给排障看。
+- **断流以后可以取回，不必重问**：中继在页面先挂后后台陪跑最多 `DSH_CHAT_DRAIN_S` 秒把这一轮读完并落 `chat_turns` 台账；页面给「取回这一轮结果」按钮（`GET /api/chat/turns`）。取回只补不覆盖，`partial=true` 必须显示成不完整。
+- **界面报「流中断」时先看服务端那一行**：中继每一轮都落一行 `助手转发完成：… 结果=… 存档=…`。`结果=客户端先挂` = 断在浏览器/网络这一跳（页面关了、点了停止、浏览器自己掐流），`结果=助手不可达` / `上游报错` = 断在助手服务那一跳。过去这一条完全静默，只能靠猜。
 - 错误：HTTP 4xx/5xx（普通 JSON `{"detail": "..."}`）**或**流内 `data: {"error":"..."}`；两者都允许。
 - 鉴权：与现有 `/api/*` 一致（当前无鉴权，若后续加 token 走同源 cookie，不改契约）。
 
@@ -171,6 +188,16 @@ ChatSession { id; title; created_at; updated_at; task_id?; model?: string | null
 
 页头那行分开说：`/readyz` 通过只叫「服务就绪」，聊天通道接入与否是另一件事。
 
+### 4.3 `GET /api/chat/turns`（断流以后把那一轮取回来）
+
+```
+GET /api/chat/turns?session_id=<页面会话 id>&limit=5   # 1..50，默认 10，新的在前
+200 {"ok":true,"turns":[{"question","answer","reasoning","tools":[…],"usage":{…},"outcome","error","partial","elapsed_s",…}]}
+503 {"ok":false,"error":"聊天台账没启用：编排层没有可用的库"}
+```
+
+`fetchTurns()` 在台账取不到时返回 `null`（不是空数组）：界面据此说「取不回」，不能说成「服务端什么都没跑」——这两件事必须分开，跟 §4.2 里「还没探测」与「明确未启用」不能混是同一条原则。
+
 ### 后续可加（不在第一期）
 
 | 接口 | 用途 |
@@ -190,6 +217,8 @@ ChatSession { id; title; created_at; updated_at; task_id?; model?: string | null
 | 助手未启用（探测失败） | 不发请求：适配器退回 mock | 状态行 `助手未启用：{原因}（退回本地演练）`，回复第一行仍是本地演练声明 |
 | 用户点「停止生成」 | `{ stopped: true, error: "已停止生成（此前收到的正文保留）", done: true }` | 灰字「已停止生成…」，**已收到的正文保留**，消息标 `interrupted`，不用红字 |
 | 流内单条事件解析失败 | `{ error: "无法解析事件：…" }`（不结束流） | 红字，流继续 |
+| 浏览器把流掐了（`reader.read()` 抛非 abort 错） | `{ error, hint, recoverable: true, detail, done: true }` | 红字「浏览器把这一条流断了」+ 灰字「先别重发『确认』」+ 一行浏览器原话 + 「取回这一轮结果」按钮 |
+| 取回时台账不可用 / 没有记录 | 写进 `msg.hint`，按钮消失 | 明确说「取不回」，不装作「没有结果」 |
 | 正常结束 | `{ done: true }` | 「正在生成…」消失，状态点转绿 |
 
 原则：**不许静默吞错，也不许把主动停止说成故障**。mock 阶段的错误也只可能来自适配器自身。

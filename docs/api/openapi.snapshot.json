@@ -1,21 +1,79 @@
 {
   "x_api_version": "v1.0.0",
-  "generated_at": "2026-12-07T12:36:08Z",
-  "source": "code（无参数级信息，建议带 --live 再刷新）",
+  "generated_at": "2026-12-10T10:52:02Z",
+  "source": "live",
   "paths": {
-    "/api/inspections/{}": {
-      "DELETE": {
-        "params": [],
-        "body": ""
-      },
-      "PUT": {
+    "/api/bus/topology": {
+      "GET": {
         "params": [],
         "body": ""
       }
     },
-    "/api/agents/contracts": {
+    "/api/bus/queues": {
+      "GET": {
+        "params": [
+          "prefix:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/bus/queues/{}/peek": {
+      "GET": {
+        "params": [
+          "limit:query:opt",
+          "queue:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/bus/agents/{}": {
+      "PUT": {
+        "params": [
+          "dry_run:query:opt",
+          "key:path:req",
+          "recreate:query:opt"
+        ],
+        "body": "account:any,binding_key:any,dlq_binding_key:any,dlq_exchange:any,exchange:any,message_ttl_ms:any,note:any,prefetch:any,queue:any"
+      }
+    },
+    "/api/bus/changes": {
+      "GET": {
+        "params": [
+          "limit:query:opt",
+          "stage:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/jenkins/envs": {
       "GET": {
         "params": [],
+        "body": ""
+      },
+      "POST": {
+        "params": [],
+        "body": "base_url:any,name:any,token:any,user:any"
+      }
+    },
+    "/api/jenkins/envs/{}": {
+      "PUT": {
+        "params": [
+          "env_id:path:req"
+        ],
+        "body": "base_url:any,name:any,token:any,user:any"
+      },
+      "DELETE": {
+        "params": [
+          "env_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/jenkins/envs/{}/test": {
+      "POST": {
+        "params": [
+          "env_id:path:req"
+        ],
         "body": ""
       }
     },
@@ -25,207 +83,31 @@
         "body": ""
       }
     },
-    "/api/bus/changes": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/bus/queues": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/bus/queues/{}/peek": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/bus/topology": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/config": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/counters": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/daily-report": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/dispatches": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/dlq": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/inspection-executions": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/inspections": {
-      "GET": {
-        "params": [],
-        "body": ""
-      },
+    "/api/chat": {
       "POST": {
         "params": [],
-        "body": ""
+        "body": "message!:string,session_id:any,subtask_id:any"
       }
     },
-    "/api/inspections/{}/execs": {
+    "/api/chat/health": {
       "GET": {
         "params": [],
         "body": ""
       }
     },
-    "/api/jenkins/pipelines": {
+    "/api/llm/gateway/v1/models": {
       "GET": {
         "params": [],
         "body": ""
       }
     },
-    "/api/jenkins/status": {
-      "GET": {
+    "/api/llm/gateway/v1/chat/completions": {
+      "POST": {
         "params": [],
-        "body": ""
+        "body": "messages:array,model:any,stream:any"
       }
     },
-    "/api/plans": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/scans": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/scans/{}": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/scenarios": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/stats": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/tasks": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/tasks/{}": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/tasks/{}/detail": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/tasks/{}/evidence": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/tasks/{}/plan": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/tasks/{}/plan.yaml": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/tasks/{}/trace": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/totals": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/trigger/{}": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/workflows": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/workflows/active": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/workflows/drafts/{}": {
-      "GET": {
-        "params": [],
-        "body": ""
-      },
-      "PUT": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/workflows/modes": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/workflows/versions": {
+    "/api/llm/gateway/status": {
       "GET": {
         "params": [],
         "body": ""
@@ -237,44 +119,14 @@
         "body": ""
       }
     },
-    "/metrics": {
-      "GET": {
-        "params": [],
-        "body": ""
-      }
-    },
     "/readyz": {
       "GET": {
         "params": [],
         "body": ""
       }
     },
-    "/api/agents/contracts/validate": {
-      "POST": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/dev/agents/{}/send": {
-      "POST": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/inspections/{}/run": {
-      "POST": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/ops/inject": {
-      "POST": {
-        "params": [],
-        "body": ""
-      }
-    },
-    "/api/report/daily": {
-      "POST": {
+    "/metrics": {
+      "GET": {
         "params": [],
         "body": ""
       }
@@ -282,12 +134,283 @@
     "/api/scan": {
       "POST": {
         "params": [],
+        "body": "lookback:string,pipelines:any,scenario:any,wait:boolean"
+      }
+    },
+    "/api/scans": {
+      "GET": {
+        "params": [
+          "limit:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/inspections": {
+      "GET": {
+        "params": [
+          "limit:query:opt"
+        ],
+        "body": ""
+      },
+      "POST": {
+        "params": [],
+        "body": "enabled:boolean,lookback:string,name!:string,params:any,pipelines!:array,scenario:any,strategy!:string"
+      }
+    },
+    "/api/inspections/{}": {
+      "PUT": {
+        "params": [
+          "plan_id:path:req"
+        ],
+        "body": "enabled:any,lookback:any,name:any,params:any,pipelines:any,scenario:any,strategy:any"
+      },
+      "DELETE": {
+        "params": [
+          "plan_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/inspections/{}/run": {
+      "POST": {
+        "params": [
+          "plan_id:path:req",
+          "wait:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/inspections/{}/execs": {
+      "GET": {
+        "params": [
+          "limit:query:opt",
+          "plan_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/inspection-executions": {
+      "GET": {
+        "params": [
+          "limit:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/jenkins/status": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/scenarios": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/report/daily": {
+      "POST": {
+        "params": [],
+        "body": "day:any"
+      }
+    },
+    "/api/daily-report": {
+      "GET": {
+        "params": [
+          "day:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/dispatches": {
+      "GET": {
+        "params": [
+          "limit:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/trigger/{}": {
+      "GET": {
+        "params": [
+          "rand16:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/scans/{}": {
+      "GET": {
+        "params": [
+          "scan_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/jenkins/pipelines": {
+      "GET": {
+        "params": [
+          "env_id:query:opt",
+          "limit:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/jenkins/builds": {
+      "GET": {
+        "params": [
+          "env_id:query:opt",
+          "limit:query:opt",
+          "url:query:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/tasks": {
+      "GET": {
+        "params": [
+          "dispatch_task_id:query:opt",
+          "limit:query:opt",
+          "plan_source:query:opt",
+          "scan_id:query:opt",
+          "signal:query:opt",
+          "status:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/tasks/{}": {
+      "GET": {
+        "params": [
+          "task_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/tasks/{}/trace": {
+      "GET": {
+        "params": [
+          "task_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/tasks/{}/plan": {
+      "GET": {
+        "params": [
+          "task_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/tasks/{}/plan.yaml": {
+      "GET": {
+        "params": [
+          "task_id:path:req"
+        ],
         "body": ""
       }
     },
     "/api/tasks/{}/replay": {
       "POST": {
+        "params": [
+          "task_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/tasks/{}/evidence": {
+      "GET": {
+        "params": [
+          "task_id:path:req"
+        ],
+        "body": ""
+      }
+    },
+    "/api/plans": {
+      "GET": {
+        "params": [
+          "limit:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/workflows": {
+      "GET": {
         "params": [],
+        "body": ""
+      }
+    },
+    "/api/workflows/{}/run": {
+      "POST": {
+        "params": [
+          "key:path:req"
+        ],
+        "body": "build:any,from_step:any,job:any,scenario:any,signal:string,task_id:any,timeout_s:number,wait:boolean"
+      }
+    },
+    "/api/agents/contracts": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/agents/contracts/{}": {
+      "PUT": {
+        "params": [
+          "direction:path:req",
+          "mode_key:path:req"
+        ],
+        "body": "content!:object,note:any"
+      }
+    },
+    "/api/agents/contracts/validate": {
+      "POST": {
+        "params": [],
+        "body": "content!:object,direction!:string,mode_key!:string"
+      }
+    },
+    "/api/workflows/modes": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/workflows/drafts/{}": {
+      "GET": {
+        "params": [
+          "key:path:req"
+        ],
+        "body": ""
+      },
+      "PUT": {
+        "params": [
+          "key:path:req"
+        ],
+        "body": "edges!:array,nodes!:array,title:any"
+      }
+    },
+    "/api/workflows/drafts/{}/publish": {
+      "POST": {
+        "params": [
+          "key:path:req"
+        ],
+        "body": "actor:any,note:any"
+      }
+    },
+    "/api/workflows/versions": {
+      "GET": {
+        "params": [
+          "limit:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/workflows/versions/{}/activate": {
+      "POST": {
+        "params": [
+          "version:path:req"
+        ],
         "body": ""
       }
     },
@@ -297,32 +420,94 @@
         "body": ""
       }
     },
-    "/api/workflows/drafts/{}/publish": {
+    "/api/workflows/active": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/dlq": {
+      "GET": {
+        "params": [
+          "limit:query:opt"
+        ],
+        "body": ""
+      }
+    },
+    "/api/stats": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/ops/inject": {
       "POST": {
         "params": [],
+        "body": "attempt:integer,kind!:string,mode:string,publish_times:integer,stage:string,step_id:string,task_id:any"
+      }
+    },
+    "/api/dev/agents/{}/send": {
+      "POST": {
+        "params": [
+          "stage:path:req"
+        ],
+        "body": "input:any,mode!:string,scenario:any,skip_validation:boolean,task_id:any,timeout_s:any"
+      }
+    },
+    "/api/tasks/{}/detail": {
+      "GET": {
+        "params": [
+          "task_id:path:req"
+        ],
         "body": ""
       }
     },
-    "/api/workflows/versions/{}/activate": {
+    "/api/totals": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/counters": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/llm/config": {
+      "GET": {
+        "params": [
+          "agent:query:opt"
+        ],
+        "body": ""
+      },
       "POST": {
         "params": [],
-        "body": ""
+        "body": "actor:string,doc!:object,note:string"
       }
     },
-    "/api/workflows/{}/run": {
+    "/api/llm/config/probe": {
       "POST": {
         "params": [],
+        "body": "deep:boolean,doc!:object"
+      }
+    },
+    "/api/llm/config/history": {
+      "GET": {
+        "params": [
+          "limit:query:opt"
+        ],
         "body": ""
       }
     },
-    "/api/agents/contracts/{}": {
-      "PUT": {
+    "/api/llm/config/rollback": {
+      "POST": {
         "params": [],
-        "body": ""
+        "body": "actor:string,version!:string"
       }
     },
-    "/api/bus/agents/{}": {
-      "PUT": {
+    "/api/config": {
+      "GET": {
         "params": [],
         "body": ""
       }

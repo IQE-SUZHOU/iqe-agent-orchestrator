@@ -54,8 +54,12 @@ PAGE_EXEMPT = {"/", "/docs", "/openapi.json", "/redoc", "/bigscreen3d"}
 LINK_ONLY = {"/metrics"}
 
 #: 聊天页的数据依赖不走 client.ts，它有自己的适配器 api/chat.ts（SSE 要自己读流）。
-#: 所以索引表里这两行的行号只能拿 chat.ts 校验，拿 client.ts 必然对不上。
-UI_SRC_OF = {"/api/chat": "api/chat.ts", "/api/chat/health": "api/chat.ts"}
+#: 所以索引表里这几行的行号只能拿 chat.ts 校验，拿 client.ts 必然对不上。
+UI_SRC_OF = {
+    "/api/chat": "api/chat.ts",
+    "/api/chat/health": "api/chat.ts",
+    "/api/chat/turns": "api/chat.ts",
+}
 
 #: 契约已定、后端还没实现的调用。`/api/chat` 已在 chat_api.py 实现（事件流转发），
 #: 从这张表里挪出去，改由索引表 + 正文小节记账；这张表留给以后新的「先定契约后实现」。

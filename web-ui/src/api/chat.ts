@@ -39,6 +39,17 @@ export interface ChatMeta {
   new_session?: boolean;
 }
 
+/** 安静期的一口事实（中继在保活节拍上补的）。这里只收数字与名字：
+ *  「正在做什么」那句话由界面按语言说，后端不替界面写文案。 */
+export interface ChatProgress {
+  elapsed_s?: number;
+  quiet_s?: number;
+  chars?: number;
+  reasoning_chars?: number;
+  tools?: number;
+  last_tool?: string | null;
+}
+
 /** 一帧 SSE 事件的解析结果。
  *  向后兼容原则：帧里出现这里没登记的键，解析时直接忽略，不许报错、不许中断这一轮。 */
 export interface ChatDelta {
@@ -48,10 +59,18 @@ export interface ChatDelta {
   trace?: ChatTraceStep | ChatTraceStep[];
   usage?: ChatUsage;
   meta?: ChatMeta;
+  /** 安静期的进度。只在流式期间有意义：这一轮收尾时要清掉，否则界面挂着一条过期的「正在跑」。 */
+  progress?: ChatProgress;
   /** 这一轮是被停掉的（用户点「停止」/探测超时），不是故障：界面用「已中断」而不是红字错误。 */
   stopped?: boolean;
   done?: boolean;
   error?: string;
+  /** 跟在 error 后面的一句「接下来该怎么办」。 */
+  hint?: string;
+  /** 这一轮的结果可以从服务端台账取回（界面据此决定要不要给「取回」这个按钮）。 */
+  recoverable?: boolean;
+  /** 浏览器/传输层自己的原话：收着给排障看，不当成结论显示。 */
+  detail?: string;
 }
 
 export interface ChatAdapter {
@@ -258,6 +277,9 @@ function parseFrame(payload: string): ChatDelta | null {
   if (frame.done === true) delta.done = true;
   if (typeof frame.usage === "object" && frame.usage !== null) delta.usage = frame.usage as ChatUsage;
   if (typeof frame.meta === "object" && frame.meta !== null) delta.meta = frame.meta as ChatMeta;
+  if (typeof frame.status === "object" && frame.status !== null) {
+    delta.progress = frame.status as ChatProgress;
+  }
   if (frame.trace !== undefined) {
     const rawSteps: unknown[] = Array.isArray(frame.trace) ? frame.trace : [frame.trace];
     const steps = rawSteps.map(toTraceStep).filter((s): s is ChatTraceStep => s !== null);
@@ -265,6 +287,25 @@ function parseFrame(payload: string): ChatDelta | null {
     else if (steps.length > 1) delta.trace = steps;
   }
   return delta;
+}
+
+/** 断流怎么说才不骗人。
+ *
+ * 浏览器掐流的原话不可操作：Firefox 报 `TypeError: Error in input stream`，Chrome 报
+ * 「network error」——都是「我这边的连接断了」，不是「助手算错了」。把这句原话直接当错误
+ * 文案甩给用户，遮住的恰好是最要紧的一句：这一轮在服务端往往还在跑，**已经发生的写也不会
+ * 撤回**，重发一次「确认」在带写操作的轮次里是危险动作。原话收进 detail：排障要看得见，
+ * 界面上不该拿它当结论。
+ */
+function transportBreak(receivedChars: number, e: unknown): ChatDelta {
+  const err = e as { message?: unknown } | null;
+  return {
+    error: t(receivedChars > 0 ? "chat.streamBrokenAfterText" : "chat.streamBroken"),
+    hint: t("chat.streamBrokenHint"),
+    recoverable: true,
+    detail: typeof err?.message === "string" ? err.message : String(e),
+    done: true,
+  };
 }
 
 const httpAdapter: ChatAdapter = {
@@ -294,7 +335,13 @@ const httpAdapter: ChatAdapter = {
         yield { stopped: true, error: t("chat.aborted"), done: true };
         return;
       }
-      yield { error: t("chat.netError", { msg: (e as Error).message }), done: true };
+      yield {
+        error: t("chat.netError", { msg: (e as Error).message }),
+        // 请求已经发出去了：服务端可能照样跑完这一轮。同一条安全提示不能省。
+        hint: t("chat.streamBrokenHint"),
+        recoverable: true,
+        done: true,
+      };
       return;
     }
     if (!res.ok || !res.body) {
@@ -304,6 +351,9 @@ const httpAdapter: ChatAdapter = {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
+    // 已经到手多少正文：断流时要据此分清「一个字都没收到」和「收到一半」——
+    // 这两件事对用户的下一步完全不同（后者通常不必重问）。
+    let receivedChars = 0;
     while (true) {
       // 用户点了「停止」：abort 会让正在等待的 reader.read() 抛 AbortError，
       // 这里先自己判一次，好让「已停止」这条路径不依赖异常控制流。
@@ -322,7 +372,7 @@ const httpAdapter: ChatAdapter = {
         if (signal?.aborted || isAbort(e)) {
           yield { stopped: true, error: t("chat.aborted"), done: true };
         } else {
-          yield { error: t("chat.streamBroken", { msg: (e as Error).message }), done: true };
+          yield transportBreak(receivedChars, e);
         }
         return;
       }
@@ -340,6 +390,7 @@ const httpAdapter: ChatAdapter = {
             yield { error: t("chat.parseError", { payload: payload.slice(0, 80) }) };
             continue;
           }
+          if (delta.text) receivedChars += delta.text.length;
           yield delta;
         }
       }
@@ -349,7 +400,10 @@ const httpAdapter: ChatAdapter = {
     for (const line of buf.trim().split("\n")) {
       if (!line.startsWith("data:")) continue;
       const delta = parseFrame(line.slice(5).trim());
-      if (delta) yield delta;
+      if (delta) {
+        if (delta.text) receivedChars += delta.text.length;
+        yield delta;
+      }
     }
     yield { done: true };
   },
@@ -366,4 +420,48 @@ export const chatAdapter: ChatAdapter =
 export function activeAdapter(): ChatAdapter {
   if (chatAdapter.id === "mock") return mockAdapter;
   return assistantEnabled.value === false ? mockAdapter : httpAdapter;
+}
+
+/** 服务端台账里的一轮（`GET /api/chat/turns`），字段与 `chat_turns` 表一一对应。 */
+export interface ChatTurnRecord {
+  question: string;
+  answer: string | null;
+  reasoning: string | null;
+  tools: string[];
+  usage: ChatUsage | Record<string, never>;
+  model: string | null;
+  provider: string | null;
+  outcome: string;
+  error: string | null;
+  frames: number;
+  keepalives: number;
+  first_frame_ms: number | null;
+  elapsed_s: number | null;
+  /** 上游没说完就被截断：这条答案不完整，界面上不许装作完整。 */
+  partial: boolean;
+  created_at: string;
+}
+
+/** 把这一会话在服务端跑过的轮次捞回来。
+ *
+ * 断流以后这一条是救命用的：浏览器报「流中断」时，那一轮往往已经跑完、写也落了。
+ * 「取回」比「重问一遍」安全——重问在带写操作的轮次里可能就是再触发一次。
+ * 返回 null 表示台账取不到（没库、表没建、请求失败）：界面据此说「取不回」，
+ * 不能说成「服务端什么都没跑」。
+ */
+export async function fetchTurns(sessionId: string, limit = 5): Promise<ChatTurnRecord[] | null> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/chat/turns?session_id=${encodeURIComponent(sessionId)}&limit=${limit}`);
+  } catch {
+    return null;
+  }
+  let body: { ok?: boolean; turns?: unknown };
+  try {
+    body = (await res.json()) as { ok?: boolean; turns?: unknown };
+  } catch {
+    return null;
+  }
+  if (res.status !== 200 || body.ok !== true || !Array.isArray(body.turns)) return null;
+  return body.turns as ChatTurnRecord[];
 }

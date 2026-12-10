@@ -50,7 +50,41 @@ const dict = {
     en: "HTTP {status} (is /api/chat implemented?)",
   },
   "chat.parseError": { zh: "无法解析事件：{payload}", en: "Cannot parse event: {payload}" },
-  "chat.streamBroken": { zh: "流中断：{msg}", en: "Stream broken: {msg}" },
+  /* ---- 断流：浏览器掐了这条流，不等于助手算错了 ----
+     旧文案是「流中断：{浏览器原话}」。那句原话不可操作（Firefox 是 "Error in input stream"，
+     Chrome 是 network error），而且它遮住最要紧的一句：这一轮在服务端往往还在跑、写也已经落了。
+     所以这里给的是「发生了什么 + 下一步该干什么」，原话另收在浏览器说那一行里给排障看。 */
+  "chat.streamBroken": {
+    zh: "浏览器把这一条流断了（连接中断，一个字都还没到）",
+    en: "The browser cut this stream (connection interrupted; nothing arrived yet)",
+  },
+  "chat.streamBrokenAfterText": {
+    zh: "浏览器把这一条流断了：已经收到的部分留在上面",
+    en: "The browser cut this stream; what already arrived is kept above",
+  },
+  "chat.streamBrokenHint": {
+    zh: "这一轮在服务端可能已经跑完、写也可能已经生效——先别重发「确认」。可以先取回这一轮结果，或去任务台账确认是否已生效。",
+    en: "This turn may have finished server-side, and its writes may already have landed — do not re-send the confirmation. Recover this turn's result, or check the task ledger.",
+  },
+  "chat.browserSaid": { zh: "浏览器说：{msg}", en: "The browser said: {msg}" },
+  "chat.recover": { zh: "取回这一轮结果", en: "Recover this turn's result" },
+  "chat.recovering": { zh: "正在取回…", en: "Recovering…" },
+  "chat.recovered": {
+    zh: "已从服务端取回这一轮结果（此前那条「流中断」不是失败）",
+    en: "Recovered this turn's result from the server (the earlier “stream broken” was not a failure)",
+  },
+  "chat.recoveredPartial": {
+    zh: "已取回，但服务端那一轮也没跑完：这条结果不完整",
+    en: "Recovered, but the server hadn’t finished that turn either: this result is partial",
+  },
+  "chat.recoverUnavailable": {
+    zh: "取不回：编排层没有可用的聊天台账（不是「助手什么都没跑」）",
+    en: "Cannot recover: the orchestrator has no chat ledger available (that is not “the assistant did nothing”)",
+  },
+  "chat.recoverEmpty": {
+    zh: "取不回：台账里这一会话还没有记录",
+    en: "Cannot recover: this session has no record in the ledger yet",
+  },
   /* 用户主动停止：语义是「这一轮不完整」，不是故障，所以不许复用「网络错误」那套文案。 */
   "chat.aborted": {
     zh: "已停止生成（此前收到的正文保留）",
@@ -165,7 +199,29 @@ const dict = {
     en: "{name} is no longer in the model pool (disabled or removed). This turn will fail — pick Published default, or another entry.",
   },
 
-  /* ---- 思考块（reasoning + 工具调用）：折叠在正文上方 ---- */
+  /* ---- 思考块（reasoning + 工具调用）：折叠在正文上方 ----
+     思考链不进正文：推理不是结论，混进正文会让用户把猜测当事实。所以它有自己的折叠块。 */
+  "chat.thinkTitle": {
+    zh: "思考 · 这一轮跑了 {steps} 次外部调用",
+    en: "Thinking · {steps} external calls in this turn",
+  },
+  "chat.thinkTitleNoTools": {
+    zh: "思考 · 这一轮没有外部调用",
+    en: "Thinking · no external calls in this turn",
+  },
+  /* 安静期的进度：只有 `: ping` 的时候，界面看起来和断流一模一样——这句话就是来补这个区别的 */
+  "chat.progressRunning": {
+    zh: "正在跑 {tool}…已 {elapsed} 秒",
+    en: "Running {tool}… {elapsed}s in",
+  },
+  "chat.progressThinking": {
+    zh: "助手在想…已 {elapsed} 秒（思考 {thoughts} 字）",
+    en: "The assistant is thinking… {elapsed}s in ({thoughts} chars of reasoning)",
+  },
+  "chat.progressWaiting": {
+    zh: "还在等助手出声…已 {elapsed} 秒",
+    en: "Still waiting for the assistant to speak… {elapsed}s in",
+  },
 
   "chat.placeholder": {
     zh: "描述要排查的问题，或粘贴异常线索…",

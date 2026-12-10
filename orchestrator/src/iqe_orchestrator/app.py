@@ -229,6 +229,8 @@ async def lifespan(app: FastAPI):
     RT.db = await DB.create()
     await RT.db.init_schema()
     await ensure_ready(RT.db)
+    # 聊天台账（chat_turns）：断流以后页面能问「这一轮服务端到底跑出了什么」。没库时自动降级。
+    chat_api.configure(RT.db)
     # 节点配置世代：库里 published 的那一版换掉镜像内基线（PG 不可用则退回基线并标 degraded）。
     RT.nodes_config = await hotreload.startup(RT.db)
     # LLM 配置世代：库里有就换上指针，没有就空着（agent 沿用环境变量，推送是增益不是依赖）。

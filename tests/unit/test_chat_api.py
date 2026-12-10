@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime, UTC
 from typing import Any
 
 import httpx
@@ -494,8 +495,13 @@ def _completion_notes(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if "助手转发完成" in r.getMessage()]
 
 
-def test_上游安静时中继补保活注释帧(monkeypatch) -> None:
-    """等的时候不许零字节：页面据此分得清「在等」和「断了」，按空闲断流的中间层也不会误杀。"""
+def test_上游安静时中继补保活注释帧与状态帧(monkeypatch) -> None:
+    """等的时候不许零字节，也不许只给「看不见」的字节。
+
+    注释帧（``: ping``）管的是「中间层与浏览器不掐流」，但它对页面**不可见**：一段只有注释帧的
+    安静期，在界面上和断流长得一模一样——线上那条被读成失败的「流中断」就是这么来的。所以安静期
+    还要补一条能读的状态帧：已经等了多久、正在跑第几个工具。
+    """
     frames = [
         _ev("meta", {"session_id": "s1", "provider": "local", "model": "qwen-x"}),
         _ev("delta", {"text": "今天跑了 12 条"}),
@@ -506,10 +512,17 @@ def test_上游安静时中继补保活注释帧(monkeypatch) -> None:
 
     assert ": ping" in body.splitlines(), "上游安静 0.3 秒，中继一行保活都没补"
 
-    # 保活只走注释行，不许变成帧、不许改数据帧的顺序与内容
+    # 注释帧仍然只许是注释行，不许夹带别的东西
     assert all(line == ": ping" for line in body.splitlines() if line.startswith(":")), "注释行长出了别的东西"
-    kinds = [next(iter(f)) if isinstance(f, dict) else f for f in _frames(body)]
-    assert kinds == ["meta", "text", "done", "[DONE]"]
+
+    payloads = _frames(body)
+    kinds = [next(iter(f)) if isinstance(f, dict) else f for f in payloads]
+    statuses = [f["status"] for f in payloads if isinstance(f, dict) and "status" in f]
+    assert statuses, "安静期一条状态帧都没有：页面只能看见「没动静」"
+    for s in statuses:
+        assert s["quiet_s"] >= 0.05 and s["elapsed_s"] >= 0.05, s
+    # 状态帧是**加**进来的：不许把 meta/正文/收尾的顺序与内容改掉
+    assert [k for k in kinds if k != "status"] == ["meta", "text", "done", "[DONE]"]
 
 
 def test_保活帧可以被关掉(monkeypatch) -> None:
@@ -577,3 +590,167 @@ def test_没配助手也要留下一行记账(monkeypatch, caplog) -> None:
     assert any(isinstance(f, dict) and "未启用" in f["error"] for f in got)
     notes = _completion_notes(caplog)
     assert len(notes) == 1 and "结果=未配置助手" in notes[0], notes
+
+
+# --------------------------------------------------------------------------- 聊天台账（断流不等于丢答案）
+
+
+class _FakeConn:
+    """只装 chat_api 用到的那一小口：execute 记账、fetch 返回预置行。"""
+
+    def __init__(self, db: _FakeDB) -> None:
+        self.db = db
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        self.db.inserts.append(args)
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.db.queries.append(args)
+        return self.db.rows
+
+
+class _FakeDB:
+    """假库：`pool.acquire()` 是异步上下文管理器，形状与 asyncpg 一致。"""
+
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+        self.inserts: list[tuple[Any, ...]] = []
+        self.queries: list[tuple[Any, ...]] = []
+        self.rows = rows or []
+        outer = self
+
+        class _Pool:
+            def acquire(self):
+                conn = _FakeConn(outer)
+
+                class _Ctx:
+                    async def __aenter__(s) -> _FakeConn:
+                        return conn
+
+                    async def __aexit__(s, *exc: Any) -> bool:
+                        return False
+
+                return _Ctx()
+
+        self.pool = _Pool()
+
+
+def _turn(**kw: Any) -> chat_api._TurnLog:
+    return chat_api._TurnLog(**kw)
+
+
+def test_客户端先挂时中继陪跑把这一轮读完并存档(monkeypatch) -> None:
+    """这一条钉的是线上真实形状：浏览器 29.7 秒时掐流，助手那一轮 2.2 秒以后才把巡检跑出来。
+
+    中继当时撒手了，于是「已落库、不会重试」那句结论只活在服务端，页面上只剩一条看着像失败的
+    「流中断」。陪跑把上游读完并落台账，页面才有得问。
+    """
+    db = _FakeDB()
+    monkeypatch.setattr(chat_api, "_db", db)
+
+    async def run() -> tuple[chat_api._TurnLog, Any]:
+        queue: asyncio.Queue[chat_api._QueueItem] = asyncio.Queue()
+        for ev, data in [
+            ("meta", {"session_id": "s42", "provider": "iqe-llm", "model": "iqe-active"}),
+            ("tool", {"name": "web_fetch"}),
+            ("delta", {"text": "巡检 test 已触发"}),
+            ("done", {"answer": "巡检 test 已触发"}),
+        ]:
+            await queue.put(("event", ev, data))
+        await queue.put(("end", None, None))
+        turn = _turn(session_id=None, question="确认")
+        turn.outcome = "客户端先挂"
+        pump = asyncio.create_task(asyncio.sleep(30))  # 假装上游任务还在跑
+        await chat_api._drain_after_client_gone(queue, turn, pump, 5.0)
+        return turn, pump
+
+    turn, pump = asyncio.run(run())
+    assert turn.finished is True and turn.answer() == "巡检 test 已触发", turn
+    assert turn.tools == ["web_fetch"], "工具跑过却没记账，页面上就看不出这一轮动过手"
+    assert turn.session_id == "s42", "页面没给会话 id 时，meta 里那个要补上，否则取不回"
+    assert pump.cancelled(), "陪跑收尾必须把上游任务收掉，不许留着占助手唯一的并发槽"
+
+    assert len(db.inserts) == 1, "客户端先挂的一轮没落台账"
+    args = db.inserts[0]
+    assert args[0] == "s42" and args[2] == "巡检 test 已触发" and args[8] == "客户端先挂", args
+    assert args[14] is False, "上游说完了：这条存档是完整的"
+
+
+def test_陪跑有上限并承认存档不完整(monkeypatch) -> None:
+    """陪跑占的是助手侧唯一的并发槽：没有上限就等于让下一个问的人无限等。到点要老实说「不完整」。"""
+    db = _FakeDB()
+    monkeypatch.setattr(chat_api, "_db", db)
+
+    async def run() -> chat_api._TurnLog:
+        queue: asyncio.Queue[chat_api._QueueItem] = asyncio.Queue()  # 上游一直不给东西
+        turn = _turn(session_id="s43", question="确认，继续")
+        turn.outcome = "客户端先挂"
+        pump = asyncio.create_task(asyncio.sleep(30))
+        await chat_api._drain_after_client_gone(queue, turn, pump, 0.3)
+        return turn
+
+    turn = asyncio.run(run())
+    assert turn.finished is False
+    assert "陪跑" in (turn.error or "") and "0.3" in (turn.error or ""), turn.error
+    assert db.inserts and db.inserts[0][14] is True, "不完整却标成完整：台账就成了骗人的东西"
+
+
+def test_一个字都没收到的轮次不进台账(monkeypatch) -> None:
+    """台账不是流水账：没有答案也没有失败话的记录只会让「取回」吐出一条空气泡。"""
+    db = _FakeDB()
+    monkeypatch.setattr(chat_api, "_db", db)
+    turn = _turn(session_id="s44", question="你好")
+    asyncio.run(chat_api._persist_turn(turn))
+    assert db.inserts == [], db.inserts
+
+
+def test_没有库时取回接口明说不支持(monkeypatch) -> None:
+    """「没台账」与「这一会话没有历史」是两件事，混在一起就会让人以为助手什么都没干。"""
+    monkeypatch.setattr(chat_api, "_db", None)
+    client = _make_client(monkeypatch, _handler_of([]))
+    r = client.get("/api/chat/turns?session_id=s1")
+    assert r.status_code == 503
+    assert "台账" in r.json()["error"], r.json()
+
+
+def test_断流以后能按会话取回那一轮(monkeypatch) -> None:
+    """取回的价值全在这一步：页面能把「看着像失败」的那一轮落成一条可读的结果。"""
+    rows = [
+        {
+            "session_id": "s1",
+            "question": "确认",
+            "answer": "巡检 test 已触发并跑完",
+            "reasoning": "先只读确认，再写",
+            "tools": '["web_fetch", "web_fetch"]',  # asyncpg 的 jsonb 回的是字符串
+            "usage": '{"input_tokens": 1200, "output_tokens": 80}',
+            "model": "iqe-active",
+            "provider": "iqe-llm",
+            "outcome": "客户端先挂",
+            "error": None,
+            "frames": 1,
+            "keepalives": 5,
+            "first_frame_ms": 26,
+            "elapsed_s": 29.7,
+            "partial": False,
+            "created_at": datetime.now(UTC),
+        }
+    ]
+    monkeypatch.setattr(chat_api, "_db", _FakeDB(rows))
+    client = _make_client(monkeypatch, _handler_of([]))
+    r = client.get("/api/chat/turns?session_id=s1&limit=5")
+    assert r.status_code == 200 and r.json()["ok"] is True
+    turn = r.json()["turns"][0]
+    assert turn["answer"] == "巡检 test 已触发并跑完" and turn["outcome"] == "客户端先挂"
+    assert turn["tools"] == ["web_fetch", "web_fetch"], "jsonb 没解回结构：页面得自己猜类型"
+    assert turn["usage"] == {"input_tokens": 1200, "output_tokens": 80}
+    assert turn["partial"] is False and turn["elapsed_s"] == 29.7
+
+
+def test_增量没推出来时全文只补一帧正文(monkeypatch) -> None:
+    """模型有时只在本地产出全文：补帧是必要的，但补在已经有增量之后就是重复答案。"""
+    turn = _turn(session_id="s45", question="讲一下")
+    chat_api._absorb(turn, "delta", {"text": "前半"})
+    chat_api._absorb(turn, "done", {"answer": "前半后半"})
+    assert turn.answer() == "前半", "有增量时全文不该再并进正文"
+    turn2 = _turn(session_id="s46", question="讲一下")
+    chat_api._absorb(turn2, "done", {"answer": "整段答案"})
+    assert turn2.answer() == "整段答案", "没有增量时全文必须算进来，否则台账是空的"

@@ -4,8 +4,10 @@ import {
   assistantEnabled,
   assistantError,
   assistantModel,
+  fetchTurns,
   probeAssistant,
   type ChatContext,
+  type ChatProgress,
   type ChatTraceStep,
   type ChatUsage,
 } from "../api/chat";
@@ -29,6 +31,16 @@ export interface ChatMessage {
   model?: string;
   /** 这一轮被用户停掉了：正文保留，但必须标明不完整（不是红字故障） */
   interrupted?: boolean;
+  /** 安静期的进度（正在跑第几个工具、已等多久）。只在流式期间有意义。 */
+  progress?: ChatProgress;
+  /** 跟在 error 后面的一句「接下来该怎么办」 */
+  hint?: string;
+  /** 这一轮的结果可以从服务端台账取回 */
+  recoverable?: boolean;
+  /** 已经取回过：界面上不再给「取回」按钮 */
+  recovered?: boolean;
+  /** 浏览器/传输层的原话（Firefox 的 "Error in input stream" 这类）。只给排障看，不当结论。 */
+  browserDetail?: string;
   /** 服务端把上下文重开了：此前的结论只存在于本地这份会话历史里 */
   contextReset?: boolean;
   /** 这一轮的 token 用量与耗时（usage 帧） */
@@ -245,6 +257,10 @@ async function send(input: string, taskId?: string | null): Promise<void> {
         live.trace = [...(live.trace ?? []), ...steps];
       }
       if (delta.usage) live.usage = delta.usage;
+      if (delta.progress) live.progress = delta.progress;
+      if (delta.hint) live.hint = delta.hint;
+      if (delta.recoverable) live.recoverable = true;
+      if (delta.detail) live.browserDetail = delta.detail;
       if (delta.meta) {
         if (typeof delta.meta.model === "string") live.model = delta.meta.model;
         if (delta.meta.new_session === true && hadHistory) live.contextReset = true;
@@ -259,6 +275,8 @@ async function send(input: string, taskId?: string | null): Promise<void> {
     live.error = ac.signal.aborted ? t("chat.aborted") : (e as Error).message;
   } finally {
     live.streaming = false;
+    // 进度只在这一轮流着的时候有意义：留下来就是一条过期的「正在跑」
+    live.progress = undefined;
     if (ac.signal.aborted) live.interrupted = true;
     currentAbort = null;
     aborting.value = false;
@@ -273,6 +291,51 @@ function stop(): void {
   if (!currentAbort || aborting.value) return;
   aborting.value = true;
   currentAbort.abort();
+}
+
+/** 把断流那一轮在服务端跑出来的结果取回页面。
+ *
+ * 为什么值得专门做这一件事：浏览器掐流时那一轮往往照样跑完（写也落了），页面上却只剩
+ * 一条看着像失败的「流中断」。这时用户最自然的动作是重发一遍「确认」——在带写操作的
+ * 轮次里那就是再触发一次。取回是那条路的替代。
+ * 只补不覆盖：已经流到的正文不动，缺的补上；取回成功就把红字换成一句「已取回」。
+ * 服务端明确取不到时不装作「没有结果」，说的是「取不回」。
+ */
+async function recoverTurn(sessionId: string, messageId: string): Promise<boolean> {
+  const s = sessions.value.find((x) => x.id === sessionId);
+  if (!s) return false;
+  const msg = s.messages.find((m) => m.id === messageId);
+  if (!msg) return false;
+
+  const turns = await fetchTurns(sessionId, 10);
+  if (turns === null) {
+    msg.hint = t("chat.recoverUnavailable");
+    msg.recoverable = false;
+    return false;
+  }
+  // 认「问的是同一句话」的那一条，而不是「最近的一条」：断流以后用户可能又问了一轮，
+  // 拿最近那条盖到这一条气泡上，就是把别人的答案塞进这里。
+  // 服务端存档的问题可能带任务后缀（绑定子任务时中继会追加一句），所以用前缀判。
+  const asked = s.messages.slice(0, s.messages.indexOf(msg)).reverse().find((m) => m.role === "user")?.text ?? "";
+  const turn = turns.find((x) => asked !== "" && x.question.startsWith(asked)) ?? (asked === "" ? turns[0] : undefined);
+  if (!turn) {
+    msg.hint = t("chat.recoverEmpty");
+    msg.recoverable = false;
+    return false;
+  }
+  if (!msg.text && turn.answer) msg.text = turn.answer;
+  if (!msg.reasoning && turn.reasoning) msg.reasoning = turn.reasoning;
+  if (!msg.model && turn.model) msg.model = turn.model;
+  if (turn.usage && Object.keys(turn.usage).length > 0) msg.usage = turn.usage as ChatUsage;
+  // 服务端把这一轮说完了：那条「流中断」就不该继续挂着当失败
+  msg.error = turn.partial || !turn.answer ? turn.error ?? undefined : undefined;
+  msg.recovered = true;
+  msg.recoverable = false;
+  msg.progress = undefined;
+  msg.hint = turn.partial ? t("chat.recoveredPartial") : t("chat.recovered");
+  s.updated_at = new Date().toISOString();
+  flushChatSessions();
+  return true;
 }
 
 export function useChat() {
@@ -295,6 +358,7 @@ export function useChat() {
     remove,
     send,
     stop,
+    recoverTurn,
     flushChatSessions,
   };
 }
