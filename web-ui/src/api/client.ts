@@ -100,6 +100,9 @@ export const api = {
   /** 带 env_id 时用该环境的库内凭据拉 job 树；不带保持旧行为（全局 env 凭据） */
   jenkinsPipelines: (limit = 300, envId?: string | null) =>
     request<T.JenkinsPipelines>(`/api/jenkins/pipelines${q({ limit, env_id: envId ?? undefined })}`),
+  /** triager 刷新构建号：手填 job 地址 → 最近构建倒序；失败也回 200（ok=false） */
+  jenkinsBuilds: (url: string, envId?: string | null) =>
+    request<T.JenkinsBuilds>(`/api/jenkins/builds${q({ url, env_id: envId ?? undefined })}`),
 
   /* Jenkins 环境（巡检三层的第一层，见 orchestrator jenkins_env_api.py）。 */
   jenkinsEnvs: () => request<{ items: T.JenkinsEnv[] }>("/api/jenkins/envs"),

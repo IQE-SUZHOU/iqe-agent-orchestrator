@@ -18,6 +18,7 @@ import type {
   JenkinsEnvTestResult,
   JenkinsStatus,
   JenkinsPipelines,
+  JenkinsBuilds,
     Scan,
     ScanCounts,
   ScanResult,
@@ -165,6 +166,14 @@ watch(fKind, (k) => {
   if (k === "classic") fBuild.value = {};
 });
 
+/* triager 专用：手填一个 job 地址 + 构建号（可下拉选、允许直接输入）+ 刷新按钮。
+ * 刷新 = 拿填的地址调 GET /api/jenkins/builds，倒序拉最近构建，默认展示最新一个。 */
+const fTriagerUrl = ref("");
+const fTriagerBuild = ref("");
+const triagerBuilds = ref<JenkinsBuilds["builds"]>([]);
+const buildsLoading = ref(false);
+const buildsNote = ref<{ ok: boolean; text: string } | null>(null);
+
 const selectedPipelines = computed(() => {
   const manual = fManual.value
     .split(",")
@@ -206,34 +215,46 @@ function openCreate() {
   fLookback.value = "24h";
   fEnabled.value = true;
   fKind.value = "classic";
+  fTriagerUrl.value = "";
+  fTriagerBuild.value = "";
+  triagerBuilds.value = [];
+  buildsNote.value = null;
   formOpen.value = true;
 }
 
 function openEdit(p: InspectionPlan) {
   editingId.value = p.plan_id;
   fName.value = p.name;
-  fKind.value = p.watched ? "triager" : "classic";
-  // 条目形状 {url, build?, env_id?}：带环境的还原成芯片名（重新按环境解析地址），
-  // 手填 URL 的进手填框；build 回填到对应行的构建号输入。
   fEnvId.value = null;
-  const names: string[] = [];
-  const manuals: string[] = [];
-  const builds: Record<string, string> = {};
-  for (const it of p.pipelines) {
-    const url = it.url ?? "";
-    if (it.env_id) {
-      fEnvId.value = fEnvId.value ?? it.env_id;
-      const name = jobPathFromUrl(url);
-      names.push(name);
-      if (it.build != null) builds[name] = String(it.build);
-    } else {
-      manuals.push(url);
-      if (it.build != null) builds[url] = String(it.build);
+  if (p.watched) {
+    // triager（盯构建）：一条地址 + 构建号回填到简化输入，不进芯片多选
+    fKind.value = "triager";
+    const it = p.pipelines[0];
+    fTriagerUrl.value = it?.url ?? "";
+    fTriagerBuild.value = it && it.build != null ? String(it.build) : "";
+    fPipelines.value = [];
+    fManual.value = "";
+    fBuild.value = {};
+    triagerBuilds.value = [];
+    buildsNote.value = null;
+  } else {
+    // 传统：条目 {url, env_id?}——带环境的还原成芯片名（重新按环境解析地址），手填 URL 进手填框
+    fKind.value = "classic";
+    const names: string[] = [];
+    const manuals: string[] = [];
+    for (const it of p.pipelines) {
+      const url = it.url ?? "";
+      if (it.env_id) {
+        fEnvId.value = fEnvId.value ?? it.env_id;
+        names.push(jobPathFromUrl(url));
+      } else {
+        manuals.push(url);
+      }
     }
+    fPipelines.value = names;
+    fManual.value = manuals.join(", ");
+    fBuild.value = {};
   }
-  fPipelines.value = names;
-  fManual.value = manuals.join(", ");
-  fBuild.value = builds;
   fStrategy.value = (STRATEGY_LABELS.some((s) => s.value === p.strategy)
     ? p.strategy
     : "interval") as InspectionStrategy;
@@ -493,46 +514,89 @@ watch(fEnvId, () => {
   void loadPipelines();
 });
 
-/** 保存形状：条目 {url, build?, env_id?}，url 必须有（手填 URL 原样；名字按环境/Jenkins 清单解析）。
- *  类型分类在表单侧收敛：传统 = 全部条目 build 留空（窗口扫描，可多条）；
- *  triager = 恰好 1 条地址且构建号必填（数字/watch；"auto"=盯最新）。
+/** 保存形状：条目 {url, build?, env_id?}，url 必须有。两类表单分别产出：
+ *  传统 = 芯片/手填多条地址，全部 build=null（窗口扫描）；
+ *  triager = 单个手填地址 + 必填构建号（数字或 auto）。
  *  后端仍按 build 有无分流（parse_plan_entry 兜底 422）。 */
+function buildTriagerItem(
+  raw: string,
+  token: string,
+  problems: string[],
+): InspectionPipelineItem | null {
+  const url = raw.trim();
+  if (!/^https?:\/\//i.test(url)) {
+    problems.push(t("scans.urlRequired"));
+    return null;
+  }
+  const bt = token.trim();
+  if (!bt) {
+    problems.push(t("scans.triagerNeedBuild"));
+    return null;
+  }
+  let build: number | "auto";
+  if (/^auto$/i.test(bt)) build = "auto";
+  else if (/^\d+$/.test(bt) && Number(bt) >= 1) build = Number(bt);
+  else {
+    problems.push(t("scans.badBuildToken", { name: url, token: bt }));
+    return null;
+  }
+  return { url, build };
+}
+
 const planEntryDraft = computed<{ items: InspectionPipelineItem[]; problems: string[] }>(() => {
-  const items: InspectionPipelineItem[] = [];
   const problems: string[] = [];
+  const items: InspectionPipelineItem[] = [];
+
+  if (fKind.value === "triager") {
+    const it = buildTriagerItem(fTriagerUrl.value, fTriagerBuild.value, problems);
+    if (it) items.push(it);
+    return { items, problems: Array.from(new Set(problems)) };
+  }
+
   const seen = new Set<string>();
-  let watchCount = 0;
-  const kind = fKind.value;
   for (const name of selectedPipelines.value) {
     const url = resolveUrl(name, fEnvId.value, pipelines.value);
     if (!url) {
       problems.push(t("scans.unresolvedUrl", { name }));
       continue;
     }
-    let build: number | "auto" | undefined;
-    const token = (fBuild.value[name] ?? "").trim();
-    if (kind === "triager") {
-      if (!token) {
-        problems.push(t("scans.needBuildToken", { name }));
-        continue;
-      }
-      if (/^auto$/i.test(token)) build = "auto";
-      else if (/^\d+$/.test(token) && Number(token) >= 1) build = Number(token);
-      else {
-        problems.push(t("scans.badBuildToken", { name, token }));
-        continue;
-      }
-      watchCount += 1;
-    }
     if (seen.has(url)) continue;
     seen.add(url);
-    const item: InspectionPipelineItem = { url, build: build ?? null };
+    const item: InspectionPipelineItem = { url, build: null };
     if (fEnvId.value) item.env_id = fEnvId.value;
     items.push(item);
   }
-  if (watchCount && items.length > 1) problems.push(t("scans.watchExclusive"));
   return { items, problems: Array.from(new Set(problems)) };
 });
+
+/** triager 刷新：拿用户填的地址去拉最近构建，成功就把最新一个填进构建号。 */
+async function refreshTriagerBuilds() {
+  if (buildsLoading.value) return;
+  const url = fTriagerUrl.value.trim();
+  if (!/^https?:\/\//i.test(url)) {
+    buildsNote.value = { ok: false, text: t("scans.urlRequired") };
+    return;
+  }
+  buildsLoading.value = true;
+  try {
+    const r = await api.jenkinsBuilds(url, fEnvId.value);
+    triagerBuilds.value = r.builds ?? [];
+    if (!r.ok) {
+      buildsNote.value = { ok: false, text: r.error ?? t("scans.buildsErr") };
+    } else if (!triagerBuilds.value.length) {
+      buildsNote.value = { ok: false, text: t("scans.buildsEmpty") };
+    } else {
+      const latest = triagerBuilds.value[0];
+      fTriagerBuild.value = String(latest.number);
+      buildsNote.value = { ok: true, text: t("scans.buildsOk", { n: triagerBuilds.value.length }) };
+    }
+  } catch (e) {
+    triagerBuilds.value = [];
+    buildsNote.value = { ok: false, text: (e as Error).message };
+  } finally {
+    buildsLoading.value = false;
+  }
+}
 
 async function savePlan() {
   if (saving.value) return;
@@ -761,9 +825,16 @@ onBeforeUnmount(() => {
       {{ t("scans.schedulerOff") }}
     </p>
 
-    <!-- 新建 / 编辑表单：无底色，只用留白分组（§2.4） -->
-    <section v-if="formOpen" class="form">
-      <SectionHeader :title="editingId ? t('scans.editPlan') : t('scans.newPlan')" />
+    <!-- 新建 / 编辑：弹出层（点遮罩或「取消」关闭），页面其余部分不动 -->
+    <div v-if="formOpen" class="modal-mask" @click.self="closeForm">
+    <section class="form modal" role="dialog" aria-modal="true"
+      :aria-label="editingId ? t('scans.editPlan') : t('scans.newPlan')">
+      <header class="modal-head">
+        <SectionHeader :title="editingId ? t('scans.editPlan') : t('scans.newPlan')" />
+        <button class="icon-btn" type="button" :aria-label="t('common.close')" @click="closeForm">
+          <Icon name="close" :size="16" />
+        </button>
+      </header>
 
       <div class="field">
         <span class="field-label">{{ t("scans.name") }}</span>
@@ -796,6 +867,8 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
+      <!-- ① Jenkins 环境 + ② pipeline 多选：仅传统巡检（triager 用下面的一行式简化区） -->
+      <template v-if="fKind === 'classic'">
       <!-- ① Jenkins 环境：下拉选已有 + 内联新建子表单 + 连通性测试（三层的第一层） -->
       <div class="field column">
         <span class="field-label">{{ t("scans.jenkinsEnv") }}</span>
@@ -881,20 +954,40 @@ onBeforeUnmount(() => {
               <span class="addr mono" :class="{ bad: !pipelineAddress(name) }">
                 {{ pipelineAddress(name) || t("scans.unresolvedShort") }}
               </span>
-              <input
-                v-if="fKind === 'triager'"
-                v-model="fBuild[name]"
-                class="input build"
-                :placeholder="t('scans.buildPlaceholder')"
-                maxlength="12"
-              />
             </li>
           </ul>
-          <span v-if="fKind === 'triager'" class="field-note">{{ t("scans.watchNote") }}</span>
           <p v-if="planEntryDraft.problems.length" class="build-err">
             {{ planEntryDraft.problems.join(", ") }}
           </p>
         </div>
+      </div>
+      </template>
+
+      <!-- triager：一个地址输入框 + 构建号（输入框带下拉、允许直接输入）+ 刷新按钮 -->
+      <div v-if="fKind === 'triager'" class="field column">
+        <span class="field-label">{{ t("scans.triagerUrl") }}</span>
+        <input v-model="fTriagerUrl" class="input wide" :placeholder="t('scans.triagerUrlPlaceholder')" />
+        <div class="build-pick">
+          <input
+            v-model="fTriagerBuild"
+            class="input build"
+            :placeholder="t('scans.triagerBuildPlaceholder')"
+            list="triager-build-list"
+            maxlength="12"
+          />
+          <datalist id="triager-build-list">
+            <option v-for="b in triagerBuilds" :key="b.number" :value="String(b.number)" />
+          </datalist>
+          <button class="btn-secondary" type="button" :disabled="buildsLoading" @click="refreshTriagerBuilds">
+            {{ buildsLoading ? t("scans.buildsLoading") : t("scans.buildsRefresh") }}
+          </button>
+        </div>
+        <p v-if="buildsNote" :class="buildsNote.ok ? 'field-note' : 'build-err'">
+          {{ buildsNote.text }}
+        </p>
+        <p v-if="planEntryDraft.problems.length" class="build-err">
+          {{ planEntryDraft.problems.join(", ") }}
+        </p>
       </div>
 
       <div class="field">
@@ -955,7 +1048,7 @@ onBeforeUnmount(() => {
         <span class="field-note">{{ t("scans.onceNote") }}</span>
       </div>
 
-      <div class="field">
+      <div v-if="fKind === 'classic'" class="field">
         <span class="field-label">{{ t("scans.lookback") }}</span>
         <div class="chips">
           <button
@@ -987,6 +1080,7 @@ onBeforeUnmount(() => {
         <button class="btn-secondary" type="button" @click="closeForm">{{ t("common.cancel") }}</button>
       </div>
     </section>
+    </div>
 
     <!-- 计划列表 -->
     <SectionHeader :title="t('scans.plansSection')" :count="plans.length" />
@@ -1218,6 +1312,55 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: var(--sp-16);
   margin-top: var(--sp-24);
+}
+/* 新建 / 编辑弹层：遮罩 + 卡片（同 BusQueueDialog 口径） */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: var(--sp-32) var(--sp-24);
+  background: rgba(15, 17, 21, 0.35);
+  backdrop-filter: blur(8px);
+}
+.form.modal {
+  margin-top: 0;
+  width: min(760px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: var(--sp-24);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-12);
+}
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary, inherit);
+  cursor: pointer;
+}
+.icon-btn:hover {
+  background: var(--surface-selected);
+}
+.build-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
 }
 .form.manual {
   margin-top: var(--sp-24);

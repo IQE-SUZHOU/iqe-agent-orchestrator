@@ -33,7 +33,7 @@ def _get(url: str, creds: dict | None, timeout_s: float) -> dict:
         raw = f"{user}:{token}".encode()
         req.add_header("Authorization", "Basic " + base64.b64encode(raw).decode())
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310（地址来自计划配置）
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # 地址来自计划配置
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
@@ -75,3 +75,36 @@ def url_api_last_build(base_url: str) -> str:
     if not s.endswith("/"):
         s += "/"
     return s + "api/json?tree=lastBuild%5Bnumber%5D"
+
+
+def url_api_builds(base_url: str, limit: int = 50) -> str:
+    """基地址 → 最近构建列表查询地址（``builds[number,building,result]{0,N}``）。"""
+    s = str(base_url or "").strip()
+    if not s.endswith("/"):
+        s += "/"
+    n = max(1, min(int(limit), 200))
+    return s + f"api/json?tree=builds%5Bnumber,building,result%5D%7B0%2C{n}%7D"
+
+
+async def recent_builds(
+    base_url: str, creds: dict | None = None, *, limit: int = 50
+) -> list[dict]:
+    """拉最近构建列表，按号**倒序**返回 ``[{number, building, result}, …]``。
+
+    前端 triager 的「刷新构建号」用：拿到就下拉选最新，拉不到允许直接手填。
+    Jenkins 对无构建的 job 给 ``builds: null``——那是正常的空列表，不是错误。
+    """
+    doc = await fetch_json(url_api_builds(base_url, limit), creds)
+    rows = doc.get("builds")
+    out: list[dict] = []
+    for b in rows if isinstance(rows, list) else []:
+        if isinstance(b, dict) and isinstance(b.get("number"), int):
+            out.append(
+                {
+                    "number": int(b["number"]),
+                    "building": bool(b.get("building")),
+                    "result": b.get("result"),
+                }
+            )
+    out.sort(key=lambda x: x["number"], reverse=True)
+    return out[: max(1, min(int(limit), 200))]

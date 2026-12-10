@@ -126,12 +126,7 @@ const dict = {
     zh: "最多 20 条。选了环境写路径名即可（下发时自动带该环境凭据）；不选环境可手填完整 URL。",
     en: "Up to 20 entries. With an environment selected, path names are enough (its credentials are attached on dispatch); without one, enter full URLs.",
   },
-  "scans.dispatchAddresses": { zh: "③ 下发地址与构建号", en: "③ Dispatch addresses & build" },
-  "scans.buildPlaceholder": { zh: "构建号（正整数或 auto）", en: "Build no. (number or auto)" },
-  "scans.watchNote": {
-    zh: "填数字 = 盯这个构建；填 auto = 盯最新构建。job 还在跑就按策略继续复查，跑完自动停这条计划。",
-    en: "A number = watch that build; \"auto\" = watch the latest build. It keeps rechecking per policy while the job runs, then stops the plan itself when done.",
-  },
+  "scans.dispatchAddresses": { zh: "③ 下发地址", en: "③ Dispatch addresses" },
   "scans.unresolvedShort": {
     zh: "拼不出地址：选个环境，或改成完整 URL",
     en: "No address: pick an environment or enter a full URL",
@@ -144,10 +139,34 @@ const dict = {
     zh: "「{name}」的构建号「{token}」不合法：只能是正整数或 auto",
     en: "Build \"{token}\" on \"{name}\" is invalid: only a positive integer or auto",
   },
-  "scans.watchExclusive": {
-    zh: "盯构建（watch）计划只能有 1 条地址，不能和窗口扫描条目混在一起",
-    en: "A watch plan can only have 1 address; it cannot mix with window-scan entries",
+  "scans.urlRequired": {
+    zh: "地址必须是完整的 http(s) 地址",
+    en: "The address must be a full http(s) URL",
   },
+  "scans.triagerUrl": { zh: "Jenkins 任务地址", en: "Jenkins job URL" },
+  "scans.triagerUrlPlaceholder": {
+    zh: "例：http://172.31.0.3:30080/job/Orchestrator_debugging/job/trigger/",
+    en: "e.g. http://172.31.0.3:30080/job/Orchestrator_debugging/job/trigger/",
+  },
+  "scans.triagerBuildPlaceholder": {
+    zh: "构建号（可下拉选或直接输入，auto=最新）",
+    en: "Build no. (pick or type; auto = latest)",
+  },
+  "scans.triagerNeedBuild": {
+    zh: "triager 计划必须填构建号（正整数或 auto）",
+    en: "A triager plan needs a build number (positive integer or auto)",
+  },
+  "scans.buildsRefresh": { zh: "刷新构建号", en: "Refresh builds" },
+  "scans.buildsLoading": { zh: "获取中…", en: "Loading…" },
+  "scans.buildsOk": {
+    zh: "已拉取 {n} 个构建号（倒序），已默认填最新一个",
+    en: "Fetched {n} builds (newest first); latest filled in by default",
+  },
+  "scans.buildsEmpty": {
+    zh: "这个地址没拉到任何构建号，可直接手填",
+    en: "No builds fetched from this address; type one in directly",
+  },
+  "scans.buildsErr": { zh: "拉取构建号失败，可直接手填", en: "Failed to fetch builds; type one in directly" },
   "scans.planKind": { zh: "类型", en: "Type" },
   "scans.kindClassic": { zh: "传统巡检", en: "Classic scan" },
   "scans.kindTriager": { zh: "triager（盯构建）", en: "triager (watch build)" },
@@ -158,10 +177,6 @@ const dict = {
   "scans.kindTriagerNote": {
     zh: "盯一个构建直到跑完（building=false 自动停计划）；一个计划只能填 1 条地址 + 构建号（数字或 auto）。",
     en: "Watches one build until it finishes (plan auto-stops when building=false); exactly 1 address plus its build number (a number or auto).",
-  },
-  "scans.needBuildToken": {
-    zh: "「{name}」还要填构建号（正整数或 auto）",
-    en: "Build number still required for \"{name}\" (positive integer or auto)",
   },
 
   /* ── 表单：策略参数 ── */

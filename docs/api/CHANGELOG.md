@@ -34,6 +34,9 @@
   ok 但回执缺 `building` → blocked(`watch_bad_output`)（保会话，人工处理）；定号失败 → blocked（不落会话）。
 - `POST /api/inspections/{plan_id}/run` 对 watch 计划可回 `status:"watching"`；watch 轮 `counts` = `{round,build,build_resolved?,tasks_created,building,result}`。
 - watch 签名（url, build）在 PUT 里变化 → `watch_state` 自动重置。
+- `GET /api/jenkins/builds`：巡检表单 triager 分支的「刷新」按钮用——用户手填 job 地址（`url` 必填，`env_id` 可选取凭据），
+  返回最近构建**倒序** `{ok,url,builds:[{number,building,result}]}`（`limit` 默认 50，夹 `1..200`），页面默认填最新一个；
+  地址填错 / 连不上**也回 200** `ok:false` + 人话 `error`（只有 `env_id` 不存在才 404）。见 [README](README.md#get-apijenkinsbuilds)。
 
 ### ♻️ COMPAT（行为口径）
 
