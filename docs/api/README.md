@@ -186,13 +186,13 @@
 | 57 | GET | `/api/review-breakpoints` | 查断点清单（可按 task_id 过滤） | ✅ :283-285 | `v1.4.0` |
 | 58 | DELETE | `/api/review-breakpoints/{task_id}/{step_id}` | 拆断点（404=不存在） | ✅ :291 | `v1.4.0` |
 | 59 | GET | `/api/review-pauses` | 查暂停台账（可按 status/limit 过滤，含 agent_output） | ✅ :295 | `v1.4.0` |
-| 60 | POST | `/api/review-pauses/{pause_id}/resume` | 人工决定：confirm / override / reject（202=已接受，非已跑完） | ✅ :308 | `v1.4.0` |
+| 60 | POST | `/api/review-pauses/{pause_id}/resume` | 人工决定：confirm / override / reject（202=已接受，非已跑完） | ✅ :317 | `v1.4.0` |
 | 61 | GET | `/api/tasks/{task_id}/checkpoints` | 状态快照链（get_state_history，`?gen=&limit=`，最新在前） | — | `v1.4.0` |
 | 62 | GET | `/api/tasks/{task_id}/checkpoints/{checkpoint_id}` | 时间旅行查看任意快照（get_state with checkpoint_id） | — | `v1.4.0` |
 | 63 | GET | `/api/review-pauses/{pause_id}` | 待裁决卡片完整上下文（pause + task + interrupt + 节点声明 + 断点来源） | — | `v1.4.0` |
-| 64 | GET | `/api/tasks/{task_id}/pauses` | 暂停台账 × checkpoint 交叉视图（每次暂停的 checkpoint_id 与决定） | — | `v1.4.0` |
-| 65 | GET | `/api/review-pauses/stats` | 效能口径（doc 16 §5.3）：响应时延 P50/P90 + 恢复扫描累计 + 命中率（N5 软删审计后接真值，全新库为 null） | ✅ :297 | `v1.4.0` |
-| 66 | GET | `/api/review-pauses/counts` | 按 task 聚合暂停台账（waiting/done/latest，latest 倒序）：任务下拉「暂停×N」徽标数据源 | — | `v1.4.0` |
+| 64 | GET | `/api/tasks/{task_id}/pauses` | 暂停台账 × checkpoint 交叉视图（每次暂停的 checkpoint_id 与决定） | ✅ :301 | `v1.4.0` |
+| 65 | GET | `/api/review-pauses/stats` | 效能口径（doc 16 §5.3）：响应时延 P50/P90 + 恢复扫描累计 + 命中率（N5 软删审计后接真值，全新库为 null） | ✅ :306 | `v1.4.0` |
+| 66 | GET | `/api/review-pauses/counts` | 按 task 聚合暂停台账（waiting/done/latest，latest 倒序）：任务下拉「暂停×N」徽标数据源 | ✅ :304 | `v1.4.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。

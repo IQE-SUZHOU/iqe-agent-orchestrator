@@ -10,7 +10,13 @@ import StatusTag from "../components/ui/StatusTag.vue";
 import ListItem from "../components/ui/ListItem.vue";
 import Icon from "../components/ui/Icon.vue";
 import { api, ApiError } from "../api/client";
-import type { ReviewBreakpoint, ReviewPause, ReviewPauseStats, TaskRow } from "../api/types";
+import type {
+  ReviewBreakpoint,
+  ReviewPause,
+  ReviewPauseStats,
+  TaskPause,
+  TaskRow,
+} from "../api/types";
 import { fmtTime } from "../utils/format";
 import { sortTasksByTimeDesc, taskStages, type StageCell } from "../utils/stageChain";
 import { t } from "../i18n";
@@ -36,7 +42,11 @@ const TOUR_KEY = "iqe.ui.chainTourSeen";
 const TERMINAL_TASK_STATUSES = new Set(["blocked", "closed", "closed_rejected"]);
 
 const tasks = ref<TaskRow[]>([]);
+/** 「待复核」收件箱数据源：只拉全局 waiting（上限 200，见下方注释）。 */
 const pauses = ref<ReviewPause[]>([]);
+/** 「全部」tab / 历史章 / 入边等待章的数据源：选中任务的台账全量回放（A5 端点，旧→新）。
+ *  不再用全局列表客户端过滤——台账超 200 行时老任务记录会整段跌出全局窗口（R8 缺陷）。 */
+const taskPauses = ref<TaskPause[]>([]);
 const bps = ref<ReviewBreakpoint[]>([]);
 const stats = ref<ReviewPauseStats | null>(null);
 const selectedId = ref("");
@@ -107,9 +117,7 @@ const oldestWaitLabel = computed(() => {
   return `${Math.floor(secs / 3600)}h${Math.floor((secs % 3600) / 60)}m`;
 });
 const displayPauses = computed(() =>
-  tab.value === "waiting"
-    ? pauses.value.filter((p) => p.status === "waiting")
-    : pauses.value.filter((p) => p.task_id === selectedId.value),
+  tab.value === "waiting" ? pauses.value : taskPauses.value,
 );
 
 /* —— 效能三口径内联 KPI（副标题行尾，hover 浮口径；效果稿 .run/metric-strip-demo/）—— */
@@ -171,17 +179,18 @@ const tabs = computed(() => [
 ]);
 
 function waitingFor(stepId: string): ReviewPause[] {
-  return pauses.value.filter(
-    (p) => p.task_id === selectedId.value && p.step_id === stepId && p.status === "waiting",
+  return taskPauses.value.filter(
+    (p) => p.step_id === stepId && p.status === "waiting",
   );
 }
 
 /** 已复核暂停（status=done）按步骤聚合：断点是一次性的、命中即拆，拆完线上无痕——
- *  用持久化的暂停台账回放「哪里停过」，链上入边画深灰「×N」历史章（2026-12-10 用户反馈） */
+ *  用持久化的暂停台账回放「哪里停过」，链上入边画深灰「×N」历史章（2026-12-10 用户反馈）。
+ *  数据源 = taskPauses（按任务全量），不能用全局窗口列表：台账一大历史章就丢。 */
 const histByStep = computed(() => {
   const m = new Map<string, { n: number; latest: ReviewPause }>();
-  for (const p of pauses.value) {
-    if (p.task_id !== selectedId.value || p.status !== "done") continue;
+  for (const p of taskPauses.value) {
+    if (p.status !== "done") continue;
     const cur = m.get(p.step_id);
     if (cur) {
       cur.n += 1;
@@ -223,6 +232,19 @@ async function loadBps(): Promise<void> {
   }
 }
 
+/** 选中任务的台账全量回放（A5 交叉视图端点）：失败不白屏，走页头错误行。 */
+async function loadTaskPauses(): Promise<void> {
+  if (!selectedId.value) {
+    taskPauses.value = [];
+    return;
+  }
+  try {
+    taskPauses.value = (await api.taskPauses(selectedId.value)).items;
+  } catch (e) {
+    loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
+  }
+}
+
 async function loadStats(): Promise<void> {
   try {
     stats.value = await api.reviewPauseStats();
@@ -236,8 +258,10 @@ async function load(): Promise<void> {
   try {
     const [tr, pr] = await Promise.all([
       api.tasks({ limit: 50 }),
-      // 全量拉取（不带 status 过滤）：台账「待复核」在前端过滤，链上历史章也要用已复核记录
-      api.reviewPauses(undefined, 200),
+      // 只拉全局 waiting（待复核收件箱 + 最老等待时长）。按任务回放已改走
+      // A5 端点（loadTaskPauses），不再依赖全局窗口——全局列表有 limit 截断，
+      // 老任务记录会跌出窗口（R8 缺陷），不许再当回放数据源用。
+      api.reviewPauses("waiting", 200),
     ]);
     tasks.value = sortTasksByTimeDesc(tr.items);
     pauses.value = pr.items;
@@ -249,13 +273,17 @@ async function load(): Promise<void> {
       if (next && next !== selectedId.value) selectedId.value = next;
     }
     await loadBps();
+    void loadTaskPauses();
     void loadStats();
   } catch (e) {
     loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
   }
 }
 
-watch(selectedId, () => void loadBps());
+watch(selectedId, () => {
+  void loadBps();
+  void loadTaskPauses();
+});
 watch(tab, () => void load());
 /* 任务进终态后自动切「全部」并按当前任务过滤：待复核 tab 对终态任务永远为空，
    会让人误读成「没暂停过」（2026-12-10 用户实测反馈） */

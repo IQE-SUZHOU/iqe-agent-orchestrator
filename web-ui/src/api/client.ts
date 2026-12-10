@@ -293,6 +293,15 @@ export const api = {
     ),
   reviewPauses: (status?: string, limit = 50) =>
     request<{ items: T.ReviewPause[] }>(`/api/review-pauses${q({ status, limit })}`),
+  /** 某 task 的暂停台账全量回放（GET /api/tasks/{id}/pauses，A5 交叉视图，旧→新，含历史 gen）。
+     「全部」tab 的数据源：全局列表有 limit 截断（台账 >200 行时老任务记录跌出窗口），
+     按任务回放必须走这里，不许用全局列表客户端过滤兜。 */
+  taskPauses: (taskId: string) =>
+    request<{ count: number; items: T.TaskPause[] }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/pauses`,
+    ),
+  /** 按 task 聚合台账（GET /api/review-pauses/counts）：任务下拉「暂停×N」徽标数据源 */
+  reviewPauseCounts: () => request<{ items: T.PauseTaskCount[] }>("/api/review-pauses/counts"),
   /** 效能三口径（doc 16 §5.3）：检查点页副标题行内联 KPI 的数据源；无 404 分支 */
   reviewPauseStats: () => request<T.ReviewPauseStats>("/api/review-pauses/stats"),
   resumeReview: (

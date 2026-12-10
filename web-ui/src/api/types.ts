@@ -1020,3 +1020,18 @@ export interface ReviewPauseStats {
   latency_seconds: { p50: number | null; p90: number | null; samples: number };
   recovery: { scanned: number; resumed: number; success_rate: number | null };
 }
+
+/** 某 task 的暂停台账行（GET /api/tasks/{task_id}/pauses，A5 交叉视图）= 台账行 + 交叉字段。
+ *  checkpoint_id 来自快照历史的 interrupt 载荷，无匹配快照时为 null（如 checkpointer 已清理）。 */
+export interface TaskPause extends ReviewPause {
+  checkpoint_id: string | null;
+  checkpoint_thread_id?: string | null;
+}
+
+/** 按 task 聚合的暂停台账计数（GET /api/review-pauses/counts）。latest_created_at 为 ISO 串。 */
+export interface PauseTaskCount {
+  task_id: string;
+  waiting: number;
+  done: number;
+  latest_created_at: string;
+}
