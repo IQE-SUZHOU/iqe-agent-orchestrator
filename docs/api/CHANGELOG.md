@@ -27,6 +27,8 @@
 
 - `GET /api/review-pauses/stats` 的 `hit_rate` 从恒 null 变为真实值：
   `round(review_pauses 行数 / review_breakpoints 全表行数, 4)`，分母 0 仍回 null。
+  同批新增 `hit_rate_factors`（`{placed, pauses_total}` 分子分母原样下发，前端 hover
+  口径气泡展示真实设岗/暂停数；db 缺席为 null）。
   口径仅覆盖 API 一次性断点；声明式岗哨常驻不落表、不计入。
 - 支撑改动（`POST/DELETE /api/review-breakpoints` **形状零变化**）：`review_breakpoints`
   改软删除（migrations/009，`status/removed_at/removed_reason`），命中拆 `reason=hit`、

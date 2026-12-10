@@ -20,6 +20,8 @@ withDefaults(
       <p v-if="subtitle || hint" class="subtitle">
         <span>{{ subtitle }}</span>
         <Icon v-if="hint" name="info" :size="14" :label="hint" />
+        <!-- 副标题行尾内联附加内容（如检查点页的效能 KPI 条），不换行续在 ⓘ 之后 -->
+        <slot name="subtitle-extra" />
       </p>
     </div>
     <div class="actions">

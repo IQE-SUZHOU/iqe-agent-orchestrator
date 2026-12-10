@@ -10,7 +10,7 @@ import StatusTag from "../components/ui/StatusTag.vue";
 import ListItem from "../components/ui/ListItem.vue";
 import Icon from "../components/ui/Icon.vue";
 import { api, ApiError } from "../api/client";
-import type { ReviewBreakpoint, ReviewPause, TaskRow } from "../api/types";
+import type { ReviewBreakpoint, ReviewPause, ReviewPauseStats, TaskRow } from "../api/types";
 import { fmtTime } from "../utils/format";
 import { sortTasksByTimeDesc, taskStages, type StageCell } from "../utils/stageChain";
 import { t } from "../i18n";
@@ -38,6 +38,7 @@ const TERMINAL_TASK_STATUSES = new Set(["blocked", "closed", "closed_rejected"])
 const tasks = ref<TaskRow[]>([]);
 const pauses = ref<ReviewPause[]>([]);
 const bps = ref<ReviewBreakpoint[]>([]);
+const stats = ref<ReviewPauseStats | null>(null);
 const selectedId = ref("");
 const tab = ref<"waiting" | "all">("waiting");
 const auto = ref(true);
@@ -110,6 +111,60 @@ const displayPauses = computed(() =>
     ? pauses.value.filter((p) => p.status === "waiting")
     : pauses.value.filter((p) => p.task_id === selectedId.value),
 );
+
+/* —— 效能三口径内联 KPI（副标题行尾，hover 浮口径；效果稿 .run/metric-strip-demo/）—— */
+function fmtPct(v: number): string {
+  return `${Math.round(v * 100)}%`;
+}
+function fmtDur(secs: number | null): string {
+  if (secs === null) return "-";
+  const s = Math.round(secs);
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+}
+/** null 指标整枚隐藏：hit_rate（全新库分母 0）、latency（无已裁决样本）、recovery（未扫描） */
+const kpis = computed(() => {
+  const st = stats.value;
+  if (!st) return [];
+  const items: { key: string; label: string; val: string; tip: string; ok: boolean }[] = [];
+  if (st.hit_rate !== null) {
+    items.push({
+      key: "hit",
+      label: t("checkpoints.kpiHit"),
+      val: fmtPct(st.hit_rate),
+      tip: t("checkpoints.kpiHitTip", {
+        placed: st.hit_rate_factors?.placed ?? "-",
+        pauses: st.hit_rate_factors?.pauses_total ?? "-",
+      }),
+      ok: false,
+    });
+  }
+  const lat = st.latency_seconds;
+  if (lat.p50 !== null) {
+    items.push({
+      key: "lat",
+      label: t("checkpoints.kpiLatency"),
+      val: fmtDur(lat.p50),
+      tip: t("checkpoints.kpiLatencyTip", {
+        p50: fmtDur(lat.p50),
+        p90: fmtDur(lat.p90),
+        samples: lat.samples,
+      }),
+      ok: false,
+    });
+  }
+  const rec = st.recovery;
+  if (rec.scanned > 0) {
+    items.push({
+      key: "rec",
+      label: t("checkpoints.kpiRecovery"),
+      val: rec.success_rate === null ? t("checkpoints.kpiNA") : fmtPct(rec.success_rate),
+      tip: t("checkpoints.kpiRecoveryTip", { resumed: rec.resumed, scanned: rec.scanned }),
+      ok: rec.success_rate !== null && rec.success_rate >= 0.9999,
+    });
+  }
+  return items;
+});
 const tabs = computed(() => [
   { key: "waiting", label: t("checkpoints.tabWaiting") },
   { key: "all", label: t("checkpoints.tabAll") },
@@ -168,6 +223,15 @@ async function loadBps(): Promise<void> {
   }
 }
 
+async function loadStats(): Promise<void> {
+  try {
+    stats.value = await api.reviewPauseStats();
+  } catch {
+    // 指标条拿不到就整条不显示，不占页头错误行——主功能（链 + 台账）不受影响
+    stats.value = null;
+  }
+}
+
 async function load(): Promise<void> {
   try {
     const [tr, pr] = await Promise.all([
@@ -185,6 +249,7 @@ async function load(): Promise<void> {
       if (next && next !== selectedId.value) selectedId.value = next;
     }
     await loadBps();
+    void loadStats();
   } catch (e) {
     loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
   }
@@ -420,6 +485,14 @@ watch(
         :subtitle="t('checkpoints.subtitle')"
         :hint="t('checkpoints.hint')"
       >
+        <template #subtitle-extra>
+          <span v-if="kpis.length" class="kpis">
+            <span v-for="k in kpis" :key="k.key" class="kpi" :class="{ ok: k.ok }">
+              <span class="k-label">{{ k.label }}</span><span class="k-val">{{ k.val }}</span>
+              <span class="kpi-tip">{{ k.tip }}</span>
+            </span>
+          </span>
+        </template>
         <template #actions>
           <SpecSwitch
             :checked="auto"
@@ -855,6 +928,79 @@ watch(
   margin: var(--sp-8) 0 0;
   font-size: var(--fs-aux);
   color: var(--text-muted);
+}
+
+/* 效能三口径内联 KPI：续在副标题句尾，只占一行；hover 浮深色口径气泡（含公式高亮）。
+   提示文案里的 \n 用 pre-line 折行；最后一枚气泡右对齐防止溢出视口。 */
+.kpis {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--sp-12);
+  padding-left: var(--sp-12);
+  border-left: 1px solid var(--border);
+}
+.kpi {
+  position: relative;
+  padding: 1px 10px;
+  border-radius: var(--r-pill);
+  cursor: default;
+  white-space: nowrap;
+}
+.kpi:hover {
+  background: var(--accent-bg);
+}
+.kpi .k-label {
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+}
+.kpi .k-val {
+  margin-left: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-min);
+  font-weight: 700;
+  color: var(--accent-strong);
+}
+.kpi.ok .k-val {
+  color: var(--status-green);
+}
+.kpi-tip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 11px;
+  background: var(--text);
+  color: var(--text-inverse);
+  font-size: var(--fs-min);
+  line-height: 1.7;
+  text-align: left;
+  white-space: pre-line;
+  border-radius: var(--r-btn);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-hover);
+  z-index: 9;
+}
+.kpi:last-child .kpi-tip {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.kpi-tip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: var(--text);
+}
+.kpi:last-child .kpi-tip::after {
+  left: auto;
+  right: 14px;
+}
+.kpi:hover .kpi-tip {
+  opacity: 1;
 }
 .btn-danger {
   border-color: var(--status-danger);

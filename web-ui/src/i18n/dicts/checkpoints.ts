@@ -137,6 +137,24 @@ const dict = {
     zh: "pause 非 waiting（{status}）或并发未获胜",
     en: "Pause is not waiting ({status}) or a concurrent request won the claim",
   },
+  /* 效能三口径内联 KPI（GET /api/review-pauses/stats，doc 16 §5.3）：续在副标题句尾，
+     hover 浮出口径；null 指标整枚隐藏（命中率全新库 / 时延无样本 / 恢复未扫描） */
+  "checkpoints.kpiHit": { zh: "断点命中率", en: "Hit rate" },
+  "checkpoints.kpiLatency": { zh: "人工响应时延 · 中位", en: "Median response" },
+  "checkpoints.kpiRecovery": { zh: "恢复成功率", en: "Recovery" },
+  "checkpoints.kpiHitTip": {
+    zh: "命中率 = 实际暂停 ÷ 设岗次数\n设岗 {placed} · 暂停 {pauses}（仅 API 一次性断点）",
+    en: "Hit rate = actual pauses ÷ breakpoints placed\n{placed} placed · {pauses} pauses (API one-shot breakpoints only)",
+  },
+  "checkpoints.kpiLatencyTip": {
+    zh: "时延 = 复核落账 − 暂停创建（不含 replay 作废行）\nP50 {p50} · P90 {p90} · 样本 {samples}",
+    en: "Latency = decided − created (replay-discarded rows excluded)\nP50 {p50} · P90 {p90} · {samples} samples",
+  },
+  "checkpoints.kpiRecoveryTip": {
+    zh: "恢复 = 启动扫描自动续跑成功比（本进程累计，重启归零）\nresumed {resumed} / scanned {scanned}",
+    en: "Recovery = auto-resumed share of startup scan (this process; resets on restart)\nresumed {resumed} / scanned {scanned}",
+  },
+  "checkpoints.kpiNA": { zh: "暂无", en: "n/a" },
 } satisfies Record<string, { zh: string; en: string }>;
 
 export default dict;

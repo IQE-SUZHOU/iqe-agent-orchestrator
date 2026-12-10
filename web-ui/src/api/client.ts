@@ -293,6 +293,8 @@ export const api = {
     ),
   reviewPauses: (status?: string, limit = 50) =>
     request<{ items: T.ReviewPause[] }>(`/api/review-pauses${q({ status, limit })}`),
+  /** 效能三口径（doc 16 §5.3）：检查点页副标题行内联 KPI 的数据源；无 404 分支 */
+  reviewPauseStats: () => request<T.ReviewPauseStats>("/api/review-pauses/stats"),
   resumeReview: (
     pauseId: string,
     body: {

@@ -980,6 +980,10 @@ async def api_review_pause_stats():
         "hit_rate": (
             round(bs["pauses_total"] / bs["placed"], 4) if bs and bs["placed"] else None
         ),
+        # 分子/分母原样下发：前端 hover 口径气泡展示真实设岗/暂停数，不必再查台账
+        "hit_rate_factors": (
+            {"placed": bs["placed"], "pauses_total": bs["pauses_total"]} if bs else None
+        ),
         "latency_seconds": {
             "p50": _pct(lags, 0.5),
             "p90": _pct(lags, 0.9),

@@ -1011,3 +1011,12 @@ export interface ReviewPause {
   created_at: string;
   decided_at?: string | null;
 }
+
+/** 效能三口径（GET /api/review-pauses/stats，doc 16 §5.3）。hit_rate 分母 0（全新库）为 null；
+ *  recovery 是进程内计数器累计（重启归零），不是持久指标。 */
+export interface ReviewPauseStats {
+  hit_rate: number | null;
+  hit_rate_factors: { placed: number; pauses_total: number } | null;
+  latency_seconds: { p50: number | null; p90: number | null; samples: number };
+  recovery: { scanned: number; resumed: number; success_rate: number | null };
+}
