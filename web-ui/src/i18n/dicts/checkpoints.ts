@@ -10,6 +10,8 @@ const dict = {
     en: "Breakpoints are one-shot: registered per task+step on the step's incoming edge (click the line between two steps), the run pauses on arrival (not immediately), and the breakpoint is consumed the moment it fires. Re-entering the same step (retry/loop) will not pause again — set another one to do so.",
   },
   "checkpoints.taskLabel": { zh: "选择任务", en: "Select task" },
+  // 任务下拉「暂停×N」徽标：n = 该任务台账行数（waiting+done，counts 端点聚合）
+  "checkpoints.taskLedgerBadge": { zh: "暂停×{n}", en: "pauses ×{n}" },
   "checkpoints.taskNone": { zh: "暂无任务，先触发一次巡检", en: "No tasks yet — trigger a scan first" },
   "checkpoints.chainTitle": { zh: "任务链与断点", en: "Task chain & breakpoints" },
   "checkpoints.chainEmpty": {

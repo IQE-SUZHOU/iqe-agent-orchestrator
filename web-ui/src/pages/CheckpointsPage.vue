@@ -49,6 +49,9 @@ const pauses = ref<ReviewPause[]>([]);
 const taskPauses = ref<TaskPause[]>([]);
 const bps = ref<ReviewBreakpoint[]>([]);
 const stats = ref<ReviewPauseStats | null>(null);
+/** 任务 → 台账行数（waiting+done，counts 端点聚合）：下拉「暂停×N」徽标数据源。
+ *  辅助信息，拉取失败静默置空，不阻塞主数据。 */
+const countsByTask = ref<Map<string, number>>(new Map());
 const selectedId = ref("");
 const tab = ref<"waiting" | "all">("waiting");
 const auto = ref(true);
@@ -254,6 +257,15 @@ async function loadStats(): Promise<void> {
   }
 }
 
+async function loadCounts(): Promise<void> {
+  try {
+    const items = (await api.reviewPauseCounts()).items;
+    countsByTask.value = new Map(items.map((it) => [it.task_id, it.waiting + it.done]));
+  } catch {
+    countsByTask.value = new Map();
+  }
+}
+
 async function load(): Promise<void> {
   try {
     const [tr, pr] = await Promise.all([
@@ -267,13 +279,24 @@ async function load(): Promise<void> {
     pauses.value = pr.items;
     loadError.value = "";
     if (auto.value) {
-      // 自动模式跟随最新：优先一条正在等审核的任务，否则最新一条；手动选择后切到手动模式
+      // 粘性跟随（D 缺陷修复）：正看着的任务没进终态就一直保持，切语言/新任务到达
+      // 不再把选中跳走。换选仅三种情况：① 无选中；② 当前任务终态；③ 出现 waiting_review
+      // 任务（人工复核是最高优先级，粘性让位）。手动选择走 @change → auto=false，不受影响。
       const waiting = tasks.value.find((x) => x.status === "waiting_review");
-      const next = (waiting ?? tasks.value[0])?.task_id ?? "";
-      if (next && next !== selectedId.value) selectedId.value = next;
+      if (waiting) {
+        if (waiting.task_id !== selectedId.value) selectedId.value = waiting.task_id;
+      } else {
+        const cur = tasks.value.find((x) => x.task_id === selectedId.value);
+        const sticky = Boolean(selectedId.value) && Boolean(cur) && !TERMINAL_TASK_STATUSES.has(cur!.status);
+        if (!sticky) {
+          const next = tasks.value[0]?.task_id ?? "";
+          if (next && next !== selectedId.value) selectedId.value = next;
+        }
+      }
     }
     await loadBps();
     void loadTaskPauses();
+    void loadCounts();
     void loadStats();
   } catch (e) {
     loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
@@ -388,7 +411,11 @@ function decidedLine(p: ReviewPause): string {
   });
 }
 function optionLabel(row: TaskRow): string {
-  return `${row.task_id} · ${row.status}${row.job ? ` · ${row.job}` : ""}`;
+  // 「暂停×N」徽标（C 缺陷修复）：有台账的任务一眼可辨，用户不用再猜哪个任务有暂停史。
+  // N = waiting+done 全口径（counts 端点聚合，不受全局列表截断影响）。
+  const n = countsByTask.value.get(row.task_id);
+  const badge = n ? ` · ${t("checkpoints.taskLedgerBadge", { n })}` : "";
+  return `${row.task_id} · ${row.status}${row.job ? ` · ${row.job}` : ""}${badge}`;
 }
 function jsonText(v: unknown): string {
   return JSON.stringify(v ?? null, null, 2);
