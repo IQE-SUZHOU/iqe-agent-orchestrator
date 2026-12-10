@@ -860,7 +860,8 @@ async def api_task_evidence(task_id: str):
 
 def _review_ready() -> tuple[DB, TaskEngine]:
     if RT.db is None or RT.engine is None:
-        raise HTTPException(503, "评审暂停未就绪（编排层正在启动）")
+        # detail 一律用稳定错误码（中英展示由前端 i18n 按 code 映射，app 不背文案）
+        raise HTTPException(503, "review_not_ready")
     return RT.db, RT.engine
 
 
@@ -871,7 +872,7 @@ async def api_add_review_breakpoint(req: ReviewBreakpointRequest):
     if not task:
         raise HTTPException(404, "task_not_found")
     if (task.get("status") or "") in TaskEngine._SCAN_EXCLUDE:
-        raise HTTPException(409, f"task 处于 {task['status']}，不再自动推进，不设断点")
+        raise HTTPException(409, {"code": "task_not_advancing", "status": task["status"]})
     progress = task.get("progress") or {}
     if req.step_id not in {st["id"] for st in progress.get("plan_steps", [])}:
         raise HTTPException(422, "step_not_in_plan")
@@ -909,12 +910,12 @@ async def api_resume_review(pause_id: str, req: ReviewResumeRequest):
     if not pause:
         raise HTTPException(404, "pause_not_found")
     if req.action not in ("confirm", "override", "reject") or not req.actor.strip():
-        raise HTTPException(422, "action 须为 confirm/override/reject 且 actor 非空")
+        raise HTTPException(422, "invalid_resume_request")
     if req.action == "reject" and req.output is not None:
-        raise HTTPException(422, "reject 不得携带 output")
+        raise HTTPException(422, "reject_no_output")
     if req.action == "override":
         if not req.output:
-            raise HTTPException(422, "override 必须携带 output")
+            raise HTTPException(422, "override_requires_output")
         stage, _, mode = pause["mode"].partition(":")
         try:
             # 硬校验：_check_output 是软校验只告警，API 门口必须真拦（422）
@@ -933,10 +934,10 @@ async def api_resume_review(pause_id: str, req: ReviewResumeRequest):
         # 幂等重投递（设计稿 §6.3）：claim 后投递中断/崩溃，同 decision 重试
         # 用已落库 decision 续跑；不同 decision 409（不可变）。
         if decision != (pause.get("decision") or {}):
-            raise HTTPException(409, "decision 已落库不可变，仅允许同 decision 重试")
+            raise HTTPException(409, "decision_immutable")
         task = await db.get_task(pause["task_id"])
         if not task or task.get("status") != "waiting_review":
-            raise HTTPException(409, "task 非 waiting_review，不重投递")
+            raise HTTPException(409, "task_not_waiting_review")
         try:
             await engine.resume_review(pause["task_id"], pause["decision"])
         except RuntimeError as exc:
@@ -944,9 +945,9 @@ async def api_resume_review(pause_id: str, req: ReviewResumeRequest):
         return {"status": "resuming", "pause_id": pause_id}
     task = await db.get_task(pause["task_id"])
     if not task or task.get("status") != "waiting_review":
-        raise HTTPException(409, "task 非 waiting_review，不可 resume")
+        raise HTTPException(409, "task_not_waiting_review")
     if not await db.claim_pause(pause_id, decision):
-        raise HTTPException(409, f"pause 非 waiting（{pause['status']}）或并发未获胜")
+        raise HTTPException(409, {"code": "pause_not_waiting", "status": pause["status"]})
     try:
         await engine.resume_review(pause["task_id"], decision)
     except RuntimeError as exc:
@@ -978,6 +979,10 @@ async def api_review_pause_stats():
     return {
         "hit_rate": (
             round(bs["pauses_total"] / bs["placed"], 4) if bs and bs["placed"] else None
+        ),
+        # 分子/分母原样下发：前端 hover 口径气泡展示真实设岗/暂停数，不必再查台账
+        "hit_rate_factors": (
+            {"placed": bs["placed"], "pauses_total": bs["pauses_total"]} if bs else None
         ),
         "latency_seconds": {
             "p50": _pct(lags, 0.5),

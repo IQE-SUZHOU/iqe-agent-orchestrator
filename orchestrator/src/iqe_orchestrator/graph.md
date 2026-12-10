@@ -87,6 +87,14 @@ interrupt 重新触发等新的 Command(resume)。worker 单飞/409 语义与 `r
   再 `finish_pause`；P7 崩溃重入分支的 done 复用从只认 override 扩为 override|reject，
   避免已废弃任务被重入时当普通 step 重新写入。
 
+### 慢动作旋钮（REVIEW_STEP_DELAY_S，默认 0）
+
+demo/dev 用：巡检一轮秒级跑完，人手来不及在检查点页给未跑步骤挂断点（2026-12-10 用户实测）。
+旋钮 >0 时 `_step` 每步派发前 `asyncio.sleep` 该秒数，把「上一步完成 → 下一步断点检查」
+的时间窗拉宽到秒级；=0 完全不进该分支（R0 同款零变化）。只在每步首次进入时停一次，
+重试与恢复重放不额外加窗；恢复重放路径会再经过一次 sleep（节点从头重执行的固有语义）。
+生产必须保持 0；env 启动时定型，改了要重启编排进程。
+
 ### `resume_review(task_id, decision)`
 
 decision 已由 API 层 `claim_pause` 原子落库（waiting→resuming，并发只赢一个）；

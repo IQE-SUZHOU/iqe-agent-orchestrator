@@ -15,8 +15,9 @@ import pytest
 from langgraph.checkpoint.memory import MemorySaver
 
 from iqe_orchestrator import app as app_mod
+from iqe_orchestrator import graph as graph_mod
 from iqe_orchestrator.common import node_registry as nr
-from iqe_orchestrator.common.config import cfg
+from iqe_orchestrator.common.config import Config, cfg
 from iqe_orchestrator.common.envelope import ulid
 from iqe_orchestrator.tools.graph_smoke import FakeGateway
 
@@ -317,4 +318,67 @@ def test_breakpoint_api_terminal_vs_replayable_status(monkeypatch: pytest.Monkey
                 "/api/review-breakpoints", json={"task_id": tid_block, "step_id": "g1"}
             )
             assert r.status_code == 201
+    asyncio.run(scenario())
+
+
+# ── 慢动作旋钮（REVIEW_STEP_DELAY_S）：巡检秒级跑完来不及挂断点的应对 ────────
+
+
+class _SleepSpy:
+    """只劫持 graph 模块命名空间里的 asyncio，sleep 记账、其余全部转真模块。
+
+    dispatch.py 等其他模块有自己的 import，不受影响——记账口径 = graph.py 自己的停顿。"""
+
+    def __init__(self) -> None:
+        import asyncio as real_asyncio
+
+        self._real = real_asyncio
+        self.calls: list[float] = []
+
+    async def sleep(self, delay: float) -> None:
+        self.calls.append(delay)
+        await self._real.sleep(0)
+
+    def __getattr__(self, name: str):  # type: ignore[no-untyped-def]
+        return getattr(self._real, name)
+
+
+def test_slow_motion_default_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认 0：不设 env 就是零开销，生产行为零变化（与 REVIEW_PAUSES_ENABLED 的 R0 同款）。"""
+    monkeypatch.delenv("REVIEW_STEP_DELAY_S", raising=False)
+    assert Config().review_step_delay_s == 0.0
+
+
+def test_slow_motion_zero_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """旋钮为 0 时全流程零 sleep 调用。"""
+    async def scenario() -> None:
+        spy = _SleepSpy()
+        monkeypatch.setattr(graph_mod, "asyncio", spy)
+        monkeypatch.setattr(cfg, "review_step_delay_s", 0.0)
+        db, saver, gw = ReviewFakeDB(), MemorySaver(), FakeGateway()
+        e = _engine(db, gw, saver)
+        tid = ulid()
+        await e.start_task(task_id=tid, obs=_OBS, run_id="r-slow0", scan_id=None)
+        await asyncio.gather(*list(e.tasks))
+        assert (await db.get_task(tid))["status"] == "closed"
+        assert spy.calls == []
+    asyncio.run(scenario())
+
+
+def test_slow_motion_sleeps_once_per_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """旋钮 >0：每步派发前停一拍，次数 = 完成步骤数（重试/恢复不额外加窗）。"""
+    async def scenario() -> None:
+        spy = _SleepSpy()
+        monkeypatch.setattr(graph_mod, "asyncio", spy)
+        monkeypatch.setattr(cfg, "review_step_delay_s", 0.01)
+        db, saver, gw = ReviewFakeDB(), MemorySaver(), FakeGateway()
+        e = _engine(db, gw, saver)
+        tid = ulid()
+        await e.start_task(task_id=tid, obs=_OBS, run_id="r-slow1", scan_id=None)
+        await asyncio.gather(*list(e.tasks))
+        row = await db.get_task(tid)
+        assert row["status"] == "closed"
+        n_steps = len((row["progress"] or {}).get("completed", []))
+        assert n_steps > 0
+        assert spy.calls == [0.01] * n_steps
     asyncio.run(scenario())

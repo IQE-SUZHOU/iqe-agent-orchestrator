@@ -10,7 +10,7 @@ import StatusTag from "../components/ui/StatusTag.vue";
 import ListItem from "../components/ui/ListItem.vue";
 import Icon from "../components/ui/Icon.vue";
 import { api, ApiError } from "../api/client";
-import type { ReviewBreakpoint, ReviewPause, TaskRow } from "../api/types";
+import type { ReviewBreakpoint, ReviewPause, ReviewPauseStats, TaskRow } from "../api/types";
 import { fmtTime } from "../utils/format";
 import { sortTasksByTimeDesc, taskStages, type StageCell } from "../utils/stageChain";
 import { t } from "../i18n";
@@ -24,6 +24,7 @@ import { t } from "../i18n";
  *    实色橙章盖在胶囊钮上 + pill 挂横线下方正中；节点圆圈只反映真实运行状态，
  *    没跑过的步骤不背「等待审核」（2026-12-10 改，回归见 tests/css-regression.mjs）；
  *  - 下半：暂停台账收件箱，waiting 行展开可 confirm / override / reject（写接口，二次确认）；
+ *    台账行用 ListItem dense 紧凑态：暂停元信息并入标题行、暂停章与文字同高（2026-12-10 截图反馈）；
  *    「全部」tab 按当前任务过滤，终态任务自动切「全部」回放暂停史；
  *    断点命中即拆后，入边由深灰「×N」历史章标记曾在此暂停（数据 = 台账 done 行）。
  *  断点是一次性的：命中即拆（graph 命中即 delete_breakpoint），同一步再进入不会二次暂停。 */
@@ -37,6 +38,7 @@ const TERMINAL_TASK_STATUSES = new Set(["blocked", "closed", "closed_rejected"])
 const tasks = ref<TaskRow[]>([]);
 const pauses = ref<ReviewPause[]>([]);
 const bps = ref<ReviewBreakpoint[]>([]);
+const stats = ref<ReviewPauseStats | null>(null);
 const selectedId = ref("");
 const tab = ref<"waiting" | "all">("waiting");
 const auto = ref(true);
@@ -65,8 +67,29 @@ function saveActor(): void {
 const dialog = useDialog();
 const msg = useMessage();
 
-function errText(e: unknown): string {
-  return e instanceof ApiError ? e.message : String(e);
+/** review-pauses API 的错误码 → 本页 i18n 文案。
+ *  后端 detail 是稳定错误码（字符串码，或带动态参数的 {code, ...} 对象），
+ *  文案在这里按当前界面语言出——detail 里不背中英句子，切语言不再漏翻。 */
+const ERR_KEYS: Record<string, string> = {
+  review_not_ready: "checkpoints.err.reviewNotReady",
+  task_not_advancing: "checkpoints.err.taskNotAdvancing",
+  invalid_resume_request: "checkpoints.err.invalidResume",
+  reject_no_output: "checkpoints.err.rejectNoOutput",
+  override_requires_output: "checkpoints.err.overrideNeedsOutput",
+  decision_immutable: "checkpoints.err.decisionImmutable",
+  task_not_waiting_review: "checkpoints.err.taskNotWaiting",
+  pause_not_waiting: "checkpoints.err.pauseNotWaiting",
+};
+
+function errLocal(e: unknown): string {
+  if (!(e instanceof ApiError)) return String(e);
+  const d = e.payload?.detail;
+  if (d && typeof d === "object") {
+    const { code, ...params } = d as { code?: string } & Record<string, string>;
+    const key = code ? ERR_KEYS[code] : undefined;
+    if (key) return t(key, params);
+  }
+  return e.message;
 }
 
 const selectedTask = computed(() => tasks.value.find((x) => x.task_id === selectedId.value) ?? null);
@@ -88,6 +111,60 @@ const displayPauses = computed(() =>
     ? pauses.value.filter((p) => p.status === "waiting")
     : pauses.value.filter((p) => p.task_id === selectedId.value),
 );
+
+/* —— 效能三口径内联 KPI（副标题行尾，hover 浮口径；效果稿 .run/metric-strip-demo/）—— */
+function fmtPct(v: number): string {
+  return `${Math.round(v * 100)}%`;
+}
+function fmtDur(secs: number | null): string {
+  if (secs === null) return "-";
+  const s = Math.round(secs);
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+}
+/** null 指标整枚隐藏：hit_rate（全新库分母 0）、latency（无已裁决样本）、recovery（未扫描） */
+const kpis = computed(() => {
+  const st = stats.value;
+  if (!st) return [];
+  const items: { key: string; label: string; val: string; tip: string; ok: boolean }[] = [];
+  if (st.hit_rate !== null) {
+    items.push({
+      key: "hit",
+      label: t("checkpoints.kpiHit"),
+      val: fmtPct(st.hit_rate),
+      tip: t("checkpoints.kpiHitTip", {
+        placed: st.hit_rate_factors?.placed ?? "-",
+        pauses: st.hit_rate_factors?.pauses_total ?? "-",
+      }),
+      ok: false,
+    });
+  }
+  const lat = st.latency_seconds;
+  if (lat.p50 !== null) {
+    items.push({
+      key: "lat",
+      label: t("checkpoints.kpiLatency"),
+      val: fmtDur(lat.p50),
+      tip: t("checkpoints.kpiLatencyTip", {
+        p50: fmtDur(lat.p50),
+        p90: fmtDur(lat.p90),
+        samples: lat.samples,
+      }),
+      ok: false,
+    });
+  }
+  const rec = st.recovery;
+  if (rec.scanned > 0) {
+    items.push({
+      key: "rec",
+      label: t("checkpoints.kpiRecovery"),
+      val: rec.success_rate === null ? t("checkpoints.kpiNA") : fmtPct(rec.success_rate),
+      tip: t("checkpoints.kpiRecoveryTip", { resumed: rec.resumed, scanned: rec.scanned }),
+      ok: rec.success_rate !== null && rec.success_rate >= 0.9999,
+    });
+  }
+  return items;
+});
 const tabs = computed(() => [
   { key: "waiting", label: t("checkpoints.tabWaiting") },
   { key: "all", label: t("checkpoints.tabAll") },
@@ -142,7 +219,16 @@ async function loadBps(): Promise<void> {
   try {
     bps.value = (await api.reviewBreakpoints(selectedId.value)).items;
   } catch (e) {
-    loadError.value = t("checkpoints.loadFailed", { msg: errText(e) });
+    loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
+  }
+}
+
+async function loadStats(): Promise<void> {
+  try {
+    stats.value = await api.reviewPauseStats();
+  } catch {
+    // 指标条拿不到就整条不显示，不占页头错误行——主功能（链 + 台账）不受影响
+    stats.value = null;
   }
 }
 
@@ -163,8 +249,9 @@ async function load(): Promise<void> {
       if (next && next !== selectedId.value) selectedId.value = next;
     }
     await loadBps();
+    void loadStats();
   } catch (e) {
-    loadError.value = t("checkpoints.loadFailed", { msg: errText(e) });
+    loadError.value = t("checkpoints.loadFailed", { msg: errLocal(e) });
   }
 }
 
@@ -204,7 +291,7 @@ async function toggleBp(c: StageCell): Promise<void> {
     }
     await loadBps();
   } catch (e) {
-    msg.error(errText(e));
+    msg.error(errLocal(e));
   } finally {
     busy.value = false;
   }
@@ -317,7 +404,7 @@ function resume(pause: ReviewPause, action: "confirm" | "override" | "reject"): 
         expanded.value = "";
         await load();
       } catch (e) {
-        msg.error(errText(e));
+        msg.error(errLocal(e));
       }
     },
   });
@@ -398,10 +485,20 @@ watch(
         :subtitle="t('checkpoints.subtitle')"
         :hint="t('checkpoints.hint')"
       >
+        <template #subtitle-extra>
+          <span v-if="kpis.length" class="kpis">
+            <span v-for="k in kpis" :key="k.key" class="kpi" :class="{ ok: k.ok }">
+              <span class="k-label">{{ k.label }}</span><span class="k-val">{{ k.val }}</span>
+              <span class="kpi-tip">{{ k.tip }}</span>
+            </span>
+          </span>
+        </template>
         <template #actions>
           <SpecSwitch
             :checked="auto"
             :label="t('checkpoints.autoRefresh')"
+            :tip="t('checkpoints.autoRefreshTip')"
+            tip-align="end"
             @update:checked="setAuto"
           />
           <button
@@ -479,6 +576,7 @@ watch(
           icon="pause"
           tone="warning"
           interactive
+          dense
           :title="pauseTitle(p)"
           :description="pauseDesc(p)"
           @click="toggleExpand(p)"
@@ -580,10 +678,10 @@ watch(
   font-size: var(--fs-secondary);
   color: var(--text-muted);
 }
+/* 不设 max-width：选择框必须与下方链条同宽，长任务名才显示得全（2026-12-10 截图反馈） */
 .select-el {
   flex: 1 1 auto;
   min-width: 0;
-  max-width: 720px;
   font-family: var(--font-mono);
 }
 
@@ -757,14 +855,14 @@ watch(
   border-color: var(--status-orange);
   color: var(--text-inverse);
 }
-/* 历史暂停章（×N）：断点一次性命中即拆后，入边留深灰浅底章标记「曾在此停过」。
-   信息不是操作，不用 accent（规范：accent 只给可操作控件）；与禁用灰显（text-faint）、
-   等待橙章、断点蓝虚线三态都拉开（选择器带 :disabled 提级，压过灰显规则）。 */
+/* 历史暂停章（×N）：断点一次性命中即拆后，入边留实底橙章标记「曾在此停过」；
+   与等待审核橙章同色同语（2026-12-10 用户反馈：历史暂停也用断点橙），
+   选择器带 :disabled 提级，压过灰显规则。 */
 .link-glyph[data-hist="true"],
 .link:disabled .link-glyph[data-hist="true"] {
-  border-color: var(--border);
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
+  border-color: var(--status-orange);
+  background: var(--status-orange);
+  color: var(--text-inverse);
 }
 .hist-n {
   margin-left: 1px;
@@ -830,6 +928,79 @@ watch(
   margin: var(--sp-8) 0 0;
   font-size: var(--fs-aux);
   color: var(--text-muted);
+}
+
+/* 效能三口径内联 KPI：续在副标题句尾，只占一行；hover 浮深色口径气泡（含公式高亮）。
+   提示文案里的 \n 用 pre-line 折行；最后一枚气泡右对齐防止溢出视口。 */
+.kpis {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--sp-12);
+  padding-left: var(--sp-12);
+  border-left: 1px solid var(--border);
+}
+.kpi {
+  position: relative;
+  padding: 1px 10px;
+  border-radius: var(--r-pill);
+  cursor: default;
+  white-space: nowrap;
+}
+.kpi:hover {
+  background: var(--accent-bg);
+}
+.kpi .k-label {
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+}
+.kpi .k-val {
+  margin-left: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-min);
+  font-weight: 700;
+  color: var(--accent-strong);
+}
+.kpi.ok .k-val {
+  color: var(--status-green);
+}
+.kpi-tip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 11px;
+  background: var(--text);
+  color: var(--text-inverse);
+  font-size: var(--fs-min);
+  line-height: 1.7;
+  text-align: left;
+  white-space: pre-line;
+  border-radius: var(--r-btn);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-hover);
+  z-index: 9;
+}
+.kpi:last-child .kpi-tip {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.kpi-tip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: var(--text);
+}
+.kpi:last-child .kpi-tip::after {
+  left: auto;
+  right: 14px;
+}
+.kpi:hover .kpi-tip {
+  opacity: 1;
 }
 .btn-danger {
   border-color: var(--status-danger);

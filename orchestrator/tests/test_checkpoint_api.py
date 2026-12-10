@@ -366,6 +366,7 @@ def test_review_pause_stats_hit_rate_denominator() -> None:
         async with _api(db, _engine(db, gw, saver)) as c:
             body = (await c.get("/api/review-pauses/stats")).json()
             assert body["hit_rate"] == 0.5
+            assert body["hit_rate_factors"] == {"placed": 2, "pauses_total": 1}
 
     asyncio.run(scenario())
 

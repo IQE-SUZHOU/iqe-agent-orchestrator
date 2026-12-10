@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, UTC
 from typing import Any
 from urllib.parse import quote
 
@@ -129,6 +130,9 @@ class ReviewFakeDB:
         uniq = (kw["task_id"], kw["gen"], kw["step_id"], kw["attempt"])
         if uniq in self._pause_unique:  # on conflict do nothing：不覆盖 decision/status
             return
+        # 真库列默认 now() 兜底 created_at；naive UTC 与显式传值的种子行同口径，
+        # 避免 aware/naive 混比 TypeError
+        kw.setdefault("created_at", datetime.now(UTC).replace(tzinfo=None))
         self._seq += 1
         self._pause_unique[uniq] = kw["pause_id"]
         self.pauses[kw["pause_id"]] = {
@@ -143,7 +147,11 @@ class ReviewFakeDB:
 
     async def list_pauses(self, status: str | None = None, limit: int = 50) -> list[dict]:
         rows = [p for p in self.pauses.values() if status is None or p["status"] == status]
-        return sorted(rows, key=lambda p: -p["_seq"])[:limit]
+        # 与真库 db.list_pauses 同语义：（created_at desc, pause_id desc），同秒行由
+        # pause_id 决胜负——不靠插入序隐式稳定，单测才测得出真库的排序契约
+        return sorted(
+            rows, key=lambda p: (p["created_at"], p["pause_id"]), reverse=True
+        )[:limit]
 
     async def claim_pause(self, pause_id: str, decision: dict) -> bool:
         row = self.pauses.get(pause_id)

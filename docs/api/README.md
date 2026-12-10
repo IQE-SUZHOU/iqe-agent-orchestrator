@@ -181,12 +181,12 @@
 | 57 | GET | `/api/review-breakpoints` | 查断点清单（可按 task_id 过滤） | ✅ :283-285 | `v1.4.0` |
 | 58 | DELETE | `/api/review-breakpoints/{task_id}/{step_id}` | 拆断点（404=不存在） | ✅ :291 | `v1.4.0` |
 | 59 | GET | `/api/review-pauses` | 查暂停台账（可按 status/limit 过滤，含 agent_output） | ✅ :295 | `v1.4.0` |
-| 60 | POST | `/api/review-pauses/{pause_id}/resume` | 人工决定：confirm / override / reject（202=已接受，非已跑完） | ✅ :306 | `v1.4.0` |
+| 60 | POST | `/api/review-pauses/{pause_id}/resume` | 人工决定：confirm / override / reject（202=已接受，非已跑完） | ✅ :308 | `v1.4.0` |
 | 61 | GET | `/api/tasks/{task_id}/checkpoints` | 状态快照链（get_state_history，`?gen=&limit=`，最新在前） | — | `v1.4.0` |
 | 62 | GET | `/api/tasks/{task_id}/checkpoints/{checkpoint_id}` | 时间旅行查看任意快照（get_state with checkpoint_id） | — | `v1.4.0` |
 | 63 | GET | `/api/review-pauses/{pause_id}` | 待裁决卡片完整上下文（pause + task + interrupt + 节点声明 + 断点来源） | — | `v1.4.0` |
 | 64 | GET | `/api/tasks/{task_id}/pauses` | 暂停台账 × checkpoint 交叉视图（每次暂停的 checkpoint_id 与决定） | — | `v1.4.0` |
-| 65 | GET | `/api/review-pauses/stats` | 效能口径（doc 16 §5.3）：响应时延 P50/P90 + 恢复扫描累计 + 命中率（N5 软删审计后接真值，全新库为 null） | — | `v1.4.0` |
+| 65 | GET | `/api/review-pauses/stats` | 效能口径（doc 16 §5.3）：响应时延 P50/P90 + 恢复扫描累计 + 命中率（N5 软删审计后接真值，全新库为 null） | ✅ :297 | `v1.4.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -1418,7 +1418,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 |---|---|---|
 | 成功 | 201 | `{ok:true, task_id, step_id}` |
 | task 不存在 | 404 | `{detail:"task_not_found"}` |
-| task 终态/不再自动推进 | 409 | `{detail:"task 处于 …，不再自动推进，不设断点"}` |
+| task 终态/不再自动推进 | 409 | `{detail:{code:"task_not_advancing", status:"<终态名>"}}` |
 | step 不在 `progress.plan_steps` | 422 | `{detail:"step_not_in_plan"}` |
 | step 已在 `progress.completed` | 409 | `{detail:"step_already_completed"}` |
 
@@ -1452,8 +1452,16 @@ Query：`status?`（waiting/resuming/done）、`limit`（默认 50）。200 → 
 |---|---|---|
 | 已接受（非已跑完） | 202 | `{status:"resuming", pause_id}` |
 | 未知 pause | 404 | `{detail:"pause_not_found"}` |
-| action 非法 / actor 空 / reject 带 output / override 缺 output 或契约校验失败 | 422 | `{detail:"…"}` |
-| pause 非 waiting、claim 竞态失败、task 非 `waiting_review`、worker busy | 409 | `{detail:"…"}` |
+| action 非法 / actor 空 | 422 | `{detail:"invalid_resume_request"}` |
+| reject 带 output / override 缺 output | 422 | `{detail:"reject_no_output"}` / `{detail:"override_requires_output"}` |
+| override 契约校验失败 | 422 | `{detail:"output_schema_violation: …"}` |
+| pause 非 waiting / claim 竞态失败 | 409 | `{detail:{code:"pause_not_waiting", status:"<当前态>"}}` |
+| task 非 `waiting_review` | 409 | `{detail:"task_not_waiting_review"}` |
+| decision 不可变（异 decision 重试） | 409 | `{detail:"decision_immutable"}` |
+| worker busy | 409 | `{detail:"busy"}` |
+
+> detail 一律为稳定错误码（含动态值的用 `{code, status}` 结构对象）；中英文案由前端按
+> code 走 i18n（`web-ui/src/i18n/dicts/checkpoints.ts` 的 `checkpoints.err.*`），API 不背文案。
 
 语义：`confirm` 按原输出续跑；`override` 用 `output` 覆盖并重算路由（须通过该 mode 的 output schema）；
 `reject` 废弃任务——不写业务产物、不推进路由，任务转终态 `blocked`（`blocked_reason` 记 `human rejected` + reason），
@@ -1535,7 +1543,7 @@ Query：`gen?`（选代，缺省取 `progress.gen`）、`limit`（默认 100，�
 
 ### `GET /api/review-pauses/stats`
 
-`since v1.4.0` · 前端未调用（检查点页副标题行内联 KPI 数据源，doc 16 §5.3 效能三口径）
+`since v1.4.0` · 检查点页副标题行内联 KPI 数据源（doc 16 §5.3 效能三口径）
 
 200 →：
 
@@ -1543,6 +1551,7 @@ Query：`gen?`（选代，缺省取 `progress.gen`）、`limit`（默认 100，�
 {"hit_rate": 0.5,                      // 命中率 = review_pauses 行数 ÷ review_breakpoints 全表行数
                                         //   （migrations/009 软删审计后可回溯；仅 API 一次性断点，
                                         //    声明式岗哨不计入）；分母 0（全新库）为 null
+ "hit_rate_factors": {"placed": 2, "pauses_total": 1},   // 分子分母原样下发（hover 口径用）；db 缺席 null
  "latency_seconds": {                   // 已裁决暂停的响应时延（秒）；排除 replay 作废行 abandoned_by_replay
    "p50": 120.0, "p90": 240.0,          // 1 位小数；无样本时 null
    "samples": 2},                       // 参与分位的样本数

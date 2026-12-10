@@ -81,6 +81,10 @@ const dict = {
     en: "Reviewed {action} · {actor} · {time}",
   },
   "checkpoints.autoRefresh": { zh: "自动刷新", en: "Auto refresh" },
+  "checkpoints.autoRefreshTip": {
+    zh: "开：每 3 秒自动刷新任务链与待审清单，并自动跟随最新 / 待审中的任务\n关：停止自动刷新，选中任务固定不变，切页签 / 选任务时才重新加载",
+    en: "On: refresh the chain and inbox every 3s and auto-follow the latest / waiting task\nOff: manual refresh only; your selected task stays put until you switch tab or task",
+  },
   "checkpoints.refresh": { zh: "刷新", en: "Refresh" },
   "checkpoints.loadFailed": { zh: "加载失败：{msg}", en: "Load failed: {msg}" },
   "checkpoints.stateWaiting": { zh: "等待审核", en: "Waiting review" },
@@ -100,6 +104,57 @@ const dict = {
     en: "Click the line between two steps to pause the run once before that step dispatches; a dashed badge marks a set breakpoint, consumed the moment it fires — the line then shows a solid orange seal with a \"Needs review\" pill until a human decides.",
   },
   "checkpoints.tourOk": { zh: "知道了", en: "Got it" },
+  /* review-pauses API 的错误码 → 本页文案（后端 detail 只回 code，文案在这里按语言出） */
+  "checkpoints.err.reviewNotReady": {
+    zh: "评审暂停未就绪（编排层正在启动）",
+    en: "Review pauses not ready yet (the orchestrator is still starting)",
+  },
+  "checkpoints.err.taskNotAdvancing": {
+    zh: "task 处于 {status}，不再自动推进，不设断点",
+    en: "Task is {status}; it no longer auto-advances, so no breakpoints",
+  },
+  "checkpoints.err.invalidResume": {
+    zh: "action 须为 confirm/override/reject 且 actor 非空",
+    en: "action must be confirm/override/reject and actor must not be empty",
+  },
+  "checkpoints.err.rejectNoOutput": {
+    zh: "reject 不得携带 output",
+    en: "reject must not carry output",
+  },
+  "checkpoints.err.overrideNeedsOutput": {
+    zh: "override 必须携带 output",
+    en: "override must carry output",
+  },
+  "checkpoints.err.decisionImmutable": {
+    zh: "decision 已落库不可变，仅允许同 decision 重试",
+    en: "The decision is immutable once recorded; only the same decision can be retried",
+  },
+  "checkpoints.err.taskNotWaiting": {
+    zh: "task 非 waiting_review，不投递决定",
+    en: "Task is not waiting_review; decision not delivered",
+  },
+  "checkpoints.err.pauseNotWaiting": {
+    zh: "pause 非 waiting（{status}）或并发未获胜",
+    en: "Pause is not waiting ({status}) or a concurrent request won the claim",
+  },
+  /* 效能三口径内联 KPI（GET /api/review-pauses/stats，doc 16 §5.3）：续在副标题句尾，
+     hover 浮出口径；null 指标整枚隐藏（命中率全新库 / 时延无样本 / 恢复未扫描） */
+  "checkpoints.kpiHit": { zh: "断点命中率", en: "Hit rate" },
+  "checkpoints.kpiLatency": { zh: "人工响应时延 · 中位", en: "Median response" },
+  "checkpoints.kpiRecovery": { zh: "恢复成功率", en: "Recovery" },
+  "checkpoints.kpiHitTip": {
+    zh: "命中率 = 实际暂停 ÷ 设岗次数\n设岗 {placed} · 暂停 {pauses}（仅 API 一次性断点）",
+    en: "Hit rate = actual pauses ÷ breakpoints placed\n{placed} placed · {pauses} pauses (API one-shot breakpoints only)",
+  },
+  "checkpoints.kpiLatencyTip": {
+    zh: "时延 = 复核落账 − 暂停创建（不含 replay 作废行）\nP50 {p50} · P90 {p90} · 样本 {samples}",
+    en: "Latency = decided − created (replay-discarded rows excluded)\nP50 {p50} · P90 {p90} · {samples} samples",
+  },
+  "checkpoints.kpiRecoveryTip": {
+    zh: "恢复 = 启动扫描自动续跑成功比（本进程累计，重启归零）\nresumed {resumed} / scanned {scanned}",
+    en: "Recovery = auto-resumed share of startup scan (this process; resets on restart)\nresumed {resumed} / scanned {scanned}",
+  },
+  "checkpoints.kpiNA": { zh: "暂无", en: "n/a" },
 } satisfies Record<string, { zh: string; en: string }>;
 
 export default dict;

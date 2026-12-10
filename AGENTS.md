@@ -88,6 +88,8 @@ demos/ 8 个 Agent 单文件 demo（拷走即跑，除 aio_pika 只用标准库�
 | `MAX_INFLIGHT_CASES` | 4 | 并发 case 的信号量 |
 | `STAGE_TIMEOUT_S` / `STAGE_MAX_ATTEMPTS` | 30 / 2 | 阶段超时与重试 |
 | `MAX_REVIEW_LOOPS` | 2 | 闸门回环上限 |
+| `REVIEW_PAUSES_ENABLED` | False | 评审暂停总开关；开着重启编排栈才生效（§6，见 graph.md） |
+| `REVIEW_STEP_DELAY_S` | 0 | 慢动作旋钮：每步派发前 sleep 的秒数，给检查点页挂断点留时间窗；生产保持 0 |
 | `PLAN_MODE` | `auto` | `auto`\|`strict`\|`llm_only`；`MOCK_LLM_ENABLED=true` 时用 mock planner |
 | `REPORT_TZ` | **UTC** | 日报的"一天"按它划分，别混进本地时区 |
 | `SCAN_STARTUP_DELAY_S` | 30 | Agent Pod 比编排层晚就绪，宽限期防首轮误判 timeout |
