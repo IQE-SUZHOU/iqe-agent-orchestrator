@@ -1,6 +1,6 @@
 {
   "x_api_version": "v1.0.0",
-  "generated_at": "2026-12-10T06:42:05Z",
+  "generated_at": "2026-12-10T07:52:40Z",
   "source": "code（无参数级信息，建议带 --live 再刷新）",
   "paths": {
     "/api/inspections/{}": {
@@ -136,6 +136,12 @@
       }
     },
     "/api/review-pauses": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/review-pauses/stats": {
       "GET": {
         "params": [],
         "body": ""

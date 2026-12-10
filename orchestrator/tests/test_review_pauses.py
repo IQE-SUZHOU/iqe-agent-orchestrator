@@ -138,6 +138,18 @@ class ReviewFakeDB:
         if row is not None and row["status"] == "resuming":
             row["status"] = "done"
 
+    async def pause_decided_lags(self, limit: int = 5000) -> list[float]:
+        rows = [
+            r for r in self.pauses.values()
+            if r.get("decided_at") is not None
+            and r.get("created_at") is not None
+            and (r.get("decision") or {}).get("action") != "abandoned_by_replay"
+        ]
+        rows.sort(key=lambda r: r["decided_at"], reverse=True)
+        return [
+            (r["decided_at"] - r["created_at"]).total_seconds() for r in rows[:limit]
+        ]
+
     async def pause_waiting_stats(self) -> tuple[int, float]:
         waiting = [p for p in self.pauses.values() if p["status"] == "waiting"]
         return len(waiting), 0.0

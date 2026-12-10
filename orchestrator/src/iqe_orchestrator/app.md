@@ -36,6 +36,7 @@ FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 
 | `DELETE /api/review-breakpoints/{task_id}/{step_id}` | 200 | 不存在 404 |
 | `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 `agent_output`） | — |
 | `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}`（waiting 首次 claim；或 resuming 同 decision 重试的幂等重投递） | pause 不存在 404；action/actor 非法、reject 带 output、override output 过不了 mode output schema 422；非 waiting / claim 竞态失败 / resuming 不同 decision / task 非 waiting_review / worker busy 409 |
+| `GET /api/review-pauses/stats` | 200 `{hit_rate, latency_seconds:{p50,p90,samples}, recovery:{scanned,resumed,success_rate}}`（效能口径，见下） | —（无 404；db 缺席时 latency 全 null、recovery 仍回计数实际值） |
 
 `action` 三态（12-09 增补 §6.6）：`confirm` / `override` / `reject`。reject 不得带 output（422），
 任务转终态 `blocked` 后不可再 resume（409，首次 claim 路径也补了 task 状态守卫）。
@@ -91,6 +92,11 @@ checkpointer（`graph.aget_state_history` / `graph.aget_state`）读，业务表
 | `GET /api/tasks/{task_id}/checkpoints/{checkpoint_id}`（A2） | `get_state(config with checkpoint_id)` | 时间旅行查看任意快照；同 A1 单项形状 |
 | `GET /api/review-pauses/{pause_id}`（A3） | `get_state.tasks[].interrupts` | pause 行 + task 行 + interrupt 载荷（pause_id/agent_output/step_id）+ 节点声明（nodes.json）+ 断点来源（declarative / api_breakpoint / reentry） |
 | `GET /api/tasks/{task_id}/pauses`（A5） | 业务表 × `get_state_history` | 每次 pause 交叉出 checkpoint_id（来自历史 interrupt 载荷）与 decision |
+
+效能三口径（doc 16 §5.3，`GET /api/review-pauses/stats`，供检查点页副标题行内联 KPI）：
+时延 P50/P90 来自 `db.pause_decided_lags`（排除 replay 放行的 `abandoned_by_replay` 作废行）；
+恢复 scanned/resumed 读 `graph.resume_incomplete` 里的进程内计数器（`tasks_resume_*_total`），
+**重启归零**，别当持久指标；命中率分母需 N5 设岗审计列，落地前 `hit_rate` 恒 null（前端隐藏）。
 
 辅助函数：`_snapshot_to_dict`（StateSnapshot → JSON，serde 值 default=str 兜底）、
 `_interrupt_at`（最新快照按 pause_id 找 interrupt）、`_history_interrupt_map`

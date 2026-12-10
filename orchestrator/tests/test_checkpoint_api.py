@@ -9,12 +9,14 @@ MemorySaver + ReviewFakeDB + FakeGateway + ASGITransport（不起 lifespan）。
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
 
 from iqe_orchestrator.common.config import cfg
+from iqe_orchestrator.common.logs import counters
 from iqe_orchestrator.common.envelope import ulid
 from iqe_orchestrator.tools.graph_smoke import FakeGateway
 
@@ -285,6 +287,65 @@ def test_a4_replay_mode_validation() -> None:
             # 任务不存在 → 404
             r404 = await c.post(f"/api/tasks/{ulid()}/replay")
             assert r404.status_code == 404
+
+    asyncio.run(scenario())
+
+
+# ── 效能口径：GET /api/review-pauses/stats（doc 16 §5.3）────────────────────
+
+
+def test_review_pause_stats_latency_recovery_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        # 计数器是进程级单例，跨测试累计；先清掉本用例关心的两个 key
+        counters.c.pop(("tasks_resume_scanned_total", ()), None)
+        counters.c.pop(("tasks_resume_resumed_total", ()), None)
+        db, gw, saver = CkptFakeDB(), FakeGateway(), MemorySaver()
+        t0 = datetime(2026, 12, 10, 9, 0, 0)
+        # 播 3 行已裁决暂停：两行正常人工裁决（lag 120s / 240s），一行 replay 作废
+        for i, (lag, abandoned) in enumerate([(120, False), (240, False), (60, True)]):
+            pid = f"p{i}"
+            await db.create_pause(
+                pause_id=pid,
+                task_id=f"t{i}",
+                gen=1,
+                step_id="g1",
+                attempt=1,
+                mode="reviewer:g1",
+                agent_output={},
+                created_at=t0,
+                decided_at=t0 + timedelta(seconds=lag),
+            )
+            if abandoned:
+                row = db.pauses[pid]
+                row["status"] = "done"
+                row["decision"] = {"action": "abandoned_by_replay", "actor": "system"}
+        async with _api(db, _engine(db, gw, saver)) as c:
+            r = await c.get("/api/review-pauses/stats")
+            assert r.status_code == 200
+            body = r.json()
+            # 命中率分母需 N5 设岗审计列，落地前恒 null（前端 null 隐藏）
+            assert body["hit_rate"] is None
+            # 作废行不计入时延样本；P50/P90 在 2 个样本上取 120/240
+            assert body["latency_seconds"]["samples"] == 2
+            assert body["latency_seconds"]["p50"] == 120.0
+            assert body["latency_seconds"]["p90"] == 240.0
+            # 尚未跑过恢复扫描：恢复口径为空形态
+            assert body["recovery"] == {"scanned": 0, "resumed": 0, "success_rate": None}
+        # 走一轮恢复扫描（running 行无 checkpoint → recovery_failed），计数器落账
+        monkeypatch.setattr(cfg, "resume_on_start", True)
+        tid = ulid()
+        db.tasks[tid] = {
+            "task_id": tid,
+            "status": "running",
+            "progress": {"gen": 1},
+            "run_id": "r-stats",
+            "scan_id": None,
+            "signal": "error",
+        }
+        summary = await _engine(db, gw, saver).resume_incomplete()
+        assert summary["scanned"] == 1 and summary["recovery_failed"] == 1
+        assert counters.c.get(("tasks_resume_scanned_total", ()), 0) == 1
+        assert counters.c.get(("tasks_resume_resumed_total", ()), 0) == 0
 
     asyncio.run(scenario())
 

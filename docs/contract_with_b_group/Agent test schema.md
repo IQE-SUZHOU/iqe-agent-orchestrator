@@ -35,7 +35,7 @@ Input
                 "job": {
                         "ci_system": "jenkins",
                         "job_id": "117522",
-                        "job_url": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/"
+                        "job_url": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/"
                 },
                 "test": {
                         "suite": "ras",
@@ -50,7 +50,7 @@ Input
                 },
                 "evidence_refs": [{
                         "type": "original_case_log",
-                        "uri": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/suites/ras/logs/test_mode1_reset.log"
+                        "uri": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/suites/ras/logs/test_mode1_reset.log"
                 }]
         }
 }
@@ -94,7 +94,7 @@ Output
                         "job": {
                                 "ci_system": "jenkins",
                                 "job_id": "117522",
-                                "job_url": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/"
+                                "job_url": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/"
                         },
                         "test": {
                                 "suite": "ras",
@@ -126,19 +126,19 @@ Output
                         },
                         "evidence_refs": [{
                                         "type": "TEST_LOG",
-                                        "uri": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/suites/ras/logs/test_mode1_reset.log"
+                                        "uri": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/suites/ras/logs/test_mode1_reset.log"
                                 },
                                 {
                                         "type": "TEST_PLAN",
-                                        "uri": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/test-plan.yaml"
+                                        "uri": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/test-plan.yaml"
                                 },
                                 {
                                         "type": "SOFTWARE_SNAPSHOT",
-                                        "uri": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/sw_info.csv"
+                                        "uri": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/sw_info.csv"
                                 },
                                 {
                                         "type": "HARDWARE_SNAPSHOT",
-                                        "uri": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/hw_info.csv"
+                                        "uri": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/hw_info.csv"
                                 }
                         ]
                 },
@@ -194,7 +194,7 @@ Input
                         "job": {
                                 "ci_system": "jenkins",
                                 "job_id": "117522",
-                                "job_url": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/"
+                                "job_url": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/"
                         },
                         "test": {
                                 "suite": "ras",
@@ -226,19 +226,19 @@ Input
                         },
                         "evidence_refs": [{
                                         "type": "TEST_LOG",
-                                        "uri": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/suites/ras/logs/test_mode1_reset.log"
+                                        "uri": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/suites/ras/logs/test_mode1_reset.log"
                                 },
                                 {
                                         "type": "TEST_PLAN",
-                                        "uri": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/test-plan.yaml"
+                                        "uri": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/test-plan.yaml"
                                 },
                                 {
                                         "type": "SOFTWARE_SNAPSHOT",
-                                        "uri": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/sw_info.csv"
+                                        "uri": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/sw_info.csv"
                                 },
                                 {
                                         "type": "HARDWARE_SNAPSHOT",
-                                        "uri": "http://10.67.69.71:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/hw_info.csv"
+                                        "uri": "http://<jenkins-host>:8080/job/amd-staging-dkms-sustaining-dGPU/job/daily-test/job/bare-metal-pro-gfx/117522/artifact/hw_info.csv"
                                 }
                         ]
                 },
