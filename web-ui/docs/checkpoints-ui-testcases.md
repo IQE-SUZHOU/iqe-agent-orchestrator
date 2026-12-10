@@ -55,8 +55,10 @@
 ## TC5 守卫
 
 1. 已完成步骤的横线：禁点（前端 disabled + 后端 step_already_completed 409 双保险）。
-2. 任务 closed 后点横线：服务端拒绝「task 处于 closed，不再自动推进，不设断点」。
-3. waiting_review 任务点横线：服务端拒绝「不再自动推进」文案。
+2. 任务 closed 后点横线：后端 409 `{code:"task_not_advancing", status:"closed"}`，
+   toast 按当前界面语言出文案（中文「task 处于 closed，不再自动推进，不设断点」/英文
+   "Task is closed; it no longer auto-advances, so no breakpoints"）——切英文不再漏翻（2026-12-10 修复）。
+3. waiting_review 任务点横线：同上 409 task_not_advancing，toast 文案随语言切换。
 4. 开关关闭（REVIEW_PAUSES_ENABLED 未设）时：设断点接口仍可用，但引擎不命中不删行（R0）——
    属已知口径，不算 bug；dev 启动必须显式带开关。
 

@@ -19,6 +19,9 @@ const props = withDefaults(
     tileText?: string;
     /** 无链接但可点（例如点开折叠） */
     interactive?: boolean;
+    /** 紧凑行（2026-12-10）：描述并入标题行（省一行），图标块缩到与文字行同高，
+     *  行高不再钉 68——暂停台账等「行多、每行信息短」的列表用它省纵向空间 */
+    dense?: boolean;
   }>(),
   {
     description: undefined,
@@ -28,10 +31,15 @@ const props = withDefaults(
     tone: "neutral",
     tileText: undefined,
     interactive: false,
+    dense: false,
   },
 );
 
 const emit = defineEmits<{ click: [] }>();
+
+/** dense 图标块边长 = 标题行文字行高（--fs-row 16 × line-height 1.4 ≈ 22.4 → 22），
+ *  「图表与文字一样高」（2026-12-10 用户反馈） */
+const TILE_DENSE = 22;
 
 const clickable = computed(() => Boolean(props.to || props.href || props.interactive));
 
@@ -49,19 +57,22 @@ function stopRow(event: MouseEvent) {
     :is="to ? RouterLink : href ? 'a' : 'div'"
     v-bind="to ? { to } : href ? { href } : {}"
     class="list-item"
+    :class="{ dense }"
     :data-clickable="clickable"
     @click="onRowClick"
   >
-    <IconTile v-if="icon" :name="icon" :tone="tone" />
-    <span v-else-if="tileText" class="fallback-tile tnum">{{ tileText }}</span>
+    <IconTile v-if="icon" :name="icon" :tone="tone" :size="dense ? TILE_DENSE : 68" />
+    <span v-else-if="tileText" class="fallback-tile tnum" :data-dense="dense">{{ tileText }}</span>
     <span v-else class="spacer" aria-hidden="true" />
 
     <span class="texts">
       <span class="title-line">
         <span class="title">{{ title }}</span>
+        <!-- dense：描述与标题同一行（用户要求合并省空间），长文本各自省略 -->
+        <span v-if="description && dense" class="desc desc-inline">{{ description }}</span>
         <slot name="badge" />
       </span>
-      <span v-if="description" class="desc">{{ description }}</span>
+      <span v-if="description && !dense" class="desc">{{ description }}</span>
     </span>
 
     <span class="controls" @click="stopRow">
@@ -87,6 +98,18 @@ function stopRow(event: MouseEvent) {
 }
 .list-item[data-clickable="true"]:hover {
   background: var(--surface-subtle);
+}
+
+/* dense 紧凑行：不钉 68 行高（行高 = 文字行 + padding），整行居中对齐；
+   图标块尺寸由模板传入 TILE_DENSE（=标题行行高），与文字精确同高 */
+.list-item.dense {
+  min-height: 0;
+  align-items: center;
+}
+.list-item.dense .fallback-tile {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-btn);
 }
 
 .fallback-tile {
@@ -135,6 +158,11 @@ function stopRow(event: MouseEvent) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* dense：描述收进标题行，行内省略、永不换行（窄屏媒体查询的两行规则不适用） */
+.desc-inline {
+  flex: 0 1 auto;
+  min-width: 0;
+}
 
 .controls {
   flex: none;
@@ -149,12 +177,23 @@ function stopRow(event: MouseEvent) {
   .list-item {
     min-height: 88px;
   }
+  .list-item.dense {
+    min-height: 0;
+  }
   .desc {
     white-space: normal;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;
+  }
+  /* dense 行内描述任何断点都保持单行省略（选择器 3 类压过上面的 .desc 两行规则） */
+  .list-item.dense .desc {
+    white-space: nowrap;
+    display: inline;
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+    -webkit-box-orient: unset;
   }
 }
 </style>

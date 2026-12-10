@@ -854,6 +854,10 @@ class TaskEngine:
         verb: str | None = None
         status = s["status"]
 
+        # 慢动作旋钮（demo 用）：派发前留时间窗，让人手来得及在检查点页给未跑的步骤挂断点。
+        # 0 = 完全不动（R0）；只在每步首次进入时停一次，重试与恢复重放由 A1 缓存吸收、不额外加窗。
+        if cfg.review_step_delay_s > 0:
+            await asyncio.sleep(cfg.review_step_delay_s)
         for attempt in range(attempt_prev + 1, attempt_prev + max_attempts + 1):
             attempts[step_id] = attempt
             payload = await self._build_input(s, node)

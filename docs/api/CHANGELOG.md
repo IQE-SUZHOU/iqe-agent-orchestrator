@@ -13,6 +13,16 @@
 > 原则：以 LangGraph 原语为准（get_state_history / get_state / checkpoint_id），不自造 second source of truth。
 > 契约冻结：`thread_id = task_id#gen`、`pause_id = task_id#gen:step_id:attempt`；`checkpoint_id` 由 checkpointer 生成。
 
+### 📝 DOCS（review-pauses 错误 detail 中文化修复，2026-12-10）
+
+- 评审暂停组端点的错误 detail 从写死的中文句子改为**稳定错误码**（前端按 code 走 i18n，
+  英文界面下不再显示中文提示）：`POST /api/review-breakpoints` 终态 409 →
+  `{detail:{code:"task_not_advancing", status:"…"}}`；`resume` 组 422/409 →
+  `invalid_resume_request` / `reject_no_output` / `override_requires_output` /
+  `decision_immutable` / `task_not_waiting_review` / `{code:"pause_not_waiting", status:"…"}`；
+  `review_not_ready`（503）。前端动作：无需（`CheckpointsPage` 已按 code 映射文案，
+  未知码回落原样 detail）。
+
 ### ♻️ COMPAT（stats 命中率接真值 + review_breakpoints 软删审计 N5，2026-12-10）
 
 - `GET /api/review-pauses/stats` 的 `hit_rate` 从恒 null 变为真实值：

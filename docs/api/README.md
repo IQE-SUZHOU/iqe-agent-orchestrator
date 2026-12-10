@@ -1418,7 +1418,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 |---|---|---|
 | 成功 | 201 | `{ok:true, task_id, step_id}` |
 | task 不存在 | 404 | `{detail:"task_not_found"}` |
-| task 终态/不再自动推进 | 409 | `{detail:"task 处于 …，不再自动推进，不设断点"}` |
+| task 终态/不再自动推进 | 409 | `{detail:{code:"task_not_advancing", status:"<终态名>"}}` |
 | step 不在 `progress.plan_steps` | 422 | `{detail:"step_not_in_plan"}` |
 | step 已在 `progress.completed` | 409 | `{detail:"step_already_completed"}` |
 
@@ -1452,8 +1452,16 @@ Query：`status?`（waiting/resuming/done）、`limit`（默认 50）。200 → 
 |---|---|---|
 | 已接受（非已跑完） | 202 | `{status:"resuming", pause_id}` |
 | 未知 pause | 404 | `{detail:"pause_not_found"}` |
-| action 非法 / actor 空 / reject 带 output / override 缺 output 或契约校验失败 | 422 | `{detail:"…"}` |
-| pause 非 waiting、claim 竞态失败、task 非 `waiting_review`、worker busy | 409 | `{detail:"…"}` |
+| action 非法 / actor 空 | 422 | `{detail:"invalid_resume_request"}` |
+| reject 带 output / override 缺 output | 422 | `{detail:"reject_no_output"}` / `{detail:"override_requires_output"}` |
+| override 契约校验失败 | 422 | `{detail:"output_schema_violation: …"}` |
+| pause 非 waiting / claim 竞态失败 | 409 | `{detail:{code:"pause_not_waiting", status:"<当前态>"}}` |
+| task 非 `waiting_review` | 409 | `{detail:"task_not_waiting_review"}` |
+| decision 不可变（异 decision 重试） | 409 | `{detail:"decision_immutable"}` |
+| worker busy | 409 | `{detail:"busy"}` |
+
+> detail 一律为稳定错误码（含动态值的用 `{code, status}` 结构对象）；中英文案由前端按
+> code 走 i18n（`web-ui/src/i18n/dicts/checkpoints.ts` 的 `checkpoints.err.*`），API 不背文案。
 
 语义：`confirm` 按原输出续跑；`override` 用 `output` 覆盖并重算路由（须通过该 mode 的 output schema）；
 `reject` 废弃任务——不写业务产物、不推进路由，任务转终态 `blocked`（`blocked_reason` 记 `human rejected` + reason），

@@ -133,6 +133,10 @@ class Config:
     review_pauses_enabled: bool = field(
         default_factory=lambda: _b("REVIEW_PAUSES_ENABLED", False)
     )
+    # 慢动作旋钮：每步派发前 sleep 的秒数，给人手在检查点页设断点留时间窗
+    # （巡检一轮秒级跑完，断点来不及挂——2026-12-10 用户实测）。0 = 零开销（R0 同款保证）；
+    # demo/dev 旋钮，生产必须保持 0。env 启动时定型，改了要重启编排进程。
+    review_step_delay_s: float = field(default_factory=lambda: _f("REVIEW_STEP_DELAY_S", 0.0))
 
     # --- 计划层 ---
     plan_mode: str = field(default_factory=lambda: _s("PLAN_MODE", "auto"))  # auto|strict|llm_only

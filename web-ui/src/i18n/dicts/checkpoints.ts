@@ -81,6 +81,10 @@ const dict = {
     en: "Reviewed {action} · {actor} · {time}",
   },
   "checkpoints.autoRefresh": { zh: "自动刷新", en: "Auto refresh" },
+  "checkpoints.autoRefreshTip": {
+    zh: "开：每 3 秒自动刷新任务链与待审清单，并自动跟随最新 / 待审中的任务\n关：停止自动刷新，选中任务固定不变，切页签 / 选任务时才重新加载",
+    en: "On: refresh the chain and inbox every 3s and auto-follow the latest / waiting task\nOff: manual refresh only; your selected task stays put until you switch tab or task",
+  },
   "checkpoints.refresh": { zh: "刷新", en: "Refresh" },
   "checkpoints.loadFailed": { zh: "加载失败：{msg}", en: "Load failed: {msg}" },
   "checkpoints.stateWaiting": { zh: "等待审核", en: "Waiting review" },
@@ -100,6 +104,39 @@ const dict = {
     en: "Click the line between two steps to pause the run once before that step dispatches; a dashed badge marks a set breakpoint, consumed the moment it fires — the line then shows a solid orange seal with a \"Needs review\" pill until a human decides.",
   },
   "checkpoints.tourOk": { zh: "知道了", en: "Got it" },
+  /* review-pauses API 的错误码 → 本页文案（后端 detail 只回 code，文案在这里按语言出） */
+  "checkpoints.err.reviewNotReady": {
+    zh: "评审暂停未就绪（编排层正在启动）",
+    en: "Review pauses not ready yet (the orchestrator is still starting)",
+  },
+  "checkpoints.err.taskNotAdvancing": {
+    zh: "task 处于 {status}，不再自动推进，不设断点",
+    en: "Task is {status}; it no longer auto-advances, so no breakpoints",
+  },
+  "checkpoints.err.invalidResume": {
+    zh: "action 须为 confirm/override/reject 且 actor 非空",
+    en: "action must be confirm/override/reject and actor must not be empty",
+  },
+  "checkpoints.err.rejectNoOutput": {
+    zh: "reject 不得携带 output",
+    en: "reject must not carry output",
+  },
+  "checkpoints.err.overrideNeedsOutput": {
+    zh: "override 必须携带 output",
+    en: "override must carry output",
+  },
+  "checkpoints.err.decisionImmutable": {
+    zh: "decision 已落库不可变，仅允许同 decision 重试",
+    en: "The decision is immutable once recorded; only the same decision can be retried",
+  },
+  "checkpoints.err.taskNotWaiting": {
+    zh: "task 非 waiting_review，不投递决定",
+    en: "Task is not waiting_review; decision not delivered",
+  },
+  "checkpoints.err.pauseNotWaiting": {
+    zh: "pause 非 waiting（{status}）或并发未获胜",
+    en: "Pause is not waiting ({status}) or a concurrent request won the claim",
+  },
 } satisfies Record<string, { zh: string; en: string }>;
 
 export default dict;
