@@ -10,9 +10,11 @@
 # 为什么仍然在同一 namespace：它要调的就是 `orchestrator:8080` / `allinone:8080`，
 # 同 ns 用集群内服务名就够了，不需要 Ingress、不需要 NodePort。
 #
-# ⚠️ 这份清单在本分支上**只提交、不 apply**。上线前要先解决三件事（见 deploy/README.md）：
+# ⚠️ 这是**备选形态**（独立工作负载）。主形态已改为并入 all-in-one 同容器（2026-12-10 用户口径，
+# 见 deploy/allinone/Dockerfile 与 entrypoint.sh 第 3.5 节；两种形态的取舍见本目录 README.md 第 1 节）。
+# 这份仍留着的用处：想让助手独立扩缩 / 独立限资源时照它起。apply 前要先解决三件事（见 deploy/README.md）：
 #   镜像得先构建并推到 Harbor 的 iqe-agent-orchestrator 项目；
-#   Secret 得先有那四个键；imagePullSecrets 用的 robot 是本项目的推送账号。
+#   Secret 得先有那几个键（名字与主形态统一：dsh-assistant）；imagePullSecrets 用的 robot 是本项目的推送账号。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -78,12 +80,12 @@ spec:
               value: "0.0.0.0"
             - name: DSH_TOKEN
               valueFrom:
-                secretKeyRef: { name: dsh-ops-secret, key: token }
+                secretKeyRef: { name: dsh-assistant, key: token }
             # 问数用的连接串。**只能从这里进来**：profile 与仓库里只出现变量名，
             # 助手没有任何工具能读环境变量，它拿不到口令。
             - name: IQE_PG_DSN
               valueFrom:
-                secretKeyRef: { name: dsh-ops-secret, key: pg_dsn }
+                secretKeyRef: { name: dsh-assistant, key: pg_dsn }
           ports:
             - name: http
               containerPort: 3401
@@ -94,13 +96,14 @@ spec:
             - name: dsh-home
               mountPath: /data/dsh-home
           readinessProbe:
-            # 关键：token 非空时，未带凭据的健康检查会 401 → 容器永远 NotReady。
-            # kubelet 的 httpGet 支持 httpHeaders，这里必须带上，否则 Pod 起来了也永远不 Ready。
-            httpGet: { path: /health, port: http, scheme: HTTP }
-            httpHeaders:
-              - name: Authorization
-                value: Bearer REPLACE_WITH_TOKEN_PLACEHOLDER   # 见 deploy/README.md：这一处是清单里唯一
-                                                               # 需要真实 token 的地方（清单本身别提交真值）
+            # 关键：token 非空时，/health 不带凭据会 401 → 探针必须带得上凭据。
+            # 为什么不用 httpGet + httpHeaders：这个集群的 API 不认 httpHeaders（2026-12-10 实测 apply 被拒：
+            #   strict decoding error: unknown field "spec.template.spec.containers[0].readinessProbe.httpHeaders"
+            #   该字段要更新的 kube-apiserver 才收）。这份清单当初「只提交、不 apply」，所以这个坑没被真校验过。
+            # exec 探针顺手解决另一件事：凭据取容器自己的 DSH_TOKEN，清单里不再出现 token，
+            # 上线也不用手工替换占位符。端口写死 3401：exec 探针用不了 `port: http` 这种具名引用。
+            exec:
+              command: ["node", "-e", "fetch('http://127.0.0.1:3401/health',{headers:{Authorization:'Bearer '+process.env.DSH_TOKEN}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
             initialDelaySeconds: 5
             periodSeconds: 10
             failureThreshold: 3

@@ -101,6 +101,23 @@ spec:
               value: "true"
             - name: MOCK_SCENARIO
               value: default
+            # 聊天页接真助手（2026-12-10 用户口径：助手与编排层同一镜像、同一容器）。
+            # 契约见 docs/api/README.md 的 DSH_* 表：DSH_BASE 为空 = 这一族直接关闭。
+            # 地址是**容器回环**——助手进程由 deploy/allinone/entrypoint.sh 的第 3.5 节拉起，
+            # 只 bind 127.0.0.1:3401，不进 Service、不给 NodePort：它的工具闸门（web_fetch 白名单、
+            # 只读 SQL、写侧守卫）因此留在容器内部，对外仍然只见 8080。
+            # 这两条 entrypoint 里也有同样的默认值；写在这里是为了在清单里看得见这条接线。
+            - name: DSH_ASSISTANT
+              value: "on"
+            - name: DSH_BASE
+              value: "http://127.0.0.1:3401"
+            # 凭据与助手进程同源：两边不一致时编排层直接回「助手服务不接受凭据」，
+            # 比各配一份、对不上再排查要快。这份 Secret 由部署脚本或手工建一次。
+            - name: DSH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: dsh-assistant
+                  key: token
           readinessProbe:
             httpGet: { path: /readyz, port: http }
             initialDelaySeconds: 30
