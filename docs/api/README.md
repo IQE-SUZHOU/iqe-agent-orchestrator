@@ -185,10 +185,10 @@
 | 61 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
 | 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
 | 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
-| 64 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | — | 🆕 `v1.2.0` |
-| 65 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | — | 🆕 `v1.2.0` |
-| 66 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | — | 🆕 `v1.2.0` |
-| 67 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | — | 🆕 `v1.2.0` |
+| 64 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | ✅ client.ts:281 | 🆕 `v1.2.0` |
+| 65 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | ✅ client.ts:284 | 🆕 `v1.2.0` |
+| 66 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | ✅ client.ts:290 | 🆕 `v1.2.0` |
+| 67 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | ✅ client.ts:292 | 🆕 `v1.2.0` |
 | 68 | POST | `/api/llm/gateway/v1/chat/completions` | LLM 模型网关：按当前那一代路由一次补全（OpenAI 兼容；DSH 的 provider 指这儿） | — | 🆕 未发布 |
 | 69 | GET | `/api/llm/gateway/v1/models` | 网关可见的模型名：固定 `iqe-active` ＋ 模型池里的名字（`owned_by` 带世代号） | — | 🆕 未发布 |
 | 70 | GET | `/api/llm/gateway/status` | 网关自述：挂在哪一代、池里有几份、默认是哪份、谁在用 | ✅ :299 | 🆕 未发布 |
@@ -1667,7 +1667,7 @@ DSH 侧接入（`openHarness/profiles/webfetch-{min,http,webapi}/cordis.patch.ym
 `POST /api/llm/config/probe`，请求体 `{doc, deep?}`（`doc` 与发布用的同一个形状，`deep` 默认 `true`）：
 
 - 探的是**请求里这份草稿**，不是已发布那一代——正在改的东西才是要验的东西。
-- 两段探法：① 拿上游 `GET /v1/models` 核对「你写的那个 model 名到底在不在」；② 真跑一小口
+- 两段探法：① 拿上游的 `/v1/models` 核对「你写的那个 model 名到底在不在」；② 真跑一小口
   （`max_tokens=24` 的非流式补全）。清单里已经没有那个名字 → **直接判死、不再真跑**（本机引擎只有一路，不白占槽）。
 - **只读**：不落库、不换指针、不推总线、不写 `llm/current.json`——探十次也不会多出一个世代。
 - **不回 422**：草稿形状不合法也照探，原因进 `doc_errors`（那条对发布是真拦）；上游失败同样不回错误码。
