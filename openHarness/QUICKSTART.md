@@ -4,7 +4,10 @@
 
 完整原理与全部实测数据在同目录 [README.md](README.md)（§10 服务通道、**§10.7 不给 DSH 装 web 插件的前端集成**、§11 问数、§12 装配清单、§12.7 精简依赖树、**§12.9 自带 node_modules 的完整独立交付**、§13 复现命令）。本文件只讲"怎么跑起来"。
 
-> **本目录已经是完整独立运行的**：`runtime/` 里是裁好的 213 个包 / 83 MB 依赖树 + 自带 `dsh` CLI 入口。目标机**只需要 Node ≥ 22**，不需要 npm registry、不需要 `npm i -g @deepseek-ai/dsh`、不需要 `~/.dsh` 里有任何东西。
+> **本目录已经是完整独立运行的**：依赖树有两条来路——本机已有 `runtime/`（裁好的 239 个包 / 87 MB），
+> 或者 clone 后由 `vendor/` 里的运行时离线包（11.6 MB tar，dsh 0.2.0-rc.2）解出来：`install.sh` 第 0 步
+> 会自动做这件事。目标机**只需要 Node ≥ 22**，不需要 npm registry、不需要 `npm i -g @deepseek-ai/dsh`、
+> 不需要 `~/.dsh` 里有任何东西。散文件形态的 `runtime/node_modules` 不入库，入库的是那份 tar（见 [vendor/README.md](vendor/README.md)）。
 
 ---
 
@@ -12,9 +15,10 @@
 
 ```
 openHarness/
-├── install.sh                 # 装配成本机可用的 DSH_HOME（幂等，可重复跑）
-├── runtime/                   # ★ 自带运行时：node_modules（213 包 / 83 MB）+ bin/dsh（不入库）
-│   └── bin/dsh                #   自带 CLI 入口：exec node runtime/node_modules/@deepseek-ai/dsh/lib/bin.js
+├── install.sh                 # 装配成本机可用的 DSH_HOME（幂等；缺依赖树时先解 vendor/ 的离线包）
+├── runtime/                   # ★ 自带运行时：node_modules（239 包 / 87 MB）+ bin/dsh —— 散文件不入库
+│   └── bin/dsh                #   自带 CLI 入口：exec node runtime/node_modules/@deepseek-ai/dsh/lib/bin.js（入库）
+├── vendor/                    # ★ 运行时离线包入库处：tar + SHA256SUMS + runtime-manifest.json + README
 ├── README.md                  # 完整研究报告（1200+ 行，含全部实测）
 ├── QUICKSTART.md              # 本文件
 ├── profiles/                  # 三档 profile，模型可见工具都是 skill + web_fetch
@@ -32,6 +36,7 @@ openHarness/
 │   ├── cdp-cors-test.py       #   驱动 headless Chrome 验真实 CORS（两个 Origin 对照）
 │   ├── sdk_probe.py/acp_probe.py  # SDK / ACP(stdio) 两种集成通道的探针
 │   ├── build-runtime.sh       #   ★ 一条命令重造 runtime/（五步，含自建代码 import 扫描）
+│   ├── restore-runtime.sh     #   把 vendor/ 的离线包解回 runtime/（校验和对不上就拒绝）
 │   ├── make-lean-tree.sh      #   build-runtime 的第 1 步：按探针裁 node_modules
 │   ├── extend-lean-tree.sh    #   往已有树里追加插件包并收敛它的 import 图
 │   ├── check-tree-deps.py     #   体检：A 声明缺失 / B 代码引用缺失 / C 可选依赖
@@ -43,7 +48,7 @@ openHarness/
 
 ```bash
 cd openHarness
-./install.sh                      # 建 .dsh/ 骨架 + profile→runtime 软链 + 配置自检（不打模型）
+./install.sh                      # 缺依赖树时先解 vendor/ 的离线包 → 建 .dsh/ 骨架 → 软链 → 配置自检（不打模型）
 ./install.sh --probe              # 额外真问一次模型，并打出"模型实际拿到的工具数组"
 
 export DSH_HOME=$(pwd)/.dsh

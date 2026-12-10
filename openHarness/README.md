@@ -1149,7 +1149,42 @@ python3 scripts/check-tree-deps.py <T>/runtime --enabled /tmp/dump.txt --service
 | 其中 `undici` | 1 | 2.5 MB（无子依赖） |
 | 自带的 dsh CLI | 1 | 108 KB |
 
-**git 与交付注意**：`runtime/` 83 MB，`.gitignore` 里继续排除（这次要求的是**落盘自足**，不是入库）；整包搬到新位置后仍然只需 `./install.sh`（重写绝对路径 + 重指 `profile/node_modules` 软链）。目标机唯一前置条件：**Node ≥ 22**，不需要 npm registry、不需要 `npm i -g`、不需要 `~/.dsh` 里有任何东西。
+**git 与交付注意**：`runtime/` 83 MB，`.gitignore` 里继续排除（散文件形态不入库）——但 **2026-12-10 起这条有了例外**：同一棵树的 tar 快照入库在 `vendor/`，见下面 **§12.10**。整包搬到新位置后仍然只需 `./install.sh`（重写绝对路径 + 重指 `profile/node_modules` 软链）。目标机唯一前置条件：**Node ≥ 22**，不需要 npm registry、不需要 `npm i -g`、不需要 `~/.dsh` 里有任何东西。
+
+### 12.10 clone 即用：依赖树以 tar 形态入库（`vendor/`，2026-12-10 实测）
+
+上面那条「不入库」有一个现实缺口：`build-runtime.sh` 裁树要从**本机那份完整 DSH 安装**（518 MB）取材，
+一台只有 `git clone` 的机器裁不出这棵树；`deploy/Dockerfile.dsh-ops` 的 `npm ci` 路线又要求能访问 registry。
+所以这一族改成**散文件不入库、tar 快照入库**：
+
+| 入库的东西 | 大小 | 是什么 |
+|---|---|---|
+| `vendor/openHarness-runtime-0.2.0-rc.2.tar.gz` | 11 574 264 字节 | 归档内容正好是 `node_modules/` 与 `bin/` 两项；解到 `runtime/` 下即成树 |
+| `vendor/SHA256SUMS` | 100 字节 | `restore-runtime.sh` 解包前就是拿它对，对不上拒绝解 |
+| `vendor/runtime-manifest.json` | 27 192 字节 | 236 个顶层包（153 `@deepseek-ai/*` + 83 第三方）的 name/version/license + profile 启用的 6 条插件 |
+| `vendor/README.md` | — | 用法、重打方法、许可证账、本轮验收 |
+
+`sha256 = 081167d1b318fef7011bc4ff992c9ee88866f89490c62788be1d295a3615e11e`；版本保持本机在跑的 **0.2.0-rc.2**（registry 上已到 `0.2.2-rc.5`，**这份没升代**：升代要重装配并重跑全部验收）。
+
+落地的三处改动：`scripts/restore-runtime.sh`（校验 → 解包 → 立刻跑自带 CLI 与静态 import 自检）、
+`install.sh` 第 0 步（缺 `runtime/node_modules` 且有 vendor 包就自动解，`install.sh` 的用法注释同步）、
+`QUICKSTART.md` 目录树与开头那段（顺手把 213 包 / 83 MB 这组旧数字改成现在的 **239 包 / 87 MB**）。
+
+**这棵树的事实**：主体平铺，顶层只有 1 条符号链接（`node_modules/pg → .pnpm/pg@8.23.1/node_modules/pg`，
+后补的问数 postgres 驱动）；全树 29 条链接**全是树内相对链接、没有一条出树**，所以 tar 保链接、解包即用。
+许可证账：MIT 218 · Apache-2.0 8 · ISC 4 · BSD-3-Clause 3 · BSD-2-Clause 2 · Python-2.0 1 —— **全宽松无 copyleft**，
+各包自带 LICENSE 都在树里（入库前算过一遍，见 `runtime-manifest.json` 的 license 字段）。
+
+**实测**（`cp -a` 一份 develop 的 `openHarness/`，里面 `runtime/` 只有 `bin/dsh` → 解这份 tar → 跑
+`scripts/oh-selfcontained-check.sh`，干净 PATH、`DSH_HOME` 指包内、`~/.dsh` 与全局 dsh 都不参与）：
+三档 `--dump-config` 98 / 98 / 99 行全 ok；6 路 provider 缺凭据来源 **0 路**；`dsh-base`、`dsh-host-webserver`、
+`@earendil-works/pi-ai`、`compression`、`negotiator`、`undici` **全部解析在 runtime/ 里**且 `require` 可加载；
+干净 PATH 下一次性 CLI 真问模型答 `OK`（退出码 0）；起服务后 `/health` ok、端点齐全、`/ask` 真问一次 `ok:true`；
+gzip 档带 `Content-Encoding: gzip` 且缺包计数 **0**；对解包后的树跑 `scripts/audit-runtime-deps.mjs` **0 缺口**；收尾监听计数 0。
+
+一条踩过的坑写进 `vendor/README.md`：重打时**别用 `tar --exclude=dist`**——它顺手把
+`node_modules/js-yaml/dist/js-yaml.mjs` 一起挡掉，解包后 `dsh-app-boot` 直接 `ERR_MODULE_NOT_FOUND`。
+本轮第一版包就是这么坏的，是自带 CLI 起不来才定位到；`-C runtime node_modules bin` 只归档这两项，不需要任何排除。
 
 ---
 
