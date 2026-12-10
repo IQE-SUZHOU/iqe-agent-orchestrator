@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 把本目录装配成一个可用的 DSH_HOME（幂等，可重复执行；搬到别处再跑一次即可自动改路径）。
 #
-#   ./install.sh                 # 链接 profile 依赖 + 生成 .dsh/ + 自检（只 dump-config，不打模型）
+#   ./install.sh                 # 缺 runtime/node_modules 时先解 vendor/ 里的运行时离线包，
+#                                # 再链接 profile 依赖 + 生成 .dsh/ + 自检（只 dump-config，不打模型）
 #   ./install.sh --probe         # 额外用 webfetch-min 真问模型一次（验证 skill + web_fetch 通）
 #
 # 之后所有命令都带上 DSH_HOME（优先用自带 CLI，没有 runtime/ 时才回落全局 dsh）：
@@ -11,6 +12,12 @@ T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROBE=0; [ "${1:-}" = "--probe" ] && PROBE=1
 
 node -e 'const [a,b]=process.versions.node.split(".").map(Number); if (a<22) { console.error("需要 Node ≥ 22，当前 "+process.versions.node); process.exit(1) }' || exit 1
+
+# ── 0. 没有 runtime/node_modules、但 vendor/ 带了运行时离线包 → 先解出来 ──
+# clone 完不联网、不装全局 dsh 也能跑，靠的就是这一步（校验和对不上会拒绝解包）。
+if [ ! -d "$T/runtime/node_modules" ] && ls "$T"/vendor/openHarness-runtime-*.tar.gz >/dev/null 2>&1; then
+  bash "$T/scripts/restore-runtime.sh" || { echo "解 vendor/ 运行时离线包失败。"; exit 1; }
+fi
 
 # ── 1. 选 CLI 与依赖树：runtime/ 存在就完全用它（不碰全局 npm 安装）──────────
 if [ -x "$T/runtime/bin/dsh" ] && [ -f "$T/runtime/node_modules/@deepseek-ai/dsh-base/package.json" ]; then
