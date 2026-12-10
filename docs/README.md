@@ -8,6 +8,7 @@
 |---|---|
 | [功能说明.md](功能说明.md) | 界面上有什么、每个功能怎么用——逐页截图讲解（工作台/台账/巡检弹层/画布/总线/大屏/助手…） |
 | [架构说明.md](架构说明.md) | 4+1 视图总览：场景/逻辑/进程/开发/物理，一页看懂再进专题 |
+| [architecture/views/](architecture/views/README.md) | 五视图详解（每视图独立成文，交叉引用）：[01 场景](architecture/views/01-场景视图.md) · [02 逻辑](architecture/views/02-逻辑视图.md) · [03 进程](architecture/views/03-进程视图.md) · [04 开发](architecture/views/04-开发视图.md) · [05 物理](architecture/views/05-物理视图.md) |
 
 ## 架构文档 `architecture/`
 
