@@ -350,20 +350,56 @@ def test_review_pause_stats_latency_recovery_shape(monkeypatch: pytest.MonkeyPat
     asyncio.run(scenario())
 
 
-def test_review_pause_stats_hit_rate_denominator() -> None:
-    """N5 软删审计后 hit_rate 接真值：分子 = 命中拆除的岗，分母 = 全部设岗行（≤100%）。"""
+def test_review_pause_stats_hit_rate_invariants() -> None:
+    """733% 事故回归拦截器（2026-12-10）：台账行数不得进分子，命中率恒 ≤100%。
+
+    现场复现：review_pauses 里灌大量暂停行（声明式岗哨的暂停 + N5 审计前的旧数据），
+    review_breakpoints 只有 2 行——旧口径拿台账行数当分子就爆出 733%。
+    三条不变量：① hit_rate ≤ 1；② 与 hit_rate_factors 自洽（hits/placed）；
+    ③ hits ≤ placed（分子只可能来自命中拆除的岗）。
+    """
 
     async def scenario() -> None:
         db, gw, saver = CkptFakeDB(), FakeGateway(), MemorySaver()
         await db.add_breakpoint("tA", "g1")
         await db.add_breakpoint("tA", "g2")
-        # 未命中手工拆的岗计入分母但不计入分子
-        assert await db.delete_breakpoint("tA", "g2", reason="manual") is True
-        assert await db.delete_breakpoint("tA", "g1", reason="hit") is True
+        await db.delete_breakpoint("tA", "g1", reason="hit")
+        await db.delete_breakpoint("tA", "g2", reason="manual")
+        # 台账灌 20 行暂停（733% 现场的污染源）
+        for i in range(20):
+            await db.create_pause(
+                pause_id=f"leg{i}", task_id=f"t{i % 4}", gen=1, step_id="g1",
+                attempt=i + 1, mode="reviewer:g1", agent_output={},
+            )
+        assert len(db.pauses) == 20  # 污染源确实存在
         async with _api(db, _engine(db, gw, saver)) as c:
             body = (await c.get("/api/review-pauses/stats")).json()
-            assert body["hit_rate"] == 0.5
-            assert body["hit_rate_factors"] == {"placed": 2, "hits": 1}
+            hr, f = body["hit_rate"], body["hit_rate_factors"]
+            assert hr == 0.5, f"台账行数污染了分子：{hr}（应为 hits/placed=1/2）"
+            assert f == {"placed": 2, "hits": 1}
+            # 三条不变量（对任何数据形态都必须成立）
+            assert hr is None or hr <= 1.0
+            assert f is None or hr == round(f["hits"] / f["placed"], 4)
+            assert f is None or f["hits"] <= f["placed"]
+
+    asyncio.run(scenario())
+
+
+def test_review_pause_stats_fresh_db_no_fake_ratio() -> None:
+    """全新库（设岗 0 + 台账有行）：hit_rate 必须 null，不得算出除零/无限大/爆表值。"""
+
+    async def scenario() -> None:
+        db, gw, saver = CkptFakeDB(), FakeGateway(), MemorySaver()
+        for i in range(5):
+            await db.create_pause(
+                pause_id=f"leg{i}", task_id=f"t{i}", gen=1, step_id="g1",
+                attempt=1, mode="reviewer:g1", agent_output={},
+            )
+        async with _api(db, _engine(db, gw, saver)) as c:
+            body = (await c.get("/api/review-pauses/stats")).json()
+            assert body["hit_rate"] is None
+            assert body["hit_rate_factors"] == {"placed": 0, "hits": 0}
+            assert body["latency_seconds"]["p50"] is None  # 无已裁决样本
 
     asyncio.run(scenario())
 
