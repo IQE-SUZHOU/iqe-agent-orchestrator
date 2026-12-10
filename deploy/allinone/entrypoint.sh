@@ -254,6 +254,20 @@ if [ "${DSH_ASSISTANT}" = "on" ]; then
   mkdir -p "$DSH_STATE/profiles" 2>/dev/null || true
   chown -R "$APP_USER":"$APP_USER" "$DSH_STATE" 2>/dev/null || true
   ln -sfn /app/openHarness/profiles/webfetch-webapi "$DSH_STATE/profiles/webfetch-webapi" 2>/dev/null || true
+  # 技能文档里的 <BASE> 换成本实例的编排层地址。为什么要替：这个运行时里助手只有 skill + web_fetch，
+  # 「编排层在哪」除了写进它读到的文本没有别的通道能告诉它；留占位符它就只能照形状猜——实测猜出了
+  # orchestrator:8080 并撞上白名单，而这里放行的恰恰是 127.0.0.1:8080（同一个 pod，最短路径）。
+  # 渲染失败就退回镜像里那份技能树：宁可继续用旧文本，也不要让 DSH_IQE_SKILLS 指向一棵半成品。
+  SKILLS_DIR=/app/openHarness/skills
+  if bash /app/openHarness/scripts/render-skills.sh /app/openHarness/skills "$DSH_STATE/skills" \
+       "http://127.0.0.1:${HTTP_PORT}" >>"$LOG_DIR/dsh-assistant.log" 2>&1; then
+    SKILLS_DIR="$DSH_STATE/skills"
+    # 渲染发生在上面那次 chown 之后，产物归 root：读没问题，但 harness 有过"往目录里写状态"的行为
+    # （profile 目录里那份 cordis.yml 就是它写的），这里顺手把属主跟上前面的口径，不赌它只读。
+    chown -R "$APP_USER":"$APP_USER" "$DSH_STATE/skills" 2>/dev/null || true
+  else
+    echo "[entrypoint] 技能渲染失败：退回镜像里的技能树（文本里会留着 <BASE>）" >&2
+  fi
   (
     n=0
     while :; do
@@ -268,7 +282,7 @@ if [ "${DSH_ASSISTANT}" = "on" ]; then
         IQE_ORCH_HOST="127.0.0.1:${HTTP_PORT}" \
         IQE_GATEWAY_BASE="http://127.0.0.1:${HTTP_PORT}/api/llm/gateway/v1" \
         IQE_PG_DSN="${IQE_PG_DSN:-$PG_DSN}" \
-        DSH_WORKSPACE=/app/openHarness DSH_IQE_SKILLS=/app/openHarness/skills \
+        DSH_WORKSPACE=/app/openHarness DSH_IQE_SKILLS="$SKILLS_DIR" \
         DSH_LLM_PROVIDER=iqe-llm DSH_LLM_MODEL=iqe-active \
         DSH_TOKEN="${DSH_TOKEN:-}" DSH_BIND_HOST=127.0.0.1 DSH_WEB_PORT="${DSH_ASSISTANT_PORT}" \
         DSH_MAX_CONCURRENT=1 \

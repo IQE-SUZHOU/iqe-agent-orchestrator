@@ -108,7 +108,10 @@ kubectl -n ci-triage create secret generic dsh-ops-secret \
 
 另外：容器里**不要设 `DSH_SITEOPS_ALLOW_WRITES=1`**。它是旧口径（`denyMethods` 一刀切）的逃生开关，对 G1 无意义、对 `denyAlways` 无效；在生产容器里设它只会把闸门口径搅混。G1 的"先复述、等确认、后验收"靠技能纪律，不靠这个开关。
 
-顺带一条对齐：`allowHosts` 只有一个值（集群里 `allinone:8080`），所以技能里"唯一可用主机由宿主注入"这条在集群形态下才是真的——本机开发档是 `127.0.0.1:8080`。
+顺带两条对齐（2026-12-10 线上撞过之后重写；原先那句「技能里『唯一可用主机由宿主注入』在集群形态下才是真的」正是这次事故的源头）：
+
+- `allowHosts` 只有一个值，而且随形态变：助手并入编排层同一个 pod 之后是 `127.0.0.1:8080`（容器回环，最短路径），独立部署才是 `allinone:8080` / `orchestrator:8080`。它由 `IQE_ORCH_HOST` 注入，不从文件里读——同一份 profile 要在两种形态下复用。
+- 技能文档里的 `<BASE>` 由 [scripts/render-skills.sh](../scripts/render-skills.sh) 在启动时替换成上面那个真实地址：容器入口（`deploy/allinone/entrypoint.sh`）与本机 `scripts/start-webapi-iqe.sh` 调同一支脚本，产物落在可写目录，`DSH_IQE_SKILLS` 指过去；换不干净就不落地，退回镜像里那份技能树。**这条不能理解成"模型会自己去换"**：这个运行时里助手只有 `skill` + `web_fetch`，「编排层在哪」除了写进它读到的文本没有别的通道告诉它。留占位符，它就照文档给的形状拼了一个 `orchestrator:8080`，被 fence 拒（`Error: host "orchestrator" is not in siteops allowHosts`），那一轮 API 侧的身份自证整段丢掉，只剩问数那条路能走。被拒时 fence 现在会把放行的主机列出来（`tests/siteops-allow-hosts.test.mjs` 钉着）——那是第二次兜底，不是替代注入。
 
 ## 8. 验收（真正 apply 之后，按顺序做）
 

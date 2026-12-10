@@ -24,7 +24,7 @@ whenToUse: 用户要求调用内网/外网站点 API、触发构建、改配置�
 1. **GET/HEAD 不会携带请求体**，即使 URL 里写了 `_body` 也会被忽略。
 2. 方法不是 GET 时，请求体会按 `_ctype` 声明的类型发送。
 3. 凭据不出现在 URL、prompt、会话日志里：`Authorization` / `Cookie` 等头由 provider 按主机从配置注入。
-4. 主机白名单在配置里（`allowHosts`）。不在名单内的主机直接返回 `WEB_BLOCKED_URL`；`"*"` 表示允许全部。
+4. 主机白名单在配置里（`allowHosts`）。不在名单内的主机直接返回 `WEB_BLOCKED_URL`，**错误里会把这一运行时实际放行的主机列出来——照它改一次，别猜第二个名字**；`"*"` 表示允许全部。
 5. 响应 `Content-Type` 为 HTML 时会被转成 Markdown；JSON/XML/纯文本按原文返回。非 2xx 是**结果**不是错误，状态码会打印在首行。
 6. 单次输出上限由 `fetchMaxOutputChars` 控制，长列表要分页（`page` / `page_size` / `offset`）。
 

@@ -162,7 +162,14 @@ export class SiteOpsFetchProvider {
     // 问数虚拟主机：不走网络，直接打到本地/内网数据库。
     if (url.hostname === this.config.dbHost) return await this.runDb(url)
     if (!this.allowed(url)) {
-      throw siteError(`host "${url.hostname}" is not in siteops allowHosts`, 'WEB_BLOCKED_URL')
+      // 光说「不在白名单里」等于把一次死路留给模型自己猜：实测它就是这么撞的——
+      // 猜了 orchestrator:8080，被拒之后没有任何信息告诉它哪个名字才是对的。
+      // 列出放行的主机不算泄露：它本来就只能打到这些上；列出来是把死路改成一次纠正。
+      const listed = this.config.allowHosts.map((h) => String(h).trim()).filter((h) => h !== "" && h !== "*")
+      const hint = listed.length > 0
+        ? `。这一运行时只放行 ${listed.map((h) => `http://${h}`).join(' / ')} —— 主机串由宿主注入，照它写，别自己拼服务名、别猜端口。`
+        : `。这一运行时没有放行任何 HTTP 主机，只有问数虚拟主机 http://${this.config.dbHost}/ 可用。`
+      throw siteError(`host "${url.hostname}" is not in siteops allowHosts${hint}`, 'WEB_BLOCKED_URL')
     }
 
     const params = url.searchParams

@@ -49,7 +49,7 @@ user-invocable: true
   3. 如果用户点名了具体 pipeline/job：`GET /api/jenkins/pipelines?limit=100`（或带 `env_id=`）确认名字存在，避免扫了个不存在的东西。
 - **确认话术**：
   ```
-  将要执行：POST http://<编排层服务名>:8080/api/scan
+  将要执行：POST <BASE>/api/scan
   关键参数：lookback="24h"、pipelines=[{name:"login-service"}]、scenario 未指定、wait=true（会同步等任务落库，慢的时候几十秒）
   预期影响：产生 1 条 scans 行 + 1..N 个 dispatch_task_id + 派生的若干条 tasks（每步都会真驱动 agent）；jenkins_configured=false，本轮数据来自仿真源
   是否可逆：不可逆（扫描与任务会留在台账里，我没有删除接口，G2）
@@ -68,7 +68,7 @@ user-invocable: true
   2. `GET /api/totals` → 心里有底：有没有任务、有多少关单（没数据时日报会很空，这不是失败）。
 - **确认话术**：
   ```
-  将要执行：POST http://<编排层服务名>:8080/api/report/daily
+  将要执行：POST <BASE>/api/report/daily
   关键参数：{"day":"2026-12-04"}（不传就是 REPORT_TZ(UTC) 的"今天"）
   预期影响：重算并 upsert 这一天的 daily_reports 行（report_md 截到 20000 字）；当天已有那份会被整份覆盖
   是否可逆：不可逆（旧正文没有历史版本，我无法回滚）
@@ -86,7 +86,7 @@ user-invocable: true
   3. `GET /readyz` → 引擎没就位会 503「编排层尚未就绪」。
 - **确认话术**：
   ```
-  将要执行：POST http://<编排层服务名>:8080/api/workflows/s2_full/run
+  将要执行：POST <BASE>/api/workflows/s2_full/run
   关键参数：signal="error"（不是 none 也不是 error 会 422）、job 未指定（会写成 "s2_full-manual"）、build=null、from_step 未指定（从第一步开始）、wait=false（不等，返回 just started）、task_id 未指定（编排层自己造一次下发并生成 task_<ts32>_<rand16>_0）
   预期影响：落 1 条 tasks 行 + 若干 stage_runs，并按计划真驱动 agent 干活；这条任务会出现在台账里、计入统计
   是否可逆：不可逆（任务与步骤台账留下，我没有删除接口）
@@ -105,7 +105,7 @@ user-invocable: true
   3. `GET /readyz`。若上一次失败原因是 `plan_validation_failed`/带 `V4` 编号 → **别重放**：那是计划不合法，重放还是同一个结论，要改成修计划（G2/用户侧）。
 - **确认话术**：
   ```
-  将要执行：POST http://<编排层服务名>:8080/api/tasks/task_1766000000_0123456789abcdef_0/replay
+  将要执行：POST <BASE>/api/tasks/task_1766000000_0123456789abcdef_0/replay
   关键参数：无 body
   预期影响：同一 task_id 上再跑一遍计划（progress.gen +1、写 replayed_at），产生新的 stage_runs 行；旧的台账行保留
   是否可逆：不可逆；上次卡点是 "plan_validation_failed: …"，若原因不变，重放结论也不会变
@@ -124,7 +124,7 @@ user-invocable: true
   3. `GET /api/jenkins/status` → `configured/reachable`。连不上就先告诉用户，不要建一条永远失败的计划。
 - **确认话术**：
   ```
-  将要执行：POST http://<编排层服务名>:8080/api/inspections
+  将要执行：POST <BASE>/api/inspections
   关键参数：name="每日核心链路"、pipelines=[{env_id:"env_xxx", name:"login-service", url:"…"}]、strategy="daily"、params={daily_at:"07:30", tz 未指定→沿用 REPORT_TZ(UTC)}、lookback="24h"、enabled=true
   预期影响：新增一条 inspection_plans 行并进入调度排程（scheduler_enabled=true 时会自动跑、会自动产生任务）
   是否可逆：不可逆 —— 停用/删除属于 G2（PUT/DELETE 被策略禁止），要停只能你在页面上停
@@ -142,7 +142,7 @@ user-invocable: true
   3. `GET /api/jenkins/status`（或带 `env_id` 的 `GET /api/jenkins/pipelines?limit=50`）→ 目标 Jenkins 可达吗。
 - **确认话术**：
   ```
-  将要执行：POST http://<编排层服务名>:8080/api/inspections/plan_xxxxx/run?wait=false
+  将要执行：POST <BASE>/api/inspections/plan_xxxxx/run?wait=false
   关键参数：wait=false（默认；要同步等结果就改 wait=true，慢的时候几十秒）
   预期影响：产生 1 条 inspection_execs（fire_reason=manual）+ 1 条 scans + 派生的 tasks（会真驱动 agent）；不会挪这条计划的下次执行时刻
   是否可逆：不可逆（台账留下，我没有删除接口）
@@ -160,7 +160,7 @@ user-invocable: true
   2. `GET /api/jenkins/envs/{env_id}` → 确认 `base_url` 就是你要测的那台。
 - **确认话术**（这条动作本身风险很低，仍要走一遍）：
   ```
-  将要执行：POST http://<编排层服务名>:8080/api/jenkins/envs/env_xxx/test
+  将要执行：POST <BASE>/api/jenkins/envs/env_xxx/test
   关键参数：无 body
   预期影响：服务端用库里那条环境的凭据向 Jenkins 发一次只读请求（拉一层 job 树计数）；不写库、不改配置
   是否可逆：可逆（没有状态变化；唯一副作用是 Jenkins 侧多一次访问日志）
