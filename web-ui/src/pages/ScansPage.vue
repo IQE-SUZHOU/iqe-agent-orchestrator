@@ -177,6 +177,23 @@ const fTriagerBuild = ref("");
 const triagerBuilds = ref<JenkinsBuilds["builds"]>([]);
 const buildsLoading = ref(false);
 const buildsNote = ref<{ ok: boolean; text: string } | null>(null);
+const buildListOpen = ref(false);
+
+/** 构建号下拉里每个选项的说明：正在跑就标 running，否则显示上次结果。 */
+function buildStatusText(b: JenkinsBuilds["builds"][number]): string {
+  if (b.building) return t("scans.buildsStatusRunning");
+  return b.result ?? "—";
+}
+function pickBuild(b: JenkinsBuilds["builds"][number]) {
+  fTriagerBuild.value = String(b.number);
+  buildListOpen.value = false;
+}
+// 地址一改，之前拉到的构建列表就是别的 job 的了：作废，逼一次刷新
+watch(fTriagerUrl, () => {
+  triagerBuilds.value = [];
+  buildListOpen.value = false;
+  buildsNote.value = null;
+});
 
 const selectedPipelines = computed(() => {
   const manual = fManual.value
@@ -224,6 +241,7 @@ function openCreate() {
   triagerBuilds.value = [];
   buildsNote.value = null;
   submitAttempted.value = false;
+  buildListOpen.value = false;
   formOpen.value = true;
 }
 
@@ -271,6 +289,7 @@ function openEdit(p: InspectionPlan) {
   fLookback.value = p.lookback || "24h";
   fEnabled.value = p.enabled;
   submitAttempted.value = false;
+  buildListOpen.value = false;
   formOpen.value = true;
 }
 
@@ -595,6 +614,8 @@ async function refreshTriagerBuilds() {
       const latest = triagerBuilds.value[0];
       fTriagerBuild.value = String(latest.number);
       buildsNote.value = { ok: true, text: t("scans.buildsOk", { n: triagerBuilds.value.length }) };
+      // 拉到列表就直接展开菜单：用户的下一步动作就是挑号
+      buildListOpen.value = true;
     }
   } catch (e) {
     triagerBuilds.value = [];
@@ -975,16 +996,42 @@ onBeforeUnmount(() => {
         <span class="field-label">{{ t("scans.triagerUrl") }}</span>
         <input v-model="fTriagerUrl" class="input wide" :placeholder="t('scans.triagerUrlPlaceholder')" />
         <div class="build-pick">
-          <input
-            v-model="fTriagerBuild"
-            class="input build"
-            :placeholder="t('scans.triagerBuildPlaceholder')"
-            list="triager-build-list"
-            maxlength="12"
-          />
-          <datalist id="triager-build-list">
-            <option v-for="b in triagerBuilds" :key="b.number" :value="String(b.number)" />
-          </datalist>
+          <div class="build-combo" @focusoutside="buildListOpen = false">
+            <input
+              v-model="fTriagerBuild"
+              class="input build"
+              :placeholder="t('scans.triagerBuildPlaceholder')"
+              maxlength="12"
+              autocomplete="off"
+              :aria-expanded="buildListOpen"
+              @click="triagerBuilds.length ? (buildListOpen = true) : null"
+              @keydown.esc="buildListOpen = false"
+            />
+            <button
+              class="caret-btn"
+              type="button"
+              :disabled="!triagerBuilds.length"
+              :aria-label="t('scans.buildsPickAria')"
+              @click="buildListOpen = !buildListOpen"
+            >
+              <Icon name="chevronDown" :size="14" />
+            </button>
+            <ul v-if="buildListOpen && triagerBuilds.length" class="build-menu" role="listbox">
+              <li v-for="b in triagerBuilds" :key="b.number">
+                <button
+                  type="button"
+                  class="build-opt"
+                  :class="{ on: fTriagerBuild === String(b.number) }"
+                  @click="pickBuild(b)"
+                >
+                  <span class="mono">#{{ b.number }}</span>
+                  <span class="bstat" :class="{ run: b.building, fail: b.result === 'FAILURE' || b.result === 'ABORTED', ok: b.result === 'SUCCESS' }">
+                    {{ buildStatusText(b) }}
+                  </span>
+                </button>
+              </li>
+            </ul>
+          </div>
           <button class="btn-secondary" type="button" :disabled="buildsLoading" @click="refreshTriagerBuilds">
             {{ buildsLoading ? t("scans.buildsLoading") : t("scans.buildsRefresh") }}
           </button>
@@ -1368,6 +1415,86 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--sp-8);
+}
+/* 构建号自绘 combobox：输入框可手填，箭头/刷新后弹菜单可挑号（datalist 会把候选
+ * 按当前值过滤掉，选中最新号后其他号就再也点不出来，所以不用原生 datalist） */
+.build-combo {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.build-combo .input.build {
+  padding-right: 34px;
+}
+.caret-btn {
+  position: absolute;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted, #6b7280);
+  cursor: pointer;
+}
+.caret-btn:hover:not(:disabled) {
+  background: var(--surface-hover-rail, #eef0f2);
+}
+.caret-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.build-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: 240px;
+  max-height: 260px;
+  overflow: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--bg, #fff);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 17, 21, 0.18);
+}
+.build-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  width: 100%;
+  padding: var(--sp-6, 6px) var(--sp-10, 10px);
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.build-opt:hover {
+  background: var(--surface-hover-rail, #eef0f2);
+}
+.build-opt.on {
+  background: var(--accent-bg, #ecf1fc);
+}
+.build-opt .bstat {
+  font-size: 12px;
+  color: var(--text-muted, #6b7280);
+}
+.build-opt .bstat.run {
+  color: var(--accent-strong, #2f63d9);
+}
+.build-opt .bstat.fail {
+  color: var(--danger, #cf4a4a);
+}
+.build-opt .bstat.ok {
+  color: #1a7f37;
 }
 .form.manual {
   margin-top: var(--sp-24);

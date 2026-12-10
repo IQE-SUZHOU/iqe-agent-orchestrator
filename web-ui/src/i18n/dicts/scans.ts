@@ -167,6 +167,8 @@ const dict = {
     en: "No builds fetched from this address; type one in directly",
   },
   "scans.buildsErr": { zh: "拉取构建号失败，可直接手填", en: "Failed to fetch builds; type one in directly" },
+  "scans.buildsPickAria": { zh: "选择构建号", en: "Pick a build number" },
+  "scans.buildsStatusRunning": { zh: "正在运行", en: "running" },
   "scans.planKind": { zh: "类型", en: "Type" },
   "scans.kindClassic": { zh: "传统巡检", en: "Classic scan" },
   "scans.kindTriager": { zh: "triager（盯构建）", en: "triager (watch build)" },
