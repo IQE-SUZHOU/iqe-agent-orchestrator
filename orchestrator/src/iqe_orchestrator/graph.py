@@ -1013,7 +1013,7 @@ class TaskEngine:
                 # API 断点一次性（用户拍板 2026-12-09）：命中即拆，重试/回环再进同一步不再停。
                 # 声明式岗哨常驻不拆；同一次暂停不重复由重入守卫 + pause_id 含 attempt 吸收。
                 # create 与 delete 之间崩溃由重投递的下一轮在这里补删（幂等）。
-                await self.db.delete_breakpoint(s["task_id"], step_id)
+                await self.db.delete_breakpoint(s["task_id"], step_id, reason="hit")
             log_with(
                 log,
                 "info",

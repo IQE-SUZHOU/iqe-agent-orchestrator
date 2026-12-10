@@ -13,6 +13,18 @@
 > 原则：以 LangGraph 原语为准（get_state_history / get_state / checkpoint_id），不自造 second source of truth。
 > 契约冻结：`thread_id = task_id#gen`、`pause_id = task_id#gen:step_id:attempt`；`checkpoint_id` 由 checkpointer 生成。
 
+### ♻️ COMPAT（stats 命中率接真值 + review_breakpoints 软删审计 N5，2026-12-10）
+
+- `GET /api/review-pauses/stats` 的 `hit_rate` 从恒 null 变为真实值：
+  `round(review_pauses 行数 / review_breakpoints 全表行数, 4)`，分母 0 仍回 null。
+  口径仅覆盖 API 一次性断点；声明式岗哨常驻不落表、不计入。
+- 支撑改动（`POST/DELETE /api/review-breakpoints` **形状零变化**）：`review_breakpoints`
+  改软删除（migrations/009，`status/removed_at/removed_reason`），命中拆 `reason=hit`、
+  手工拆 `reason=manual`，拆后再设同一 (task, step) = 复活同一行不涨分母；
+  `GET` 列表仍只回在岗行，DELETE 404 语义不变。
+- **部署注意**：需先跑 `ci-db-migrate`（009 为加列幂等，存量数据自动回填 `standing`）。
+- **前端动作**：无需（命中率为 null 时整枚隐藏的规则不变；null 仅出现在全新库）。
+
 ### 🆕 ADDED（4 个端点，编号 61–64）
 
 - `GET /api/tasks/{task_id}/checkpoints`（A1）：状态快照链——`get_state_history(thread_id=task_id#gen)`

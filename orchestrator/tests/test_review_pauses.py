@@ -91,18 +91,38 @@ class ReviewFakeDB:
     async def save_daily_report(self, **kw: Any) -> None:
         self.save_calls.append(("daily_report", kw))
 
-    # -- 断点配置（008 review_breakpoints）--
+    # -- 断点配置（008 review_breakpoints + 009 软删审计，与 SQL 语义同构）--
     async def add_breakpoint(self, task_id: str, step_id: str) -> None:
-        self.breakpoints.setdefault((task_id, step_id), {"task_id": task_id, "step_id": step_id})
+        row = self.breakpoints.setdefault(
+            (task_id, step_id), {"task_id": task_id, "step_id": step_id}
+        )
+        row.update(status="standing", removed_at=None, removed_reason=None)
 
     async def get_breakpoint(self, task_id: str, step_id: str) -> dict | None:
-        return self.breakpoints.get((task_id, step_id))
+        row = self.breakpoints.get((task_id, step_id))
+        return row if row is not None and row["status"] == "standing" else None
 
     async def list_breakpoints(self, task_id: str | None = None) -> list[dict]:
-        return [v for (t, _), v in self.breakpoints.items() if task_id is None or t == task_id]
+        return [
+            v
+            for (t, _), v in self.breakpoints.items()
+            if v["status"] == "standing" and (task_id is None or t == task_id)
+        ]
 
-    async def delete_breakpoint(self, task_id: str, step_id: str) -> bool:
-        return self.breakpoints.pop((task_id, step_id), None) is not None
+    async def delete_breakpoint(self, task_id: str, step_id: str, reason: str = "manual") -> bool:
+        row = self.breakpoints.get((task_id, step_id))
+        if row is None or row["status"] != "standing":
+            return False
+        row.update(status="removed", removed_reason=reason)
+        return True
+
+    async def breakpoint_hit_stats(self) -> dict:
+        rows = list(self.breakpoints.values())
+        return {
+            "placed": len(rows),
+            "standing": sum(1 for r in rows if r["status"] == "standing"),
+            "pauses_total": len(self.pauses),
+        }
 
     # -- 暂停台账（008 review_pauses）--
     async def create_pause(self, **kw: Any) -> None:
@@ -498,6 +518,44 @@ def test_api_breakpoint_lifecycle() -> None:
             assert [it["step_id"] for it in items] == ["g2"]
             assert (await c.delete(f"{post}/{tid}/g2")).status_code == 200
             assert (await c.delete(f"{post}/{tid}/g2")).status_code == 404
+
+    asyncio.run(scenario())
+
+
+def test_breakpoint_soft_delete_audit_revive() -> None:
+    """N5 软删审计（migrations/009，doc 16 §5.3）：拆留痕、二次拆 404、拆后再设复活。"""
+
+    async def scenario() -> None:
+        db = ReviewFakeDB()
+        tid = ulid()
+        await db.add_breakpoint(tid, "g1")
+        await db.add_breakpoint(tid, "g2")
+        await db.create_pause(
+            pause_id=f"{tid}#1:g1:1", task_id=tid, gen=1, step_id="g1", attempt=1,
+            mode="reviewer:gate1", agent_output={},
+        )
+        assert await db.breakpoint_hit_stats() == {
+            "placed": 2, "standing": 2, "pauses_total": 1,
+        }
+        # 命中拆（engine）：留痕不删行；二次拆 = API 404 语义
+        assert await db.delete_breakpoint(tid, "g1", reason="hit") is True
+        assert await db.delete_breakpoint(tid, "g1", reason="hit") is False
+        assert await db.get_breakpoint(tid, "g1") is None  # 重入守卫只认 standing
+        assert [bp["step_id"] for bp in await db.list_breakpoints(tid)] == ["g2"]
+        assert await db.breakpoint_hit_stats() == {
+            "placed": 2, "standing": 1, "pauses_total": 1,
+        }
+        # 手工拆（DELETE API）同样留痕，仍计入 placed
+        assert await db.delete_breakpoint(tid, "g2", reason="manual") is True
+        assert await db.breakpoint_hit_stats() == {
+            "placed": 2, "standing": 0, "pauses_total": 1,
+        }
+        # 拆后再设 = 复活同一行：placed 不涨
+        await db.add_breakpoint(tid, "g2")
+        assert await db.get_breakpoint(tid, "g2") is not None
+        assert await db.breakpoint_hit_stats() == {
+            "placed": 2, "standing": 1, "pauses_total": 1,
+        }
 
     asyncio.run(scenario())
 

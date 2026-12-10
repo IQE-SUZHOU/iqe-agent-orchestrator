@@ -186,7 +186,7 @@
 | 62 | GET | `/api/tasks/{task_id}/checkpoints/{checkpoint_id}` | 时间旅行查看任意快照（get_state with checkpoint_id） | — | `v1.4.0` |
 | 63 | GET | `/api/review-pauses/{pause_id}` | 待裁决卡片完整上下文（pause + task + interrupt + 节点声明 + 断点来源） | — | `v1.4.0` |
 | 64 | GET | `/api/tasks/{task_id}/pauses` | 暂停台账 × checkpoint 交叉视图（每次暂停的 checkpoint_id 与决定） | — | `v1.4.0` |
-| 65 | GET | `/api/review-pauses/stats` | 效能口径（doc 16 §5.3）：响应时延 P50/P90 + 恢复扫描累计；命中率待 N5 恒 null | — | `v1.4.0` |
+| 65 | GET | `/api/review-pauses/stats` | 效能口径（doc 16 §5.3）：响应时延 P50/P90 + 恢复扫描累计 + 命中率（N5 软删审计后接真值，全新库为 null） | — | `v1.4.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -1540,7 +1540,9 @@ Query：`gen?`（选代，缺省取 `progress.gen`）、`limit`（默认 100，�
 200 →：
 
 ```jsonc
-{"hit_rate": null,                      // 命中率 = 实际暂停 ÷ 设岗次数；分母需 N5 设岗审计列，落地前恒 null
+{"hit_rate": 0.5,                      // 命中率 = review_pauses 行数 ÷ review_breakpoints 全表行数
+                                        //   （migrations/009 软删审计后可回溯；仅 API 一次性断点，
+                                        //    声明式岗哨不计入）；分母 0（全新库）为 null
  "latency_seconds": {                   // 已裁决暂停的响应时延（秒）；排除 replay 作废行 abandoned_by_replay
    "p50": 120.0, "p90": 240.0,          // 1 位小数；无样本时 null
    "samples": 2},                       // 参与分位的样本数
@@ -1549,7 +1551,7 @@ Query：`gen?`（选代，缺省取 `progress.gen`）、`limit`（默认 100，�
    "success_rate": null}}               // resumed/scanned，4 位小数；分母 0 时 null
 ```
 
-无 404 分支；db 缺席（未就绪）时 latency 全 null、samples 0，recovery 仍回进程内计数实际值。
+无 404 分支；db 缺席（未就绪）时 latency 全 null、samples 0、hit_rate null，recovery 仍回进程内计数实际值。
 
 ---
 

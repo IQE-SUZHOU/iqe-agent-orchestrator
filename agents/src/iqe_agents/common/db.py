@@ -316,13 +316,15 @@ class DB:
             )
         return [dict(r) for r in rows]
 
-    # ---------- 评审暂停（per-task 断点 + 暂停台账；见 migrations/008_review_pauses.sql） ----------
+    # ---------- 评审暂停（per-task 断点 + 暂停台账；见 migrations/008/009） ----------
     async def add_breakpoint(self, task_id: str, step_id: str) -> None:
-        """下断点，幂等 upsert。"""
+        """下断点，幂等 upsert；同 (task, step) 拆后再设 = 复活该行（N5 软删审计）。"""
         async with self.pool.acquire() as conn:
             await conn.execute(
                 "insert into review_breakpoints(task_id, step_id) values($1,$2) "
-                "on conflict (task_id, step_id) do nothing",
+                "on conflict (task_id, step_id) do update set "
+                "status = 'standing', removed_at = null, removed_reason = null, "
+                "created_at = now()",
                 task_id,
                 step_id,
             )
@@ -330,7 +332,8 @@ class DB:
     async def get_breakpoint(self, task_id: str, step_id: str) -> dict | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "select * from review_breakpoints where task_id=$1 and step_id=$2",
+                "select * from review_breakpoints "
+                "where task_id=$1 and step_id=$2 and status='standing'",
                 task_id,
                 step_id,
             )
@@ -340,25 +343,51 @@ class DB:
         async with self.pool.acquire() as conn:
             if task_id is None:
                 rows = await conn.fetch(
-                    "select * from review_breakpoints order by created_at"
+                    "select * from review_breakpoints "
+                    "where status='standing' order by created_at"
                 )
             else:
                 rows = await conn.fetch(
-                    "select * from review_breakpoints where task_id=$1 "
-                    "order by created_at",
+                    "select * from review_breakpoints "
+                    "where task_id=$1 and status='standing' order by created_at",
                     task_id,
                 )
         return [dict(r) for r in rows]
 
-    async def delete_breakpoint(self, task_id: str, step_id: str) -> bool:
+    async def delete_breakpoint(self, task_id: str, step_id: str, reason: str = "manual") -> bool:
+        """软删除（N5，migrations/009）：留痕供命中率分母（设岗总次数）回溯。
+
+        reason：hit = 流程命中拆（graph 元循环）；manual = 人工经 DELETE API 拆。
+        """
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "delete from review_breakpoints where task_id=$1 and step_id=$2 "
-                "returning task_id",
+                "update review_breakpoints set status='removed', removed_at=now(), "
+                "removed_reason=$3 "
+                "where task_id=$1 and step_id=$2 and status='standing' returning task_id",
                 task_id,
                 step_id,
+                reason,
             )
         return row is not None
+
+    async def breakpoint_hit_stats(self) -> dict:
+        """设岗/在岗/实际暂停计数（doc 16 §5.3，N5 审计）。
+
+        placed = 全表行数 = 出现过的 (task, step) 组合数（软删留痕可回溯；拆后再设是
+        复活同一行，不重复计数）；pauses_total = review_pauses 全部行
+        （含 replay 作废行——它们也是真实命中的暂停）。
+        """
+        async with self.pool.acquire() as conn:
+            placed = await conn.fetchval("select count(*) from review_breakpoints")
+            standing = await conn.fetchval(
+                "select count(*) from review_breakpoints where status='standing'"
+            )
+            pauses_total = await conn.fetchval("select count(*) from review_pauses")
+        return {
+            "placed": int(placed),
+            "standing": int(standing),
+            "pauses_total": int(pauses_total),
+        }
 
     async def create_pause(
         self,

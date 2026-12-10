@@ -890,7 +890,8 @@ async def api_list_review_breakpoints(task_id: str | None = None):
 @app.delete("/api/review-breakpoints/{task_id}/{step_id}")
 async def api_delete_review_breakpoint(task_id: str, step_id: str):
     db, _ = _review_ready()
-    if not await db.delete_breakpoint(task_id, step_id):
+    # 软删留痕（N5，migrations/009）：manual 与流程命中拆（reason=hit）区分审计
+    if not await db.delete_breakpoint(task_id, step_id, reason="manual"):
         raise HTTPException(404, "breakpoint_not_found")
     return {"ok": True}
 
@@ -960,8 +961,10 @@ async def api_review_pause_stats():
 
     - latency：已裁决暂停的响应时延 P50/P90（排除 replay 作废行，见 db.pause_decided_lags）
     - recovery：resume_incomplete 自本进程启动以来的 scanned/resumed 累计（进程重启归零）
-    - hit_rate：命中率 = 实际暂停 ÷ 设岗次数——分母需 N5 设岗审计列，落地前恒为 null
+    - hit_rate：命中率 = 实际暂停（review_pauses 行数）÷ 设岗次数（review_breakpoints 全表，
+      N5 软删审计后可回溯，见 db.breakpoint_hit_stats）；仅 API 一次性断点，声明式岗哨不计入
     """
+    bs = await RT.db.breakpoint_hit_stats() if RT.db is not None else None
     lags = sorted(await RT.db.pause_decided_lags()) if RT.db is not None else []
 
     def _pct(vals: list[float], q: float) -> float | None:
@@ -973,7 +976,9 @@ async def api_review_pause_stats():
     scanned = int(counters.c.get(("tasks_resume_scanned_total", ()), 0))
     resumed = int(counters.c.get(("tasks_resume_resumed_total", ()), 0))
     return {
-        "hit_rate": None,
+        "hit_rate": (
+            round(bs["pauses_total"] / bs["placed"], 4) if bs and bs["placed"] else None
+        ),
         "latency_seconds": {
             "p50": _pct(lags, 0.5),
             "p90": _pct(lags, 0.9),
