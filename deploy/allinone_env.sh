@@ -27,7 +27,8 @@
 # - 但 dev 与形态 A（20-orchestrator.yaml 那套，共用集群 infra-database 的 MQ）互斥，
 #   同时跑会让 q.agent.* 出现两个消费者。dev 与形态 A 只能活一个。
 #   走 deploy/deploy_allinone.sh（Jenkins 入口）时它已自动处理：MODE=deploy 先把形态 A
-#   scale 到 0 并把原副本数写进 deploy/.allinone_prev，MODE=restore 按锚点恢复。
+#   scale 到 0 并把原副本数写进回滚锚点（默认 ~/.iqe-allinone/allinone_prev，故意放在仓库外：
+#   取码步骤每次 git clean -qfdx，仓库里的 deploy/.allinone_prev 会被清掉），MODE=restore 按锚点恢复。
 #   只有直接调本脚本 deploy 时才需要自己缩：kubectl -n ci-triage scale deploy/orchestrator --replicas=0。
 #   red/blue 在独立 ns，不影响形态 A。
 # - 三个环境的 PV 各自独立（32 那份里 claimRef 一对一钉死），删一套不碰另一套的数据。

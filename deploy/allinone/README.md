@@ -107,8 +107,9 @@ docker exec ci-allinone psql -U postgres -d ci_triage -c 'select status,count(*)
 
 * `deploy/deploy_allinone.sh` —— **部署入口（Jenkins `allinone-deploy` 就调它）**。
   按分支查环境（`develop`→dev / `dev_red` / `dev_blue`，矩阵在 `allinone_env.sh`），
-  负责 Harbor 镜像存在性校验、dev 与形态 A 的互斥 scale（原副本数写进
-  `deploy/.allinone_prev`），渲染/apply/rollout/暴露全部委托给下一层。
+  负责 Harbor 镜像存在性校验、dev 与形态 A 的互斥 scale（原副本数写进回滚锚点
+  `~/.iqe-allinone/allinone_prev`，放在仓库外是因为取码每次 `git clean -qfdx` 会清掉仓库内那份），
+  渲染/apply/rollout/暴露全部委托给下一层。
 * `deploy/allinone_env.sh` —— 底层渲染与 apply（`list|status|render|deploy|expose`），
   手工排障时才直接调。
 
