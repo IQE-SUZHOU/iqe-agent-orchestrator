@@ -46,6 +46,9 @@ from . import bigscreen_hub
 from . import buildinfo
 from . import bus_api
 from . import jenkins_env_api
+from .common.jenkins import JenkinsError
+from .common.jenkins_read import recent_builds
+from .common.jenkins_url import normalize_base
 from . import workflow_compile as wc
 from .dispatch import BusGateway, UnroutableCommand
 from .graph import TaskEngine
@@ -686,6 +689,36 @@ async def api_jenkins_pipelines(limit: int = 300, env_id: str | None = None):
         return {"configured": True, "items": [], "error": f"拉取 Jenkins job 树失败: {exc}"}
     items = items[: max(1, min(int(limit), 300))]
     return {"configured": True, "items": items, "count": len(items)}
+
+
+@app.get("/api/jenkins/builds")
+async def api_jenkins_builds(url: str, env_id: str | None = None, limit: int = 50):
+    """triager「刷新构建号」：按用户手填的 job 地址拉最近构建，倒序返回。
+
+    地址是用户手填的，坏地址不抛 4xx：返回 ``ok=false`` + 人话 error，
+    前端展示提示、仍允许直接手填构建号（没拉到数据允许输入）。
+    凭据：带 env_id 用库内环境凭据；不带用 JENKINS_USER/JENKINS_TOKEN（空=匿名）。
+    """
+    try:
+        base = normalize_base(url)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "builds": []}
+    creds: dict | None
+    if env_id:
+        env = await RT.db.jenkins_env_get(env_id)
+        if env is None:
+            raise HTTPException(404, f"没有这个 Jenkins 环境：{env_id}")
+        creds = {"username": env.get("username") or "", "token": env.get("token") or ""}
+    else:
+        import os
+
+        user, token = os.environ.get("JENKINS_USER") or "", os.environ.get("JENKINS_TOKEN") or ""
+        creds = {"username": user, "token": token} if (user or token) else None
+    try:
+        builds = await recent_builds(base, creds, limit=limit)
+    except JenkinsError as exc:
+        return {"ok": False, "url": base, "error": exc.detail, "builds": []}
+    return {"ok": True, "url": base, "builds": builds}
 
 
 @app.get("/api/tasks")

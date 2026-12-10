@@ -231,6 +231,15 @@ export interface JenkinsPipelines {
   error?: string | null;
 }
 
+/** GET /api/jenkins/builds：triager 刷新构建号。坏地址/拉取失败也回 200（ok=false + error），
+ *  前端展示提示但仍允许用户手填构建号。builds 已按号倒序，[0] 即最新。 */
+export interface JenkinsBuilds {
+  ok: boolean;
+  url?: string;
+  builds: { number: number; building: boolean; result?: string | null }[];
+  error?: string | null;
+}
+
 export interface WorkflowStep {
   id: string;
   stage: string;
