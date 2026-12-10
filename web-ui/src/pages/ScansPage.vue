@@ -83,7 +83,8 @@ const envOf = (id: string | null): JenkinsEnv | undefined =>
 const envLabel = (id: string | null): string => envOf(id)?.name ?? id ?? "";
 
 /** 与后端 jenkins_url.job_path_from_url 同逻辑：…/job/a/job/b/ → "a/b"，取不到就退回原串。 */
-function jobPathFromUrl(url: string): string {
+function jobPathFromUrl(url: string | null | undefined): string {
+  if (!url) return "";
   const segs = url.split("/");
   const out: string[] = [];
   for (let i = 0; i < segs.length - 1; i += 1) {
@@ -97,7 +98,8 @@ function jobPathFromUrl(url: string): string {
 
 /** 条目的展示名：job 路径 + watch 目标（#123 / auto）。 */
 function pipeLabel(x: InspectionPipelineItem): string {
-  const base = jobPathFromUrl(x.url);
+  // 旧实验数据可能缺 url：退回展示 name，绝不让一行脏数据砸掉整页
+  const base = jobPathFromUrl(x.url) || (x as { name?: string }).name || "—";
   if (x.build === "auto") return `${base} · ${t("scans.watchTargetAuto")}`;
   if (typeof x.build === "number") return `${base} #${x.build}`;
   return base;
@@ -136,6 +138,8 @@ const browserTz =
 
 /* ── 表单状态 ── */
 const formOpen = ref(false);
+/** 没点过「保存」就不亮必填红字：刚打开的表单不该看起来像出错了 */
+const submitAttempted = ref(false);
 const editingId = ref<string | null>(null); // null = 新建
 const saving = ref(false);
 
@@ -219,6 +223,7 @@ function openCreate() {
   fTriagerBuild.value = "";
   triagerBuilds.value = [];
   buildsNote.value = null;
+  submitAttempted.value = false;
   formOpen.value = true;
 }
 
@@ -265,6 +270,7 @@ function openEdit(p: InspectionPlan) {
   fCron.value = String(params.cron ?? "30 9 * * 1-5");
   fLookback.value = p.lookback || "24h";
   fEnabled.value = p.enabled;
+  submitAttempted.value = false;
   formOpen.value = true;
 }
 
@@ -602,6 +608,7 @@ async function savePlan() {
   if (saving.value) return;
   const draft = planEntryDraft.value;
   if (draft.problems.length) {
+    submitAttempted.value = true;
     message.error(draft.problems[0]);
     return;
   }
@@ -956,7 +963,7 @@ onBeforeUnmount(() => {
               </span>
             </li>
           </ul>
-          <p v-if="planEntryDraft.problems.length" class="build-err">
+          <p v-if="submitAttempted && planEntryDraft.problems.length" class="build-err">
             {{ planEntryDraft.problems.join(", ") }}
           </p>
         </div>
@@ -985,7 +992,7 @@ onBeforeUnmount(() => {
         <p v-if="buildsNote" :class="buildsNote.ok ? 'field-note' : 'build-err'">
           {{ buildsNote.text }}
         </p>
-        <p v-if="planEntryDraft.problems.length" class="build-err">
+        <p v-if="submitAttempted && planEntryDraft.problems.length" class="build-err">
           {{ planEntryDraft.problems.join(", ") }}
         </p>
       </div>
