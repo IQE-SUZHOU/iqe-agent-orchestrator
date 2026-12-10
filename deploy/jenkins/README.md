@@ -46,8 +46,10 @@ PG → MQ（vhost `/ci` + 9 账号）→ 编排层 `:8080`；**不含 Agent**，
 
 **互斥（只对 dev/develop 环境生效）**：dev 与形态 A（`orchestrator` + 8 个 `agent-*`，
 共用 infra-database）同时跑会重复处置业务。所以：
-- dev 的 `MODE=deploy` 先把形态 A scale 到 0，原副本数写进 `deploy/.allinone_prev`；
-- `MODE=restore` 删掉该分支环境，dev 还会按该文件恢复形态 A。dev_red/dev_blue 在独立 ns，不影响形态 A。
+- dev 的 `MODE=deploy` 先把形态 A scale 到 0，原副本数写进回滚锚点（默认 `~/.iqe-allinone/allinone_prev`；
+  **故意不在仓库里**——取码步骤每次 `git clean -qfdx`，仓库内那份 `deploy/.allinone_prev` 会被清掉，
+  于是下一次部署只能记到"现在已经是 0"，restore 就把形态 A 恢复成 0。marker 早就是这个位置，锚点 2026-12-10 才跟上）；
+- `MODE=restore` 删掉该分支环境，dev 还会按该锚点恢复形态 A。dev_red/dev_blue 在独立 ns，不影响形态 A。
 
 ```bash
 # 打包（推 Harbor 的 *-allinone 仓库；tag 与 latest）

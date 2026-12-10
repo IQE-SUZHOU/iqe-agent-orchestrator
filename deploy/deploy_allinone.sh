@@ -39,7 +39,17 @@ BRANCH="${BRANCH:-develop}"
 REGISTRY="${HARBOR_REGISTRY:-172.31.0.3:7777}"
 REGISTRY="${REGISTRY#http://}"; REGISTRY="${REGISTRY#https://}"
 REPO="${ALLINONE_REPO:-$REGISTRY/iqe-agent-orchestrator/iqe-agent-orchestrator-allinone}"
-PREV="$(dirname "$0")/.allinone_prev"
+# 回滚锚点必须放在 SCM 目录之外：取码步骤每次都 `git clean -qfdx`，仓库内的文件会被清掉。
+# 这一课 marker 早就学到了（jenkinsfile 里写着"marker 必须放在 clone 目录之外"），锚点没学到
+# → 2026-12-10 连踩三次：锚点被抹掉后，下一次部署只能记到"现在 orchestrator 是 0"，
+# MODE=restore 就把形态 A「恢复」成 0。放在 $HOME 下才能活过每次取码。
+# 换机器/换用户跑想换位置，给 ALLINONE_PREV_FILE 一个绝对路径即可。
+LEGACY_PREV="$(dirname "$0")/.allinone_prev"
+PREV="${ALLINONE_PREV_FILE:-${HOME:-/tmp}/.iqe-allinone/allinone_prev}"
+if [ ! -f "$PREV" ] && [ -f "$LEGACY_PREV" ]; then
+  mkdir -p "$(dirname "$PREV")" 2>/dev/null || true
+  cp "$LEGACY_PREV" "$PREV" 2>/dev/null || true   # 旧位置那份一次性迁过来；之后只认 $PREV
+fi
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 case "$MODE" in
