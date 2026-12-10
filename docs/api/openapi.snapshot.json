@@ -1,9 +1,19 @@
 {
   "x_api_version": "v1.0.0",
-  "generated_at": "2026-12-10T07:52:40Z",
+  "generated_at": "2026-12-10T08:43:26Z",
   "source": "code（无参数级信息，建议带 --live 再刷新）",
   "paths": {
     "/api/inspections/{}": {
+      "DELETE": {
+        "params": [],
+        "body": ""
+      },
+      "PUT": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/jenkins/envs/{}": {
       "DELETE": {
         "params": [],
         "body": ""
@@ -107,6 +117,16 @@
         "body": ""
       }
     },
+    "/api/jenkins/envs": {
+      "GET": {
+        "params": [],
+        "body": ""
+      },
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
     "/api/jenkins/pipelines": {
       "GET": {
         "params": [],
@@ -136,6 +156,12 @@
       }
     },
     "/api/review-pauses": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/review-pauses/counts": {
       "GET": {
         "params": [],
         "body": ""
@@ -314,6 +340,12 @@
       }
     },
     "/api/inspections/{}/run": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/jenkins/envs/{}/test": {
       "POST": {
         "params": [],
         "body": ""

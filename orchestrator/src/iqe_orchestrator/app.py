@@ -956,6 +956,16 @@ async def api_resume_review(pause_id: str, req: ReviewResumeRequest):
     return {"status": "resuming", "pause_id": pause_id}
 
 
+@app.get("/api/review-pauses/counts")
+async def api_review_pause_counts():
+    """按 task 聚合暂停台账（waiting/done/latest）：任务下拉「暂停×N」徽标数据源。
+
+    必须注册在 /api/review-pauses/{pause_id} 之前——FastAPI 按注册序匹配，
+    落在后面 "counts" 会被当 pause_id 吞掉。
+    """
+    return {"items": await RT.db.pause_counts_by_task()}
+
+
 @app.get("/api/review-pauses/stats")
 async def api_review_pause_stats():
     """效能口径（doc 16 §5.3），供检查点页副标题行内联展示。
@@ -977,13 +987,9 @@ async def api_review_pause_stats():
     scanned = int(counters.c.get(("tasks_resume_scanned_total", ()), 0))
     resumed = int(counters.c.get(("tasks_resume_resumed_total", ()), 0))
     return {
-        "hit_rate": (
-            round(bs["pauses_total"] / bs["placed"], 4) if bs and bs["placed"] else None
-        ),
-        # 分子/分母原样下发：前端 hover 口径气泡展示真实设岗/暂停数，不必再查台账
-        "hit_rate_factors": (
-            {"placed": bs["placed"], "pauses_total": bs["pauses_total"]} if bs else None
-        ),
+        "hit_rate": round(bs["hits"] / bs["placed"], 4) if bs and bs["placed"] else None,
+        # 分子/分母原样下发：前端 hover 口径气泡展示真实命中/设岗数，不必再查台账
+        "hit_rate_factors": ({"placed": bs["placed"], "hits": bs["hits"]} if bs else None),
         "latency_seconds": {
             "p50": _pct(lags, 0.5),
             "p90": _pct(lags, 0.9),

@@ -1016,7 +1016,7 @@ export interface ReviewPause {
  *  recovery 是进程内计数器累计（重启归零），不是持久指标。 */
 export interface ReviewPauseStats {
   hit_rate: number | null;
-  hit_rate_factors: { placed: number; pauses_total: number } | null;
+  hit_rate_factors: { placed: number; hits: number } | null;
   latency_seconds: { p50: number | null; p90: number | null; samples: number };
   recovery: { scanned: number; resumed: number; success_rate: number | null };
 }

@@ -371,22 +371,26 @@ class DB:
         return row is not None
 
     async def breakpoint_hit_stats(self) -> dict:
-        """设岗/在岗/实际暂停计数（doc 16 §5.3，N5 审计）。
+        """设岗/命中/在岗计数（doc 16 §5.3，N5 审计）。
 
         placed = 全表行数 = 出现过的 (task, step) 组合数（软删留痕可回溯；拆后再设是
-        复活同一行，不重复计数）；pauses_total = review_pauses 全部行
-        （含 replay 作废行——它们也是真实命中的暂停）。
+        复活同一行，复活时清 reason，不重复计数）；
+        hits = 命中拆除的行（removed_reason='hit'）——命中率的分子。
+        刻意不用 review_pauses 行数当分子：台账里混着声明式岗哨的暂停与 N5 上线前的
+        旧数据（分母只覆盖 API 断点），拿它算比率会爆表（实测 733%）；hits ≤ placed 恒成立。
         """
         async with self.pool.acquire() as conn:
             placed = await conn.fetchval("select count(*) from review_breakpoints")
             standing = await conn.fetchval(
                 "select count(*) from review_breakpoints where status='standing'"
             )
-            pauses_total = await conn.fetchval("select count(*) from review_pauses")
+            hits = await conn.fetchval(
+                "select count(*) from review_breakpoints where removed_reason='hit'"
+            )
         return {
             "placed": int(placed),
             "standing": int(standing),
-            "pauses_total": int(pauses_total),
+            "hits": int(hits),
         }
 
     async def create_pause(
@@ -453,6 +457,24 @@ class DB:
                 "order by created_at, pause_id limit $2",
                 task_id,
                 limit,
+            )
+        return [dict(r) for r in rows]
+
+    async def pause_counts_by_task(self) -> list[dict]:
+        """按 task 聚合暂停台账（waiting/done/latest），供任务下拉「暂停×N」徽标。
+
+        全量分组不分页：行数 = 有台账的 task 数（演示规模，见 spec §6 边界）；
+        resuming 等过渡态不计入 waiting/done 口径，但 task 行仍出现——徽标与
+        「待复核」收件箱（全局 waiting 列表）口径互补，对账走 /metrics。
+        """
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "select task_id,"
+                " count(*) filter (where status='waiting')::int as waiting,"
+                " count(*) filter (where status='done')::int as done,"
+                " max(created_at) as latest_created_at"
+                " from review_pauses group by task_id"
+                " order by max(created_at) desc"
             )
         return [dict(r) for r in rows]
 
