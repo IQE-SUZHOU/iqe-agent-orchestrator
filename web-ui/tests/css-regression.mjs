@@ -74,8 +74,8 @@ expect('.chain {',
 
 // 配套断言：等待语义只挂在入边，节点面不许回流。
 expect('.wait-pill',
-  { must: ['position: absolute', 'top: calc(100% + var(--sp-8))'] },
-  '入边 pill：必须绝对定位挂在横线下方正中（暂停点在入边，不在节点上）');
+  { must: ['position: absolute', 'top: calc(100% + var(--sp-40))'] },
+  '入边 pill：必须绝对定位挂在横线正下方、节点名行之下（挂 8px 会压住相邻节点名，2026-12-10 实测）');
 
 expect('.link[data-waiting="true"] .link-glyph',
   { must: ['--status-orange', '--text-inverse'] },

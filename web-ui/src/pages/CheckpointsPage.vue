@@ -666,11 +666,13 @@ watch(
   white-space: nowrap;
 }
 /* 「等待审核」pill：挂在等待中那条入边的横线下方正中（绝对定位，不占 flex 布局；
-   暂停点在这条入边上，不在节点上——没跑过的节点不背「等待审核」） */
+   暂停点在这条入边上，不在节点上——没跑过的节点不背「等待审核」）。
+   偏移 40px：从横线正下方退到节点名行之下（节点名收在链顶 32+34+6+~18≈90px），
+   挂太近（8px）会压住左右相邻节点名（2026-12-10 实测截图反馈） */
 .wait-pill {
   position: absolute;
   left: 50%;
-  top: calc(100% + var(--sp-8));
+  top: calc(100% + var(--sp-40));
   transform: translateX(-50%);
   font-size: var(--fs-min);
   color: var(--status-orange);
