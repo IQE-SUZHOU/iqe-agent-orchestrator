@@ -32,6 +32,16 @@ export DSH_WEB_PORT="${DSH_WEB_PORT:-3403}"
 export DSH_MAX_CONCURRENT="${DSH_MAX_CONCURRENT:-1}"
 export DSH_HOME="$here/.dsh"
 
+# 技能文档里的 <BASE> 换成实际主机：助手只有 skill + web_fetch，占位符留着，它就只能照形状猜
+# （线上实测猜出 orchestrator:8080 撞白名单）。与容器入口用的是同一支脚本，本机保持同一口径。
+if [ -z "${DSH_IQE_SKILLS:-}" ]; then
+  if bash "$here/scripts/render-skills.sh" "$here/skills" "$here/.dsh/skills" "http://${IQE_ORCH_HOST}"; then
+    export DSH_IQE_SKILLS="$here/.dsh/skills"
+  else
+    echo "[start-webapi] 技能渲染失败：改用仓库里的 skills（文本里会留着 <BASE>）" >&2
+  fi
+fi
+
 # 池名 → DSH 模型目录。拉不到就留空：profile 会退回「只有 iqe-active」，
 # 聊天页照样能用「跟随默认」，只是不能点名别的——比启动不起来强。
 if [ -z "${DSH_IQE_MODELS:-}" ]; then

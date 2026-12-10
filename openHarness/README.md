@@ -159,7 +159,7 @@ DELETE http://host/api/x/42?_method=DELETE
 | 内网 PUT（`_body_b64`） | OK 200，回显 `method=PUT, body={"state":"done"}` |
 | 内网 DELETE | OK 200 |
 | 控制参数是否泄漏给目标站 | ✅ 目标只看到 `/q?real=1`（`_method`/`_body` 已被剥掉） |
-| 未列入 `allowHosts` 的 host | REJECT `WEB_BLOCKED_URL` |
+| 未列入 `allowHosts` 的 host | REJECT `WEB_BLOCKED_URL`，**错误里同时列出这一运行时放行的主机**（否则模型只能再猜一次；`tests/siteops-allow-hosts.test.mjs` 钉着） |
 | `allowHosts: ["*"]` 时公网 | OK 200 |
 
 ### 3.4 被否决的其它"能写"路径（为什么选 provider）

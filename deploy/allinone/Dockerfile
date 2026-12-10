@@ -97,6 +97,9 @@ RUN mkdir -p /app/openHarness/runtime \
 # profiles/webfetch-webapi/node_modules 是指向运行时树的符号链接（profile 就地 require）。
 COPY openHarness/profiles/ /app/openHarness/profiles/
 COPY openHarness/skills/ /app/openHarness/skills/
+# 只带这一支脚本：entrypoint 要用它把技能里的 <BASE> 换成本实例的编排层地址。
+# 整棵 scripts/ 不进镜像（那是开发用的探针与测试），漏了这一支就是"改了但线上不生效"。
+COPY openHarness/scripts/render-skills.sh /app/openHarness/scripts/render-skills.sh
 RUN ln -sfn /app/openHarness/runtime/node_modules /app/openHarness/profiles/webfetch-webapi/node_modules \
     && mkdir -p /data/dsh-home \
     && chown -R appuser:appuser /app/openHarness /data/dsh-home

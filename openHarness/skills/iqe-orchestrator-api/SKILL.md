@@ -13,7 +13,8 @@ user-invocable: true
 
 ## 0. 主机与身份自证
 
-- **唯一可用主机由宿主注入**：形如 `http://<编排层服务名>:8080`（本文件里一律写成 `<BASE>`）。host 白名单在宿主侧配置里放行，**不由你决定，也不能换**。打不通就说打不通，别去猜别的端口、别试 `localhost`/`127.0.0.1`。
+- **主机已经写死在本文件里**：本文件里每个 URL 前缀都是宿主注入的真实地址（与编排层同一个 pod 时是 `http://127.0.0.1:8080`，分开部署时是编排层服务名）。照抄就行——**别自己拼服务名、别猜端口、别换 host**。host 白名单在宿主侧配置里放行，**不由你决定，也不能换**。打不通就说打不通。
+- **被 fence 拒了照报错改一次就够**：`web_fetch` 拒绝一个 host 时，报错会把这一运行时实际放行的主机列出来。照那个改一次；别连着猜第二个名字（实测过一次：猜 `orchestrator:8080` → 被拒 → 改走问数，本该一次就改对）。
 - **没有鉴权头**：编排层的 `/api/*` 不吃 `Authorization`。web_fetch 直接 GET 即可。
 - **身份自证靠 `GET /readyz` 的 `nodes_version`**：它回答「我现在打的是哪一套编排层、它跑的是哪一代节点配置」。同一次回答里换了 host，`nodes_version` 变了就是换了一套实例——必须说出来。
 - SPA 挂在 `/ui/*`，`GET /` 是 302 → `/ui/`。**未注册的 `/api/...` 路径会被 SPA 回落成 HTML**（不是 404 JSON）。先看 `content-type`：拿到 HTML 就是路径写错了，别把页面内容当数据。
@@ -172,7 +173,7 @@ user-invocable: true
 - 巡检策略 `strategy ∈ once | at | interval | daily | cron`；`inspection_execs.fire_reason ∈ schedule | manual`。
 - 队列命名：`q.agent.<stage>.<mode>` / `q.reply.<stage>.<mode>`，加共享 `ci.cmd ci.result ci.event ci.dlx q.dlq q.audit.results q.audit.events`。
 
-## 4. 常用只读序列（照抄 `<BASE>` 换成注入的 host）
+## 4. 常用只读序列（这些 URL 的前缀已是本实例的真实地址，照抄）
 
 **"今天跑得怎么样"**（三条就够，别再补）
 ```

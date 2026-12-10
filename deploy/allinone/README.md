@@ -15,7 +15,7 @@
 | Postgres | 容器内 `127.0.0.1:5432`，库 `ci_triage`，启动时自动建库 + 迁移。装的是 Debian 的 `postgresql` 元包，版本随 base 走（当前实测 17，数据目录 `/var/lib/postgresql/17/main`） |
 | RabbitMQ + management | `127.0.0.1:5672`，vhost `/ci`，管理台 `:15672`（guest/guest） |
 | 编排层 | `iqe_orchestrator.main`，API/UI `:8080`，启动时声明 4 exchange + 27 队列 |
-| DSH 助手 | `/app/openHarness`（精简运行时 + profile `webfetch-webapi` + skills），entrypoint 第 3.5 节拉起，**只听 `127.0.0.1:3401`**：不进 Service、不给 NodePort。依赖树直接解 `openHarness/vendor` 那份离线包（构建不碰 registry）。开关 `DSH_ASSISTANT=off` |
+| DSH 助手 | `/app/openHarness`（精简运行时 + profile `webfetch-webapi` + skills），entrypoint 第 3.5 节拉起，**只听 `127.0.0.1:3401`**：不进 Service、不给 NodePort。依赖树直接解 `openHarness/vendor` 那份离线包（构建不碰 registry）。技能里的 `<BASE>` 在启动时由 `openHarness/scripts/render-skills.sh` 换成 `http://127.0.0.1:8080`（助手只有 `skill` + `web_fetch`，主机不注入到它读的文本里，它就只能照形状猜）。开关 `DSH_ASSISTANT=off` |
 | 消费端 | **不在本镜像**（2026-12-08 收口）。`q.agent.*` 等外部 agent 服务消费（仓库 `agents/` 单独构建）；没接入时案件停在 `blocked`（等待补料） |
 
 RabbitMQ 账号沿用星型权限模型：`ci_orch` + `ci_agent_<stage>_<mode>` 共 13 个，
