@@ -572,7 +572,10 @@ Body 可选（老调用方不带 body = `mode:new_gen`，行为零变化）：
   `from_checkpoint_id` 必填（61 端点拿 checkpoint_id）；checkpoint 之前的节点不重跑，
   之后全重放（dispatch 重发由 A1 缓存吸收，interrupt 重新触发等新的人工决定）。
 - `golden_dataset`：422，归 D2 批量评测未实现（契约 IC-D-02）。
-- **暂停中任务（waiting_review）一律 409**：继承/放行策略待拍板（doc 16 §6-2）；
+- **暂停中任务（waiting_review）默认放行**（2026-12-10 拍板，doc 16 §6-2）：
+  `mode=new_gen` 直通换代，且旧 gen 等待中的暂停**一并作废**（pause 行走终态 done +
+  `action=abandoned_by_replay, actor=system` 决定落库，堵住 replay 后跨 gen resume 注入）；
+  `mode=from_checkpoint` 对暂停中任务仍 409（同 gen 续跑与在途 interrupt 冲突，须先裁决）。
   `include_pauses` 目前仅显式入参位，不改变暂停行为。
 
 接口内 `sleep(0.2)` + `drain()`，**响应可能数秒**。

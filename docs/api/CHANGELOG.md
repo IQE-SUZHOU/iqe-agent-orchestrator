@@ -34,10 +34,14 @@
 - `mode=from_checkpoint`：同 gen 时间旅行重放（`from_checkpoint_id` 必填）——checkpoint 之前不重跑、
   之后全重放（interrupt 重新触发），响应含 `mode/checkpoint_id`，gen 不变。
 - `mode=golden_dataset` → 422（归 D2 批量评测，契约 IC-D-02 不混用参数空间）。
-- **暂停中任务（waiting_review）replay 一律 409**（`paused_task_replay_policy_tbd`）：
-  继承/放行策略待拍板（doc 16 §6-2），本轮不实现；`include_pauses` 仅显式入参位。
+- **暂停中任务（waiting_review）replay 默认放行**（2026-12-10 拍板，doc 16 §6-2）：
+  `mode=new_gen` 直通换代，且旧 gen 等待中的暂停一并作废（pause 行终态 done +
+  `action=abandoned_by_replay, actor=system` 决定落库）；
+  `mode=from_checkpoint` 对暂停中任务仍 409（`paused_task_replay`，与在途 interrupt 冲突须先裁决）；
+  `include_pauses` 仅显式入参位。
 - **前端动作**：现有 replay 调用无需改动；若要做「从快照重放」入口，先调 61 拿 checkpoint_id，
-  处理新增的 409（暂停中）/404（checkpoint_not_found）/422 分支。
+  处理新增的 409（暂停中 + from_checkpoint）/404（checkpoint_not_found）/422 分支；
+  暂停任务的 replay 入口不再需要拦截弹窗（后端已放行并作废旧暂停，前端可展示「将作废旧暂停」提示）。
 
 ### 📝 DOCS（同批）
 

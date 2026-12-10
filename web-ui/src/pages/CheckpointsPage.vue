@@ -23,12 +23,16 @@ import { t } from "../i18n";
  *    「等待审核」也挂在入边（暂停发生在该步派发前，不是节点跑完待审）：
  *    实色橙章盖在胶囊钮上 + pill 挂横线下方正中；节点圆圈只反映真实运行状态，
  *    没跑过的步骤不背「等待审核」（2026-12-10 改，回归见 tests/css-regression.mjs）；
- *  - 下半：暂停台账收件箱，waiting 行展开可 confirm / override（写接口，二次确认）。
+ *  - 下半：暂停台账收件箱，waiting 行展开可 confirm / override / reject（写接口，二次确认）；
+ *    「全部」tab 按当前任务过滤，终态任务自动切「全部」回放暂停史；
+ *    断点命中即拆后，入边由深灰「×N」历史章标记曾在此暂停（数据 = 台账 done 行）。
  *  断点是一次性的：命中即拆（graph 命中即 delete_breakpoint），同一步再进入不会二次暂停。 */
 
 const REFRESH_MS = 3000;
 const ACTOR_KEY = "iqe.ui.reviewActor";
 const TOUR_KEY = "iqe.ui.chainTourSeen";
+/** 与后端 graph.py TERMINAL_STATUSES 同源：终态任务台账自动切「全部」 */
+const TERMINAL_TASK_STATUSES = new Set(["blocked", "closed", "closed_rejected"]);
 
 const tasks = ref<TaskRow[]>([]);
 const pauses = ref<ReviewPause[]>([]);
@@ -80,7 +84,9 @@ const oldestWaitLabel = computed(() => {
   return `${Math.floor(secs / 3600)}h${Math.floor((secs % 3600) / 60)}m`;
 });
 const displayPauses = computed(() =>
-  tab.value === "waiting" ? pauses.value.filter((p) => p.status === "waiting") : pauses.value,
+  tab.value === "waiting"
+    ? pauses.value.filter((p) => p.status === "waiting")
+    : pauses.value.filter((p) => p.task_id === selectedId.value),
 );
 const tabs = computed(() => [
   { key: "waiting", label: t("checkpoints.tabWaiting") },
@@ -91,6 +97,41 @@ function waitingFor(stepId: string): ReviewPause[] {
   return pauses.value.filter(
     (p) => p.task_id === selectedId.value && p.step_id === stepId && p.status === "waiting",
   );
+}
+
+/** 已复核暂停（status=done）按步骤聚合：断点是一次性的、命中即拆，拆完线上无痕——
+ *  用持久化的暂停台账回放「哪里停过」，链上入边画深灰「×N」历史章（2026-12-10 用户反馈） */
+const histByStep = computed(() => {
+  const m = new Map<string, { n: number; latest: ReviewPause }>();
+  for (const p of pauses.value) {
+    if (p.task_id !== selectedId.value || p.status !== "done") continue;
+    const cur = m.get(p.step_id);
+    if (cur) {
+      cur.n += 1;
+      if (p.created_at > cur.latest.created_at) cur.latest = p;
+    } else {
+      m.set(p.step_id, { n: 1, latest: p });
+    }
+  }
+  return m;
+});
+
+/** 该入边显示历史章的次数；断点在设或正在等待时让位（蓝虚线 / 橙章优先） */
+function histOf(stepKey: string): number {
+  if (bpSteps.value.has(stepKey) || waitingFor(stepKey).length) return 0;
+  return histByStep.value.get(stepKey)?.n ?? 0;
+}
+
+function histTip(stepKey: string, stage: string): string {
+  const h = histByStep.value.get(stepKey);
+  if (!h) return "";
+  const action = h.latest.decision?.action;
+  return t("checkpoints.histTip", {
+    n: h.n,
+    step: stage,
+    time: fmtTime(h.latest.created_at, "md"),
+    action: action ? actionLabel(String(action)) : "-",
+  });
 }
 
 async function loadBps(): Promise<void> {
@@ -109,7 +150,8 @@ async function load(): Promise<void> {
   try {
     const [tr, pr] = await Promise.all([
       api.tasks({ limit: 50 }),
-      api.reviewPauses(tab.value === "waiting" ? "waiting" : undefined, 50),
+      // 全量拉取（不带 status 过滤）：台账「待复核」在前端过滤，链上历史章也要用已复核记录
+      api.reviewPauses(undefined, 200),
     ]);
     tasks.value = sortTasksByTimeDesc(tr.items);
     pauses.value = pr.items;
@@ -128,6 +170,14 @@ async function load(): Promise<void> {
 
 watch(selectedId, () => void loadBps());
 watch(tab, () => void load());
+/* 任务进终态后自动切「全部」并按当前任务过滤：待复核 tab 对终态任务永远为空，
+   会让人误读成「没暂停过」（2026-12-10 用户实测反馈） */
+watch(
+  () => selectedTask.value?.status,
+  (s) => {
+    if (s && TERMINAL_TASK_STATUSES.has(s) && tab.value === "waiting") tab.value = "all";
+  },
+);
 
 let timer: number | undefined;
 onMounted(() => {
@@ -395,10 +445,12 @@ watch(
           >
             <span
               class="link-glyph"
-              :data-ghost="!bpSteps.has(c.key) && !waitingFor(c.key).length"
-              :data-tip="linkAria(c)"
+              :data-ghost="!bpSteps.has(c.key) && !waitingFor(c.key).length && !histOf(c.key)"
+              :data-hist="histOf(c.key) > 0"
+              :data-tip="histOf(c.key) > 0 ? histTip(c.key, c.stage) : linkAria(c)"
             >
               <Icon name="pause" :size="12" />
+              <span v-if="histOf(c.key) > 0" class="hist-n">×{{ histOf(c.key) }}</span>
             </span>
             <span v-if="waitingFor(c.key).length" class="wait-pill">
               {{ t("checkpoints.waitingBadge") }}
@@ -418,7 +470,9 @@ watch(
       {{ t("checkpoints.metricsLine", { n: waitingCount, age: oldestWaitLabel }) }}
     </p>
     <TabsBar :items="tabs" :active="tab" @update:active="onTab" />
-    <p v-if="!displayPauses.length" class="muted">{{ t("checkpoints.emptyPauses") }}</p>
+    <p v-if="!displayPauses.length" class="muted">
+      {{ tab === "all" ? t("checkpoints.emptyPausesTask") : t("checkpoints.emptyPauses") }}
+    </p>
     <div v-else class="list">
       <div v-for="p in displayPauses" :key="p.pause_id">
         <ListItem
@@ -702,6 +756,25 @@ watch(
   background: var(--status-orange);
   border-color: var(--status-orange);
   color: var(--text-inverse);
+}
+/* 历史暂停章（×N）：断点一次性命中即拆后，入边留深灰浅底章标记「曾在此停过」。
+   信息不是操作，不用 accent（规范：accent 只给可操作控件）；与禁用灰显（text-faint）、
+   等待橙章、断点蓝虚线三态都拉开（选择器带 :disabled 提级，压过灰显规则）。 */
+.link-glyph[data-hist="true"],
+.link:disabled .link-glyph[data-hist="true"] {
+  border-color: var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+.hist-n {
+  margin-left: 1px;
+  font-size: var(--fs-min);
+  font-weight: 600;
+  line-height: 1;
+}
+/* 历史章 tooltip 在禁用边上也可见（默认 tooltip 只挂可点边；历史是回看场景，多在禁用边上） */
+.link:hover .link-glyph[data-hist="true"]::after {
+  opacity: 1;
 }
 
 .pause-detail {

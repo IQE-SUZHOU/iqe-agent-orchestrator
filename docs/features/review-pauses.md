@@ -46,6 +46,17 @@ reject 后不可再 resume（409），可人工 replay 重开新 gen。
 - override output 直接 `jsonschema.validate` + `validate_stage_contract` 硬校验
   （`TaskEngine._check_output` 是软校验，不当门口）；422 的校验错误是唯一纠错线索。
 
+## UI 回看（2026-12-10 增补）
+
+断点一次性命中即拆后，链上不再有虚线、终态任务停在「待复核」tab 又永远为空——
+用户回看时看不出哪里停过。对策（数据源都是持久化的暂停台账，前端零后端改动）：
+
+- 链上历史章：入边上深灰「×N」章标记曾在此暂停（台账 `done` 行按 step 聚合），
+  悬停看最近一次的暂停时间与复核动作；断点蓝虚线 / 等待橙章优先。
+- 台账历史可达：「全部」tab 只显示当前任务的记录；任务进终态
+  （`blocked` / `closed` / `closed_rejected`）自动切「全部」；「待复核」保持全局收件箱口径。
+- 用例：`web-ui/docs/checkpoints-ui-testcases.md` TC7 / TC8。
+
 ## 使用说明（curl 三步）
 
 前提：`REVIEW_PAUSES_ENABLED=true`（config 在 import 时读一次，改后需重启进程）；
