@@ -30,8 +30,8 @@ _REDACTED = "<redacted>"
 
 #: 编排层能写的交换机：命令下发 + 事件 + 死信。注意**不含** ci.result ——
 #: 编排层只读结果，这是「agent 是唯一结果生产者」的同一枚硬币。
-ORCH_WRITE_EXCHANGES = ["ci.cmd", "ci.event", "ci.dlx"]
-ORCH_READ_EXCHANGES = ["ci.cmd", "ci.result", "ci.event", "ci.dlx"]
+ORCH_WRITE_EXCHANGES = ["ci.cmd", "ci.cfg", "ci.event", "ci.dlx"]
+ORCH_READ_EXCHANGES = ["ci.cmd", "ci.result", "ci.event", "ci.cfg", "ci.dlx"]
 
 
 def _alt(names: list[str]) -> str:
@@ -64,16 +64,24 @@ def orch_permissions(queues: list[str]) -> dict[str, str]:
 
 
 def mode_permissions(mode_key: str) -> dict[str, str]:
-    """一个 mode 的账号：读自己的命令队列、写 ``ci.result``，别的一样都没有。
+    """一个 mode 的账号：读自己的命令队列与配置队列、写 ``ci.result``，别的一样都没有。
 
     * ``configure`` 只给自己的命令队列 —— 进程启动时那句 ``passive=True`` 声明
       也要 configure 权限（不给就会在启动时 403，而不是在第一次投递时）。
       **不含**回程队列：那是编排层声明、编排层消费的，agent 无权碰。
+      **也不含配置队列**：消费它走 ``basic.consume``（只要 read），agent 侧用
+      ``get_queue`` 刻意不做声明 —— 少给一个能碰拓扑的口子。
     * ``write`` 只有 ``ci.result``：物理上无法命令别的 agent，也无法往死信交换机投东西。
-    * ``read`` 只有自己的命令队列：读不到别人的积压，也就抄不了别人的消息。
+      配置队列只进不出（坏的 nack 由 broker 路由去死信，不花 agent 的权限）。
+    * ``read`` 给自己的命令队列 + 自己的配置队列：读不到别人的积压，也就抄不了别人的消息。
     """
     cmd_queue = str(bus_config.mode(mode_key).get("cmd_queue") or f"q.agent.{mode_key}")
-    return {"configure": _rx(cmd_queue), "write": _rx("ci.result"), "read": _rx(cmd_queue)}
+    cfg_queue = bus_config.mode_cfg(mode_key)[0]
+    return {
+        "configure": _rx(cmd_queue),
+        "write": _rx("ci.result"),
+        "read": _rx(cmd_queue, cfg_queue),
+    }
 
 
 def build_steps(

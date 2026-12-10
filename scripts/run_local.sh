@@ -154,12 +154,14 @@ export BUS_QUEUES_PATH="${BUS_QUEUES_PATH:-$HERE/.plans/bus-queues.json}"
 # 拆分前那份覆盖文件（stage 级队列、没有 modes 表）会把新拓扑整体盖掉：
 # 表现为编排层起来声明的还是 q.agent.reviewer 这种已经作废的队列。宁可直接拒绝启动。
 if [ -f "$BUS_QUEUES_PATH" ] && ! grep -q '"modes"' "$BUS_QUEUES_PATH"; then
-  echo "[run_local] $BUS_QUEUES_PATH 是拆分前的旧配置（没有 modes 表），会盖掉 27 条队列的新拓扑：" >&2
+  echo "[run_local] $BUS_QUEUES_PATH 是拆分前的旧配置（没有 modes 表），会盖掉 39 条队列的新拓扑：" >&2
   echo "[run_local]   rm $BUS_QUEUES_PATH   # 删掉即可，配置回到包内默认值" >&2
   exit 1
 fi
 # 本机中间件（ci-dev-infra）把管理端口映到宿主 15673；集群里是 15672，故留覆盖口。
 export MQ_MGMT_URL="${MQ_MGMT_URL:-http://127.0.0.1:15673}"
+# agent 侧 LLM 配置兜底拉取（GET /api/llm/config 永远返回最新发布代；推送之外的第二条腿）。
+export ORCH_API_URL="${ORCH_API_URL:-http://127.0.0.1:$ORCH_PORT}"
 
 echo "[run_local] 1) 编排层 :$ORCH_PORT"
 AMQP_URL="$(amqp ci_orch)" HTTP_PORT="$ORCH_PORT" PLANS_DIR="$HERE/.plans" \

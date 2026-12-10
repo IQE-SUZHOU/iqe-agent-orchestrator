@@ -1,18 +1,52 @@
 /**
- * 聊天适配器（首页聊天为「预留」：前端契约先定，后端未接入）。
- * 契约全文见 web-ui/docs/chat-contract.md。
- * 默认 mock 适配器（本地演练）；`VITE_CHAT_BACKEND=http` 时切 http 适配器（SSE 流式）。
+ * 聊天适配器：首页聊天的唯一后端边界（契约全文见 web-ui/docs/chat-contract.md）。
+ * 缺省 httpAdapter（真后端），只有 `VITE_CHAT_BACKEND=mock` 才是本地演练。
+ * 另有一条运行时开关：页面挂载时探测 `GET /api/chat/health`，探测明确失败就退回 mock，
+ * 界面同时显示「助手未启用」——不许静默假装成功。
  */
+import { ref } from "vue";
 import { t } from "../i18n";
 
 export interface ChatContext {
   sessionId: string;
-  /** 可选上下文：把某个任务带进对话（mock 阶段仅作提示用） */
+  /** 可选上下文：把某个任务带进对话。前端模型里叫 taskId（对齐 api/types.ts），
+   *  发到后端的字段名是 `subtask_id`（编排层的任务实体是 subtask，见契约 §4 的命名换代说明）。 */
   taskId?: string | null;
 }
 
+/** 一帧里的外部调用记录。后端只保证 kind/name/at；`at` 在适配器里归一成 ISO，页面直接交给 fmtTime。 */
+export interface ChatTraceStep {
+  kind?: string;
+  name: string;
+  at?: string;
+}
+
+/** 一轮的 token 用量与耗时（usage 帧）。字段全部可选：后端给多少算多少。 */
+export interface ChatUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  elapsed_ms?: number;
+}
+
+/** 本轮的模型身份（meta 帧）。`new_session: true` = 服务端把上下文重开了。 */
+export interface ChatMeta {
+  provider?: string;
+  model?: string;
+  new_session?: boolean;
+}
+
+/** 一帧 SSE 事件的解析结果。
+ *  向后兼容原则：帧里出现这里没登记的键，解析时直接忽略，不许报错、不许中断这一轮。 */
 export interface ChatDelta {
   text?: string;
+  /** 思考增量。默认不渲染成正文（思考链不是结论，混进正文会让用户把推理当事实）。 */
+  reasoning?: string;
+  trace?: ChatTraceStep | ChatTraceStep[];
+  usage?: ChatUsage;
+  meta?: ChatMeta;
+  /** 这一轮是被停掉的（用户点「停止」/探测超时），不是故障：界面用「已中断」而不是红字错误。 */
+  stopped?: boolean;
   done?: boolean;
   error?: string;
 }
@@ -24,6 +58,79 @@ export interface ChatAdapter {
   /** false → 状态行显示「后端未接入」 */
   readonly live: boolean;
   send(input: string, ctx: ChatContext, signal?: AbortSignal): AsyncIterable<ChatDelta>;
+}
+
+/* ------------------------------ 运行时开关 ------------------------------ */
+
+export interface ChatHealth {
+  ok: boolean;
+  provider?: string;
+  model?: string;
+  upstream_ok?: boolean;
+  error?: string;
+}
+
+/** 助手是否启用：`null` = 还没探测完（界面必须显示「检测中」，不许猜一个答案）。 */
+export const assistantEnabled = ref<boolean | null>(null);
+/** 探测到的模型名（状态行要带出来，用户才知道自己在对谁说话）。 */
+export const assistantModel = ref<string | null>(null);
+/** 未启用的原因（后端给的 `error` 或我们判出来的 HTTP/超时），状态行原样显示。 */
+export const assistantError = ref<string | null>(null);
+
+/** 4 秒：比一次页面挂载慢一点，比「点了发送才知道不通」快得多。 */
+const HEALTH_TIMEOUT_MS = 4000;
+let healthInflight: Promise<boolean> | null = null;
+
+/** `signal.aborted` / fetch 抛 AbortError 都是「我们主动断的」，不能报成网络错误。 */
+function isAbort(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as { name?: unknown }).name === "AbortError";
+}
+
+/** 探测助手是否启用（页面挂载时调用一次；并发调用共用同一次请求）。 */
+export function probeAssistant(): Promise<boolean> {
+  if (healthInflight) return healthInflight;
+  healthInflight = (async () => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), HEALTH_TIMEOUT_MS);
+    try {
+      const res = await fetch("/api/chat/health", {
+        method: "GET",
+        headers: { accept: "application/json" },
+        signal: ac.signal,
+      });
+      // 404/405：这份构建的后端连这个路由都没有 = 助手不可能启用，别把它算成「网络错误」。
+      if (res.status === 404 || res.status === 405) {
+        assistantEnabled.value = false;
+        assistantModel.value = null;
+        assistantError.value = t("chat.assistantNoRoute");
+        return false;
+      }
+      let body: ChatHealth | null = null;
+      try {
+        body = (await res.json()) as ChatHealth;
+      } catch {
+        body = null;
+      }
+      const ok = res.ok && body?.ok === true;
+      assistantEnabled.value = ok;
+      assistantModel.value = ok ? (body?.model ?? null) : null;
+      assistantError.value = ok
+        ? null
+        : (body?.error ?? t("chat.assistantHttp", { status: res.status }));
+      return ok;
+    } catch (e) {
+      assistantEnabled.value = false;
+      assistantModel.value = null;
+      assistantError.value = isAbort(e)
+        ? t("chat.assistantTimeout")
+        : t("chat.netError", { msg: (e as Error).message });
+      return false;
+    } finally {
+      clearTimeout(timer);
+      healthInflight = null;
+    }
+  })();
+  return healthInflight;
 }
 
 /* ------------------------------- mock ------------------------------- */
@@ -93,7 +200,7 @@ const mockAdapter: ChatAdapter = {
     // 按 24 字符切片模拟流式输出
     for (let i = 0; i < full.length; i += 24) {
       if (signal?.aborted) {
-        yield { done: true };
+        yield { stopped: true, done: true };
         return;
       }
       yield { text: full.slice(i, i + 24) };
@@ -103,7 +210,59 @@ const mockAdapter: ChatAdapter = {
   },
 };
 
-/* ------------------------------- http（待后端实现） ------------------------------- */
+/* ------------------------------- http ------------------------------- */
+
+/** 帧里的 `at` 是 epoch，秒和毫秒都可能给（1733385600 是秒）。用阈值判定而不是猜：
+ *  1e11 毫秒 = 1973-01，任何合理年代的毫秒时间戳都大于它。 */
+function epochToIso(v: number): string | undefined {
+  const d = new Date(v < 1e11 ? v * 1000 : v);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+function toTraceStep(raw: unknown): ChatTraceStep | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const frame = raw as Record<string, unknown>;
+  const kind = typeof frame.kind === "string" ? frame.kind : undefined;
+  const step: ChatTraceStep = {
+    // 名字缺失时退回 kind，两个都没有就留空让界面给「未命名调用」
+    name: typeof frame.name === "string" ? frame.name : (kind ?? ""),
+  };
+  if (kind !== undefined) step.kind = kind;
+  if (typeof frame.at === "number") {
+    const iso = epochToIso(frame.at);
+    if (iso) step.at = iso;
+  } else if (typeof frame.at === "string") {
+    step.at = frame.at;
+  }
+  return step;
+}
+
+/** 帧 → ChatDelta。只挑认识的键，其余忽略：后端将来加字段不需要前端先改。 */
+function parseFrame(payload: string): ChatDelta | null {
+  if (!payload || payload === "[DONE]") return { done: true };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const frame = parsed as Record<string, unknown>;
+  const delta: ChatDelta = {};
+  if (typeof frame.text === "string") delta.text = frame.text;
+  if (typeof frame.reasoning === "string") delta.reasoning = frame.reasoning;
+  if (typeof frame.error === "string") delta.error = frame.error;
+  if (frame.done === true) delta.done = true;
+  if (typeof frame.usage === "object" && frame.usage !== null) delta.usage = frame.usage as ChatUsage;
+  if (typeof frame.meta === "object" && frame.meta !== null) delta.meta = frame.meta as ChatMeta;
+  if (frame.trace !== undefined) {
+    const rawSteps: unknown[] = Array.isArray(frame.trace) ? frame.trace : [frame.trace];
+    const steps = rawSteps.map(toTraceStep).filter((s): s is ChatTraceStep => s !== null);
+    if (steps.length === 1) delta.trace = steps[0];
+    else if (steps.length > 1) delta.trace = steps;
+  }
+  return delta;
+}
 
 const httpAdapter: ChatAdapter = {
   id: "http",
@@ -120,11 +279,15 @@ const httpAdapter: ChatAdapter = {
         body: JSON.stringify({
           session_id: ctx.sessionId,
           message: input,
-          task_id: ctx.taskId ?? null,
+          subtask_id: ctx.taskId ?? null,
         }),
         signal,
       });
     } catch (e) {
+      if (signal?.aborted || isAbort(e)) {
+        yield { stopped: true, error: t("chat.aborted"), done: true };
+        return;
+      }
       yield { error: t("chat.netError", { msg: (e as Error).message }), done: true };
       return;
     }
@@ -136,8 +299,28 @@ const httpAdapter: ChatAdapter = {
     const dec = new TextDecoder();
     let buf = "";
     while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
+      // 用户点了「停止」：abort 会让正在等待的 reader.read() 抛 AbortError，
+      // 这里先自己判一次，好让「已停止」这条路径不依赖异常控制流。
+      if (signal?.aborted) {
+        void reader.cancel();
+        yield { stopped: true, error: t("chat.aborted"), done: true };
+        return;
+      }
+      let value: Uint8Array | undefined;
+      let finished = false;
+      try {
+        const chunk = await reader.read();
+        value = chunk.value;
+        finished = chunk.done === true;
+      } catch (e) {
+        if (signal?.aborted || isAbort(e)) {
+          yield { stopped: true, error: t("chat.aborted"), done: true };
+        } else {
+          yield { error: t("chat.streamBroken", { msg: (e as Error).message }), done: true };
+        }
+        return;
+      }
+      if (finished || !value) break;
       buf += dec.decode(value, { stream: true });
       const events = buf.split("\n\n");
       buf = events.pop() ?? "";
@@ -145,22 +328,36 @@ const httpAdapter: ChatAdapter = {
         for (const line of chunk.split("\n")) {
           if (!line.startsWith("data:")) continue;
           const payload = line.slice(5).trim();
-          if (!payload || payload === "[DONE]") {
-            yield { done: true };
+          const delta = parseFrame(payload);
+          if (delta === null) {
+            // 单条解析失败不结束这一轮：正文已经到手，红字提示就够了
+            yield { error: t("chat.parseError", { payload: payload.slice(0, 80) }) };
             continue;
           }
-          try {
-            const obj = JSON.parse(payload) as ChatDelta;
-            yield obj;
-          } catch {
-            yield { error: t("chat.parseError", { payload: payload.slice(0, 80) }) };
-          }
+          yield delta;
         }
       }
+    }
+    buf += dec.decode(); // 冲掉解码器里剩下的半个字符
+    // 流结束时尾巴上可能还挂着没有空行收尾的最后一帧，不补这一口就会少一段正文
+    for (const line of buf.trim().split("\n")) {
+      if (!line.startsWith("data:")) continue;
+      const delta = parseFrame(line.slice(5).trim());
+      if (delta) yield delta;
     }
     yield { done: true };
   },
 };
 
+/** 构建期选定的适配器。
+ *  为什么缺省是真后端而不是 mock：`dist` 是构建期产物（镜像里 `npm run build` 烧进去），
+ *  缺省若是 mock，线上想启用助手就得重打镜像。要本地演练必须显式 `VITE_CHAT_BACKEND=mock`。 */
 export const chatAdapter: ChatAdapter =
-  import.meta.env.VITE_CHAT_BACKEND === "http" ? httpAdapter : mockAdapter;
+  import.meta.env.VITE_CHAT_BACKEND === "mock" ? mockAdapter : httpAdapter;
+
+/** 运行时真正用的那个适配器：探测明确失败就退回 mock，界面同时显示「助手未启用」。
+ *  探测还没回来（null）时用 httpAdapter —— 真不通就让错误出现在这一轮里，不预先假装。 */
+export function activeAdapter(): ChatAdapter {
+  if (chatAdapter.id === "mock") return mockAdapter;
+  return assistantEnabled.value === false ? mockAdapter : httpAdapter;
+}

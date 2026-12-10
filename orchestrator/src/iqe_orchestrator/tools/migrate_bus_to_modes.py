@@ -38,7 +38,9 @@ import requests
 from iqe_orchestrator.common import bus_config
 
 #: 只清理这些前缀的队列。复用集群里可能有别的应用的队列，删了就是一次事故。
-OWN_PREFIXES = ("q.agent.", "q.reply.", "q.orch.", "q.audit.", "q.dlq")
+#: q.cfg.（配置推送队列，见 common/llm_config.py）必须在内：它是我们自己的，
+#: 漏了就会在别的清理路径上被当「别人的队列」跳过对账（而不是按拓扑表校正）。
+OWN_PREFIXES = ("q.agent.", "q.reply.", "q.orch.", "q.audit.", "q.cfg.", "q.dlq")
 #: 旧账号前缀（stage 级），新账号是 ci_agent_<stage>_<mode>，精确集合差即删除清单
 OLD_ACCOUNT_PREFIX = "ci_agent_"
 
@@ -60,6 +62,10 @@ def expected_bindings() -> dict[tuple[str, str], str]:
         out[(str(cfg.get("reply_exchange") or "ci.result"), reply_q)] = str(
             cfg.get("reply_binding_key") or ""
         )
+        # 配置队列与 declare_topology 建的那条对齐：漏了这里，
+        # --apply 会把刚建好的 ci.cfg 绑定判成「多出来的键」删掉。
+        cfg_q = str(cfg.get("cfg_queue") or f"q.cfg.{mode_key}")
+        out[("ci.cfg", cfg_q)] = str(cfg.get("cfg_binding_key") or f"ci.cfg.llm.{mode_key}")
     for row in bus_config.shared_queues():
         name = str(row.get("name") or "")
         if not name:

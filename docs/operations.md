@@ -78,7 +78,7 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
 
 | 目录 | 内容 |
 |---|---|
-| `orchestrator/src/iqe_orchestrator/common/` | 共用底座的**真源**：`bus.py`（按 `data/bus-queues.json` 的 `modes` 表声明与收发 27 条队列）、`bus_config.py`（那份配置的唯一读写口）、`db.py`、`envelope.py`（命令/结果/事件信封 + 幂等键）、`contracts.py`（stage/mode 契约）、`kb.py`（知识库检索）、`config.py` `paths.py`、`mock.py`（夹具）、`health.py`、`logs.py`、`data/{schemas,workflows,fixtures}` |
+| `orchestrator/src/iqe_orchestrator/common/` | 共用底座的**真源**：`bus.py`（按 `data/bus-queues.json` 的 `modes` 表声明与收发 39 条队列）、`bus_config.py`（那份配置的唯一读写口）、`db.py`、`envelope.py`（命令/结果/事件信封 + 幂等键）、`llm_config.py`（LLM 配置文档：校验/解析/sha/兜底拉取）、`contracts.py`（stage/mode 契约）、`kb.py`（知识库检索）、`config.py` `paths.py`、`mock.py`（夹具）、`health.py`、`logs.py`、`data/{schemas,workflows,fixtures}` |
 | `agents/src/iqe_agents/common/` | 上面这份底座的**字节级副本**（`make sync-common` 同步，`tests/contract/test_common_parity.py` 门禁），Agent 侧禁止手改 |
 | `agents/src/iqe_agents/runtime.py` | Agent 消费循环：mode/形状校验 + 队列 (stage,mode) 对账 → 四层幂等 claim → 跑剧本 → 发布 result → ack |
 | `agents/src/iqe_agents/<stage>/` | 按 stage 归组的 `main.py`（入口）与 `playbook.py`（按 `payload.mode` 分派的剧本）；**进程一 mode 一个**，`AGENT_MODE` 决定走哪段剧本；`triage/skills/` 是三份 SKILL 提示卡 |
@@ -107,11 +107,14 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
         ci.result → q.reply.<stage>.<mode>（12 条回程队列，编排层一 mode 一 consumer）
                   ↘ q.audit.results ← ci.result.#（审计镜像，7d TTL，无消费者）
         ci.event → q.audit.events ← ci.event.#（审计镜像，30d TTL；事件不再被任何队列消费）
+        ci.cfg → q.cfg.<stage>.<mode> ← ci.cfg.llm.<stage>.<mode>（12 条配置队列，
+                 x-max-length=1 + drop-head：队列里永远只有最新一份 LLM 配置）
         任何 nack(requeue=False) / TTL 过期 → ci.dlx → q.dlq（死信键 ci.dlq.<stage>.<mode>）
 ```
 
-**对外合同 25 条** = 12 条命令 `q.agent.<stage>.<mode>` + 12 条回程 `q.reply.<stage>.<mode>` + 1 条死信 `q.dlq`；
-**broker 上实际 27 条**，多出的 2 条是审计镜像（`q.audit.results` / `q.audit.events`）——它们不参与合同，
+**对外合同 37 条** = 12 条命令 `q.agent.<stage>.<mode>` + 12 条回程 `q.reply.<stage>.<mode>`
++ 12 条配置 `q.cfg.<stage>.<mode>` + 1 条死信 `q.dlq`；
+**broker 上实际 39 条**，多出的 2 条是审计镜像（`q.audit.results` / `q.audit.events`）——它们不参与合同，
 12 个团队谁都不该去读它。旧的 `q.orch.results` / `q.orch.events` **已删除**：前者被 12 条 `q.reply.*` 取代，
 后者实测 `_on_event` 只计数打日志、不驱动状态图，事件只留审计镜像。权威清单在
 `{agents,orchestrator}/src/*/common/data/bus-queues.json` 的 `modes` 表（两份字节相同，下表是它的快照）。
@@ -147,6 +150,8 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
   `nack(requeue=False)` → `q.dlq`，reason `queue_mode_mismatch`。防"投对队列但信封写错 mode"与反向冒充。
 * **Agent 不能互相下命令**：`ci_agent_<stage>_<mode>` 账号 `write` 只有 `ci.result`，`read`/`configure`
   只有自己那条 `q.agent.<stage>.<mode>`——别的团队的队列连 `basic.get` 都发不出去。
+  配置队列 `q.cfg.<stage>.<mode>` 只额外给 **read**（消费走 `get_queue` 不声明拓扑，configure 刻意不含）；
+  `ci.cfg` 的 write 只有编排层。
 * **Monitor 不是 plan step**：由 Scheduler 或 `POST /api/scan` 触发，幂等键 `<run_id>:scan:1`，
   对应 `stage_runs` 行：`scan_id` 非空，`task_id` 填的是**下发触发 id** `task_<ts32>_<rand16>`（它不占 `tasks` 表行）。
   007 之前的历史行是 `case_id IS NULL`（旧列名，已废弃）。
@@ -159,15 +164,54 @@ $VENV -m iqe_orchestrator.tools.api_contract_check   # 离线断言 /api/* 响�
 
 | 账号 | configure | write | read |
 |---|---|---|---|
-| `ci_orch` | 4 个 exchange + 全部 27 条队列（`q.agent.*` `q.reply.*` `q.dlq` `q.audit.*`） | `ci.cmd` `ci.event` `ci.dlx` + 全部队列 | 4 个 exchange + 全部 27 条队列 |
-| `ci_agent_<stage>_<mode>`（12 个） | 仅自己的 `q.agent.<stage>.<mode>`（启动第一步的 `passive` 声明也要 configure） | 仅 `ci.result` | 仅自己的 `q.agent.<stage>.<mode>` |
+| `ci_orch` | 5 个 exchange + 全部 39 条队列（`q.agent.*` `q.reply.*` `q.cfg.*` `q.dlq` `q.audit.*`） | `ci.cmd` `ci.cfg` `ci.event` `ci.dlx` + 全部队列 | 5 个 exchange + 全部 39 条队列 |
+| `ci_agent_<stage>_<mode>`（12 个） | 仅自己的 `q.agent.<stage>.<mode>`（启动第一步的 `passive` 声明也要 configure；**不含** `q.cfg.*`） | 仅 `ci.result` | 自己的 `q.agent.<stage>.<mode>` + 自己的 `q.cfg.<stage>.<mode>`（配置消费走 `get_queue`，只要 read） |
 
 > **实测坑**：RabbitMQ 把 `queue.bind` 判为「对该队列的 **write** + 对该 exchange 的 **read**」。
-> 编排层是唯一做绑定声明的单元，所以它必须对全部队列（含 12 条 `q.agent.*` 与 12 条 `q.reply.*`）有
-> write、对 `ci.cmd` 等 exchange 有 read，否则 `ACCESS_REFUSED`。**星型约束仍然成立**：只有 `ci_orch`
-> 对 exchange `ci.cmd` 有 write。
+> 编排层是唯一做绑定声明的单元，所以它必须对全部队列（含 12 条 `q.agent.*`、12 条 `q.reply.*`
+> 与 12 条 `q.cfg.*`）有 write、对 `ci.cmd` / `ci.cfg` 等 exchange 有 read，否则 `ACCESS_REFUSED`。**星型约束仍然成立**：只有 `ci_orch`
+> 对 exchange `ci.cmd` 与 `ci.cfg` 有 write。
 > **passive 声明也要 configure**：mode 账号没拿到自己队列的 configure 时，403 发生在进程启动第一步
 > （`declare_queue(passive=True)`），而不是第一次投递——报错提前是好事，但要认得它。
+> **本代新增配置队列后的升级动作**：老 broker（上一代 setup_broker 建的）必须**重跑**
+> `tools/setup_broker.py`——它会补建 12 条 `q.cfg.*`、给 `ci_orch` 补 `ci.cfg` 权限、给 12 个 mode
+> 账号补各自配置队列的 read。allinone 镜像的 `entrypoint.sh` 已把「provision 检查」升级为同时校验
+> `ci_orch` 权限里有没有 `ci.cfg`，缺了就自动重跑，老卷无需人工。
+
+### LLM 配置推送与回滚（v1.2.0 新增）
+
+配置真源是 PG 表 `config_revisions` 的 `kind='llm'` 行（复用既有表，无新迁移）。发布 = 校验 →
+落库新版本 → 物化到 `.plans/llm/current.json` → 换内存指针 → 逐 mode 往 `ci.cfg` 发一条
+**同一份**控制消息（`msg_type=control`，`correlation_id=cfg:llm_config:<version>`）。
+
+```bash
+# 发布（整份覆盖；agents 段按 "<stage>.<mode>" 覆盖 defaults）
+curl -sX POST http://127.0.0.1:8080/api/llm/config -H 'Content-Type: application/json' -d '{
+  "defaults": {"provider": "openai", "base_url": "https://…/v1", "api_key": "sk-…", "model": "qwen-max"},
+  "agents":   {"triage.classify": {"model": "qwen-turbo"}, "monitor.scan": {"enabled": false}}
+}'
+# 取当前生效配置（agent 侧兜底拉取用的也是它；api_key 只有这里和 MQ 里是明文）
+curl -s http://127.0.0.1:8080/api/llm/config
+# 历史（api_key 一律打码 ***）与回滚：把历史内容原样再 POST 一次 = 新版本
+curl -s 'http://127.0.0.1:8080/api/llm/config/history?limit=10'
+```
+
+要点：
+
+* **最新版本语义两条腿**：MQ 侧 `q.cfg.*` 是 `x-max-length=1 + drop-head`，队列里永远只有最新一份；
+  agent 消费按**内容指纹 sha** 收敛（与到达顺序无关，旧消息晚到也会被跳过）。HTTP 侧
+  `GET /api/llm/config` 永远返回最新已发布代次。
+* **agent 兜底拉取**：进程启动时拉一次，之后每 `LLM_PULL_INTERVAL_S` 秒（默认 300）拉一次，
+  地址取 `ORCH_API_URL`（`scripts/run_local.sh` 与 allinone entrypoint 已导出）。MQ 断了只是晚一点
+  收到，不是收不到；编排层发布时 MQ 失败也**不算发布失败**，响应里的 `mq` 字段逐 mode 标注
+  `ok / unroutable / error:… / skipped`。
+* **agent 没收到过任何推送**（从未发布过，或发布早于 agent 首次启动且 MQ 丢失）时，用进程环境变量
+  里的旧 LLM 配置继续跑（`published=false` 降级），不会崩。
+* **noop**：内容与当前生效版本相同 → 不落新行、不发 MQ，响应 `noop=true`。
+* **回滚** = 把历史版本的完整内容重新 POST，产生新版本号（`YYYY-MM-DD.N` 递增），指针只在
+  发布成功时切换；不是直接翻指针。
+* 相关指标：`ci_llm_config_publish_total{result}`、`ci_llm_config_degraded_total`、
+  `ci_llm_config_notify_total{mode_key,result}`。
 
 ---
 
@@ -244,6 +288,8 @@ UI：`/`（任务台账 + 扫描）、`/ui/tasks/{task_id}`（计划、每个 st
 | `GET /api/plans` `GET /api/workflows` `GET /api/dlq` `GET /api/stats` | 计划库 / 注册表 / 死信详情 / 统计 |
 | `POST /api/report/daily` `GET /api/daily-report?day=` | 触发生成日报 / 读取日报 |
 | `POST /api/ops/inject` | 注入命令做故障演示：`duplicate_command`（验证幂等）/ `bad_command`（验证 DLQ） |
+| `GET /api/llm/config` `POST /api/llm/config` | 当前生效的 LLM 配置（agent 兜底拉取入口）/ 发布新配置并逐 mode 推送（见 §3「LLM 配置推送与回滚」） |
+| `GET /api/llm/config/history` `POST /api/llm/config/rollback` | 历史版本（api_key 打码）/ 回滚 = 把历史内容重发为新版本 |
 
 ---
 
@@ -485,7 +531,7 @@ description 是完整 tag；部署段照旧吃 `IMAGE_TAG`。
 ### 10.1 本轮：8 Agent 新模型（本机 9 进程）
 
 > 本节是**队列按 mode 拆分之前**那一轮的真实验收记录，数字照当时口径原样保留；
-> 现役口径见 §3（12 进程 / 对外 25 条 / broker 实际 27 条），拆分后的验收标准见 architecture/12 §7。
+> 现役口径见 §3（12 进程 / 对外 37 条 / broker 实际 39 条），拆分后的验收标准见 architecture/12 §7。
 
 | 项 | 结果 |
 |---|---|

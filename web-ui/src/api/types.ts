@@ -922,7 +922,7 @@ export interface BusUpdateResult {
 export interface BusQueueItem {
   name: string;
   queue: string;
-  /** 后端归类：agent_cmd / agent_reply / audit / dlq / legacy_stage / stale_mode / legacy_orch */
+  /** 后端归类：agent_cmd / agent_reply / agent_cfg / audit / dlq / legacy_stage / stale_mode / legacy_orch */
   category?: string;
   /** 该不该存在（按 .plans/bus-queues.json 台账判定）；false = 环境遗留 */
   expected?: boolean;
@@ -1012,4 +1012,139 @@ export interface BusChangesResponse {
   }[];
   storage: string;
   note?: string;
+}
+
+/* ------------------------------ LLM 配置（模型分区的「模型配置」） ------------------------------
+ *
+ * 与后端 schemas/llm-config.schema.json 对齐：一代配置 = { defaults, agents, meta }。
+ * defaults 对全体 agent 生效，agents 里按 mode_key（stage.mode）覆盖同名字段。
+ * api_key 原文只出现在 GET /api/llm/config 与总线消息里（内网信任域），其余读法一律打码。 */
+export interface LlmProfile {
+  enabled?: boolean;
+  provider?: "openai-compatible" | "ollama" | "mock";
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  temperature?: number;
+  max_tokens?: number;
+  timeout_s?: number;
+}
+
+export interface LlmConfigDoc {
+  meta?: { version?: string; sha?: string };
+  /** 默认那一份的完整快照：给了 models 时由发布路径按 models[active] 重写 */
+  defaults: LlmProfile;
+  /** 可配置的多份 LLM（设置页里增删改）；整份文档全量下发，用哪份由各消费方决定 */
+  models?: Record<string, LlmProfile>;
+  /** 默认用 models 里的哪一份（给了 models 就必须有，且必须命中） */
+  active?: string;
+  /** 按 mode_key 的覆盖项：保留透传，界面不再维护 */
+  agents?: Record<string, LlmProfile>;
+}
+
+/** GET /api/llm/config：最新发布的一代；一代都没发布过时 published=false、doc=null。 */
+export interface LlmConfigResponse {
+  published: boolean;
+  version: string | null;
+  sha: string | null;
+  published_at: string | null;
+  actor: string | null;
+  note: string | null;
+  doc: LlmConfigDoc | null;
+  degraded: boolean;
+  /** 带 ?agent=<mode_key> 时才有：为该 agent 解析好的生效配置 */
+  effective?: LlmProfile & { source?: string; version?: string; sha?: string };
+}
+
+/** POST /api/llm/config 与 /rollback：发布回执。noop=true 表示内容没变、未发新世代。 */
+export interface LlmPublishResult {
+  version: string;
+  sha: string;
+  noop: boolean;
+  materialized: string | null;
+  mq: Record<string, string>;
+}
+
+/** POST /api/llm/config/probe 的逐份结果：探的是**请求里这份草稿**，不是已发布那一代。 */
+export interface LlmProbeRow {
+  name: string;
+  /** ok=可用；warn=探不到或答得含糊（不是坏）；fail=明确不行 */
+  level: "ok" | "warn" | "fail";
+  /** 失败/警告发生在哪一步：配置 / 清单 / 模型名 / 真跑 */
+  stage: string;
+  reason: string;
+  model: string;
+  base_url: string;
+  upstream_host: string;
+  enabled: boolean;
+  /** 上游 /v1/models 给出的真实模型 id（探不到就是 null） */
+  served: string[] | null;
+  /** 真跑一小口的用时；没跑或没跑成是 null */
+  latency_ms: number | null;
+}
+
+/** POST /api/llm/config/probe：只读探测，不产生新世代。 */
+export interface LlmProbeResult {
+  probed: number;
+  deep: boolean;
+  results: LlmProbeRow[];
+  summary: { ok: number; warn: number; fail: number };
+  /** 草稿形状不合法的原因（对发布是真拦，对探针只是提示） */
+  doc_errors: string[];
+  active: string | null;
+  checked_at: string;
+  note: string;
+}
+
+/** GET /api/llm/config/history：发布历史（新→旧），doc 为打码版。 */
+export interface LlmConfigHistoryItem {
+  version: string;
+  sha: string;
+  status: string | null;
+  note: string | null;
+  actor: string | null;
+  created_at: string | null;
+  published_at: string | null;
+  doc: LlmConfigDoc | null;
+}
+
+export interface LlmConfigHistory {
+  kind: string;
+  count: number;
+  items: LlmConfigHistoryItem[];
+}
+
+/** GET /api/llm/gateway/status：模型网关自述。upstreams 只露 host:port，永不含 api_key。 */
+export interface LlmGatewayUpstream {
+  name: string;
+  enabled: boolean;
+  active: boolean;
+  model: string;
+  host: string;
+}
+
+/** 谁在用网关：自报的客户端名（DSH 的 provider 头里写死 dsh）+ 用过哪一代 + 时间。 */
+export interface LlmGatewayConsumer {
+  client: string;
+  peer: string;
+  version: string;
+  model: string;
+  seen_at: number;
+  seen_iso: string;
+  hits: number;
+}
+
+export interface LlmGatewayStatus {
+  ok: boolean;
+  published: boolean;
+  reason?: string;
+  version?: string;
+  sha?: string;
+  published_at?: string | null;
+  actor?: string | null;
+  alias?: string;
+  active?: string | null;
+  pool?: string[];
+  upstreams?: LlmGatewayUpstream[];
+  consumers: LlmGatewayConsumer[];
 }

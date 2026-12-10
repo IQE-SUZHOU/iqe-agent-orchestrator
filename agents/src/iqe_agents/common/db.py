@@ -659,12 +659,24 @@ class DB:
             )
         return dict(row) if row else None
 
-    async def config_history(self, kind: str = "nodes", limit: int = 20) -> list[dict]:
-        """最近 N 版清单（不带 doc 正文，只给大小与时间，列表页够用）。"""
+    async def config_history(
+        self, kind: str = "nodes", limit: int = 20, *, include_doc: bool = False
+    ) -> list[dict]:
+        """最近 N 版清单（默认不带 doc 正文，只给大小与时间，列表页够用）。
+
+        ``include_doc=True`` 才把 doc 正文一起取回（LLM 配置历史要看内容做对比）。
+        正文里可能有 api_key —— **调用方必须负责打码再外曝**；
+        节点版本对照 / 列表页不需要，别顺手开这个参数。
+        """
+        cols = (
+            "version, sha256, status, note, actor, created_at, published_at, "
+            "octet_length(doc::text) as bytes"
+        )
+        if include_doc:
+            cols += ", doc"
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                """select version, sha256, status, note, actor, created_at, published_at,
-                          octet_length(doc::text) as bytes
+                f"""select {cols}
                    from config_revisions
                    where kind=$1
                    order by coalesce(published_at, created_at) desc

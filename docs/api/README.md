@@ -110,7 +110,7 @@
 
 ---
 
-## 2. 端点索引（49 个）
+## 2. 端点索引（71 个）
 
 > **taskid 换代（目标 `v2.0.0`）**：任务台账只有一级，`/api/cases*` 与 `/api/subtasks*` 这两族路径都已下线（已废弃）
 > （前者是 004 之前的历史名，后者是 004~007 之间的历史名），现名一律是 `/api/tasks/{task_id}/…`。
@@ -182,7 +182,17 @@
 | 58 | DELETE | `/api/jenkins/envs/{env_id}` | 删环境（仍被计划引用 → 409） | ✅ :112 | `v1.4.0` |
 | 59 | POST | `/api/jenkins/envs/{env_id}/test` | 连通性测试（连不上也 200，ok:false） | ✅ :120 | `v1.4.0` |
 | 60 | GET | `/api/jenkins/builds` | triager 刷新构建号（手填 job 地址 → 最近构建倒序；连不上也 200，ok:false） | ✅ :105 | `v1.4.0` |
-| 55 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
+| 61 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
+| 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
+| 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
+| 64 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | ✅ client.ts:281 | 🆕 `v1.2.0` |
+| 65 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | ✅ client.ts:284 | 🆕 `v1.2.0` |
+| 66 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | ✅ client.ts:290 | 🆕 `v1.2.0` |
+| 67 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | ✅ client.ts:292 | 🆕 `v1.2.0` |
+| 68 | POST | `/api/llm/gateway/v1/chat/completions` | LLM 模型网关：按当前那一代路由一次补全（OpenAI 兼容；DSH 的 provider 指这儿） | — | 🆕 未发布 |
+| 69 | GET | `/api/llm/gateway/v1/models` | 网关可见的模型名：固定 `iqe-active` ＋ 模型池里的名字（`owned_by` 带世代号） | — | 🆕 未发布 |
+| 70 | GET | `/api/llm/gateway/status` | 网关自述：挂在哪一代、池里有几份、默认是哪份、谁在用 | ✅ :299 | 🆕 未发布 |
+| 71 | POST | `/api/llm/config/probe` | 连通性探针：核对上游到底服务哪些 model 名 ＋ 真跑一小口（探的是这份草稿，只读） | ✅ :288 | 🆕 未发布 |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -1443,6 +1453,235 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 404：`{"detail":"scan_not_found"}`。
 `dispatch_task_ids` 的对账口径：**以 `tasks` 表为准**，`scans.dispatch_task_ids` 是 007 之后补写的列；
 007 之前建立的旧库这一列可能是 `[]`，端点会退回从 `tasks.dispatch_task_id` 聚合（代码注释里写明了这个取舍）。
+
+---
+
+## 13. 自然语言入口（聊天页）
+
+> 这一族接口的特殊之处：**它不是给页面取数据用的，它是把问题转给助手服务（DSH）**。
+> 页面依赖的其它接口都是「一问一答的 JSON」，这一族是**事件流**：一次 `POST` 里持续几十秒往外推帧。
+> 编排层在这里只做三件事：同源转发、服务端注入凭据、把助手的事件翻译成页面认识的帧。
+
+### `POST /api/chat`
+
+`未发布` · 前端在用：[chat.ts:276](../../web-ui/src/api/chat.ts#L276) → ChatPage
+
+**有副作用但不写业务数据**：它会在助手侧开/续一个会话（内存里的上下文，不落库），
+并允许助手去调本编排层的**只读**接口取数。它**不是第二条写数据的通道**：
+页面上任何「让助手去触发扫描 / 重放任务」都不经由本接口，那些动作仍走各自的原始终点。
+
+请求体（`subtask_id` 可选，其余必填，[chat_api.py](../../orchestrator/src/iqe_orchestrator/chat_api.py)）：
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `message` | string | 1–4000 字符 | 问题原文。超过 4000 直接 422（粘整页日志进聊天框会被助手读成看不懂的输入） |
+| `session_id` | string\|null | ≤64 | 页面侧会话 id；`null` = 让助手新建一个会话，新 id 在首帧 `meta` 里回来 |
+| `subtask_id` | string\|null | ≤64 | 会话绑定的任务 id（命名换代后的历史字段名，见 §5 与 [chat-contract.md](../../web-ui/docs/chat-contract.md)）。**只作为上下文拼进问题文本**，不校验、不据此改数据 |
+
+响应恒为 **200 + `text/event-stream`**，一帧一行 `data: <json>`，收尾 `data: [DONE]`：
+
+| 帧 | 载荷 | 页面必须处理？ | 说明 |
+|---|---|---|---|
+| `{"meta":{…}}` | `provider` / `model` / `new_session` / `session_id` | 否（不认识要忽略） | 首帧。`new_session=true` 表示助手侧上下文是新的（此前的结论只存在于页面自己的历史里） |
+| `{"text":"…"}` | 正文增量 | ✅ | 正文只从这里来 |
+| `{"reasoning":"…"}` | 思考增量 | 否 | 可选；默认不当正文渲染 |
+| `{"trace":{"kind":"tool","name":"web_fetch","at":<epoch秒>}}` | 助手调了一次外部工具 | 否 | 「会话轨迹」Tab 的数据源 |
+| `{"usage":{"input_tokens":…,"output_tokens":…,"total_tokens":…,"cached_tokens":…}}` | 本轮 token 用量 | 否 | 上游驼峰在这里换成下划线，**不给前端漏驼峰** |
+| `{"error":"…"}` | 一句可读的失败 | ✅ | 见下 |
+| `{"done":true}` + `data: [DONE]` | 收尾 | ✅ | 页面据此把「正在思考」落成完成态 |
+| `: ping`（注释行，不是帧） | —— 不承载数据 | 否 | 上游安静超过 `DSH_KEEPALIVE_S` 秒时补一行，让「还在等」与「断了」分得开。SSE 规范里注释行不是帧，`chat.ts` 只处理 `data:` 开头的行，天然被忽略 |
+
+**每一轮都留下一行完成日志**（`svc=orchestrator`，INFO）：`助手转发完成：会话=… 结果=… 用时=…s 数据帧=… 保活帧=… 首帧=…ms`。
+`结果` 取 `完成 / 上游报错 / 上游返回 4xx / 助手这一轮超时 / 助手不可达 / 转发异常 / 客户端先挂 / 未配置助手`。
+它守的是一个具体的排障现场：界面报「流中断：…」而服务端过去什么都不记——现在写着 `结果=客户端先挂` 就是断在浏览器/网络那一跳，写着 `助手不可达` 就是断在助手服务那一跳。
+
+**错误语义（关键）**：上游助手出事**不改 HTTP 状态码**，一律 200 + 流内 `{"error": "…"}`。
+理由：页面已经渲染了助手气泡，一个 5xx 只会留下空白气泡和一条控制台报错。
+上游各种坏法的说法固定为：
+
+| 上游实况 | 页面看到的 `error` |
+|---|---|
+| 助手没配（未设 `DSH_BASE`） | `助手未启用：未配置助手服务地址（环境变量 DSH_BASE）` |
+| 助手 401 | `助手服务不接受凭据（服务端 DSH_TOKEN 与助手配置不一致）` |
+| 助手 429 | `助手正在处理另一个问题（单路并发），请等当前这一轮结束再问` |
+| 助手 404 | `助手服务上没有 /ask/stream 这个接口（检查 DSH_CHAT_PATH）` |
+| 助手 5xx | `助手服务返回 500：<上游正文前 200 字符>` |
+| 连不上 | `助手服务没连上（<base> 不可达）。聊天页已退回本地演练。` |
+| 读超时（`DSH_TIMEOUT_S`） | `助手这一轮超时了（超过 N 秒没有说完）…` |
+| 半路断流 | 已收到的 `text` 帧保留，后面补一帧 `error` |
+
+服务端配置（全部环境变量，不配就等于「助手未启用」，页面据此退回本地演练）：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `DSH_BASE` | 空 | 助手服务地址，如 `http://dsh-ops:3401`。空 = 关闭本能力 |
+| `DSH_TOKEN` | 空 | 转发时注入的 `Authorization: Bearer`。**只从服务端读，永不出现在任何一帧里** |
+| `DSH_CHAT_PATH` | `/ask/stream` | 助手侧事件流接口路径 |
+| `DSH_HEALTH_PATH` | `/health` | 助手侧健康接口路径 |
+| `DSH_TIMEOUT_S` | `300` | 整轮读超时（助手一轮里会自己发好几次请求，给足） |
+| `DSH_CONNECT_TIMEOUT_S` | `5` | 连接超时（连不上要立刻看得见，不能等满 300 秒） |
+| `DSH_KEEPALIVE_S` | `5` | 上游安静这么多秒就补一行 `: ping` 注释帧；`0` = 关掉（一个多余字节都不发） |
+
+### `GET /api/chat/health`
+
+`未发布` · 前端在用：[chat.ts:96](../../web-ui/src/api/chat.ts#L96) → ChatPage（挂载时探一次）
+
+**只读、无副作用**。页面挂载时问一次，据此决定聊天页是真助手还是本地演练——
+`dist` 是构建期产物，所以「用不用助手」必须是运行时可判定的，不能靠重新打镜像。
+
+- 200：`{"ok":true,"provider":"local-jsd-flash-next","model":"qwen3.8-flash-next-iq3_xxs","upstream_ok":true,"max_concurrent":1}`
+- 503：`{"ok":false,"error":"助手未启用：未配置助手服务地址（环境变量 DSH_BASE）"}`（或助手连不上 / 助手健康检查非 200）
+
+⚠️ 503 用结构化 body 而不是仓库常见的 `{"detail": "…"}`：探针的语义是「能力有没有」，不是「请求错了」，
+页面要能直接把 `error` 渲染成一行说明。
+## 13. LLM 配置推送（v1.2.0 · 未发布）
+
+一句话：**编排层是 12 个 agent 的 LLM 配置的唯一发布方**；HTTP 永远返回最新发布的一代，
+消息总线（`ci.cfg` → `q.cfg.<mode_key>`，见 [02-消息总线与消息契约](../architecture/02-消息总线与消息契约.md)）
+只是把「变新了」快一步送到。真源是 PG 的 `config_revisions(kind='llm')`，内存指针只是它的缓存。
+
+- **最新胜出按内容指纹**（去掉 `meta` 后的 sha256）：同内容重发 = 幂等 noop，不开新世代、不推总线；
+  agent 侧同指纹跳过，两条通道谁先到都一样，最终收敛到 published 那一版。
+- **api_key 原值只出现在 `GET /api/llm/config` 与总线消息里**（内网信任域，agent 不拿到原值没法调端点）；发布侧认两个哨兵：省略或 `"***"` = **沿用上一代同一位置的密钥**，`"-"` = 显式清空（见 §14.5，否则「只改个温度」会把密钥擦成空串）；
+  `history`、`/api/config` 摘要、日志一律打码成 `***`。
+- 一代都没发布过时 `published=false` 且 HTTP 200 —— 这是事实不是错误，agent 靠这个形状决定沿用自己的环境变量。
+
+### `GET /api/llm/config`
+
+`since v1.2.0（未发布）` · 前端未调用（agent 与运维 curl 用）
+
+查询参数 `agent=<mode_key>`（如 `monitor.scan`）时附带 `effective`：`agents[mode_key]` 覆盖 →
+`defaults` → 出厂默认，三层合并后的生效形状。**agent 拉配置就带这个参数**。
+
+```jsonc
+{"published":true,                       // 一代都没发布过时为 false，此时 doc/version 都是 null（仍回 200）
+ "version":"2026-12-04.1",               // YYYY-MM-DD.N，与 config_revisions 对齐
+ "sha":"3a1f…（64 位 hex）",              // 内容指纹（不含 meta）
+ "published_at":"2026-12-04T09:12:33.1+00:00", "actor":"ops", "note":"切推理端点",
+ "doc":{"defaults":{"provider":"openai-compatible","base_url":"http://llm.internal:8000/v1",
+                    "model":"qwen-max","api_key":"sk-…原值","temperature":0.2,"max_tokens":1024,"timeout_s":30},
+        "agents":{"triage.classify":{"model":"qwen-turbo"}},
+        "meta":{"version":"2026-12-04.1","sha":"3a1f…"}},
+ "degraded":false,                        // true = PG 不可用/库里那版校验不过（装载退化，见 operations）
+ "effective":{"enabled":true,"provider":"openai-compatible","base_url":"http://llm.internal:8000/v1",
+              "model":"qwen-turbo","api_key":"sk-…原值","temperature":0.2,"max_tokens":1024,"timeout_s":30,
+              "source":"push","version":"2026-12-04.1","sha":"3a1f…"}}   // 仅当带了 ?agent=
+```
+
+没带 `?agent=` 时**没有** `effective` 键。`?agent=` 写了拓扑表里没有的 mode → 400，
+detail 会教写法（`没有这个 agent：…（写法是 stage.mode，如 monitor.scan）`）。
+未发布过时 `effective` 也在（如果带了参数），形状固定为 `{"enabled":false,"source":"none"}`。
+
+### `POST /api/llm/config`
+
+`since v1.2.0（未发布）` · 前端未调用
+
+请求体 `{"doc": {...整份文档...}, "note": "改了什么", "actor": "ops"}`（客户端塞的 `doc.meta` 会被剥掉）。
+文档形状由 `common/data/schemas/llm-config.schema.json` 钉住；语义校验补一条 schema 表达不了的：
+**`defaults` 与每个 `agents` 覆盖项合并后 `enabled=true` ⇒ `base_url` 与 `model` 必填**。
+
+发布顺序：校验 → 落库 → 物化（`<PLANS_DIR>/llm/<version>.json` + `current.json`）→ 换指针 → 逐 mode 推总线。
+
+```jsonc
+{"version":"2026-12-04.2", "sha":"9b2c…", "noop":false,
+ "materialized":"/path/.plans/llm/current.json",
+ "mq":{"monitor.scan":"ok", "triage.classify":"ok", "reviewer.gate1":"unroutable", …}}  // 逐 mode 送达结果
+```
+
+- `noop=true`：内容与库里 published 那版相同（sha 相等）→ 没写库、没推总线，`materialized=null`、`mq={}`。
+- `mq` 每个 mode 一个值：`ok` / `unroutable`（队列没绑上：重跑 `tools/setup_broker.py` + 重新部署）/
+  `error:<一段原因>`；总线没连上时整体是 `{"skipped":"bus 未就绪"}`。
+  **通知失败不等于发布失败**：返回 200，HTTP 已经能读到新世代，agent 还有周期拉取兜底。
+- 422：文档不合法（detail 点名哪个字段）；503：数据库还没起来。
+
+### `GET /api/llm/config/history`
+
+`since v1.2.0（未发布）` · 前端未调用
+
+`limit`（1~100，默认 20）截断，新→旧。`items[]` 每行 `{version, sha(前12位), status, note, actor,
+created_at, published_at, doc}`，**doc 是打码版**：所有 `api_key` 都是 `"***"`。503：库没起来。
+
+### `POST /api/llm/config/rollback`
+
+`since v1.2.0（未发布）` · 前端未调用
+
+请求体 `{"version": "2026-12-04.1", "actor": "ops"}`。回滚 = 把历史那版的**内容**作为**新世代**
+重新发布（走全部门：落库、物化、推总线，`note` 自动写「回滚到 <version>」），不是就地翻指针。
+响应同 `POST /api/llm/config`。404：库里没有这个版本；422：其他拒绝原因；503：库没起来。
+
+### 总线侧（不是 HTTP，但排障必懂）
+
+agent 消费 `q.cfg.<mode_key>`（一 mode 一条，`x-max-length=1` + `drop-head`：broker 里永远只有最新一条），
+信封 `msg_type="control"`、`payload={"kind":"llm_config","version","sha","doc"}`。
+agent 另外两条腿：启动时 + 每 `LLM_PULL_INTERVAL_S`（默认 300s）拉一次 `GET /api/llm/config?agent=…`
+（需要 `ORCH_API_URL`，allinone/run_local 已默认注入）。详见 [operations](../operations.md)。
+
+### 14.5 LLM 模型网关：让 DSH 免重启跟着 IQE 走（未发布）
+
+`since 未发布` · 前端未调用 · 实现 `orchestrator/src/iqe_orchestrator/llm_gateway.py`
+设计定稿 [docs/design/llm-config-dsh-gateway.md](../design/llm-config-dsh-gateway.md)
+
+**为什么存在**：DSH 这一路模型的**名字**是启动期灌进进程的——profile 里 `models:` 由
+`!!js process.env.DSH_IQE_MODELS` 求值，而 `loadLayeredEnv` 只在 CLI 启动调一次
+（`dsh/lib/bin.js:216`，全库仅此一处），所以「新增/改名一份模型」要重启助手（本机实测过：改完 90 秒内不变）。
+**更正一处早先的判断**：DSH 并非没有配置热重载。真实开关是 `dsh-base/cordis.patch.yml:27-32` 的 `hmr` 行
+（`disabled: !!js "!ctx.get('profileContext')"`——只要 `--profile` 起着，就默认监听 profile 的 `cordis.patch.yml`）；
+`llm-pi-ai` 的 `providers` 整段标了 `.volatile()`（`dsh-llm-pi-ai/lib/index.js:1051`），patch 文本真变了就走
+`loader/volatile-update` → 重注册 provider 与模型目录（同文件 2628-2634、1763-1773），不重启插件、在跑的 turn 持旧快照。
+卡点不在热重载，在**取值来源**：`!!js` 读的是当前进程 env（`cordis-plugin-loader/lib/index.js:233-244、604-609`），
+而 hmr 对 patch 内容有短路（`dsh-hmr/lib/index.js:360-368`：内容没变直接 return）——所以只改旁路 JSON 什么都不会发生。
+「把池子写进 patch 文本、由外部 poller 真改写那一行」是让 DSH 目录跟着 IQE 走的可行路，**尚未在本机端到端验证**。
+于是这里不依赖 DSH 的目录变化，反过来做：**DSH 只声明一路永不变化的 provider `iqe-llm` 与一个模型名 `iqe-active`**，
+「这次用池里哪一份」由网关在每个请求上现读现路由——IQE 设置页点「发布」的下一跳就生效。
+（代价：池里**新加一份**或**改名**，DSH 要点名它仍要重启一次助手；只有「换默认那份」免重启。）
+
+- `POST /api/llm/gateway/v1/chat/completions`：OpenAI 兼容。`model` 取 `iqe-active`（默认那一份）或池内某个名字
+  （名字原样匹配，允许中文与空格）；**池外一律 400**（这一层不能变成任意 URL 的跳板）。
+  调用方没写 `temperature`/`max_tokens` 时才用配置里的值；写了以调用方为准。
+  `stream=true` 时上游 SSE 字节**原样透传**（不聚合、不改写），连接失败在开流之前判定 → 干净 502/504。
+  非流式响应里附 `iqe: {version, sha, model_name, active, upstream_host}`，「到底走了哪一代」一眼可见。
+- `GET /api/llm/gateway/v1/models`：`data[0].id` 恒为 `iqe-active`，其余是池内名字；`owned_by: "iqe:<version>"`。
+- `GET /api/llm/gateway/status`：世代号、指纹、active、池内每份的 `enabled/active/host`（**只露 host:port**），
+  以及消费方记账（`X-IQE-Client` 自报名 + 来源 + 用过哪一代 + 时间）。
+
+状态码口径：没发布过任何一代 → **503**（网关没有兜底模型可兜）；那份 `enabled=false` 或 `base_url`/`model` 为空 → 409；
+上游 4xx/5xx → 502 且带 `upstream_status`；上游超时 → 504；模型不在池里 → 400（报错里列出可用的名字）。
+**任何响应与日志都不含 api_key。**
+
+DSH 侧接入（`openHarness/profiles/webfetch-{min,http,webapi}/cordis.patch.yml`）：provider `iqe-llm` 的
+`baseURL` 由 `IQE_ORCH_HOST` 拼出，`headers` 带 `X-IQE-Client: dsh` 与一个自述的 `Authorization`
+（openai-completions 这一层坚持要 key 或 Authorization 头，缺了助手就回空话——已锁进 `scripts/check-provider-auth.py`）。
+用哪一路模型由一个旋钮决定：`DSH_LLM_PROVIDER` / `DSH_LLM_MODEL`（默认本机那一路）。
+端到端证明脚本 `openHarness/scripts/test-llm-hotreload.sh`：真网关 + 真发布路径 + 真 DSH 进程 + 真本机模型，
+验证「切 active 产生新一代 → 同一 pid 不重启 → 下一跳走到新那一份」。
+
+### 14.6 连通性探针：点「保存修改」之前先问一遍这份模型到底能不能用（未发布）
+
+`since 未发布` · 前端已调用（`client.ts:288`，「设置 → 模型」的「测试连通性」按钮） · 实现 `orchestrator/src/iqe_orchestrator/llm_probe.py`
+
+**为什么存在**：`base_url` 或 `model` 写错一个字符，页面毫无异常，要到真提问时才炸——而且炸点离写错的地方隔着两层：
+先是 DSH 里 `pi-ai provider "iqe-llm" has no configured model "..."`，再往后才是上游那句
+`model 'x' is not served by this process`。本机 2026-12-10 就是这么踩的：池里写 `model=qwen3.8`，
+那台上游只服务 `Qwen3.8-Flash-Next-UD-Q4_K_XL`。这条端点把判定点搬回到写错的地方。
+
+`POST /api/llm/config/probe`，请求体 `{doc, deep?}`（`doc` 与发布用的同一个形状，`deep` 默认 `true`）：
+
+- 探的是**请求里这份草稿**，不是已发布那一代——正在改的东西才是要验的东西。
+- 两段探法：① 拿上游的 `/v1/models` 核对「你写的那个 model 名到底在不在」；② 真跑一小口
+  （`max_tokens=24` 的非流式补全）。清单里已经没有那个名字 → **直接判死、不再真跑**（本机引擎只有一路，不白占槽）。
+- **只读**：不落库、不换指针、不推总线、不写 `llm/current.json`——探十次也不会多出一个世代。
+- **不回 422**：草稿形状不合法也照探，原因进 `doc_errors`（那条对发布是真拦）；上游失败同样不回错误码。
+- 逐份结果：`{name, level, stage, reason, model, base_url, upstream_host, enabled, served, latency_ms}`，
+  外加 `summary:{ok,warn,fail}`、`doc_errors`、`active`、`checked_at`、`note`。
+  上游不服务那个名字时，`reason` 里直接给出它那边真实的 id 与**最接近的写法**（可抄）。
+- `level` 三档：`fail` = 明确不行（连不上、鉴权不对、名字不在清单、上游 4xx）；`warn` = 探不到或答得含糊
+  （上游没有 `/v1/models`、`max_tokens` 太小被自带 reasoning 吃满导致正文空、引擎被占着导致超时）；`ok` = 通了。
+  **warn 不算坏**：没有 `/v1/models` 但真跑通了 → 判 `ok`。所以这个按钮只警告、不拦发布。
+- 并发上限 3 份（`MAX_PARALLEL`），超时分别 6s（清单）／45s（真跑）。
+- **响应与日志不含 api_key**：上游原文先按这份配置里真实的 key 精确替换，再扫 `sk-…`／`Bearer …`／`api_key=…` 三种形状统一换成 `‹已隐去›`
+  （上游把凭据回显进 401 正文这种情况也拦得住，`tests/test_llm_probe.py` 钉了这条）。
+
+状态码：`422` 只有一种——`doc` 根本不是 JSON 对象（探针自己没法开工）。其余一律 **200**，好坏都在 `level` 里。
 
 ---
 

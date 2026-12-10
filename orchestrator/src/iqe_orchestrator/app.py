@@ -16,8 +16,10 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
 from iqe_orchestrator.common import bus as bus_mod
+from iqe_orchestrator.common import bus_config
 from iqe_orchestrator.common import contract_versions as contract_ver
 from iqe_orchestrator.common import jenkins
+from iqe_orchestrator.common import llm_config as llmc
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.contracts import (
     STAGES,
@@ -45,11 +47,15 @@ from . import bigscreen
 from . import bigscreen_hub
 from . import buildinfo
 from . import bus_api
+from . import chat_api
+from . import llm_gateway
 from . import jenkins_env_api
 from .common.jenkins import JenkinsError
 from .common.jenkins_read import recent_builds
 from .common.jenkins_url import normalize_base
 from . import workflow_compile as wc
+from . import llm_publish
+from . import llm_probe
 from .dispatch import BusGateway, UnroutableCommand
 from .graph import TaskEngine
 from .inspection import (
@@ -225,6 +231,8 @@ async def lifespan(app: FastAPI):
     await ensure_ready(RT.db)
     # 节点配置世代：库里 published 的那一版换掉镜像内基线（PG 不可用则退回基线并标 degraded）。
     RT.nodes_config = await hotreload.startup(RT.db)
+    # LLM 配置世代：库里有就换上指针，没有就空着（agent 沿用环境变量，推送是增益不是依赖）。
+    await llm_publish.startup(RT.db)
     await bus_mod.wait_ready(timeout=90)
     RT.bus = await bus_mod.connect(declare=True, prefetch=cfg.orch_prefetch)
     RT.gw = BusGateway(RT.bus, RT.db)
@@ -317,6 +325,12 @@ app.include_router(jenkins_env_api.router)
 # 大屏实时通道 ``WS /ws/bigscreen`` + 一次性快照 ``GET /api/bigscreen/snapshot``（2D/3D 共用）。
 # 同样必须排在 ``mount_web_ui`` 之前：静态托管带 SPA 回落，会把没注册的路径当前端路由回 HTML。
 app.include_router(bigscreen.router)
+# 自然语言入口 ``POST /api/chat``（事件流）与 ``GET /api/chat/health``：转发到助手服务，
+# 凭据只在服务端注入。没配助手时这两个路由也在，只是明确回答「未启用」，
+# 让聊天页能退回本地演练而不是挂着转圈。见 chat_api.py 头部说明。
+app.include_router(chat_api.router)
+# LLM 模型网关：把已发布的那一代配置变成可直接当 provider 用的 OpenAI 兼容端点
+app.include_router(llm_gateway.router)
 
 
 # --------------------------------------------------------------------------- 健康
@@ -1596,6 +1610,129 @@ async def api_counters():
     return PlainTextResponse(counters.render())
 
 
+# --------------------------------------------------------------------------- LLM 配置推送
+#
+# 语义（docs/architecture/02 与 llm_publish 的文档字符串）：**PG 是这一代的真源，
+# GET 永远返回 published 的最新一代**；总线（ci.cfg → q.cfg.<mode_key>）只是把
+# 「变新了」快一步送到，agent 按内容指纹收敛，两条通道等价。
+# api_key 原值只在本 GET 与总线消息里出现；/api/config 摘要与 history 一律打码。
+
+
+class LlmConfigRequest(BaseModel):
+    doc: dict
+    note: str = ""
+    actor: str = "ops"
+
+
+class LlmProbeRequest(BaseModel):
+    """要探的草稿（和发布用的同一个 doc 形状）。``deep=false`` 只探清单不占推理槽。"""
+
+    doc: dict
+    deep: bool = True
+
+
+class LlmRollbackRequest(BaseModel):
+    version: str
+    actor: str = "ops"
+
+
+@app.get("/api/llm/config")
+async def api_llm_config(agent: str | None = None):
+    """最新发布的一代 LLM 配置；``?agent=<mode_key>`` 附带为该 agent 解析好的 effective。
+
+    一代都没发布过时 ``published=false``、``doc=null`` —— 这是事实而不是错误，
+    所以回 200 不回 404：agent 拿到这个形状就知道该沿用自己的环境变量。
+    """
+    if agent is not None and agent not in bus_config.modes():
+        raise HTTPException(400, f"没有这个 agent：{agent}（写法是 stage.mode，如 monitor.scan）")
+    ptr = llm_publish.current()
+    doc = ptr["doc"] if ptr else None
+    body = {
+        "published": ptr is not None,
+        "version": ptr["version"] if ptr else None,
+        "sha": ptr["sha"] if ptr else None,
+        "published_at": ptr["published_at"] if ptr else None,
+        "actor": ptr["actor"] if ptr else None,
+        "note": ptr["note"] if ptr else None,
+        "doc": doc,
+        "degraded": llm_publish.degraded,
+    }
+    if agent:
+        body["effective"] = llmc.resolve(doc, agent)
+    return body
+
+
+@app.post("/api/llm/config")
+async def api_llm_config_publish(req: LlmConfigRequest):
+    """发布一代 LLM 配置：校验 → 落库 → 物化 → 换指针 → 逐 agent 总线通知。
+
+    返回的 ``mq`` 逐 mode 给出送达结果（ok / unroutable / error），
+    ``noop=true`` 表示内容与库里 published 那版相同 —— 没有新世代，也没推总线。
+    """
+    if RT.db is None:
+        raise HTTPException(503, "编排层还没就绪（数据库还没起来）")
+    try:
+        return await llm_publish.publish(
+            RT.db, req.doc, note=req.note, actor=req.actor, bus=RT.bus
+        )
+    except llm_publish.LlmPublishError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/llm/config/probe")
+async def api_llm_config_probe(req: LlmProbeRequest):
+    """发布前探一遍连通性：上游清单里有没有你写的那个 ``model``，再真跑一小口。
+
+    只读——不落库、不换指针、不推总线，探十次也不会多出一个世代。草稿形状不合法
+    也**不回 422**：错误进 ``doc_errors``，能探的照探（设置页要的正是「现在这份行不行」）。
+    上游失败同样不回错误码，只给逐份的 ``level``（ok／warn／fail）与原因。
+    """
+    try:
+        return await llm_probe.probe(req.doc, deep=req.deep)
+    except llm_probe.ProbeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/llm/config/history")
+async def api_llm_config_history(limit: int = 20):
+    """发布历史（新→旧）。``doc`` 是打码版：api_key 在这里永远是 ``***``。"""
+    if RT.db is None:
+        raise HTTPException(503, "编排层还没就绪（数据库还没起来）")
+    rows = await RT.db.config_history(
+        llm_publish.KIND, limit=max(1, min(limit, 100)), include_doc=True
+    )
+    return {
+        "kind": llm_publish.KIND,
+        "count": len(rows),
+        "items": [
+            {
+                "version": r["version"],
+                "sha": str(r.get("sha256") or "")[:12],
+                "status": r.get("status"),
+                "note": r.get("note"),
+                "actor": r.get("actor"),
+                "created_at": r.get("created_at"),
+                "published_at": r.get("published_at"),
+                "doc": llmc.mask_doc(r.get("doc")),
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.post("/api/llm/config/rollback")
+async def api_llm_config_rollback(req: LlmRollbackRequest):
+    """回滚 = 把历史那版的**内容**作为**新世代**重新发布（走全部门，不就地翻指针）。"""
+    if RT.db is None:
+        raise HTTPException(503, "编排层还没就绪（数据库还没起来）")
+    try:
+        return await llm_publish.rollback(
+            RT.db, req.version, actor=req.actor, bus=RT.bus
+        )
+    except llm_publish.LlmPublishError as exc:
+        raise HTTPException(404 if "库里没有" in str(exc) else 422, str(exc)) from exc
+
+
 @app.get("/api/config")
 async def api_config():
     """UI 面板只读配置快照（含「我是哪一版、哪一次构建」的自述，设置页「关于」用）。"""
@@ -1609,6 +1746,8 @@ async def api_config():
         "repro_enabled": cfg.repro_enabled,
         "ticket_autocreate": cfg.ticket_autocreate,
         "nodes": hotreload.status(),
+        # LLM 配置世代摘要（打码：api_key 不在这里出现），完整文档走 GET /api/llm/config
+        "llm": llm_publish.status(),
         # 构建指纹：version 手动维护（仓库根 VERSION），build_number 就是那次构建的镜像 tag
         # 去掉 v<version>- 之后那一段，所以拿它去 Harbor 按 tag 搜就能定位镜像。
         "build": buildinfo.snapshot(),
