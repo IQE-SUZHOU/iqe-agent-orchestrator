@@ -326,12 +326,16 @@ watch(
 let timer: number | undefined;
 onMounted(() => {
   void load();
+  document.addEventListener("click", onDocClick);
   timer = window.setInterval(() => {
     if (document.hidden || !auto.value) return;
     void load();
   }, REFRESH_MS);
 });
-onBeforeUnmount(() => window.clearInterval(timer));
+onBeforeUnmount(() => {
+  window.clearInterval(timer);
+  document.removeEventListener("click", onDocClick);
+});
 
 async function toggleBp(c: StageCell): Promise<void> {
   if (!selectedId.value || busy.value) return;
@@ -425,6 +429,103 @@ function optionLabel(row: TaskRow): string {
 }
 function jsonText(v: unknown): string {
   return JSON.stringify(v ?? null, null, 2);
+}
+
+/* 任务筛选 combobox（方案 A，2026-12-11）：任务多且 id 是超长 ULID，原生 select 装不下
+   查找需求——触发钮点开下拉，顶部搜索框按片段过滤（id / 工作流 / 状态）；
+   ↑↓ 高亮 + Enter 选中 + Esc 清词/关闭 + 点外部关闭；命中片段在 id 里高亮。
+   手动选中停粘性跟随（auto=false，与旧 select @change 同语义）；粘性换选发生时
+   selectedId 变化，触发钮文案由 selectedLabel 计算属性自动跟随。 */
+const taskPickEl = ref<HTMLElement | null>(null);
+const taskQueryEl = ref<HTMLInputElement | null>(null);
+const taskOpen = ref(false);
+const taskQuery = ref("");
+const taskHi = ref(0);
+
+const selectedLabel = computed(() =>
+  selectedTask.value ? optionLabel(selectedTask.value) : "",
+);
+const filteredTasks = computed(() => {
+  const q = taskQuery.value.trim().toLowerCase();
+  if (!q) return tasks.value;
+  return tasks.value.filter((r) =>
+    `${r.task_id} ${r.status} ${r.job ?? ""}`.toLowerCase().includes(q),
+  );
+});
+
+/** 命中片段拆段渲染（不用 v-html：数据来自 API，走模板插值才安全） */
+function idSegs(id: string): { text: string; hit: boolean }[] {
+  const q = taskQuery.value.trim().toLowerCase();
+  const i = q ? id.toLowerCase().indexOf(q) : -1;
+  if (!q || i < 0) return [{ text: id, hit: false }];
+  const segs: { text: string; hit: boolean }[] = [];
+  if (i > 0) segs.push({ text: id.slice(0, i), hit: false });
+  segs.push({ text: id.slice(i, i + q.length), hit: true });
+  if (i + q.length < id.length) segs.push({ text: id.slice(i + q.length), hit: false });
+  return segs;
+}
+
+function scrollHiIntoView(): void {
+  taskPickEl.value
+    ?.querySelector('.task-opt[data-hi="true"]')
+    ?.scrollIntoView({ block: "nearest" });
+}
+
+function openTasks(): void {
+  taskOpen.value = true;
+  taskQuery.value = "";
+  taskHi.value = Math.max(
+    0,
+    tasks.value.findIndex((r) => r.task_id === selectedId.value),
+  );
+  void nextTick(() => {
+    taskQueryEl.value?.focus();
+    scrollHiIntoView();
+  });
+}
+
+function closeTasks(): void {
+  taskOpen.value = false;
+  taskQuery.value = "";
+}
+
+function chooseTask(row: TaskRow): void {
+  selectedId.value = row.task_id;
+  auto.value = false;
+  closeTasks();
+}
+
+function onTaskKey(e: KeyboardEvent): void {
+  const n = filteredTasks.value.length;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    taskHi.value = Math.min(n - 1, taskHi.value + 1);
+    void nextTick(scrollHiIntoView);
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    taskHi.value = Math.max(0, taskHi.value - 1);
+    void nextTick(scrollHiIntoView);
+  } else if (e.key === "Enter") {
+    const row = filteredTasks.value[taskHi.value];
+    if (row) chooseTask(row);
+  } else if (e.key === "Escape") {
+    if (taskQuery.value) {
+      taskQuery.value = "";
+      taskHi.value = 0;
+    } else {
+      closeTasks();
+    }
+  }
+}
+
+watch(taskQuery, () => {
+  taskHi.value = 0;
+});
+
+function onDocClick(e: MouseEvent): void {
+  if (taskOpen.value && taskPickEl.value && !taskPickEl.value.contains(e.target as Node)) {
+    closeTasks();
+  }
 }
 
 function resume(pause: ReviewPause, action: "confirm" | "override" | "reject"): void {
@@ -579,13 +680,66 @@ watch(
     <SectionHeader :title="t('checkpoints.chainTitle')" />
     <p v-if="!tasks.length" class="muted">{{ t("checkpoints.taskNone") }}</p>
     <template v-else>
-      <div class="task-bar">
-        <label class="task-label" for="cp-task-select">{{ t("checkpoints.taskLabel") }}</label>
-        <select id="cp-task-select" v-model="selectedId" class="input select-el" @change="auto = false">
-          <option v-for="row in tasks" :key="row.task_id" :value="row.task_id">
-            {{ optionLabel(row) }}
-          </option>
-        </select>
+      <div ref="taskPickEl" class="task-bar">
+        <label class="task-label" for="cp-task-trigger">{{ t("checkpoints.taskLabel") }}</label>
+        <button
+          id="cp-task-trigger"
+          type="button"
+          class="input select-el task-trigger"
+          aria-haspopup="listbox"
+          aria-controls="cp-task-list"
+          :aria-expanded="taskOpen"
+          @click="taskOpen ? closeTasks() : openTasks()"
+        >
+          <span class="task-cur">{{ selectedLabel || t("checkpoints.taskChoose") }}</span>
+          <Icon name="chevronDown" :size="14" class="task-caret" />
+        </button>
+        <div v-if="taskOpen" class="task-pop">
+          <div class="task-search">
+            <Icon name="search" :size="14" class="task-search-ic" />
+            <input
+              ref="taskQueryEl"
+              v-model="taskQuery"
+              class="task-query"
+              type="text"
+              spellcheck="false"
+              :placeholder="t('checkpoints.taskFilterPh')"
+              :aria-label="t('checkpoints.taskFilterPh')"
+              @keydown="onTaskKey"
+            >
+          </div>
+          <div v-if="!filteredTasks.length" class="task-empty">
+            {{ t("checkpoints.taskNoMatch") }}
+          </div>
+          <div v-else id="cp-task-list" class="task-list" role="listbox">
+            <button
+              v-for="(row, i) in filteredTasks"
+              :key="row.task_id"
+              type="button"
+              class="task-opt"
+              role="option"
+              :aria-selected="row.task_id === selectedId"
+              :data-hi="i === taskHi"
+              :data-cur="row.task_id === selectedId"
+              @click="chooseTask(row)"
+              @mousemove="taskHi = i"
+            >
+              <span class="task-opt-id" :title="row.task_id"
+                ><template v-for="(seg, si) in idSegs(row.task_id)" :key="si"
+                  ><mark v-if="seg.hit" class="task-hit">{{ seg.text }}</mark
+                  ><template v-else>{{ seg.text }}</template></template
+                ></span
+              >
+              <span class="task-opt-meta">
+                {{ row.status }}<template v-if="row.job"> · {{ row.job }}</template>
+              </span>
+              <span v-if="countsByTask.get(row.task_id)" class="task-opt-badge">
+                {{ t("checkpoints.taskLedgerBadge", { n: countsByTask.get(row.task_id) ?? 0 }) }}
+              </span>
+            </button>
+          </div>
+          <p class="task-foot">{{ t("checkpoints.taskHint") }}</p>
+        </div>
       </div>
 
       <div v-if="chain.length" ref="chainEl" class="chain">
@@ -730,6 +884,7 @@ watch(
   color: var(--text-muted);
 }
 .task-bar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--sp-12);
@@ -744,6 +899,139 @@ watch(
   flex: 1 1 auto;
   min-width: 0;
   font-family: var(--font-mono);
+}
+
+/* 任务筛选 combobox（方案 A）：触发钮 = .input 基础上的 flex 行；下拉浮层带
+   搜索框 + 选项列表 + 快捷键提示脚注。z-index 盖过链条的 tooltip（z 3）。 */
+.task-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: 100%;
+  cursor: pointer;
+  text-align: left;
+}
+.task-cur {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-aux);
+  color: var(--text);
+}
+.task-caret {
+  flex: none;
+  color: var(--text-muted);
+}
+.task-pop {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  /* 顶部间隙 = 链条行高的一半：gap 只留 4px 视觉衔接（margin 会在 top:100% 外） */
+  margin-top: var(--sp-4);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  box-shadow: var(--elev-float);
+  overflow: hidden;
+  z-index: 20;
+}
+.task-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-12);
+  border-bottom: 1px solid var(--border);
+}
+.task-search-ic {
+  flex: none;
+  color: var(--text-muted);
+}
+.task-query {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux);
+}
+.task-query::placeholder {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+}
+.task-list {
+  max-height: 300px;
+  overflow-y: auto;
+}
+.task-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: 100%;
+  padding: var(--sp-8) var(--sp-12);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+  text-align: left;
+}
+.task-opt:last-child {
+  border-bottom: none;
+}
+.task-opt[data-hi="true"] {
+  background: var(--surface-subtle);
+}
+.task-opt[data-cur="true"] {
+  background: var(--accent-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.task-opt-id {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux);
+  color: var(--text);
+}
+.task-hit {
+  background: var(--accent-bg);
+  color: var(--accent-strong);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.task-opt-meta {
+  flex: none;
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+.task-opt-badge {
+  flex: none;
+  font-size: var(--fs-min);
+  color: var(--accent-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  padding: 0 var(--sp-8);
+}
+.task-empty {
+  padding: var(--sp-16) var(--sp-12);
+  text-align: center;
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+}
+.task-foot {
+  margin: 0;
+  padding: var(--sp-6) var(--sp-12);
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+  text-align: right;
 }
 
 /* 圆圈链：圆 34、连线 2px 对齐圆心（线中心 = 34/2 = 17px）；断点设在入边横线上，圆圈只做状态展示。
