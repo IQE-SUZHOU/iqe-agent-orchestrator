@@ -1,6 +1,6 @@
 {
   "x_api_version": "v1.0.0",
-  "generated_at": "2026-12-10T10:52:02Z",
+  "generated_at": "2026-12-11T04:13:18Z",
   "source": "live",
   "paths": {
     "/api/bus/topology": {
@@ -86,12 +86,21 @@
     "/api/chat": {
       "POST": {
         "params": [],
-        "body": "message!:string,session_id:any,subtask_id:any"
+        "body": "message!:string,model:any,session_id:any,subtask_id:any"
       }
     },
     "/api/chat/health": {
       "GET": {
         "params": [],
+        "body": ""
+      }
+    },
+    "/api/chat/turns": {
+      "GET": {
+        "params": [
+          "limit:query:opt",
+          "session_id:query:req"
+        ],
         "body": ""
       }
     },
