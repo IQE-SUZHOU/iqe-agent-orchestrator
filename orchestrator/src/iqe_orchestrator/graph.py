@@ -1110,8 +1110,6 @@ class TaskEngine:
             )
 
         evidence_count = len(await self.db.evidence(s["task_id"]))
-        # L4 注入点 c（业务写入前）：产物一行未写，崩溃续跑重放本步时写入恰好一次。
-        _crash("before_artifacts")
         await self._store_artifacts(s, node, outputs.get(step_id) or {}, status)
         completed = [sid for sid in s.get("completed", []) if sid != step_id] + [step_id]
         await self.gw.publish_event(
@@ -1151,10 +1149,11 @@ class TaskEngine:
                 }
             )
         await self._persist({**dict(s), **merged})
-        # L4 注入点 d（finish_pause 前）：业务写入与 _persist 已落库、台账还是 resuming，
-        # 崩溃后恢复重放会再走一次本步写入（writer 幂等性由此处实测检验，doc 16 §5.2 L4）。
-        _crash("before_finish_pause")
         if pause_id:
+            # L4 注入点 d（finish_pause 前）：业务写入与 _persist 已落库、台账还是
+            # resuming——只在真实 pause 收尾前可达，恢复重放会再走一次本步写入
+            # （writer 幂等性由此处实测检验，doc 16 §5.2 L4）。
+            _crash("before_finish_pause")
             await self.db.finish_pause(pause_id)
         return merged
 
@@ -1352,6 +1351,9 @@ class TaskEngine:
         task_id = s["task_id"]
         ctx = self._resolve_ctx(s)
         for art in node_reg.enabled_artifacts(node, output):
+            # L4 注入点 c（业务写入前）：只在确实有产物要落库时可达（空声明的步如
+            # triage 不触发）——崩溃点语义是「产物一行未写，续跑重放恰好写一次」。
+            _crash("before_artifacts")
             writer = art["writer"]
             args = {
                 name: node_reg.resolve_artifact_arg(ref, node, ctx)

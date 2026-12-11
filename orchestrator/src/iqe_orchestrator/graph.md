@@ -105,8 +105,8 @@ L4 故障注入用（doc 16 §5.1 四观测点 / §5.2 L4 层）：`CRASH_POINT`
 |---|---|---|
 | `after_dispatch` | dispatch 返回后、trace 落账前 | checkpoint 停在上个 advance；续跑同幂等键重发，A1 缓存吸收，业务写入恰好一次 |
 | `after_decision` | interrupt 返回 decision 后 | decision 已被 API claim 落库（resuming）；重启不丢，幂等重投递同 decision 续跑 |
-| `before_artifacts` | `_store_artifacts` 前 | 产物零写入；续跑重放本步写入恰好一次 |
-| `before_finish_pause` | `_persist` 后、`finish_pause` 前 | 业务写入已发生；续跑重放会再写一次——writer 幂等性由 L4 用例实测（save_review 无幂等键，会重复落行，见 tests/integration/test_l4_crash_points.py） |
+| `before_artifacts` | `_store_artifacts` 的 writer 循环内（确有产物要写才可达） | 产物零写入；续跑重放本步写入恰好一次 |
+| `before_finish_pause` | `if pause_id:` 分支内、`finish_pause` 调用前 | 业务写入已发生；续跑重放会再写一次——writer 幂等性由 L4 用例实测（save_review 无幂等键，会重复落行，见 tests/integration/test_l4_crash_points.py） |
 
 约束与边界：
 
