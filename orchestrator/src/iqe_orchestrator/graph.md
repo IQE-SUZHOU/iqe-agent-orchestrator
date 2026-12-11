@@ -25,13 +25,19 @@
 | `start_task` | 新 task（gen=1）；可钉 workflow + 起始节点（手动试跑） |
 | `replay_task` | 新 gen 从头重跑；attempts 以历史最大值播种（新幂等键，A1 缓存不吸收） |
 | `replay_from_checkpoint` | A4 时间旅行重放（doc 16 §3.2）：**同 gen** 从指定 checkpoint 续跑，见下节 |
-| `resume_incomplete` | A3 启动恢复扫描：续跑有 checkpoint 的非终态 task；`resume_on_start=False` 时 no-op。扫描结束落一行 `recovery_scans` 审计（migrations/011，stats 端 SUM 全表 = 持久化的恢复成功率口径） |
+| `resume_incomplete` | A3 启动恢复扫描：续跑有 checkpoint 的非终态 task（blocked 按 blocked_reason 细分，见下）；`resume_on_start=False` 时 no-op。扫描结束落一行 `recovery_scans` 审计（migrations/011，stats 端 SUM 全表 = 持久化的恢复成功率口径） |
 | `resume_review` | 人工放行：同 gen 从 checkpoint 断点续跑（见下节） |
 | `drain` | 等所有在飞 worker 收尾 |
 
 `workers: dict[thread, asyncio.Task]` 保证同一 `task#gen` 至多一个 worker；
-`_SCAN_EXCLUDE` 是启动扫描排除词表：终态 + `recovery_failed` + `waiting_external` +
-`waiting_review`（等人审的任务重启不得自动续跑，只能 `resume_review`）。
+`_SCAN_EXCLUDE` 是启动扫描排除词表：`closed` / `closed_rejected` / `recovery_failed` /
+`waiting_external` / `waiting_review`（等人审的任务重启不得自动续跑，只能 `resume_review`）。
+**blocked 不在排除表里，按 `blocked_reason` 细分**：以 `graph_crash` 开头的是崩溃现场，
+checkpoint 续跑安全（§13 C1）；其余（`human rejected: …`、路由缺失）是业务终态，
+重放会把人工裁决或错误再执行一遍——跳过且不计入 `scanned`。
+
+模块级 `NON_ADVANCING_STATUSES = TERMINAL_STATUSES ∪ _SCAN_EXCLUDE` 供 app.py 断点守卫用
+（blocked 属终态，不再收新断点 → 409）。
 
 ### `_run` 四态输入
 

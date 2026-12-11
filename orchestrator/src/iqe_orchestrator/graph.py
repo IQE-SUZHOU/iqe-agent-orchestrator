@@ -375,13 +375,15 @@ class TaskEngine:
             "checkpoint_id": checkpoint_id,
         }
 
-    #: 不参与启动恢复扫描的状态：终态 + 恢复失败；waiting_external 是设计内等待而非中断；
-    #: waiting_review 只能由人工放行（resume_review），重启不得自动续跑
+    #: 不参与启动恢复扫描的状态：终态（closed/closed_rejected）+ 恢复失败；
+    #: waiting_external 是设计内等待而非中断；waiting_review 只能由人工放行
+    #: （resume_review），重启不得自动续跑。blocked 不在此列——由 resume_incomplete
+    #: 按 blocked_reason 细分：graph_crash 崩溃现场可续跑，业务终态（human rejected /
+    #: 路由缺失）跳过，重放会把人工裁决或错误再执行一遍。
     _SCAN_EXCLUDE: ClassVar[frozenset[str]] = frozenset(
         {
             "closed",
             "closed_rejected",
-            "rejected",
             "recovery_failed",
             "waiting_external",
             "waiting_review",
@@ -400,7 +402,15 @@ class TaskEngine:
         if not cfg.resume_on_start:
             return summary
         for row in await self.db.list_tasks(limit=500):
-            if (row.get("status") or "") in self._SCAN_EXCLUDE:
+            status = row.get("status") or ""
+            if status in self._SCAN_EXCLUDE:
+                continue
+            # blocked 按 blocked_reason 细分（终态语义 F1）：graph_crash 是崩溃现场，
+            # checkpoint 续跑安全；human rejected / 路由缺失是业务终态，重放会再次
+            # 执行人工裁决过的错误——跳过且不计入 scanned。
+            if status == "blocked" and not str(row.get("blocked_reason") or "").startswith(
+                "graph_crash"
+            ):
                 continue
             summary["scanned"] += 1
             counters.inc("tasks_resume_scanned_total")
@@ -1606,6 +1616,15 @@ class TaskEngine:
     async def drain(self) -> None:
         if self.tasks:
             await asyncio.gather(*list(self.tasks), return_exceptions=True)
+
+
+#: 「任务不再推进」状态全集（app.py 断点守卫用）＝ 终态词表 ∪ 启动扫描排除表。
+#: 与 _SCAN_EXCLUDE 的差别是 blocked：设断点是给未来的运行设岗，终态任务（含
+#: human rejected 的 blocked）不该再收新断点，直接 409；graph_crash 的 blocked
+#: 虽可被启动扫描续跑，但那是内核恢复语义，不是「任务还在推进」。
+NON_ADVANCING_STATUSES: frozenset[str] = (
+    frozenset(TERMINAL_STATUSES) | TaskEngine._SCAN_EXCLUDE
+)
 
 
 def _today() -> str:

@@ -161,6 +161,45 @@ def test_c1_restart_between_steps_no_rerun(monkeypatch: pytest.MonkeyPatch) -> N
     asyncio.run(scenario())
 
 
+# ── blocked 终态细分：graph_crash 可续跑，human rejected 不扫 ──
+
+
+def test_business_blocked_not_scanned(monkeypatch: pytest.MonkeyPatch) -> None:
+    """human rejected 等业务终态 blocked 跳过扫描（不计 scanned、不标 recovery_failed）。
+
+    与 C1 对照：C1 的 blocked_reason 以 graph_crash 开头 → resumed == 1。
+    """
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "resume_on_start", True)
+        db, saver = FakeDB(), MemorySaver()
+        await db.create_task(
+            task_id="task_rejected",
+            run_id="r-hr",
+            scan_id=None,
+            signal="error",
+            status="blocked",
+        )
+        db.tasks["task_rejected"]["blocked_reason"] = "human rejected: 误报，人工废弃"
+        gw = FakeGateway()
+        e = _engine(db, gw, saver)
+        summary = await e.resume_incomplete()
+
+        assert summary == {
+            "enabled": True,
+            "scanned": 0,
+            "resumed": 0,
+            "recovery_failed": 0,
+            "skipped_busy": 0,
+        }
+        assert db.status_calls == []  # 未被标 recovery_failed
+        assert gw.calls == []  # 未发起任何 worker
+        assert db.recovery_scans == [
+            {"scanned": 0, "resumed": 0, "recovery_failed": 0, "skipped_busy": 0}
+        ]
+
+    asyncio.run(scenario())
+
+
 # ── C3：无 checkpoint → recovery_failed，不跑图 ──────────────
 
 

@@ -31,7 +31,7 @@ FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 
 
 | 端点 | 成功 | 失败 |
 |---|---|---|
-| `POST /api/review-breakpoints` `{task_id, step_id}` | 201 | task 不存在 404；状态 ∈ `TaskEngine._SCAN_EXCLUDE` 409；step 不在 `progress.plan_steps` 422；step 已在 `progress.completed` 409 |
+| `POST /api/review-breakpoints` `{task_id, step_id}` | 201 | task 不存在 404；状态 ∈ `graph.NON_ADVANCING_STATUSES`（终态词表 ∪ `_SCAN_EXCLUDE`，含 blocked）409；step 不在 `progress.plan_steps` 422；step 已在 `progress.completed` 409 |
 | `GET /api/review-breakpoints?task_id=` | 200 `{items}` | — |
 | `DELETE /api/review-breakpoints/{task_id}/{step_id}` | 200 | 不存在 404 |
 | `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 `agent_output`） | — |
@@ -50,9 +50,11 @@ FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 
 
 - **断点合法窗口**：`progress.plan_steps` 由 `_persist` 每步落库，所以运行态中间状态
   （triaging/remediating/…）可设断点；created 刚建行时 progress 为空 → 422。
-  拒绝词表复用 `_SCAN_EXCLUDE`（计划钉死）：终态、`recovery_failed`、`waiting_external`、
-  `waiting_review` 都不设断点——**暂停中想给后续步骤加断点也会被 409**，
-  需在任务仍在跑时预设（或暂停前一次性设多个）。
+  拒绝词表用 `NON_ADVANCING_STATUSES`（`TERMINAL_STATUSES ∪ _SCAN_EXCLUDE`，计划钉死）：
+  终态（含 `blocked`，human rejected 等业务终态不该再收新断点）、`recovery_failed`、
+  `waiting_external`、`waiting_review` 都不设断点——**暂停中想给后续步骤加断点也会被 409**，
+  需在任务仍在跑时预设（或暂停前一次性设多个）。graph_crash 的 blocked 可被启动扫描续跑，
+  但那是内核恢复语义，不影响这里的终态判定。
 - **resume 顺序**：校验 → `claim_pause`（`WHERE status='waiting'` 原子条件更新，
   decision 落库不可变）→ `engine.resume_review` → 202。202 只表示决定已持久化，
   执行进度走现有 task API 查询。

@@ -61,7 +61,7 @@ from . import workflow_compile as wc
 from . import llm_publish
 from . import llm_probe
 from .dispatch import BusGateway, UnroutableCommand
-from .graph import TaskEngine
+from .graph import NON_ADVANCING_STATUSES, TaskEngine
 from .inspection import (
     InspectionRunner,
     StrategyError,
@@ -935,7 +935,9 @@ async def api_add_review_breakpoint(req: ReviewBreakpointRequest):
     task = await db.get_task(req.task_id)
     if not task:
         raise HTTPException(404, "task_not_found")
-    if (task.get("status") or "") in TaskEngine._SCAN_EXCLUDE:
+    # 真终态守卫（终态词表 ∪ 扫描排除表）：blocked 属于终态（human rejected 等
+    # 业务终态不该再收新断点），只看 _SCAN_EXCLUDE 会漏掉它。
+    if (task.get("status") or "") in NON_ADVANCING_STATUSES:
         raise HTTPException(409, {"code": "task_not_advancing", "status": task["status"]})
     progress = task.get("progress") or {}
     if req.step_id not in {st["id"] for st in progress.get("plan_steps", [])}:

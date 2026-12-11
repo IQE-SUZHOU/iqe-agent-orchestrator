@@ -290,7 +290,11 @@ def test_metrics_decision_counter_counts_all_three_actions(monkeypatch: pytest.M
 
 
 def test_breakpoint_api_terminal_vs_replayable_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    """设断点只对不可再推进态 409；waiting_review 在 _SCAN_EXCLUDE 内，blocked 可 replay 故放行。"""
+    """设断点只对推进中的任务放行：终态（closed/blocked）与暂停态一律 409。
+
+    blocked 属终态词表（human rejected 等业务终态不该再收新断点），
+    与启动恢复扫描的 graph_crash 放行是两套语义（graph.NON_ADVANCING_STATUSES）。
+    """
     async def scenario() -> None:
         monkeypatch.setattr(cfg, "review_pauses_enabled", True)
         db = ReviewFakeDB()
@@ -310,14 +314,9 @@ def test_breakpoint_api_terminal_vs_replayable_status(monkeypatch: pytest.Monkey
             "progress": {"plan_steps": [{"id": "g1"}], "completed": []},
         }
         async with _api(db, _engine(db, FakeGateway(), MemorySaver())) as c:
-            for tid in (tid_wait, tid_closed):
+            for tid in (tid_wait, tid_closed, tid_block):
                 r = await c.post("/api/review-breakpoints", json={"task_id": tid, "step_id": "g1"})
                 assert r.status_code == 409
-            # blocked 可被 replay 开新 gen，因此允许预设断点（可选语义，固化现状）
-            r = await c.post(
-                "/api/review-breakpoints", json={"task_id": tid_block, "step_id": "g1"}
-            )
-            assert r.status_code == 201
     asyncio.run(scenario())
 
 
