@@ -1,0 +1,532 @@
+.error-line {
+  margin-top: var(--sp-12);
+  font-size: var(--fs-secondary);
+  color: var(--status-danger);
+}
+.muted {
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+}
+.task-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+}
+/* 触发框 + 浮层的相对定位容器：浮层 absolute 以它为参照，
+   宽度 = 触发框宽度（不含左侧「选择任务」标签），左右边缘严格对齐 */
+.task-pick {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+}
+.task-label {
+  flex: none;
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+}
+/* 不设 max-width：选择框必须与下方链条同宽，长任务名才显示得全（2026-12-10 截图反馈） */
+.select-el {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+
+/* 任务筛选 combobox（方案 A）：触发钮 = .input 基础上的 flex 行；下拉浮层带
+   搜索框 + 选项列表 + 快捷键提示脚注。z-index 盖过链条的 tooltip（z 3）。 */
+.task-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: 100%;
+  cursor: pointer;
+  text-align: left;
+}
+.task-cur {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-aux);
+  color: var(--text);
+}
+.task-caret {
+  flex: none;
+  color: var(--text-muted);
+}
+.task-pop {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  /* 顶部间隙 = 链条行高的一半：gap 只留 4px 视觉衔接（margin 会在 top:100% 外） */
+  margin-top: var(--sp-4);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  box-shadow: var(--elev-float);
+  overflow: hidden;
+  z-index: 20;
+}
+.task-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-12);
+  border-bottom: 1px solid var(--border);
+}
+.task-search-ic {
+  flex: none;
+  color: var(--text-muted);
+}
+.task-query {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux);
+}
+.task-query::placeholder {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+}
+.task-list {
+  max-height: 300px;
+  overflow-y: auto;
+}
+.task-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: 100%;
+  padding: var(--sp-8) var(--sp-12);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+  text-align: left;
+}
+.task-opt:last-child {
+  border-bottom: none;
+}
+.task-opt[data-hi="true"] {
+  background: var(--surface-subtle);
+}
+.task-opt[data-cur="true"] {
+  background: var(--accent-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.task-opt-id {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux);
+  color: var(--text);
+}
+.task-hit {
+  background: var(--accent-bg);
+  color: var(--accent-strong);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.task-opt-meta {
+  flex: none;
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+}
+.task-opt-badge {
+  flex: none;
+  font-size: var(--fs-min);
+  color: var(--accent-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  padding: 0 var(--sp-8);
+}
+.task-empty {
+  padding: var(--sp-16) var(--sp-12);
+  text-align: center;
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+}
+.task-foot {
+  margin: 0;
+  padding: var(--sp-6) var(--sp-12);
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: var(--fs-min);
+  color: var(--text-muted);
+  text-align: right;
+}
+
+/* 圆圈链：圆 34、连线 2px 对齐圆心（线中心 = 34/2 = 17px）；断点设在入边横线上，圆圈只做状态展示。
+   node 宽度被步骤名撑大（圆居中、左右留 inset），横线若只连到 node 边缘就碰不到圆——
+   用伪元素把线两端各延伸 34px（= 圆直径）钻进相邻圆圈底下，圆圈 z-index 更高把线截在圆边；
+   伪元素不占 flex 布局，node 间距不受影响。名字宽度 43~90px（inset 5~28）时 34 恰好覆盖。
+   命中区隐形加高：上下各 8px padding 撑大可点范围（WCAG 最小命中目标 24px 量级），
+   background-clip: content-box 把底色裁回 2px 视觉线；margin-top 相应 16→8 保线心不动。 */
+.chain {
+  display: flex;
+  align-items: flex-start;
+  margin-top: var(--sp-24);
+  /* 顶部 32px 给气泡 tooltip 留头、底部 32px 给「等待审核」pill 留尾（pill 绝对定位
+     挂在横线下方，不占布局；overflow 裁剪边界是 padding box，不留白就会被裁） */
+  padding: var(--sp-32) 0 var(--sp-32);
+  overflow-x: auto;
+}
+.node {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.link {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 24px;
+  /* 全局 box-sizing: border-box，height 18px 含上下 padding：content 恰好 2px，
+     background-clip: content-box 才有 2px 的绘制区（写 2px 会被 padding 吃成 0，
+     线只剩两端伪元素，hover 变色也画不到中间——已实测踩坑）。 */
+  height: 18px;
+  margin-top: 8px;
+  padding: 8px 0;
+  border: none;
+  background: var(--text-secondary);
+  background-clip: content-box;
+  cursor: pointer;
+}
+.link::before,
+.link::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  width: 34px;
+  height: 2px;
+  background: inherit;
+}
+.link::before {
+  right: 100%;
+}
+.link::after {
+  left: 100%;
+}
+/* hover 用 background-color（不是 shorthand）：shorthand 会把 background-clip 重置回
+   border-box，整条 18px 按钮都会被涂色，变成一根没连到圆的粗黑棒（已实测踩坑）。 */
+.link:hover:not(:disabled):not([data-bp="true"]) {
+  background-color: var(--accent);
+}
+.link:disabled {
+  cursor: default;
+}
+.link[data-bp="true"] {
+  background-color: transparent;
+  background-image: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 10px);
+}
+/* 已完成步骤：全线常驻 pill 保持视觉一致，灰显禁点（text-faint 只用于禁用，合规） */
+.link:disabled .link-glyph {
+  border-color: var(--border);
+  color: var(--text-faint);
+}
+.link-glyph {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-pill);
+  color: var(--accent);
+}
+/* ghost 胶囊钮（React Flow「边中点按钮」式）：未设断点时线中点常驻白底描边圆钮，
+   hover 转 accent；与已设断点的实色圆章靠描边/虚线区分。 */
+.link-glyph[data-ghost="true"] {
+  transition: border-color var(--t-hover), color var(--t-hover);
+}
+.link:hover:not(:disabled) .link-glyph[data-ghost="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* 自制气泡 tooltip（替代原生 title）：白底 1px 描边，挂在 glyph 上方。 */
+.link-glyph::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  font-size: var(--fs-min);
+  color: var(--text);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-hover);
+  z-index: 3;
+}
+.link:hover:not(:disabled) .link-glyph::after,
+.link:focus-visible .link-glyph::after {
+  opacity: 1;
+}
+.circle {
+  position: relative;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-pill);
+  border: 1.5px solid var(--border);
+  background: var(--bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: border-color var(--t-hover), background var(--t-hover), color var(--t-hover);
+}
+.node-name {
+  font-size: var(--fs-aux);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+/* 「等待审核」pill：挂在等待中那条入边的横线下方正中（绝对定位，不占 flex 布局；
+   暂停点在这条入边上，不在节点上——没跑过的节点不背「等待审核」）。
+   偏移 40px：从横线正下方退到节点名行之下（节点名收在链顶 32+34+6+~18≈90px），
+   挂太近（8px）会压住左右相邻节点名（2026-12-10 实测截图反馈） */
+.wait-pill {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + var(--sp-40));
+  transform: translateX(-50%);
+  font-size: var(--fs-min);
+  color: var(--status-orange);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: var(--r-pill);
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.node[data-state="done"] .circle {
+  background: var(--status-green);
+  border-color: var(--status-green);
+}
+.node[data-state="running"] .circle {
+  border-width: 2px;
+  border-color: var(--status-blue);
+  color: var(--status-blue);
+}
+.node[data-state="failed"] .circle {
+  border-width: 2px;
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+/* 等待审核挂在入边：实色橙章盖在胶囊钮上（断点命中即拆后由它接管这条线，
+   禁点态由 .link:disabled 兜底）；节点圆圈只反映真实运行状态（pending = 没跑过） */
+.link[data-waiting="true"] .link-glyph {
+  background: var(--status-orange);
+  border-color: var(--status-orange);
+  color: var(--text-inverse);
+}
+/* 历史暂停章（×N）：断点一次性命中即拆后，入边留实底橙章标记「曾在此停过」；
+   与等待审核橙章同色同语（2026-12-10 用户反馈：历史暂停也用断点橙），
+   选择器带 :disabled 提级，压过灰显规则。 */
+.link-glyph[data-hist="true"],
+.link:disabled .link-glyph[data-hist="true"] {
+  border-color: var(--status-orange);
+  background: var(--status-orange);
+  color: var(--text-inverse);
+}
+.hist-n {
+  margin-left: 1px;
+  font-size: var(--fs-min);
+  font-weight: 600;
+  line-height: 1;
+}
+/* 历史章 tooltip 在禁用边上也可见（默认 tooltip 只挂可点边；历史是回看场景，多在禁用边上） */
+.link:hover .link-glyph[data-hist="true"]::after {
+  opacity: 1;
+}
+
+.pause-detail {
+  margin-left: var(--sp-24);
+  padding: var(--sp-8) var(--sp-16) var(--sp-16);
+  border-left: 2px solid var(--border);
+}
+.detail-label {
+  margin-top: var(--sp-16);
+  font-size: var(--fs-secondary);
+  font-weight: 600;
+  color: var(--text);
+}
+.json-view {
+  margin-top: var(--sp-8);
+  padding: var(--sp-12);
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre;
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux);
+  color: var(--text);
+}
+.form-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  margin-top: var(--sp-12);
+}
+.form-row .input {
+  flex: 1 1 auto;
+}
+.code-area {
+  display: block;
+  width: 100%;
+  min-height: 260px;
+  margin-top: var(--sp-8);
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux);
+  resize: vertical;
+}
+.actions-row {
+  display: flex;
+  gap: var(--sp-12);
+  margin-top: var(--sp-16);
+  flex-wrap: wrap;
+}
+.metrics-line {
+  margin: var(--sp-8) 0 0;
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+}
+
+/* 效能三口径内联 KPI：续在副标题句尾，只占一行；hover 浮深色口径气泡（含公式高亮）。
+   提示文案里的 \n 用 pre-line 折行；最后一枚气泡右对齐防止溢出视口。
+   气泡向下开：指标条在页头副标题行，上方就是视口顶（向上开被裁掉，2026-12-10 截图反馈），
+   下方是页面主体，空间充裕。 */
+.kpis {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--sp-12);
+  padding-left: var(--sp-12);
+  border-left: 1px solid var(--border);
+}
+.kpi {
+  position: relative;
+  padding: 1px 10px;
+  border-radius: var(--r-pill);
+  cursor: default;
+  white-space: nowrap;
+}
+.kpi:hover {
+  background: var(--accent-bg);
+}
+.kpi .k-label {
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+}
+.kpi .k-val {
+  margin-left: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-min);
+  font-weight: 700;
+  color: var(--accent-strong);
+}
+.kpi.ok .k-val {
+  color: var(--status-green);
+}
+.kpi-tip {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 11px;
+  background: var(--text);
+  color: var(--text-inverse);
+  font-size: var(--fs-min);
+  line-height: 1.7;
+  text-align: left;
+  white-space: pre-line;
+  /* width:max-content：left:50% 的绝对定位元素 shrink-to-fit 会被父容器剩余空间卡成半宽，
+     文字逐字换行；max-content 让气泡按文案自然行宽展开（2026-12-10 截图反馈） */
+  width: max-content;
+  max-width: 280px;
+  border-radius: var(--r-btn);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-hover);
+  z-index: 30;
+}
+.kpi:last-child .kpi-tip {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.kpi-tip::after {
+  content: '';
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-bottom-color: var(--text);
+}
+.kpi:last-child .kpi-tip::after {
+  left: auto;
+  right: 14px;
+}
+.kpi:hover .kpi-tip {
+  opacity: 1;
+}
+.btn-danger {
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+
+/* 首次进入聚光灯引导（手绘 Driver.js 式）：遮罩 = 挖窗 box-shadow，无依赖；
+   点任意处关闭并记忆（localStorage），之后不再出现。 */
+.tour-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+.tour-hole {
+  position: absolute;
+  border-radius: var(--r-tile);
+  box-shadow: 0 0 0 9999px var(--scrim);
+  pointer-events: none;
+}
+.tour-card {
+  position: absolute;
+  max-width: 440px;
+  padding: var(--sp-16) var(--sp-20);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  box-shadow: var(--elev-float);
+}
+.tour-title {
+  font-size: var(--fs-row);
+  font-weight: 600;
+  color: var(--text);
+}
+.tour-text {
+  margin-top: var(--sp-8);
+  font-size: var(--fs-secondary);
+  color: var(--text-secondary);
+}
+.tour-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--sp-16);
+}
