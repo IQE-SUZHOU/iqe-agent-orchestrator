@@ -293,3 +293,57 @@ def test_l3_3_late_result_is_ledgered_not_revived(stack: Stack):
         stack.restart_agent("reproduction.evidence", {})
 
 
+# ─────────────────────────── L3-4：暂停期间 replay 误点 ───────────────────────────
+
+
+def test_l3_4_replay_during_pause_abandons_old_gen(stack: Stack):
+    """任务 waiting_review 时 POST replay（new_gen）：旧 gen 暂停作废 + 新 gen 正常；
+    from_checkpoint 模式对暂停中任务 409（doc 16 §3.2 拍板：放行换代、拒绝时间旅行）。
+
+    新 gen 无断点、gate1 无声明暂停 → 走 needs_info 回炉（上限 2 轮）后
+    closed_rejected 收口——「正常」以到达终态为准，不预设分支。
+    """
+    q, q1 = make_q(stack)
+    tid, pause = paused_task(stack, q1)
+    pid = pause["pause_id"]
+
+    # from_checkpoint 与在途 interrupt 冲突 → 409（须先裁决）
+    r = requests.post(
+        f"{stack.base_url}/api/tasks/{tid}/replay",
+        json={"mode": "from_checkpoint", "from_checkpoint_id": "dummy"},
+        timeout=30,
+    )
+    assert r.status_code == 409, (
+        f"from_checkpoint 对暂停任务应 409：{r.status_code} {r.text[:200]}"
+    )
+
+    # new_gen 直通换代：旧 gen 的 waiting 暂停作废
+    res = api(
+        stack.base_url, f"/api/tasks/{tid}/replay", method="POST",
+        json={"mode": "new_gen"}, timeout=300,
+    )
+    assert res["ok"] is True and res.get("gen") == 2, res
+
+    abandoned = q1("select * from review_pauses where pause_id=$1", pid)
+    assert abandoned["status"] == "done", abandoned
+    assert (abandoned["decision"] or {}).get("action") == "abandoned_by_replay", abandoned
+    assert (abandoned["decision"] or {}).get("actor") == "system", abandoned
+
+    # 新 gen 正常跑到终态（replay 端点 drain 后才返回；再兜底等一次）
+    row = wait_task_status(stack, q1, tid, TERMINAL, 240)
+    assert row["status"] in {"closed", "closed_rejected"}, (
+        f"新 gen 未正常收口：{row['status']} / {row['blocked_reason']}"
+    )
+    assert row["progress"]["gen"] == 2, row["progress"]
+    # 新 gen 没有再产生新的 waiting 暂停（断点一次性、声明位为空——现行口径）
+    waiting = q("select * from review_pauses where task_id=$1 and status='waiting'", tid)
+    assert not waiting, waiting
+    # 作废后的暂停不能被跨 gen 裁决：resume 对非 waiting_review 任务 409
+    r2 = requests.post(
+        f"{stack.base_url}/api/review-pauses/{quote(pid, safe='')}/resume",
+        json={"action": "confirm", "actor": "late-human"},
+        timeout=30,
+    )
+    assert r2.status_code == 409, f"作废暂停再裁决应 409：{r2.status_code}"
+
+
