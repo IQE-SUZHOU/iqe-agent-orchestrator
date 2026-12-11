@@ -2189,6 +2189,9 @@ async def api_config():
         "jenkins_configured": bool(cfg.jenkins_url),
         "repro_enabled": cfg.repro_enabled,
         "ticket_autocreate": cfg.ticket_autocreate,
+        # L4 故障注入崩溃点（doc 16 §5）：空串 = 未武装。运维要能一眼看出这个进程
+        # 是带著「随时会自杀」的旋钮在跑的——它只该出现在演练实例上。
+        "crash_point": cfg.crash_point,
         "nodes": hotreload.status(),
         # LLM 配置世代摘要（打码：api_key 不在这里出现），完整文档走 GET /api/llm/config
         "llm": llm_publish.status(),
