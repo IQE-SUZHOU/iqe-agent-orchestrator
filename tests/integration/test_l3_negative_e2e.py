@@ -132,3 +132,105 @@ def test_l3_1_kill9_inflight_replays_without_loss(stack: Stack):
     assert e1_after["attempt"] == 1, e1_after
 
 
+# ─────────────────────────── L3-2：多副本单飞 ───────────────────────────
+
+
+def test_l3_2_two_replicas_break_reply_pairing(stack: Stack):
+    """多副本单飞（Q5 剩余项）：双编排层吃同一批回执队列 → 配对 Future 找不到主人。
+
+    预期验证「多副本会坏」的守卫边界并产出证据，不是修多副本（不变量 4：
+    replicas: 1 + Recreate）。实测行为：迟到的回执被另一副本记 late、原副本
+    超时重试（新幂等键）后收敛——任务最终仍终态，但账面留下 late/timeout 痕迹。
+    """
+    q, _q1 = make_q(stack)
+    stack.start_orch({"STAGE_TIMEOUT_S": "10"})
+    stack.start_replica(REPLICA_PORT)
+
+    # 确定性证据：12 条回程队列 + 死信队列都挂着 2 个消费者（同一批队列被两份进程吃）。
+    # aio_pika 的 consumer 注册与 readyz 放行之间有毫秒级竞态，这里给 10s 窗口；
+    # 超窗就dump 实际消费者数帮助定位。
+    deadline = time.time() + 10
+    shared: list[str] = []
+    while time.time() < deadline:
+        queues = requests.get(
+            f"http://127.0.0.1:{stack.mgmt_port()}/api/queues/ci",
+            auth=("guest", "guest"),
+            timeout=10,
+        ).json()
+        shared = [
+            x["name"]
+            for x in queues
+            if (x["name"].startswith("q.reply.") or x["name"].startswith("q.dlq"))
+            and x.get("consumers", 0) == 2
+        ]
+        if len(shared) == 13:
+            break
+        time.sleep(0.5)
+    assert len(shared) == 13, (
+        f"应有 13 条队列挂双消费者，实际 {len(shared)}；实际计数："
+        f"{[(x['name'], x.get('consumers')) for x in queues if x['name'].startswith('q.reply.')][:4]}"
+    )
+
+    # 概率性证据：12 条回执 ~50% 落错副本（round-robin），全对概率 2^-12 ≈ 0.02%。
+    # 用 6 个无固定超时的观察任务（s1：triage → reporting）把窗口铺满。
+    before_a = counter_total(
+        requests.get(f"{stack.base_url}/metrics", timeout=10).text,
+        "ci_late_or_duplicate_results_total",
+    )
+    before_b = counter_total(
+        requests.get(f"http://127.0.0.1:{REPLICA_PORT}/metrics", timeout=10).text,
+        "ci_late_or_duplicate_results_total",
+    )
+    tids: list[str] = []
+    for _ in range(6):
+        res = api(
+            stack.base_url,
+            "/api/workflows/s1_observe_only/run",
+            method="POST",
+            json={"signal": "none", "wait": False},
+            timeout=60,
+        )
+        tids.append(res["task_id"])
+    deadline = time.time() + 240
+    rows: list[dict] = []
+    ph = ",".join(f"${i + 1}" for i in range(len(tids)))
+    while time.time() < deadline:
+        rows = q(f"select task_id, status from tasks where task_id in ({ph})", *tids)
+        if rows and all(r["status"] in TERMINAL for r in rows):
+            break
+        time.sleep(1)
+    statuses = {r["status"] for r in rows}
+    assert statuses <= TERMINAL, (
+        f"240s 内未全部终态：{[(r['task_id'][:8], r['status']) for r in rows]}"
+    )
+
+    late_total = (
+        counter_total(
+            requests.get(f"{stack.base_url}/metrics", timeout=10).text,
+            "ci_late_or_duplicate_results_total",
+        )
+        - before_a
+        + counter_total(
+            requests.get(f"http://127.0.0.1:{REPLICA_PORT}/metrics", timeout=10).text,
+            "ci_late_or_duplicate_results_total",
+        )
+        - before_b
+    )
+    late_rows = q(
+        f"select count(*) n from stage_runs where task_id in ({ph})"
+        " and status in ('late','timeout')",
+        *tids,
+    )
+    assert late_total >= 1 or late_rows[0]["n"] >= 1, (
+        "12 条回执全部配对成功（概率 ~0.02%）——多副本故障未被观测到，请重跑"
+    )
+
+    # 守卫底线：坏了也不能坏账——幂等键依旧唯一，没有重复落行
+    dup = q(
+        f"select idempotency_key from stage_runs where task_id in ({ph})"
+        " group by 1 having count(*) > 1",
+        *tids,
+    )
+    assert not dup, f"幂等键重复落行：{dup}"
+
+
