@@ -27,8 +27,13 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import z from '@deepseek-ai/schemastery'
 
+import { CATALOG_KEYS, refreshFromGateway } from './model-catalog-sync.mjs'
+
+// 现问网关要动哪一行、哪一路 provider：口径取自 model-catalog-sync 的 CATALOG_KEYS，同源不漂。
+
 export const name = 'web-integration'
-export const inject = ['webServer', 'agents']
+// loader 只为一件事：点名一份助手还不认的模型时，把网关刚发布的池写进运行中那一行。
+export const inject = ['webServer', 'agents', 'loader']
 
 export const Config = z.object({
   askPath: z.string().default('/ask'),
@@ -55,6 +60,19 @@ export const Config = z.object({
    * 为什么要排队而不是 429 赶人：会话之间本来互不影响（各自一个 agent），
    * 把「谁先到谁占槽」变成「谁被拒」等于让会话互相阻塞，页面上就变成一次失败。
    */
+  /** 点名一份助手还不认的模型时，先现问一次编排层网关（把刚发布的那一份当场认下）。关掉就退回等下一轮同步。 */
+  refreshModelCatalog: z.boolean().default(true),
+  /** 现问网关时写哪一行、哪一路 provider——缺省取自 model-catalog-sync，不各写一份。 */
+  modelCatalog: z.object({
+    gatewayBase: z.string().default(''),
+    modelsEnv: z.string().default(CATALOG_KEYS.modelsEnv),
+    rowId: z.string().default(CATALOG_KEYS.rowId),
+    providerKey: z.string().default(CATALOG_KEYS.providerKey),
+    alias: z.string().default(CATALOG_KEYS.alias),
+    // 要不要顺手写进运行中那一行：不写就只是换了 env，助手这一轮还是认不出它。
+    applyModels: z.boolean().default(true),
+    timeoutMs: z.number().default(3000),
+  }).default({}),
   maxQueue: z.number().default(8),
   maxQueueWaitMs: z.number().default(120000),
   /** 对外暴露的"模型名"清单（OpenAI /v1/models 用；实际路由仍用 provider/model） */
@@ -260,19 +278,44 @@ export function apply(ctx, config) {
    * （同目录 model-catalog-sync.mjs）。这个错对用户毫无意义，对运维却是关键信息，
    * 所以两件事都要说清楚：这个模型没被本助手声明，以及怎么让它出现。
    */
-  const modelHint = (wanted, error) => {
+  const modelHint = (wanted, error, fresh = null) => {
     const raw = error?.message ?? String(error)
     if (/UNKNOWN_MODEL|no configured model/i.test(raw)) {
+      if (fresh !== null && !fresh.ok && /503|还没发布|池是空的/.test(fresh.reason ?? '')) {
+        return `助手没有声明模型「${wanted}」，而且刚问过编排层的模型网关：那边现在也没有可用的模型池（网关说：${fresh.reason}）。先在编排层的「模型配置」里存好并发布一代——发布之后助手几秒内就认得它。`
+      }
+      if (fresh !== null && fresh.ok && !fresh.ids.includes(wanted)) {
+        return `助手没有声明模型「${wanted}」：现问过编排层网关，现在发布的模型是 ${fresh.ids.join('、') || '（一个都没有）'}，里面没有这一份——界面上它多半只是存了还没发布。`
+      }
       return `助手没有声明模型「${wanted}」：模型目录由 model-catalog-sync 按 IQE 已发布模型池热同步（每 15 秒一轮），稍等一下再试；迟迟不出现就看助手日志里的 [model-catalog-sync] 同步行（启动期的目录来自 scripts/start-webapi-iqe.sh 的 DSH_IQE_MODELS）。`
     }
     return `无法用模型「${wanted}」建会话：${raw}`
   }
 
   /**
+   * 助手不认这个名字：先现问一次网关再说。
+   *
+   * 编排层的模型池一发布，界面立刻能选它，而助手这边最慢要等下一轮同步（15 秒）。
+   * 「刚发布就点名」就落在这条缝里。现问一次：网关已经发布了就当场上认得，就地重试这一句；
+   * 网关也没有，才把那句「还没有模型池」告诉用户。
+   */
+  const retryAfterCatalogRefresh = async (wanted, error) => {
+    const raw = error?.message ?? String(error)
+    if (!/UNKNOWN_MODEL|no configured model/i.test(raw)) return { ok: false, fresh: null }
+    if (!config.refreshModelCatalog) return { ok: false, fresh: { ok: false, ids: [], reason: '现问网关被关掉（refreshModelCatalog=false）' } }
+    const fresh = await refreshFromGateway(ctx, config.modelCatalog)
+    const hit = fresh.ok && fresh.ids.includes(wanted)
+    // 与其它 [web-integration] 运行期日志同一个出口：运维 tail 的就是这个流（ctx.logger 落不到那儿）
+  if (hit) process.stderr.write(`[web-integration] 点名「${wanted}」助手本来不认，现问网关拿到 ${fresh.ids.length} 份并写进运行中的 ${config.modelCatalog.rowId}，这一句就地重试
+`)
+    return { ok: hit, fresh }
+  }
+
+  /**
    * 跑一轮。emit(event, payload) 用来推增量；返回最终结果对象。
    * event 取值：meta / delta / reasoning / tool / usage / done / error
    */
-  const runTurn = async (externalId, prompt, emit = () => {}, requestedModel = '', signal = null, slot = null) => {
+  const runTurn = async (externalId, prompt, emit = () => {}, requestedModel = '', signal = null, slot = null, attempt = 0) => {
     const started = Date.now()
     const requested = typeof requestedModel === 'string' ? requestedModel.trim() : ''
     let rec = sessions.get(externalId)
@@ -301,8 +344,8 @@ export function apply(ctx, config) {
         // **第一路**请求能收到打字机，第二路起只能等整段答案补成一帧。
         emit, sawTextDelta: false,
       }
-      try {
-        rec.handle = await ctx.agents.create({
+      // 建不起来就别在半路留一条空记录：下一次请求应当重新试，而不是撞上一条坏的
+      const createHandle = () => ctx.agents.create({
           sessionId: `web-${randomUUID()}`,
           meta: { cwd: config.workspaceRoot },
           agentOptions: { provider: config.provider, model: wanted },
@@ -310,9 +353,14 @@ export function apply(ctx, config) {
             if (config.allowTools?.length > 0) agentCtx.tools.restrict({ allow: config.allowTools })
           },
         })
+      try {
+        rec.handle = await createHandle()
       } catch (e) {
-        // 建不起来就别在半路留一条空记录：下一次请求应当重新试，而不是撞上一条坏的
-        throw new Error(modelHint(wanted, e))
+        const retry = await retryAfterCatalogRefresh(wanted, e)
+        if (!retry.ok) throw new Error(modelHint(wanted, e, retry.fresh))
+        // 网关已经发布了：这一句就地重试，不让用户等下一轮同步
+        try { rec.handle = await createHandle() }
+        catch (e2) { throw new Error(modelHint(wanted, e2, retry.fresh)) }
       }
       const agent = rec.handle.agent
       rec.off = ctx.on('session/event', (session, event) => {
@@ -393,7 +441,18 @@ export function apply(ctx, config) {
       // （pi-ai provider "iqe-llm" has no configured model "X"），页面上没人能从它推出
       // 「是聊天页选的那一份没同步过来」；这一类换成 modelHint 那句能操作的话。
       if (/UNKNOWN_MODEL|no configured model/i.test(rec.lastError)) {
-        throw new Error(modelHint(wanted, new Error(rec.lastError)))
+        const retry = await retryAfterCatalogRefresh(wanted, new Error(rec.lastError))
+        // 网关已经发布了这一份、助手这边还没同步到：当场认下来，这一句重跑一次。
+        // 只在这一句还没吐出过任何正文时重跑——否则页面上会出现两段答案。
+        // attempt 只允许重跑一次，不拿它跟一份真的不存在的模型较劲。
+        if (retry.ok && attempt === 0 && !rec.sawTextDelta && rec.texts.length === 0) {
+          try { rec.off?.() } catch { /* 忽略 */ }
+          try { rec.offStream?.() } catch { /* 忽略 */ }
+          try { rec.handle?.dispose() } catch { /* 忽略 */ }
+          sessions.delete(externalId)
+          return runTurn(externalId, prompt, emit, requestedModel, signal, slot, 1)
+        }
+        throw new Error(modelHint(wanted, new Error(rec.lastError), retry.fresh))
       }
       throw new Error(`本轮出错：${rec.lastError}`)
     }

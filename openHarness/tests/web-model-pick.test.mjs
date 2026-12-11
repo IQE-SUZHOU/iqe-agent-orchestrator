@@ -21,8 +21,30 @@ import { apply, Config } from '../profiles/webfetch-webapi/web-integration.mjs'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * 假网关。助手「现问一次网关」用的就是 globalThis.fetch——测试必须把它掐在本地，
+ * 不然这条测试会真去打本机 8080 上那个编排层，测的就不是这一件事了。
+ * state.models = null 表示「这个实例还没发布过任何一代模型池」（网关回 503）。
+ */
+function stubGateway(state) {
+  globalThis.fetch = async () => {
+    state.calls += 1
+    if (state.models === null) {
+      return { ok: false, status: 503, json: async () => ({ detail: '还没发布过任何一代 LLM 配置：网关没有目录' }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ data: state.models.map((id) => ({ id })) }) }
+  }
+  return state
+}
+
 /** 会跑、会停、并把「这一轮为什么结束」交出来的 agent 替身。 */
-function harness() {
+function harness(opts = { gateway: null, refresh: true }) {
+  const gateway = stubGateway({ models: opts.gateway, calls: 0 })
+  const rowUpdates = []
+  const row = {
+    options: { id: 'llm-pi-ai', config: { providers: { 'iqe-llm': { models: [{ id: 'iqe-active' }] } } } },
+    async update(patch) { rowUpdates.push(patch); row.options.config = patch.config },
+  }
   const routes = new Map()
   const listeners = new Map()
   const created = []
@@ -44,6 +66,7 @@ function harness() {
         return { close() {} }
       },
     },
+    loader: { entries: () => [row] },
     agents: {
       async create({ sessionId, agentOptions }) {
         const calls = { cancel: [], dispose: 0 }
@@ -67,12 +90,14 @@ function harness() {
     maxConcurrent: 1,
     heartbeatMs: 0,
     enableWs: false,
+    modelCatalog: { gatewayBase: 'http://gateway.test/api/llm/gateway/v1' },
+    ...(opts.refresh === false ? { refreshModelCatalog: false } : {}),
   }))
 
   const streamHandler = routes.get('/ask/stream')
   assert.ok(streamHandler, '/ask/stream 没注册出来，测试接缝失效了')
   const fire = (event, ...args) => { for (const cb of listeners.get(event) ?? []) cb(...args) }
-  return { created, streamHandler, fire, release: () => releaseIdle?.() }
+  return { created, streamHandler, fire, gateway, rowUpdates, release: () => releaseIdle?.() }
 }
 
 const makeReq = (body) => {
@@ -175,7 +200,10 @@ test('名字助手侧没声明：页面看到的是那句能操作的话', async
   const err = textOf(events, 'error')
   assert.ok(err, '这一轮失败了却没往流里写错误帧')
   assert.match(err, /助手没有声明模型「不存在的那份」/)
-  assert.match(err, /model-catalog-sync/)
+  assert.match(err, /刚问过编排层的模型网关/)
+  assert.match(err, /没有可用的模型池/)
+  assert.match(err, /发布/)
+  assert.equal(h.gateway.calls, 1, '没有现问过网关就下了结论')
   assert.ok(!err.includes('pi-ai'), '把 pi-ai 的英文 jargon 直接甩给页面，用户无法从中推出下一步做什么')
 })
 
@@ -190,4 +218,61 @@ test('别的失败保留原话：不吞原文也不改写成语焉不详的一�
   assert.ok(err, '没写错误帧')
   assert.match(err, /本轮出错：上游 400/)
   assert.ok(err.includes('可写 iqe-active'), '网关写的可操作清单被吞掉了')
+})
+
+test('现问网关关掉时，退回那句老话（它指着 model-catalog-sync 与启动脚本）', async () => {
+  const h = harness({ refresh: false })
+  const { events } = await oneTurn(
+    h,
+    { q: '用一份不存在的', session_id: 's-off', model: '不存在的那份' },
+    { kind: 'error', error: { message: 'pi-ai provider "iqe-llm" has no configured model "不存在的那份"' } },
+  )
+  const err = textOf(events, 'error')
+  assert.match(err, /助手没有声明模型「不存在的那份」/)
+  assert.match(err, /model-catalog-sync/)
+  assert.equal(h.gateway.calls, 0, 'refreshModelCatalog=false 却还是去问了网关')
+})
+
+test('网关刚发布的那一份：这一句当场认得，重跑一次，页面看不到错误帧', async () => {
+  const h = harness({ gateway: ['刚发布的那一份'] }) // 就在刚才发布了，助手这边还没同步到
+  const { res, frames } = makeRes()
+  const running = h.streamHandler(makeReq({ q: '查一下', session_id: 's-late', model: '刚发布的那一份' }), res)
+  await sleep(30)
+  const first = h.created.at(-1)
+  assert.equal(first.model, '刚发布的那一份')
+  h.fire('session/event', first.agent.session, {
+    type: 'turn/end',
+    data: { reason: { kind: 'error', error: { message: 'pi-ai provider "iqe-llm" has no configured model "刚发布的那一份"' } } },
+  })
+  h.release() // 让这一轮走到「看失败原文」那一步
+  await sleep(60) // 现问网关 + 重建会话 + 重跑这一句
+  const second = h.created.at(-1)
+  assert.equal(h.created.length, 2, '认下来了却没有重跑这一句')
+  assert.notEqual(second.sessionId, first.sessionId, '重跑却复用了绑着旧目录的那个 agent')
+  assert.equal(first.calls.dispose, 1, '旧 agent 没被 dispose')
+  assert.ok(h.rowUpdates.length >= 1, '没把网关刚发布的池写进运行中那一行')
+  const written = h.rowUpdates.at(-1).config.providers['iqe-llm'].models.map((m) => m.id)
+  assert.ok(written.includes('刚发布的那一份'), `那一行的 models 里没有它：${written.join('、')}`)
+  h.fire('session/event', second.agent.session, { type: 'turn/end', data: { reason: { kind: 'end' } } })
+  h.fire('agent/assistant-stream', { agent: second.agent, frame: { type: 'text-delta', chunk: { type: 'text-delta', text: '查完了' } } })
+  h.release()
+  await running
+  const events = parseFrames(frames)
+  assert.equal(textOf(events, 'error'), undefined, '当场认下来了还往流里写错误帧')
+  assert.equal(dataOf(events, 'delta')?.text, '查完了', '重跑的这一句没有把答案逐字推出去')
+  assert.ok(h.gateway.calls >= 1, '没有现问过网关')
+})
+
+test('网关发布的不是这一份：说的是「发布的是哪几份」，不是含糊的稍等', async () => {
+  const h = harness({ gateway: ['本机Qwen-高温', '另一份'] })
+  const { events } = await oneTurn(
+    h,
+    { q: '用一份没发布的', session_id: 's-notpublished', model: '存了没发布的那份' },
+    { kind: 'error', error: { message: 'pi-ai provider "iqe-llm" has no configured model "存了没发布的那份"' } },
+  )
+  const err = textOf(events, 'error')
+  assert.match(err, /助手没有声明模型「存了没发布的那份」/)
+  assert.match(err, /本机Qwen-高温/)
+  assert.match(err, /存了还没发布/)
+  assert.equal(h.created.length, 1, '网关那边也没有这一份，却还是重跑了这一句')
 })

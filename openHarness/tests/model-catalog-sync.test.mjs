@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { gatewayBaseFrom, modelsFor, poolFromModels, resolveExpressions } from '../profiles/webfetch-webapi/model-catalog-sync.mjs'
+import { CATALOG_KEYS, Config, gatewayBaseFrom, modelsFor, poolFromModels, refreshFromGateway, resolveExpressions } from '../profiles/webfetch-webapi/model-catalog-sync.mjs'
 
 test('网关的 /v1/models 变成池：保序、去重、跳过 iqe-active', () => {
   const pool = poolFromModels(
@@ -96,4 +96,62 @@ test('网关基址：显式配置 > IQE_GATEWAY_BASE > IQE_ORCH_HOST，且都去
       else process.env[key] = value
     }
   }
+})
+
+// 现问网关这一段：助手侧（web-integration）点名一份还没同步到的模型时走的就是它。
+function fakeLoader(models = [{ id: 'iqe-active' }]) {
+  const updates = []
+  const row = {
+    options: { id: CATALOG_KEYS.rowId, config: { providers: { [CATALOG_KEYS.providerKey]: { models } } } },
+    async update(patch) { updates.push(patch); row.options.config = patch.config },
+  }
+  return { ctx: { loader: { entries: () => [row] } }, row, updates }
+}
+function stubFetch(state) {
+  const prev = globalThis.fetch
+  globalThis.fetch = async () => {
+    state.calls += 1
+    if (state.models === null) return { ok: false, status: 503, json: async () => ({ detail: '还没发布过任何一代 LLM 配置' }) }
+    return { ok: true, status: 200, json: async () => ({ data: state.models.map((id) => ({ id })) }) }
+  }
+  return { restore: () => { globalThis.fetch = prev }, state }
+}
+
+test('refreshFromGateway：网关 503（这个实例还没发布过模型池）时如实带回落原因，不动目录', async () => {
+  const { ctx } = fakeLoader()
+  const f = stubFetch({ models: null, calls: 0 })
+  process.env[CATALOG_KEYS.modelsEnv] = JSON.stringify([{ id: 'iqe-active' }])
+  const res = await refreshFromGateway(ctx, Config({ gatewayBase: 'http://gateway.test/api/llm/gateway/v1' }))
+  f.restore()
+  assert.equal(res.ok, false)
+  assert.equal(res.ids.length, 0)
+  assert.match(res.reason, /503/)
+  assert.deepEqual(JSON.parse(process.env[CATALOG_KEYS.modelsEnv]).map((m) => m.id), ['iqe-active'], '网关没答上却把目录改了')
+})
+
+test('refreshFromGateway：网关发布了就两头都落地——env 与运行中那一行的 models', async () => {
+  const { ctx, updates } = fakeLoader()
+  const f = stubFetch({ models: ['刚发布的那一份'], calls: 0 })
+  const res = await refreshFromGateway(ctx, Config({ gatewayBase: 'http://gateway.test/api/llm/gateway/v1' }))
+  f.restore()
+  assert.equal(res.ok, true)
+  assert.deepEqual(res.ids, ['刚发布的那一份'])
+  assert.deepEqual(JSON.parse(process.env[CATALOG_KEYS.modelsEnv]).map((m) => m.id), ['刚发布的那一份'])
+  assert.equal(updates.length, 1, '没写进运行中那一行：免重启点名就是空话')
+  assert.deepEqual(updates[0].config.providers[CATALOG_KEYS.providerKey].models.map((m) => m.id), ['iqe-active', '刚发布的那一份'])
+})
+
+test('loader 里那一行没了：说清楚，别假装同步成功', async () => {
+  const f = stubFetch({ models: ['一份'], calls: 0 })
+  const res = await refreshFromGateway({ loader: { entries: () => [] } }, Config({ gatewayBase: 'http://gateway.test/x' }))
+  f.restore()
+  assert.equal(res.ok, false)
+  assert.match(res.reason, /找不到/)
+})
+
+test('CATALOG_KEYS：助手侧现问网关用的就是这一套口径（缺省漂移会咬人）', () => {
+  const c = Config({})
+  for (const k of Object.keys(CATALOG_KEYS)) assert.equal(c[k], CATALOG_KEYS[k], `${k} 与 CATALOG_KEYS 不一致`)
+  assert.equal(c.retryMs, 3000, '一轮失败后没有快一轮的缺省')
+  assert.ok(c.retryMs < c.everyMs, '快重试比正常轮询还慢')
 })

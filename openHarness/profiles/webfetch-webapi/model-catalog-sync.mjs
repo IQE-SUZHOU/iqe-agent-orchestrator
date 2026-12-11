@@ -117,6 +117,15 @@ export function resolveExpressions(entry, value) {
   return value
 }
 
+/** 写哪一行、哪一路 provider、目录里常驻的别名：助手侧（web-integration）现问网关时用的是同一套。
+ *  两处都从这里取，不各写一份——各写一份迟早漂。 */
+export const CATALOG_KEYS = {
+  modelsEnv: 'DSH_IQE_MODELS',
+  rowId: 'llm-pi-ai',
+  providerKey: 'iqe-llm',
+  alias: 'iqe-active',
+}
+
 export const Config = z.object({
   /** 网关基址。留空 = 跟着 profile 那一行同样的口径从环境推（IQE_GATEWAY_BASE / IQE_ORCH_HOST）。 */
   gatewayBase: z.string().default(''),
@@ -125,14 +134,16 @@ export const Config = z.object({
   /** 启动后第一轮的延迟：让启动脚本先把 env 灌好、网关先起来。 */
   firstDelayMs: z.number().default(3000),
   /** 写哪个环境变量给那一行的 `!!js` 读（下次解析用）。名字要和 profile 层一致。 */
-  modelsEnv: z.string().default('DSH_IQE_MODELS'),
+  modelsEnv: z.string().default(CATALOG_KEYS.modelsEnv),
   /** 动哪一行、哪一路 provider（与 profile 层一致）。 */
-  rowId: z.string().default('llm-pi-ai'),
-  providerKey: z.string().default('iqe-llm'),
+  rowId: z.string().default(CATALOG_KEYS.rowId),
+  providerKey: z.string().default(CATALOG_KEYS.providerKey),
   /** 目录里常驻的别名，不参与同步，但永远保留在清单第一位。 */
-  alias: z.string().default('iqe-active'),
+  alias: z.string().default(CATALOG_KEYS.alias),
   /** 要不要把新池写进运行中的那一行（免重启点名）。关掉就只同步 env，等于退回「发布新增模型要重启助手」。 */
   applyModels: z.boolean().default(true),
+  /** 一轮失败（网关还没起来 / 还没发布过模型池）之后，隔多久再问一次：比正常轮询快。 */
+  retryMs: z.number().default(3000),
   /** 单次请求上限。网关就在本机，超过这个数说明它有问题，别把一轮拖成阻塞。 */
   timeoutMs: z.number().default(5000),
 })
@@ -149,12 +160,58 @@ export function gatewayBaseFrom(config) {
   return `http://${process.env.IQE_ORCH_HOST || '127.0.0.1:8080'}/api/llm/gateway/v1`
 }
 
+/** 问一次网关，换回一份池；不写任何东西。 */
+export async function fetchPool(config) {
+  const base = gatewayBaseFrom(config)
+  const timeoutMs = clamp(Number(config.timeoutMs), 500, 30_000, 5000)
+  return poolFromModels(await fetchModels(`${base}/models`, timeoutMs), config.alias)
+}
+
+/**
+ * 把一份池落下去：写 env（重启后那份 `!!js` 表达式读的就是它），
+ * 以及——applyModels 时——写进运行中那一行的 models（免重启点名靠这一步）。
+ */
+export async function writePool(ctx, config, pool) {
+  process.env[config.modelsEnv] = JSON.stringify(pool)
+  const row = [...ctx.loader.entries()].find((entry) => entry.options.id === config.rowId)
+  if (row === undefined) return { rowFound: false }
+  if (!config.applyModels) return { rowFound: true, envOnly: true }
+  // 把 raw 里的表达式解成值（fiber.config 克隆不动：volatile 引用是函数），只换 models。
+  const live = resolveExpressions(row, structuredClone(row.options.config ?? {}))
+  const providers = live.providers ?? {}
+  const one = providers[config.providerKey] ?? {}
+  const models = modelsFor(pool, one.models, config.alias)
+  await row.update({ config: { ...live, providers: { ...providers, [config.providerKey]: { ...one, models } } } }, false, false)
+  return { rowFound: true }
+}
+
+/**
+ * 现问一次网关并落地。给本插件的轮询用，也给 web-integration 用：
+ * 界面上能选的模型来自编排层的配置文档，助手认得的模型来自这份池，两边最多差一个轮询间隔。
+ * 用户「刚发布就点名」不该撞在缝里。
+ * @returns {{ok:boolean, ids:string[], reason:string}}
+ */
+export async function refreshFromGateway(ctx, config) {
+  let pool
+  try {
+    pool = await fetchPool(config)
+  } catch (error) {
+    return { ok: false, ids: [], reason: String(error?.message ?? error) }
+  }
+  if (pool.length === 0) return { ok: false, ids: [], reason: '网关返回的模型池是空的' }
+  const ids = pool.map((m) => m.id)
+  const wrote = await writePool(ctx, config, pool)
+  if (!wrote.rowFound) return { ok: false, ids, reason: `loader 里找不到 ${config.rowId} 这一行` }
+  return { ok: true, ids, reason: '' }
+}
+
 export function apply(ctx, config) {
   const base = gatewayBaseFrom(config)
   // schemastery 没有 integer/gte/lte 这类约束，范围在这里兜住：把间隔配成 1ms 会把网关问爆。
   const everyMs = clamp(Number(config.everyMs), 3000, 600_000, 15_000)
   const timeoutMs = clamp(Number(config.timeoutMs), 500, 30_000, 5000)
   const firstDelayMs = clamp(Number(config.firstDelayMs), 0, 60_000, 3000)
+  const retryMs = clamp(Number(config.retryMs), 1000, 60_000, 3000)
   const envName = config.modelsEnv
 
   emit(
@@ -166,38 +223,51 @@ export function apply(ctx, config) {
   let timer = null
   let busy = false
 
+  let fastRetry = null
+  const clearFastRetry = () => {
+    if (fastRetry !== null) { clearTimeout(fastRetry); fastRetry = null }
+  }
+  // 网关还没起来、或还没发布过任何一代模型池：这时候按 15 秒等下一轮太慢，3 秒后再问一次。
+  const scheduleFastRetry = () => {
+    if (fastRetry !== null) return
+    fastRetry = setTimeout(() => { fastRetry = null; kick() }, retryMs)
+    fastRetry.unref?.()
+  }
+
   const tick = async () => {
     if (busy) return
     busy = true
     try {
-      const pool = poolFromModels(await fetchModels(`${base}/models`, timeoutMs), config.alias)
+      let pool
+      try {
+        pool = await fetchPool(config)
+      } catch (error) {
+        warnNow(() => warned, (v) => { warned = v }, `本轮没做成（${error?.message || error}），保留上一次目录`)
+        scheduleFastRetry()
+        return
+      }
       if (pool.length === 0) {
         // 网关活着但池是空的：多半是网关出问题，不是模型被删光了。不清空已有目录。
         warnNow(() => warned, (v) => { warned = v }, `${base} 返回的池是空的，保留上一次目录（${current.length} 份）`)
+        scheduleFastRetry()
         return
       }
+      clearFastRetry()
       const before = current.map((m) => m.id)
       if (sameIds(pool, current)) return
 
-      // 1) 当前进程的 env：文件里那份表达式下次解析（重启）时读的就是它
-      process.env[envName] = JSON.stringify(pool)
+      // env（重启后那份表达式读它）+ 运行中那一行的 models：与 web-integration 现问网关同一条路
       current = pool
-
       if (!config.applyModels) {
+        await writePool(ctx, config, pool)
         emit(`只同步了 env（${before.length} 份 → ${pool.length} 份）；applyModels=false，点名新模型要重启助手`)
         return
       }
-      const row = [...ctx.loader.entries()].find((entry) => entry.options.id === config.rowId)
-      if (row === undefined) {
+      const wrote = await writePool(ctx, config, pool)
+      if (!wrote.rowFound) {
         warnNow(() => warned, (v) => { warned = v }, `loader 里找不到 ${config.rowId} 这一行，没法免重启点名新模型`)
         return
       }
-      // 2) 把 raw 里的表达式解成值（fiber.config 克隆不动：volatile 引用是函数），只换 models。
-      const live = resolveExpressions(row, structuredClone(row.options.config ?? {}))
-      const providers = live.providers ?? {}
-      const one = providers[config.providerKey] ?? {}
-      const models = modelsFor(pool, one.models, config.alias)
-      await row.update({ config: { ...live, providers: { ...providers, [config.providerKey]: { ...one, models } } } }, false, false)
       emit(
         `模型目录同步：${before.length} 份 → ${pool.length} 份` +
           `（新增 ${addedIds(before, pool).join('、') || '无'}，移除 ${droppedIds(before, pool).join('、') || '无'}）` +
@@ -225,6 +295,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() => () => {
     clearTimeout(first)
+    clearFastRetry()
     if (timer !== null) clearInterval(timer)
   })
 }
