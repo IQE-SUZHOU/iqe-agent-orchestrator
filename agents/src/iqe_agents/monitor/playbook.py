@@ -120,9 +120,11 @@ def _lookback_seconds(lookback: str) -> float | None:
 
 
 def _iso_ms(ts_ms) -> str | None:
-    if not ts_ms:
+    """Jenkins timestamp(ms) → ISO；缺失/非数值回 None，不许一行坏数据毒死整轮拉取。"""
+    try:
+        return datetime.fromtimestamp(ts_ms / 1000, tz=UTC).isoformat()
+    except (TypeError, ValueError, OSError, OverflowError):
         return None
-    return datetime.fromtimestamp(ts_ms / 1000, tz=UTC).isoformat()
 
 
 # URL 里的 userinfo 段（http://user:pass@host）在日志与 Blocked 消息里一律打码
@@ -262,7 +264,11 @@ def _fetch_jenkins_builds(
     seconds = _lookback_seconds(lookback)
     if seconds is not None:
         cutoff = datetime.now(UTC).timestamp() - seconds
-        rows = [r for r in rows if not r.get("started_at") or _row_epoch(r) >= cutoff]
+        # 无时间戳 / 时间戳坏（_row_epoch → None）的行一律保留：宁可多观测，不许静默蒸发
+        rows = [
+            r for r in rows
+            if not r.get("started_at") or (ep := _row_epoch(r)) is None or ep >= cutoff
+        ]
     for r in rows:  # 补 pipeline 定位上下文（下游分诊/证据可见）
         r["context"].update(
             {
@@ -314,11 +320,12 @@ def _watch_build(url: str, build: int, jenkins_env: dict | None) -> dict[str, An
     return out
 
 
-def _row_epoch(row: dict) -> float:
+def _row_epoch(row: dict) -> float | None:
+    """started_at ISO → epoch；解析失败回 None（调用方按「无时间戳」保留该行）。"""
     try:
         return datetime.fromisoformat(str(row.get("started_at"))).timestamp()
     except Exception:
-        return 0.0
+        return None
 
 
 async def handler(ctx: Ctx) -> dict[str, Any]:

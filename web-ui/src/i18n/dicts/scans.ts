@@ -340,6 +340,10 @@ const dict = {
     zh: "一轮扫描 {scanId} · {status} · {counts}",
     en: "Scan round {scanId} · {status} · {counts}",
   },
+  "scans.scanEmptyWarning": {
+    zh: "扫描 {scanId} 完成 · {counts}：Lookback（{lookback}）窗口内没有观测到任何构建，本轮不会建新任务。把 Lookback 调大到 7d，或确认该 pipeline 近期有新的失败构建。",
+    en: "Scan {scanId} finished · {counts}: no build observed within the lookback window ({lookback}), no task created. Raise the lookback to 7d, or confirm the pipeline has a recent failed build.",
+  },
   "scans.scanSplit": {
     zh: " · 拆出 {tasks} 条任务",
     en: " · split into {tasks} tasks",

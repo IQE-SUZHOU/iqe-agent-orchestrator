@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import types
+from datetime import UTC, datetime
 
 import pytest
 
@@ -136,3 +137,64 @@ def test_handler_scan_branch_consumes_url(monkeypatch):
     assert seen["pipeline_url"] == JOB  # 新形状 url 直接当 job 基址，不再落 mock feed
     assert out["scan_id"] == "s2"
     assert "building" not in out  # 窗口扫描分支形状
+
+
+# ── lookback 窗口过滤（2026-12-11 手动 run 空观测回归）────────────────────────
+# 根因现场（生产实测）：demo job 只有一条失败构建，24h 窗口滑过它之后每次手动
+# run 都是 observed=0 / tasks_created=0——scan 照样 done，前端「静默成功」，
+# Checkpoints 页永远等不到新任务。这组用例钉住窗口过滤的三条行为契约。
+
+
+def _doc(ts_ms) -> dict:
+    return {
+        "name": "demo",
+        "builds": [
+            {"number": 1, "result": "FAILURE", "timestamp": ts_ms, "duration": 60_000, "url": JOB + "1/"}
+        ],
+    }
+
+
+def _fetch(monkeypatch, doc: dict) -> list[dict]:
+    sess = FakeSess({"api/json": FakeResp(doc), "consoleText": FakeResp(text="FAIL TAIL")})
+    _install(monkeypatch, sess)
+    return pb._fetch_jenkins_builds(None, JOB, "24h")
+
+
+def test_lookback_inside_window_keeps_build(monkeypatch):
+    """构建在窗口内（1h 前 < 24h）：保留，供下游升级建 task。"""
+    rows = _fetch(monkeypatch, _doc(int(datetime.now(UTC).timestamp() * 1000) - 3_600_000))
+    assert len(rows) == 1
+    assert rows[0]["result"] == "FAILURE"
+
+
+def test_lookback_outside_window_drops_build(monkeypatch):
+    """构建滑出窗口（25h 前 > 24h）：丢弃 → observed=0（根因语义固化）。
+
+    这正是「每天手动 run 都空」的机制：固定失败构建必然老化出窗。预防不在
+    monitor 改窗口语义，而在 UI 空观测告警 + 更大的 lookback 档位（见 ScansPage）。
+    """
+    rows = _fetch(monkeypatch, _doc(int(datetime.now(UTC).timestamp() * 1000) - 25 * 3_600_000))
+    assert rows == []
+
+
+def test_lookback_window_accepts_days(monkeypatch):
+    """7d 档位（UI 新增）：3 天前的构建在 7d 窗口内可见。"""
+    sess = FakeSess({"api/json": FakeResp(_doc(int(datetime.now(UTC).timestamp() * 1000) - 3 * 86_400_000))})
+    _install(monkeypatch, sess)
+    rows = pb._fetch_jenkins_builds(None, JOB, "7d")
+    assert len(rows) == 1
+
+
+def test_lookback_unparseable_started_at_kept(monkeypatch):
+    """started_at 存在但解析失败：不许静默丢弃（与「缺 started_at 保留」同一语义）。
+
+    _row_epoch 解析失败回 0.0 会让 0.0 < cutoff 把行当「1970 年的老构建」丢掉，
+    观测凭空消失——修复后解析失败按 None 处理，行保留。
+    """
+    doc = _doc(int(datetime.now(UTC).timestamp() * 1000) - 3_600_000)
+    doc["builds"][0]["timestamp"] = None  # _iso_ms → started_at=None → 行本应保留
+    doc["builds"].append(
+        {"number": 2, "result": "FAILURE", "timestamp": "not-a-number", "duration": 0, "url": JOB + "2/"}
+    )
+    rows = _fetch(monkeypatch, doc)
+    assert [r["build"] for r in rows] == [1, 2]  # 两行都在，不因时间戳坏而蒸发

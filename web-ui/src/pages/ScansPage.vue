@@ -42,7 +42,7 @@ import { t } from "../i18n";
 const message = useMessage();
 
 const EXEC_LIMIT = 12;
-const LOOKBACKS = ["15m", "1h", "6h", "24h"];
+const LOOKBACKS = ["15m", "1h", "6h", "24h", "7d"];
 /** 与后端 STRATEGIES 对齐；文案是人话，不是策略名。常量只存键，模板里 t()，
  *  否则语言切换不会重算（规范 §3 坑 1）。 */
 const STRATEGY_LABELS: { value: InspectionStrategy; labelKey: string }[] = [
@@ -788,10 +788,23 @@ async function runOnce() {
     const split = r.tasks?.length
       ? t("scans.scanSplit", { tasks: r.tasks.length })
       : "";
-    message.success(
-      t("scans.scanRoundMsg", { scanId: r.scan_id, status: r.status, counts: countsText(r.counts) }) +
-        split,
-    );
+    // 空观测告警（2026-12-11 根因回归）：固定失败构建滑出 lookback 窗口后，每次手动
+    // run 都是 observed=0 / tasks_created=0 而 scan 照样 done——静默成功会让人以为
+    // 「点了没生效」。必须显式警告并给出可执行动作（调大窗口 / 确认有新失败构建）。
+    if ((r.counts?.observed ?? 0) === 0) {
+      message.warning(
+        t("scans.scanEmptyWarning", {
+          scanId: r.scan_id,
+          counts: countsText(r.counts),
+          lookback: manualLookback.value,
+        }) + split,
+      );
+    } else {
+      message.success(
+        t("scans.scanRoundMsg", { scanId: r.scan_id, status: r.status, counts: countsText(r.counts) }) +
+          split,
+      );
+    }
     await loadAll();
   } catch (e) {
     message.error((e as Error).message);
