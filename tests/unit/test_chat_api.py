@@ -558,6 +558,36 @@ def test_上游安静时中继补保活注释帧与状态帧(monkeypatch) -> Non
     assert [k for k in kinds if k != "status"] == ["meta", "text", "done", "[DONE]"]
 
 
+def test_安静期的状态帧要报出这一刻已经跑了什么(monkeypatch) -> None:
+    """状态帧不是心跳计数器，它得说清「这一刻已经拿到什么」。
+
+    模型连着出思考、中途去调工具，页面看到的就是「半天没动静」；只有把已经收到的字数、
+    思考字数、跑到第几个工具写进状态帧，界面才可能说出「正在跑 web_fetch」而不是「卡住了」。
+    活链路上模型出字太碎，安静窗口常常只落在开头——那几帧全是 0 是对的，但也因此没人
+    验过「先有内容、再安静」这一种，这里专门钉住。
+    """
+    frames = [
+        _ev("meta", {"session_id": "s1b", "provider": "local", "model": "qwen-x"}),
+        _ev("reasoning", {"text": "先看一眼巡检台账"}),
+        _ev("tool", {"name": "web_fetch"}),
+        _ev("reasoning", {"text": "再核对一遍计数"}),
+        _ev("delta", {"text": "跑了 12 条"}),
+        _ev("done", {"answer": "跑了 12 条"}),
+    ]
+    client = _make_client(monkeypatch, _slow_handler(frames, 0.30), DSH_KEEPALIVE_S="0.05")
+    body = client.post("/api/chat", json={"session_id": "s1b", "message": "今天跑了多少条"}).text
+
+    statuses = [f["status"] for f in _frames(body) if isinstance(f, dict) and "status" in f]
+    assert statuses, "安静期一条状态帧都没有"
+    informed = [s for s in statuses if s["tools"] or s["reasoning_chars"]]
+    assert informed, f"状态帧一帧都没报出已经在跑的思考或工具：{statuses}"
+    last = informed[-1]
+    assert last["last_tool"] == "web_fetch", f"没跟住最后那个工具：{last}"
+    assert last["reasoning_chars"] >= len("先看一眼巡检台账"), f"思考字数没累计：{last}"
+    assert last["chars"] <= len("跑了 12 条"), f"正文字数把思考也算进去了：{last}"
+    assert all(s["elapsed_s"] >= s["quiet_s"] for s in statuses), "已经等了多久比安静多久还短"
+
+
 def test_保活帧可以被关掉(monkeypatch) -> None:
     """有的现场要的是「一个多余字节都没有」：关掉之后必须真的一个都不发。"""
     frames = [_ev("delta", {"text": "第一段"}), _ev("delta", {"text": "第二段"}), _ev("done", {"answer": "第一段第二段"})]
