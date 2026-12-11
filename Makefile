@@ -12,7 +12,7 @@ ORCH_BASE ?= http://127.0.0.1:8080
 #: 每个 worktree 的 make 只可能跑到自己的源码（make src-check 可自证）。
 export PYTHONPATH := $(CURDIR)/orchestrator/src:$(CURDIR)/agents/src$(if $(PYTHONPATH),:$(PYTHONPATH),)
 
-.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration src-check selfcheck demos smoke ui-check bigscreen-probe bs3d-live ui-hosting i18n-check web-ui run-local deploy sync-common gen-check contract-version clean api-audit api-audit-live api-audit-update version version-show version-set build-number image-for-build
+.PHONY: help jenkins-check jenkins-install jenkins-install-one install install-dev install-hooks lint format typecheck test test-unit test-contract test-integration src-check selfcheck demos smoke ui-check bigscreen-probe bs3d-live ui-hosting i18n-check web-ui run-local deploy sync-common gen-check contract-version clean entry-check api-audit api-audit-live api-audit-update version version-show version-set build-number image-for-build
 
 help:
 	@echo "make install          安装两个 Python 子项目（editable）"
@@ -39,6 +39,7 @@ help:
 	@echo "make image-for-build  按构建号找镜像：make image-for-build N=<构建号>"
 	@echo "make deploy           构建镜像 → 推 Harbor → 部署 → rollout"
 	@echo "make api-audit        接口文档 vs 代码 vs 前端 三方比对（离线，有改动未标注就退出 1）"
+	@echo "make entry-check      shell 脚本体检：注释不许插在反斜杠续行中间（会把命令切断）"
 	@echo "make api-audit-live   同上，另比对线上 OpenAPI（ORCH_BASE=... 指定实例）"
 	@echo "make api-audit-update 认可现状，刷新 docs/api/openapi.snapshot.json 基线"
 
@@ -144,6 +145,12 @@ deploy:
 ## （Jenkins 上的报错要排队跑完才看得见，而且报错行号离真正的错误很远）。
 jenkins-check:
 	$(PY) deploy/jenkins/check_jenkinsfiles.py
+
+## 仓库里的 shell 脚本体检：抓「注释插在反斜杠续行中间」。这种写法把那条命令就地
+## 切断——前半截只剩 `env 变量=…`（于是把整份环境打印出去），后半截变成另一条命令，
+## 前面的 HOME/DSH_HOME/DSH_TOKEN 一个都不带。2026-12-11 线上助手起不来就是这一条。
+entry-check:
+	$(PY) tools/sh_continuation_check.py deploy scripts openHarness/scripts
 
 ## 装两个 Pipeline 任务到 Jenkins（先 export JENKINS_AUTH='jsd:<api-token>'）。
 ## 装之前自动体检；装完会用 sha256 自证 Jenkins 里存的脚本与源文件逐字节一致。

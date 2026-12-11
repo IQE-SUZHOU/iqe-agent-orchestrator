@@ -278,6 +278,16 @@ if [ "${DSH_ASSISTANT}" = "on" ]; then
       # DSH_WORKSPACE / DSH_IQE_SKILLS 必须是绝对路径：profile 里这两项的兜底是相对路径
       # （'openHarness' 与 'openHarness/skills'），不给就会得到
       # 「session header cwd must be an absolute path, got "openHarness"」（2026-12-10 实测踩过）。
+      # 并发按助手插件自己的缺省（2）放行：会话之间各自一个 session，压成 1 会让
+      # 「另一个会话正在跑」当场把这一问拒掉（实测 429 并发已满）。要串行就在这个
+      # Deployment 的环境里写 DSH_MAX_CONCURRENT=1，不必改镜像。
+      #
+      # 这段注释必须留在命令外面：反斜杠续行中间插一行注释，注释会把这条逻辑命令
+      # 就地截断——`env 变量=... ` 后面没有程序，于是它只把环境打印到容器 stdout；
+      # 后半截 `DSH_MAX_CONCURRENT=2 PATH=... runtime/bin/dsh --profile ...` 变成另一条
+      # 命令，HOME/DSH_HOME/IQE_*/DSH_TOKEN 全丢，助手当场报
+      # 「profile "webfetch-webapi" does not exist」，聊天页显示「助手服务没连上」
+      # （2026-12-11 线上实测，见 tools/sh_continuation_check.py 与 make entry-check）。
       runuser -u "$APP_USER" -- env HOME="$DSH_STATE" DSH_HOME="$DSH_STATE" \
         IQE_ORCH_HOST="127.0.0.1:${HTTP_PORT}" \
         IQE_GATEWAY_BASE="http://127.0.0.1:${HTTP_PORT}/api/llm/gateway/v1" \
@@ -285,9 +295,6 @@ if [ "${DSH_ASSISTANT}" = "on" ]; then
         DSH_WORKSPACE=/app/openHarness DSH_IQE_SKILLS="$SKILLS_DIR" \
         DSH_LLM_PROVIDER=iqe-llm DSH_LLM_MODEL=iqe-active \
         DSH_TOKEN="${DSH_TOKEN:-}" DSH_BIND_HOST=127.0.0.1 DSH_WEB_PORT="${DSH_ASSISTANT_PORT}" \
-        # 并发按助手插件自己的缺省（2）放行：会话之间各自一个 session，压成 1 会让
-        # 「另一个会话正在跑」当场把这一问拒掉（实测 429 并发已满）。要串行就在这个
-        # Deployment 的环境里写 DSH_MAX_CONCURRENT=1，不必改镜像。
         DSH_MAX_CONCURRENT="${DSH_MAX_CONCURRENT:-2}" \
         PATH=/usr/local/bin:/usr/bin:/bin \
         /app/openHarness/runtime/bin/dsh --profile webfetch-webapi \
