@@ -61,7 +61,9 @@ class FakeDB:
         return self.tasks.get(task_id)
 
     async def list_tasks(self, **kw: Any) -> list[dict]:
-        return list(self.tasks.values())
+        rows = list(self.tasks.values())
+        offset = kw.get("offset", 0)
+        return rows[offset:offset + kw.get("limit", 100)]
 
     async def evidence(self, task_id: str) -> list:
         return []
@@ -201,6 +203,26 @@ def test_business_blocked_not_scanned(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # ── C3：无 checkpoint → recovery_failed，不跑图 ──────────────
+
+
+def test_paging_scans_all_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F3：任务数超过单页 500 也要翻页扫全量——最旧的未完成任务不许静默漏扫。"""
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "resume_on_start", True)
+        db, saver = FakeDB(), MemorySaver()
+        for i in range(600):  # 两页：500 + 100
+            db.tasks[f"task_p{i:03d}"] = {
+                "task_id": f"task_p{i:03d}", "run_id": "r-paging", "status": "running",
+            }
+        gw = FakeGateway()
+        e = _engine(db, gw, saver)
+        summary = await e.resume_incomplete()
+
+        assert summary["scanned"] == 600  # 截断版只会扫到 500
+        assert summary["recovery_failed"] == 600  # 无 checkpoint 全标失败（页 2 的 100 个也在内）
+        assert gw.calls == []  # recovery_failed 不发起 worker
+
+    asyncio.run(scenario())
 
 
 def test_c3_no_checkpoint_marks_recovery_failed(monkeypatch: pytest.MonkeyPatch) -> None:

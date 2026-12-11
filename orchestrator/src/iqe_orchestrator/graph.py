@@ -390,6 +390,65 @@ class TaskEngine:
         }
     )
 
+    async def _resume_scan_row(self, row: dict, summary: dict) -> None:
+        """处理启动恢复扫描的单行：排除/细分/续跑（summary 原地累计）。"""
+        status = row.get("status") or ""
+        if status in self._SCAN_EXCLUDE:
+            return
+        # blocked 按 blocked_reason 细分（终态语义 F1）：graph_crash 是崩溃现场，
+        # checkpoint 续跑安全；human rejected / 路由缺失是业务终态，重放会再次
+        # 执行人工裁决过的错误——跳过且不计入 scanned。
+        if status == "blocked" and not str(row.get("blocked_reason") or "").startswith(
+            "graph_crash"
+        ):
+            return
+        summary["scanned"] += 1
+        counters.inc("tasks_resume_scanned_total")
+        task_id = row["task_id"]
+        progress = row.get("progress") or {}
+        gen = int(progress.get("gen", 1))
+        thread = f"{task_id}#{gen}"
+        busy = self.workers.get(thread)
+        if busy is not None and not busy.done():
+            summary["skipped_busy"] += 1
+            return
+        snap = await self.saver.aget_tuple({"configurable": {"thread_id": thread}})
+        reason = None
+        if snap is None:
+            reason = "no_checkpoint"
+        else:
+            pinned = progress.get("nodes_version")
+            if pinned and pinned != node_reg.current().version:
+                reason = "nodes_version_mismatch"
+        if reason:
+            await self.db.set_task_status(task_id, "recovery_failed", blocked_reason=reason)
+            summary["recovery_failed"] += 1
+            counters.inc("tasks_recovery_failed_total")
+            log_with(
+                log,
+                "warning",
+                "resume_recovery_failed",
+                task_id=task_id,
+                gen=gen,
+                reason=reason,
+            )
+            return
+        # 续跑输入是 None：状态全部来自 checkpoint；这份 state 只供日志与 pin 检查
+        state = cast(TaskState, {
+            "task_id": task_id,
+            "run_id": row.get("run_id"),
+            "scan_id": row.get("scan_id"),
+            "signal": row.get("signal") or "error",
+            "gen": gen,
+        })
+        task = asyncio.create_task(self._run(task_id, state, resume=True))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        self.workers[thread] = task
+        summary["resumed"] += 1
+        counters.inc("tasks_resume_resumed_total")
+        log_with(log, "info", "resume_started", task_id=task_id, thread=thread)
+
     async def resume_incomplete(self) -> dict:
         """A3 启动恢复扫描（设计稿 §5.2）。resume_on_start=False 时 no-op（R0）。"""
         summary = {
@@ -401,63 +460,21 @@ class TaskEngine:
         }
         if not cfg.resume_on_start:
             return summary
-        for row in await self.db.list_tasks(limit=500):
-            status = row.get("status") or ""
-            if status in self._SCAN_EXCLUDE:
-                continue
-            # blocked 按 blocked_reason 细分（终态语义 F1）：graph_crash 是崩溃现场，
-            # checkpoint 续跑安全；human rejected / 路由缺失是业务终态，重放会再次
-            # 执行人工裁决过的错误——跳过且不计入 scanned。
-            if status == "blocked" and not str(row.get("blocked_reason") or "").startswith(
-                "graph_crash"
-            ):
-                continue
-            summary["scanned"] += 1
-            counters.inc("tasks_resume_scanned_total")
-            task_id = row["task_id"]
-            progress = row.get("progress") or {}
-            gen = int(progress.get("gen", 1))
-            thread = f"{task_id}#{gen}"
-            busy = self.workers.get(thread)
-            if busy is not None and not busy.done():
-                summary["skipped_busy"] += 1
-                continue
-            snap = await self.saver.aget_tuple({"configurable": {"thread_id": thread}})
-            reason = None
-            if snap is None:
-                reason = "no_checkpoint"
-            else:
-                pinned = progress.get("nodes_version")
-                if pinned and pinned != node_reg.current().version:
-                    reason = "nodes_version_mismatch"
-            if reason:
-                await self.db.set_task_status(task_id, "recovery_failed", blocked_reason=reason)
-                summary["recovery_failed"] += 1
-                counters.inc("tasks_recovery_failed_total")
-                log_with(
-                    log,
-                    "warning",
-                    "resume_recovery_failed",
-                    task_id=task_id,
-                    gen=gen,
-                    reason=reason,
-                )
-                continue
-            # 续跑输入是 None：状态全部来自 checkpoint；这份 state 只供日志与 pin 检查
-            state = cast(TaskState, {
-                "task_id": task_id,
-                "run_id": row.get("run_id"),
-                "scan_id": row.get("scan_id"),
-                "signal": row.get("signal") or "error",
-                "gen": gen,
-            })
-            task = asyncio.create_task(self._run(task_id, state, resume=True))
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
-            self.workers[thread] = task
-            summary["resumed"] += 1
-            counters.inc("tasks_resume_resumed_total")
-            log_with(log, "info", "resume_started", task_id=task_id, thread=thread)
+        # 分页翻全量（F3）：单次 limit=500 在任务数破千后会静默截断，最旧的
+        # 未完成任务反而永远扫不到。按 created_at desc 翻页直到短页；页内行
+        # 稳定（created_at + 主键在事务内一致），翻页间新任务落到更前面的页，
+        # 不影响本页游标。
+        page_size = 500
+        page = 0
+        while True:
+            rows = await self.db.list_tasks(limit=page_size, offset=page * page_size)
+            if not rows:
+                break
+            page += 1
+            for row in rows:
+                await self._resume_scan_row(row, summary)
+            if len(rows) < page_size:
+                break
         # 持久化口径（migrations/011）：进程内计数器只覆盖本进程最近一次扫描，重启丢历史；
         # 落一行审计，stats 端 SUM 全表累计
         await self.db.record_recovery_scan(

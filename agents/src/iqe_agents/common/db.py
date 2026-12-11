@@ -262,8 +262,12 @@ class DB:
         scan_id: str | None = None,
         dispatch_task_id: str | None = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[dict]:
-        """task 台账：附带每个 task 的 stage 次数与最后活动时间（前端列表直接用）。"""
+        """task 台账：附带每个 task 的 stage 次数与最后活动时间（前端列表直接用）。
+
+        offset 供启动恢复扫描分页翻全量（resume_incomplete），普通调用不用传。
+        """
         where, args = "where true", []
         for col, val in (
             ("status", status),
@@ -276,12 +280,14 @@ class DB:
                 args.append(val)
                 where += f" and {col}=${len(args)}"
         args.append(limit)
+        args.append(offset)
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""select t.*,
                        (select count(*) from stage_runs s where s.task_id=t.task_id) as stage_count,
                        (select max(started_at) from stage_runs s where s.task_id=t.task_id) as last_at
-                    from tasks t {where} order by t.created_at desc limit ${len(args)}""",
+                    from tasks t {where} order by t.created_at desc
+                    limit ${len(args) - 1} offset ${len(args)}""",
                 *args,
             )
         return [dict(r) for r in rows]
