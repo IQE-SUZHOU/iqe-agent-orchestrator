@@ -1640,12 +1640,13 @@ Query：`gen?`（选代，缺省取 `progress.gen`）、`limit`（默认 100，�
  "latency_seconds": {                   // 已裁决暂停的响应时延（秒）；排除 replay 作废行 abandoned_by_replay
    "p50": 120.0, "p90": 240.0,          // 1 位小数；无样本时 null
    "samples": 2},                       // 参与分位的样本数
- "recovery": {                          // resume_incomplete 启动恢复扫描累计——进程内计数器，重启归零
+ "recovery": {                          // resume_incomplete 启动恢复扫描累计——每次扫描落一行
+                                        //   recovery_scans（migrations/011），SUM 全表持久累计，不随重启归零
    "scanned": 0, "resumed": 0,
    "success_rate": null}}               // resumed/scanned，4 位小数；分母 0 时 null
 ```
 
-无 404 分支；db 缺席（未就绪）时 latency 全 null、samples 0、hit_rate null，recovery 仍回进程内计数实际值。
+无 404 分支；db 缺席（未就绪）时 latency 全 null、samples 0、hit_rate null，recovery 回 0/0/null。
 
 ### `GET /api/review-pauses/counts`
 

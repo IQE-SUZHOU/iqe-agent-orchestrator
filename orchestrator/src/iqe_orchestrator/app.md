@@ -96,8 +96,9 @@ checkpointer（`graph.aget_state_history` / `graph.aget_state`）读，业务表
 
 效能三口径（doc 16 §5.3，`GET /api/review-pauses/stats`，供检查点页副标题行内联 KPI）：
 时延 P50/P90 来自 `db.pause_decided_lags`（排除 replay 放行的 `abandoned_by_replay` 作废行）；
-恢复 scanned/resumed 读 `graph.resume_incomplete` 里的进程内计数器（`tasks_resume_*_total`），
-**重启归零**，别当持久指标；命中率已接真值（N5，migrations/009 软删审计）：
+恢复 scanned/resumed 读 `recovery_scans` 全表 SUM（migrations/011：`resume_incomplete` 每次
+启动扫描落一行审计，持久累计、不随重启归零；`db.recovery_scan_totals`）；命中率已接真值
+（N5，migrations/009 软删审计）：
 分子 = 命中拆除的岗（`removed_reason='hit'`），分母 = `review_breakpoints` 全表行数
 （`db.breakpoint_hit_stats`，命中拆 reason=hit / 手工拆 reason=manual 留痕，拆后再设复活
 同一行清 reason 不涨分母）；**≤100% 恒成立**——刻意不用 review_pauses 行数当分子（台账

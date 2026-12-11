@@ -1035,12 +1035,17 @@ async def api_review_pause_stats():
     """效能口径（doc 16 §5.3），供检查点页副标题行内联展示。
 
     - latency：已裁决暂停的响应时延 P50/P90（排除 replay 作废行，见 db.pause_decided_lags）
-    - recovery：resume_incomplete 自本进程启动以来的 scanned/resumed 累计（进程重启归零）
+    - recovery：resume_incomplete 每次启动扫描落一行（migrations/011），SUM 全表持久累计
     - hit_rate：命中率 = 实际暂停（review_pauses 行数）÷ 设岗次数（review_breakpoints 全表，
       N5 软删审计后可回溯，见 db.breakpoint_hit_stats）；仅 API 一次性断点，声明式岗哨不计入
     """
     bs = await RT.db.breakpoint_hit_stats() if RT.db is not None else None
     lags = sorted(await RT.db.pause_decided_lags()) if RT.db is not None else []
+    rec = (
+        await RT.db.recovery_scan_totals()
+        if RT.db is not None
+        else {"scanned": 0, "resumed": 0}
+    )
 
     def _pct(vals: list[float], q: float) -> float | None:
         if not vals:
@@ -1048,8 +1053,8 @@ async def api_review_pause_stats():
         idx = min(len(vals) - 1, round(q * (len(vals) - 1)))
         return round(vals[idx], 1)
 
-    scanned = int(counters.c.get(("tasks_resume_scanned_total", ()), 0))
-    resumed = int(counters.c.get(("tasks_resume_resumed_total", ()), 0))
+    scanned = rec["scanned"]
+    resumed = rec["resumed"]
     return {
         "hit_rate": round(bs["hits"] / bs["placed"], 4) if bs and bs["placed"] else None,
         # 分子/分母原样下发：前端 hover 口径气泡展示真实命中/设岗数，不必再查台账

@@ -128,6 +128,11 @@
   pause 落 `done`，decision 完整审计。reject 不得带 `output`（带了 422）；reject 后任务为终态，
   再次 resume 返回 **409**。confirm / override 既有语义零变化。
 - 首次 claim 路径补终态守卫：`task` 非 `waiting_review` 时 resume 返回 **409**（此前只在幂等重投递分支检查）。
+- `GET /api/review-pauses/stats` 的 `recovery` 口径持久化（migrations/011）：`resume_incomplete`
+  每次启动扫描落一行 `recovery_scans` 审计表（scanned/resumed/recovery_failed/skipped_busy），
+  stats 改读全表 SUM——**不再随重启归零丢历史**（旧口径 = 进程内计数器，只覆盖最近一次启动扫描；
+  编号 65 条目留档）。响应形状不变，`hit_rate` / `latency_seconds` 零变化。
+  **前端动作**：仅 i18n 口径气泡文案改「每次启动扫描落库持久累计」，其余无需改动。
 - `/metrics` 新增 4 个指标：`review_pauses_waiting`、`review_pauses_oldest_waiting_seconds`、
   `review_pauses_decisions_total{action}`、`tasks_recovery_failed_total`。响应格式不变，纯新增行。
 - **前端动作**：checkpoints 页已在用这 5 个端点，需把 `resumeReview` 的 `action` 类型扩为含 `reject`

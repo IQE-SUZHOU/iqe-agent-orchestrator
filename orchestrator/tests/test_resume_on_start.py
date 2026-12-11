@@ -34,6 +34,19 @@ class FakeDB:
     def __init__(self) -> None:
         self.tasks: dict[str, dict] = {}
         self.status_calls: list[tuple[str, str]] = []
+        self.recovery_scans: list[dict] = []  # 011：每次启动扫描落一行
+
+    async def record_recovery_scan(
+        self, *, scanned: int, resumed: int, recovery_failed: int, skipped_busy: int
+    ) -> None:
+        self.recovery_scans.append(
+            {
+                "scanned": scanned,
+                "resumed": resumed,
+                "recovery_failed": recovery_failed,
+                "skipped_busy": skipped_busy,
+            }
+        )
 
     async def create_task(self, **kw: Any) -> None:
         self.tasks[kw["task_id"]] = {**kw, "progress": {}}
@@ -171,6 +184,10 @@ def test_c3_no_checkpoint_marks_recovery_failed(monkeypatch: pytest.MonkeyPatch)
         assert row["status"] == "recovery_failed"
         assert gw.calls == []  # 未发起任何执行
         assert not e.tasks  # 没有 worker 被创建
+        # 011：扫描结束落一行审计（持久化口径的数据源）
+        assert db.recovery_scans == [
+            {"scanned": 1, "resumed": 0, "recovery_failed": 1, "skipped_busy": 0}
+        ]
 
     asyncio.run(scenario())
 
@@ -200,6 +217,7 @@ def test_r0_off_scan_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
 
         assert summary["enabled"] is False
         assert db.status_calls == []  # 关闭时不碰任何 task 状态
+        assert db.recovery_scans == []  # no-op 也不落审计行
         row = await db.get_task("task_idle")
         assert row["status"] == "running"
         assert gw.calls == []

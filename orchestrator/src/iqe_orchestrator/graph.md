@@ -25,7 +25,7 @@
 | `start_task` | 新 task（gen=1）；可钉 workflow + 起始节点（手动试跑） |
 | `replay_task` | 新 gen 从头重跑；attempts 以历史最大值播种（新幂等键，A1 缓存不吸收） |
 | `replay_from_checkpoint` | A4 时间旅行重放（doc 16 §3.2）：**同 gen** 从指定 checkpoint 续跑，见下节 |
-| `resume_incomplete` | A3 启动恢复扫描：续跑有 checkpoint 的非终态 task；`resume_on_start=False` 时 no-op |
+| `resume_incomplete` | A3 启动恢复扫描：续跑有 checkpoint 的非终态 task；`resume_on_start=False` 时 no-op。扫描结束落一行 `recovery_scans` 审计（migrations/011，stats 端 SUM 全表 = 持久化的恢复成功率口径） |
 | `resume_review` | 人工放行：同 gen 从 checkpoint 断点续跑（见下节） |
 | `drain` | 等所有在飞 worker 收尾 |
 

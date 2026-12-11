@@ -44,6 +44,7 @@ class ReviewFakeDB:
         self.pauses: dict[str, dict] = {}
         self._pause_unique: dict[tuple, str] = {}
         self._seq = 0
+        self.recovery_scans: list[dict] = []  # 011：每次启动扫描一行（SUM = 持久累计）
 
     # -- tasks --
     async def create_task(self, **kw: Any) -> None:
@@ -200,6 +201,23 @@ class ReviewFakeDB:
     async def pause_waiting_stats(self) -> tuple[int, float]:
         waiting = [p for p in self.pauses.values() if p["status"] == "waiting"]
         return len(waiting), 0.0
+
+    # -- 启动恢复扫描审计（011 recovery_scans，与 SQL 语义同构）--
+    async def record_recovery_scan(
+        self, *, scanned: int, resumed: int, recovery_failed: int, skipped_busy: int
+    ) -> None:
+        self.recovery_scans.append(
+            {
+                "scanned": scanned,
+                "resumed": resumed,
+                "recovery_failed": recovery_failed,
+                "skipped_busy": skipped_busy,
+            }
+        )
+
+    async def recovery_scan_totals(self) -> dict:
+        keys = ("scanned", "resumed", "recovery_failed", "skipped_busy")
+        return {k: sum(r[k] for r in self.recovery_scans) for k in keys}
 
 
 def _engine(db: ReviewFakeDB, gw: FakeGateway, saver: MemorySaver) -> TaskEngine:

@@ -153,8 +153,8 @@ const dict = {
     en: "Latency = decided − created (replay-discarded rows excluded)\nP50 {p50} · P90 {p90} · {samples} samples",
   },
   "checkpoints.kpiRecoveryTip": {
-    zh: "恢复 = 启动扫描自动续跑成功比（本进程累计，重启归零）\nresumed {resumed} / scanned {scanned}",
-    en: "Recovery = auto-resumed share of startup scan (this process; resets on restart)\nresumed {resumed} / scanned {scanned}",
+    zh: "恢复 = 启动扫描自动续跑成功比（每次启动扫描落库持久累计）\nresumed {resumed} / scanned {scanned}",
+    en: "Recovery = auto-resumed share of startup scans (persisted per scan, cumulative)\nresumed {resumed} / scanned {scanned}",
   },
   "checkpoints.kpiNA": { zh: "暂无", en: "n/a" },
 } satisfies Record<string, { zh: string; en: string }>;

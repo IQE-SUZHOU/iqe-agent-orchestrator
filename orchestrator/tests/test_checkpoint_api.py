@@ -344,8 +344,30 @@ def test_review_pause_stats_latency_recovery_shape(monkeypatch: pytest.MonkeyPat
         }
         summary = await _engine(db, gw, saver).resume_incomplete()
         assert summary["scanned"] == 1 and summary["recovery_failed"] == 1
+        # 进程内计数器仍在（/metrics 运行时观测），但指标口径已改持久化
         assert counters.c.get(("tasks_resume_scanned_total", ()), 0) == 1
         assert counters.c.get(("tasks_resume_resumed_total", ()), 0) == 0
+        # 011 持久化：扫描落一行，stats 端读 SUM——重启归零的旧口径不再出现
+        assert db.recovery_scans == [
+            {"scanned": 1, "resumed": 0, "recovery_failed": 1, "skipped_busy": 0}
+        ]
+        async with _api(db, _engine(db, gw, saver)) as c:
+            r = await c.get("/api/review-pauses/stats")
+            assert r.json()["recovery"] == {"scanned": 1, "resumed": 0, "success_rate": 0.0}
+        # 模拟下一次重启：新引擎再扫一个新 task，全表 SUM 累计而非覆盖
+        tid2 = ulid()
+        db.tasks[tid2] = {
+            "task_id": tid2,
+            "status": "running",
+            "progress": {"gen": 1},
+            "run_id": "r-stats-2",
+            "scan_id": None,
+            "signal": "error",
+        }
+        await _engine(db, gw, saver).resume_incomplete()
+        async with _api(db, _engine(db, gw, saver)) as c:
+            r = await c.get("/api/review-pauses/stats")
+            assert r.json()["recovery"] == {"scanned": 2, "resumed": 0, "success_rate": 0.0}
 
     asyncio.run(scenario())
 

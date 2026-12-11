@@ -1040,7 +1040,7 @@ export interface ReviewPause {
 }
 
 /** 效能三口径（GET /api/review-pauses/stats，doc 16 §5.3）。hit_rate 分母 0（全新库）为 null；
- *  recovery 是进程内计数器累计（重启归零），不是持久指标。 */
+ *  recovery 由每次启动扫描落库（migrations/011）SUM 聚合，持久累计不随重启归零。 */
 export interface ReviewPauseStats {
   hit_rate: number | null;
   hit_rate_factors: { placed: number; hits: number } | null;

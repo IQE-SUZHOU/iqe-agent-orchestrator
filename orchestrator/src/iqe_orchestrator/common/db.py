@@ -3,7 +3,8 @@
 写权分工（实现期收敛，避免双写竞态）：
 - 编排层拥有 tasks / tasks（原 tasks）/ scans / stage_runs / plans / workflows /
 - daily_reports / reviews /
-  tickets / remediations / verifications / regressions / kb_entries，以及
+  tickets / remediations / verifications / regressions / kb_entries /
+  recovery_scans（启动恢复扫描审计，migrations/011），以及
   config_revisions（节点配置的真源，只有发布路径会写，见 doc 09 §6.1）
   和 bus_config_changes（Event Bus 页改配置的流水，见 bus_api.py）；
 - Agent 只写 evidence 与 msg_dedup（幂等层 1）。
@@ -529,6 +530,30 @@ class DB:
                 limit,
             )
         return [float(r["secs"]) for r in rows if r["secs"] is not None]
+
+    # ---------- recovery_scans（启动恢复扫描审计，migrations/011） ----------
+    async def record_recovery_scan(
+        self, *, scanned: int, resumed: int, recovery_failed: int, skipped_busy: int
+    ) -> None:
+        """resume_incomplete 扫描结束时落一行；成功率指标从全表 SUM 聚合（持久化）。"""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """insert into recovery_scans(scanned, resumed, recovery_failed, skipped_busy)
+                   values($1,$2,$3,$4)""",
+                scanned,
+                resumed,
+                recovery_failed,
+                skipped_busy,
+            )
+
+    async def recovery_scan_totals(self) -> dict:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select coalesce(sum(scanned),0) as scanned, coalesce(sum(resumed),0) as resumed,"
+                "coalesce(sum(recovery_failed),0) as recovery_failed,"
+                "coalesce(sum(skipped_busy),0) as skipped_busy from recovery_scans"
+            )
+        return {k: int(row[k]) for k in ("scanned", "resumed", "recovery_failed", "skipped_busy")}
 
     # ---------- stage_runs（编排层唯一写者） ----------
     async def stage_run_open(

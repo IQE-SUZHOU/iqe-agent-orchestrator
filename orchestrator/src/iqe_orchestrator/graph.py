@@ -448,6 +448,14 @@ class TaskEngine:
             summary["resumed"] += 1
             counters.inc("tasks_resume_resumed_total")
             log_with(log, "info", "resume_started", task_id=task_id, thread=thread)
+        # 持久化口径（migrations/011）：进程内计数器只覆盖本进程最近一次扫描，重启丢历史；
+        # 落一行审计，stats 端 SUM 全表累计
+        await self.db.record_recovery_scan(
+            scanned=summary["scanned"],
+            resumed=summary["resumed"],
+            recovery_failed=summary["recovery_failed"],
+            skipped_busy=summary["skipped_busy"],
+        )
         log_with(log, "info", "resume_scan", **summary)
         return summary
 

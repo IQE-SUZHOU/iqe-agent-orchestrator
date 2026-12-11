@@ -111,6 +111,8 @@
    仅覆盖 API 一次性断点，声明式岗哨常驻不落表、不计入。
 2. **人工响应时延**：`decided_at - created_at`（已落库，前端 13:34 已展示双时间）。
 3. **恢复成功率**：`resume_incomplete()` 的 `resumed / scanned`（D3 已 8/14 → 14/14）。
+   ✅ 持久化已落地（migrations/011）：每次启动扫描落一行 `recovery_scans` 审计表，
+   stats 端 SUM 全表累计——原进程内计数器口径重启归零丢历史，已弃用。
 
 ## 6. 待拍板（沟通日）
 
