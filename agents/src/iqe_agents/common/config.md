@@ -8,10 +8,13 @@
 
 | 字段 | env | 默认 | 语义 |
 |---|---|---|---|
-| `crash_point` | `CRASH_POINT` | `""` | 命中 `graph.CRASH_POINTS` 词表之一即 SIGKILL 自杀；空 = 关闭（钩子点零开销） |
+| `crash_point` | `CRASH_POINT` | `""` | 命中 `config.CRASH_POINTS` 词表之一即 SIGKILL 自杀；空 = 关闭（钩子点零开销） |
 
-- 词表：`after_dispatch` / `after_decision` / `before_artifacts` / `before_finish_pause`，
+- 词表 `CRASH_POINTS`（frozenset）与开关同住本文件（2026-12-11 F5 从 graph.py 迁入）：
+  `after_dispatch` / `after_decision` / `before_artifacts` / `before_finish_pause`，
   位置与恢复语义见 `graph.md`「崩溃注入钩子」节。
+- **fail-fast**：非空且不在词表内的值在 `Config()` 构造时抛 ValueError——拼错的点
+  会让故障注入静默不命中，宁可启动即炸。
 - 只该出现在演练实例：`/api/config` 暴露该值，运维可确认进程是否武装。
 - 重启恢复时必须清掉，否则同一点会再次命中（一次性由重启方控制）。
 - agents 副本经 `make sync-common` 同步（同一字段、同一默认值），agent 侧无人消费它——

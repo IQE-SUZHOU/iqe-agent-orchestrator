@@ -261,6 +261,17 @@ def test_r0_config_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
     assert Config().resume_on_start is False
 
 
+def test_crash_point_vocab_fail_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F5：CRASH_POINT 拼错在 Config 构造时 fail-fast——静默不命中等于故障注入失效。"""
+    monkeypatch.setenv("CRASH_POINT", "after_disptach")  # 故意拼错
+    with pytest.raises(ValueError, match="CRASH_POINT 非法"):
+        Config()
+    monkeypatch.setenv("CRASH_POINT", "after_dispatch")
+    assert Config().crash_point == "after_dispatch"
+    monkeypatch.delenv("CRASH_POINT", raising=False)
+    assert Config().crash_point == ""  # 空 = 关闭，不校验
+
+
 def test_r0_off_scan_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario() -> None:
         monkeypatch.setattr(cfg, "resume_on_start", False)

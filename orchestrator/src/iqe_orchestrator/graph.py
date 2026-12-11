@@ -54,12 +54,8 @@ log = logging.getLogger("orchestrator.graph")
 #: 这是**内核**语义不是节点语义：图走到头怎么收口，与有几个节点无关。
 TERMINAL_STATUSES: tuple[str, ...] = ("blocked", "closed", "closed_rejected")
 
-#: L4 故障注入崩溃点词表（doc 16 §5.1 四观测点）：发命令后 / 落 decision 后 /
-#: 业务写入前 / finish_pause 前。与 ``cfg.crash_point``（CRASH_POINT env）配套，
-#: 词表放在内核旁边是为了让「能崩在哪」与「崩了怎么恢复」在同一屏里对得上。
-CRASH_POINTS: frozenset[str] = frozenset(
-    {"after_dispatch", "after_decision", "before_artifacts", "before_finish_pause"}
-)
+#: L4 故障注入崩溃点词表见 :mod:`iqe_orchestrator.common.config`（``CRASH_POINTS``，
+#: 非法值启动即 fail-fast）；与 ``cfg.crash_point``（CRASH_POINT env）配套。
 
 
 def _crash(point: str) -> None:

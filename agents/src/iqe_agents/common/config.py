@@ -79,6 +79,15 @@ def _mgmt_default_url() -> str:
     return f"http://{host or '127.0.0.1'}:{port}"
 
 
+#: L4 故障注入崩溃点词表（doc 16 §5.1 四观测点）：发命令后 / 落 decision 后 /
+#: 业务写入前 / finish_pause 前。词表与开关 ``crash_point`` 同住这里，是为了让
+#: 「能崩在哪」与「崩了怎么恢复」（graph.md）在同一屏对得上；非法值在
+#: :meth:`Config.__post_init__` fail-fast——拼错的点会让故障注入静默不命中。
+CRASH_POINTS: frozenset[str] = frozenset(
+    {"after_dispatch", "after_decision", "before_artifacts", "before_finish_pause"}
+)
+
+
 @dataclass
 class Config:
     """演示用配置（设计文档 design/05 §4 的旋钮）。"""
@@ -142,6 +151,15 @@ class Config:
     # （等价 kill -9，不走 graph_crash 兜底）。空 = 关闭，钩子点只剩一次字符串比较（零开销）。
     # env 启动时定型；重启恢复时必须清掉它，否则同一点会再次崩溃（测试用它控制只崩一次）。
     crash_point: str = field(default_factory=lambda: _s("CRASH_POINT", ""))
+
+    def __post_init__(self) -> None:
+        # L4 故障注入开关 fail-fast：拼错的崩溃点等于「以为武装了其实没崩」，
+        # 与其静默不命中，宁可启动即炸。
+        if self.crash_point and self.crash_point not in CRASH_POINTS:
+            raise ValueError(
+                f"CRASH_POINT 非法：{self.crash_point!r}"
+                f"（合法值：{sorted(CRASH_POINTS)}，或空串=关闭）"
+            )
 
     # --- 计划层 ---
     plan_mode: str = field(default_factory=lambda: _s("PLAN_MODE", "auto"))  # auto|strict|llm_only
