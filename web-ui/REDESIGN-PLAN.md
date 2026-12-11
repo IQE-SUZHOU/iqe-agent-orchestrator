@@ -8,7 +8,7 @@
 
 | 决策 | 结论 |
 |---|---|
-| 聊天后端 | **纯前端预留**：A 型聊天 UI 完整可用，走 `ChatAdapter`；默认 mock 适配器（本地演练、会话存 localStorage），`POST /api/chat` 契约先写进 `docs/chat-contract.md`，后端就绪只换适配器 |
+| 聊天后端 | **已接线**：A 型聊天 UI 走 `ChatAdapter`，缺省 `httpAdapter`（`POST /api/chat` 事件流，后端转发给助手服务）；mock 适配器保留给离线演练，`VITE_CHAT_BACKEND=mock` 才启用。会话仍存 localStorage（服务端会话化属后续） |
 | 左侧导航形态 | **按规范 §3.1–§3.2 双层形态**：折叠态图标轨 72/56/48，展开态侧栏 390（品牌区 + New Session + 带文字导航 + 会话树 + 贴底设置）；≥1024 默认展开可手动折叠，<1024 强制折叠 |
 | 高密度数据表 | **全部改成 ListItem 行**（弃用 `NDataTable`）；A 型正文里的表格改用规范 §5.10 的 `.spec-table`（表头 13/600 灰、单元格 14/1.6、只有横向 1px 分隔线） |
 | 改造范围 | **完整重排 P0–P6**：8 个导航项 + 新增日报页 |
@@ -86,7 +86,7 @@
 
 ## 4. 聊天页（A 型，首页预留）
 
-- 结构：Header（标题 16/600「助手」+ 运行态 13 灰：`readyz` / `plan_mode`）→ Tabs（`对话` / `会话轨迹`，第二 tab 为占位说明）→ 680 滚动正文 → Composer 680×120 圆角 24 → 状态行 24 高 12 灰居中（`后端未接入 · 本地演练 · Enter 发送 · Shift+Enter 换行`）。
+- 结构：Header（标题 16/600「助手」+ 运行态 13 灰：`readyz` / `plan_mode`）→ Tabs（`对话` / `会话轨迹`，第二 tab 读事件流里的 `trace` 帧排成时间线）→ 680 滚动正文 → Composer 680×120 圆角 24 → 状态行 24 高 12 灰居中（助手已启用 / 未启用+原因 / 检测中 · Enter 发送 · Shift+Enter 换行；发送中这一行还给出「停止」）。
 - 消息渲染走 `.md-body`（`marked` + `dompurify`，`src/utils/markdown.ts` 统一 sanitize）。
 - 会话状态存 localStorage（`iqe.chat.sessions.v1`，上限 50 条），侧栏会话树与聊天页共享同一 store（`src/stores/chat.ts`）。
 - 适配器（`src/api/chat.ts`）：
@@ -101,7 +101,7 @@ export interface ChatAdapter {
 }
 ```
 
-  默认 `mockAdapter`（本地演练，回复里直接给出可跳转的功能页与 Case 提示）；`VITE_CHAT_BACKEND=http` 时切 `httpAdapter`（SSE）。契约细节（请求体、事件、错误码、会话持久化职责）见 `web-ui/docs/chat-contract.md`。
+  缺省 `httpAdapter`（`POST /api/chat` 事件流）；只有 `VITE_CHAT_BACKEND=mock` 才是 `mockAdapter`（本地演练）。运行时另有一层：聊天页挂载时 `probeAssistant()` 探 `GET /api/chat/health`，探到不可用就退回演练并在状态行写明原因。契约细节（请求体、帧类型、错误语义、会话持久化职责）见 `web-ui/docs/chat-contract.md`。
 
 ## 5. 阶段与验证
 
@@ -152,7 +152,7 @@ export interface ChatAdapter {
 3. 令牌新增 `--text-inverse`（黑底前景），规范 §2.1 未单列，但组件内不许再写 `#fff`。
 
 仍遗留（下一期）：`make test-integration` 因 broker 拒连跑不起来（已在 AGENTS.md §11 记录）；
-vitest / Playwright 视觉回归；聊天后端 `/api/chat`。
+vitest / Playwright 视觉回归。（聊天后端 `/api/chat` 已实现；会话持久化迁到服务端还没做。）
 
 ---
 

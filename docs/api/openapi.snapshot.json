@@ -1,6 +1,6 @@
 {
   "x_api_version": "v1.0.0",
-  "generated_at": "2026-12-10T08:43:26Z",
+  "generated_at": "2026-12-11T01:59:05Z",
   "source": "code（无参数级信息，建议带 --live 再刷新）",
   "paths": {
     "/api/inspections/{}": {
@@ -65,6 +65,12 @@
         "body": ""
       }
     },
+    "/api/chat/health": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
     "/api/config": {
       "GET": {
         "params": [],
@@ -117,6 +123,12 @@
         "body": ""
       }
     },
+    "/api/jenkins/builds": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
     "/api/jenkins/envs": {
       "GET": {
         "params": [],
@@ -134,6 +146,34 @@
       }
     },
     "/api/jenkins/status": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/llm/config": {
+      "GET": {
+        "params": [],
+        "body": ""
+      },
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/llm/config/history": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/llm/gateway/status": {
+      "GET": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/llm/gateway/v1/models": {
       "GET": {
         "params": [],
         "body": ""
@@ -333,6 +373,12 @@
         "body": ""
       }
     },
+    "/api/chat": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
     "/api/dev/agents/{}/send": {
       "POST": {
         "params": [],
@@ -346,6 +392,24 @@
       }
     },
     "/api/jenkins/envs/{}/test": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/llm/config/probe": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/llm/config/rollback": {
+      "POST": {
+        "params": [],
+        "body": ""
+      }
+    },
+    "/api/llm/gateway/v1/chat/completions": {
       "POST": {
         "params": [],
         "body": ""

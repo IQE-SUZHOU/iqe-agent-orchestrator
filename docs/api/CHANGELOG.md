@@ -130,6 +130,55 @@
 
 - 补登记 5 个此前 UNDOC 的端点（`POST/GET /api/review-breakpoints`、`DELETE /api/review-breakpoints/{task_id}/{step_id}`、
   `GET /api/review-pauses`、`POST /api/review-pauses/{pause_id}/resume`），消除本特性 UNDOC 与 UI-CALL。
+## 未发布（巡检统一：下发条目 {url,build?} + 盯构建 watch 自动停）— 目标 `v1.4.0`
+
+> 分支：`feature/jsd_Inspection`。口径全览见 [15 篇](../architecture/15-巡检统一下发条目与盯构建自动停止.md)。
+> **一句话**：巡检/扫描的下发形状统一成 `{url, build?, env_id?}`（`url` 硬必填，构建地址 = `{url}{build}/`），
+> mock 兜底与字符串旧形状**整批作废（假设无存量，不做兼容读）**；新增「盯构建（watch）」计划——
+> 每轮问一次 agent 侧 `building`，job 跑完自动停本计划，`FAILURE/ABORTED` 自动立案 triage。
+
+### ⚠️ BREAKING（存量全部作废，422 点名，不静默兜底）
+
+| # | 变更 | 前端要改什么 |
+|---|---|---|
+| B14 | `POST /api/inspections`、`PUT /api/inspections/{plan_id}` 的 `pipelines`：只收对象 `{url, build?, env_id?}`；字符串 / `{name,url}` 旧形状 → **422** | 表单产出条目对象；`url` 拼不出就挡住保存 |
+| B15 | `POST /api/scan`：`jobs_filter` 删除；`pipelines` 必填（空/缺失 → 422）；条目带 `build` → 422（watch 只能走计划） | 删 `jobs_filter`；条目 `{url, build:null, env_id?}` |
+| B16 | 计划/执行台账响应 `pipelines` 同为条目；计划加 `watched` + `watch_state`，执行行加 `watched` | 列表徽标/台账按新字段渲染 |
+| B17 | `monitor.scan` 契约重签（`monitor.scan → 2026.12.09.102904`）：agent 区 input `{scan_id, task_id?, lookback, url, build}`（`jobs_filter`/`pipeline` 作废）；output 为 anyOf〔扫描分支 `{scan_id,observations,counts}`，watch 分支 `{url,build,building}`〕，echo 字段 `pipeline`/`source` 删除 | 只有 agent 侧受影响；工作流若钉过旧 monitor.scan 版本会 `output_contract_drift` |
+
+### 🆕 ADDED
+
+- **watch 计划**：条目 `build` 正整数 = 盯这个构建、`"auto"` = 盯最新构建（下发前读 `{url}api/json?tree=lastBuild[number]` 只读定号）。
+  一个计划最多 1 条 watch 条目且不能与扫描条目混排（422）。步骤名 `watch{round}`，会话存 `inspection_plans.watch_state`
+  （`{build,round,session,started_at,dispatch_task_id}`，迁移 `008_inspection_unify.sql`），编排层重启续盯。
+- 状态机：`building=true` → 本轮 done + 按策略排下一轮；`building=false` → 收口（`enabled=false`、`next_run_at=null`、`watch_state=null`，
+  可手动启用复活），`result ∈ FAILURE/ABORTED` 立案一条 triage 任务（SUCCESS 只关计划）。
+- `params.max_watch_s`（所有策略可传；默认 86400 秒，范围 300 ~ 604800）：超时 → blocked(`watch_timeout`) + 停计划；
+  ok 但回执缺 `building` → blocked(`watch_bad_output`)（保会话，人工处理）；定号失败 → blocked（不落会话）。
+- `POST /api/inspections/{plan_id}/run` 对 watch 计划可回 `status:"watching"`；watch 轮 `counts` = `{round,build,build_resolved?,tasks_created,building,result}`。
+- watch 签名（url, build）在 PUT 里变化 → `watch_state` 自动重置。
+- `GET /api/jenkins/builds`：巡检表单 triager 分支的「刷新」按钮用——用户手填 job 地址（`url` 必填，`env_id` 可选取凭据），
+  返回最近构建**倒序** `{ok,url,builds:[{number,building,result}]}`（`limit` 默认 50，夹 `1..200`），页面默认填最新一个；
+  地址填错 / 连不上**也回 200** `ok:false` + 人话 `error`（只有 `env_id` 不存在才 404）。见 [README](README.md#get-apijenkinsbuilds)。
+
+### ♻️ COMPAT（行为口径）
+
+- 五种策略、`lookback` 口径、`strategy_text`、调度 tick 语义不变；watch 只是把「条目怎么下发、何时停」换了形状。
+- 一次性巡检（`POST /api/scan`）读 Jenkins 真值，不再有任何夹具路径；`scenario` 降级为纯溯源标记。
+## 未发布（模型连通性探针：点保存之前先问一遍这份模型能不能用）
+
+> 分支：`feature/jsd_openHarness`。实现 `orchestrator/src/iqe_orchestrator/llm_probe.py`，
+> 界面入口是「设置 → 模型」里「发布」按钮左边的「测试连通性」。口径详见 [README §14.6](README.md)。
+> **一句话**：`base_url` 或 `model` 写错一个字符，页面毫无异常，要到真提问时才炸——这条端点把判定点搬回到写错的地方。
+
+### 🆕 ADDED（1 个端点）
+
+| # | 端点 | 说明 |
+|---|---|---|
+| A34 | `POST /api/llm/config/probe` | 探**请求里这份草稿**（不是已发布那一代）：先用上游 `GET /v1/models` 核对 model 名，再真跑一小口（`max_tokens=24`，同时最多探 3 份）。只读——不落库、不换指针、不推总线，探十次也不会多出一个世代。逐份回 `level`（`ok`/`warn`/`fail`）＋ `stage` ＋ 原因；名字不在上游清单里时，原因里直接给出它那边真实的 id 与最接近的写法。**一律 200**（只有 `doc` 不是对象才 422），草稿形状不合法也照探，原因进 `doc_errors`。响应与日志不含 api_key（上游回显的凭据一律脱敏）。 |
+
+**前端要吸收的口径**：`warn` 不是坏了（上游没有 `/v1/models`、正文被自带 reasoning 吃空、引擎被占着排队，都只算 warn），
+所以按钮只警告不拦发布；草稿一改，上一次探测结果在界面上当场清空，不许把旧结论当新的看。
 
 ---
 
@@ -148,6 +197,21 @@
 | A22 | `POST /api/workflows/versions/{version}/activate` | 回滚/切换生效版本（404 = 版本不存在） |
 | A23 | `POST /api/workflows/deactivate` | 撤下接管：active → retired，之后新任务回落内置/registry 链路 |
 | A24 | `GET /api/workflows/active` | `{takeover,key,version,sha256,title,step_count,published_at}`；WorkflowPage 徽标与大屏共用 |
+
+### 🆕 ADDED（LLM 模型网关，3 个端点）
+
+| # | 端点 | 说明 |
+|---|---|---|
+| A25 | `POST /api/llm/gateway/v1/chat/completions` | OpenAI 兼容网关：现读当前 published 那一代 → 选 `models[active]` 或指名池内某份 → 注入 key、改写 `model` → 转发；`stream` 原样透传 SSE。`model` 池外 400（不做跳板）、没发布过 503、那份停用/端点没配 409、上游错 502（带 `upstream_status`）、超时 504。响应附 `iqe:{version,sha,model_name,active,upstream_host}`。**存在理由**：DSH 只配一路永久 provider `iqe-llm`/`iqe-active`，于是 IQE 发布新一代后 DSH **免重启**就用上（改 DSH 配置文件这条路实测不热生效）。 |
+| A26 | `GET /api/llm/gateway/v1/models` | `iqe-active` ＋ 池内名字，`owned_by: "iqe:<version>"` |
+| A27 | `GET /api/llm/gateway/status` | 世代/指纹/active/池内每份（只露 host:port）＋ 消费方记账（`X-IQE-Client`、来源、用过哪一代、时间） |
+
+### ♻️ COMPAT（`POST /api/llm/config` 的 api_key 口径）
+
+发布时 `api_key` **省略**或等于打码哨兵 `"***"` → 沿用上一代**同一位置**的密钥；`"-"` → 显式清空。
+之前留空会把密钥擦成空串（设置页的「留空表示保持现有密钥」在承诺这件事，后端没有兑现）。
+指纹计算排在继承之后，所以「只改温度不改 key」仍是 `noop=false` 但密钥不会丢。
+前端无需改动：卡片本来就不回显真实密钥、也不发送它（`ModelProfileCard.vue:89`）。
 
 ### 🆕 ADDED（wire 形状，只加不减）
 
@@ -239,6 +303,80 @@
 - 依据：定制内容不进执行路径（agent 出参校验、路由 verb 策略、画布字段白名单都读 `stage-contracts.json`）。
   **运行时检测逻辑零改动**——mock-send 预检、agent 出入参硬校验、DLQ 定性口径全部不变。
 - 页面：保存成功但有业务偏离 → 黄条「已保存（v…），但 N 处与契约字段表有出入」；编辑器黄条不变（advisory 提示）。
+
+## 未发布（自然语言入口：把聊天页接到助手服务）
+
+> 代码节点：本分支 `feature/jsd_openHarness`。后端实现是独立模块
+> [chat_api.py](../../orchestrator/src/iqe_orchestrator/chat_api.py)（`POST /api/chat` 事件流 + `GET /api/chat/health`），
+> 端点正文见 [README.md §13](README.md#13-自然语言入口聊天页)，前端契约见
+> [chat-contract.md](../../web-ui/docs/chat-contract.md)，接入形态见 [openHarness/README.md](../../openHarness/README.md)。
+> **一句话**：聊天页此前一直是前端自己演的假回复；现在同一源问一句话，编排层把它转给助手服务，
+> 助手去调本编排层的只读接口取数，答案与「它查了什么」一起以事件流推回页面。
+>
+> **为什么不 bump 版本号**：这批只**新增**端点，现有端点的请求/响应形状一个都没动（聊天页原来用的
+> `POST /api/chat` 在后端根本不存在）。按末尾「版本递增」规则属 MINOR，等与 `v2.0.0` 一起发布时并入。
+
+### 🆕 ADDED
+
+| # | 变更 | 细节 | 前端动作 |
+|---|---|---|---|
+| A1 | 🆕 `POST /api/chat`（事件流） | 请求体 `{message, session_id?, subtask_id?}`；响应恒 200 + `text/event-stream`，帧为 `meta/text/reasoning/trace/usage/error/done` + `data: [DONE]`。**上游出事也是 200**，坏消息在流里（`{"error":"…"}`），不再有 5xx | 契约原来只有 `text/done/error`。新增帧**必须能忽略**（不认识就跳过），不能因为多认一个键就报错；`text` 仍是正文唯一来源 |
+| A2 | 🆕 `GET /api/chat/health` | 助手可用性探针：200 带 `provider/model/max_concurrent`，503 带 `{"ok":false,"error":"…"}`。页面挂载时探一次，据此决定真助手还是本地演练 | 必须运行时探测：`dist` 是构建期产物，靠重新打镜像开关不现实 |
+| A3 | 📝 `chat-contract.md` 的 `case_id` 纠偏 | 契约文档 §4 的示例还写 `case_id`，代码里早就是 `subtask_id`（命名换代后的历史字段名） | 已在文档里改齐；自研脚本照文档写的会拿到 422 |
+| A4 | 📝 助手能力由环境变量决定，默认关闭 | `DSH_BASE` 空 = 助手未启用：`POST /api/chat` 仍返回 200 + 一句「助手未启用」的 error 帧，`GET /api/chat/health` 返回 503 | 页面必须把「未启用」显示出来并退回本地演练，不许静默假装有助手 |
+| A5 | 📝 撤掉 `tools/api_doc_audit.py` 里 `/api/chat` 的 PLANNED 登记 | 后端实现之前它挂在 `PLANNED_CALLS`（意思是「契约已定、后端未实现」）。现在这一族改由索引表 + §13 正文记账，并且这两行的前端行号改拿 `web-ui/src/api/chat.ts` 校验（聊天页有自己的适配器，不走 `client.ts`，拿 client.ts 校验必然对不上） | 不用改代码。`make api-audit` 对这一族的口径从「PLANNED 提示」变成「🆕 路径新增」，待办数不变 |
+
+### ⚠️ 前端要防御的两件事
+
+| # | 现实 | 建议 |
+|---|---|---|
+| 1 | 一轮助手回答**以十秒计**（它会自己去调好几个接口取数） | 发送按钮要能变成「停止」；`AbortController` 断流后已收到的正文要保留 |
+| 2 | 助手侧的会话上下文可能在你下一次提问时已经是新的（助手重启/会话过期） | 首帧 `meta.new_session=true` 且本页已有历史 → 明确提示「服务端上下文已重置」，不要假装连续 |
+
+### ♻️ COMPAT（这一路的可见性：保活注释帧 + 每轮完成记账）— 2026-12-09
+
+> 现场：界面报「流中断：…」而服务端日志一个字都没有。根因是浏览器那一跳被掐（助手/中继被重启、
+> 中间层按空闲断开、用户关标签页），而中继过去**每一轮都不记账**，断在哪一段只能靠猜。
+
+| # | 变更 | 细节 | 前端动作 |
+|---|---|---|---|
+| B1 | `POST /api/chat` 安静时补 SSE 注释帧 | 超过 `DSH_KEEPALIVE_S`（默认 `5` 秒，`0` = 关掉）没有新帧，就吐一行 `: ping`。SSE 注释行不承载数据 | **无**（`chat.ts` 只处理 `data:` 开头的行，注释行天然被忽略）。可选：把它当「服务端还在等」用来转圈而不报断流 |
+| B2 | 每一轮结束落一行 INFO 日志（`svc=orchestrator`） | `助手转发完成：会话=… 结果=… 用时=…s 数据帧=… 保活帧=… 首帧=…ms`。`结果` 取 `完成 / 上游报错 / 上游返回 4xx / 助手这一轮超时 / 助手不可达 / 转发异常 / 客户端先挂 / 未配置助手` | **无**。排障用：界面报断流而这一行写着 `结果=客户端先挂` = 断在浏览器/网络；写着 `助手不可达` = 断在助手服务 |
+
+响应帧的集合**一个都没变**（`meta/text/reasoning/trace/usage/error/done` + `data: [DONE]`），只多了注释行与一行日志。
+测试：`tests/unit/test_chat_api.py` 新增 5 条（保活出现、可关掉、不污染数据帧、每轮一行记账、`客户端先挂` 也留痕）。
+
+## 未发布（LLM 配置推送：HTTP 永远最新 + 总线逐 agent 独立消费）— 目标 `v1.2.0`
+
+> 代码分支：`feature/jsd_llm_api`。真源 = `config_revisions(kind='llm')`（002 建的表，**无新迁移**）；
+> 总线新增 `ci.cfg` 交换机与 `q.cfg.<mode_key>` 12 条（队列合同 27→39，对外 25→37）。
+> 端点正文见 [README.md §13](README.md#13-llm-配置推送v120--未发布)；消息契约见
+> [02-消息总线与消息契约](../architecture/02-消息总线与消息契约.md)。
+> **前端动作：无。** 四个新端点前端都没在用；`GET /api/config` 多出的 `llm` 段按需显示。
+>
+> **broker 侧要重备**：升级后跑一次 `python -m iqe_orchestrator.tools.setup_broker`（allinone 的
+> entrypoint 会自动检测旧卷并重建）；没重建前发布照样成功，`mq` 里逐 mode 显示 `unroutable`，
+> agent 靠周期 HTTP 拉取收敛（延迟最多 `LLM_PULL_INTERVAL_S`，默认 300s）。
+
+### 🆕 ADDED
+
+| # | 端点 | 用途 | 前端接入点 |
+|---|---|---|---|
+| A30 | `GET /api/llm/config` | 最新发布的一代 LLM 配置；`?agent=<mode_key>` 附三层合并的 `effective`。一代没发过时 `published=false` **回 200**（agent 靠它决定沿用自己的环境变量）；`agent` 写错 → 400 | —（agent / 运维 curl） |
+| A31 | `POST /api/llm/config` | 发布一代：校验 → 落库 → 物化 → 换指针 → 逐 mode 推总线；响应带 `noop` 与 `mq`（逐 mode `ok`/`unroutable`/`error:…`）。同内容重发 = noop；422 = 文档不合法；503 = 库没起来 | — |
+| A32 | `GET /api/llm/config/history` | 发布历史（新→旧，`limit` 1~100）；**doc 里 api_key 一律 `"***"`** | — |
+| A33 | `POST /api/llm/config/rollback` | 把历史某版的**内容**作为**新世代**重发（不是翻指针）；库里没有 → 404 | — |
+
+### ♻️ COMPAT
+
+| # | 端点 | 变更 | 前端动作 |
+|---|---|---|---|
+| C9 | `GET /api/config` | 新增 `llm` 段：`{published, version, sha(前12位), published_at, actor, agents_overridden, degraded}`。**没有 api_key**，打码逻辑在 `llm_publish.status()` | 运行状态页可显示「LLM 配置： vX / 未发布 / 退化」 |
+
+> 指标新增：`ci_llm_config_published_total`、`ci_llm_config_publish_rejected_total`、
+> `ci_llm_config_notify_failed_total`、`ci_llm_config_degraded_total{why}`（编排层侧）与
+> `ci_llm_config_applied_total{mode,via}`、`ci_llm_config_pull_failed_total{mode,status}`、
+> `ci_llm_config_dlq_total{mode,reason}`（agent 侧）。`GET /metrics` 自动带出。
 
 ---
 

@@ -1,14 +1,8 @@
 {
-  "version": "2026.12.01.163035",
+  "version": "2026.12.07.120000",
   "vhost": "ci",
-  "note": "Event Bus 配置真源：**mode 是交付单元**，一个 mode 一套队列 + 一个 broker 账号。命令队列 q.agent.<stage>.<mode> 只绑精确键 ci.cmd.<stage>.<mode>（无 # 通配），回程队列 q.reply.<stage>.<mode> 只绑 ci.result.<stage>.<mode>。对外合同 25 条（12 收 + 12 发 + 1 死信），加 2 条审计镜像实际 27 条。写这份文件的位置由 BUS_QUEUES_PATH 决定，见 common/bus_config.py。改默认值请同步 docs/architecture/12-队列按mode拆分与跨团队强制边界.md。",
+  "note": "Event Bus 配置真源：**mode 是交付单元**，一个 mode 一套队列 + 一个 broker 账号。命令队列 q.agent.<stage>.<mode> 只绑精确键 ci.cmd.<stage>.<mode>（无 # 通配），回程队列 q.reply.<stage>.<mode> 只绑 ci.result.<stage>.<mode>，配置队列 q.cfg.<stage>.<mode> 只绑 ci.cfg.llm.<stage>.<mode> 且只保留最新一条（LLM 配置推送）。对外合同 37 条（12 收 + 12 发 + 12 配置 + 1 死信），加 2 条审计镜像实际 39 条。写这份文件的位置由 BUS_QUEUES_PATH 决定，见 common/bus_config.py。改默认值请同步 docs/architecture/12-队列按mode拆分与跨团队强制边界.md。",
   "envelope_ttl_ms": 900000,
-  "wire": {
-    "headers_version": "v4",
-    "command_body_envelope": true,
-    "result_body_envelope": true,
-    "note": "wire v4 传输信封：编排元数据（task_id/step_id/attempt/idempotency_key/stage/mode/produced_at/ttl_ms）恒走 AMQP headers（x-ci-schema=v4），消费端 headers 优先重建信封、body 信封兜底 legacy。两个 *_body_envelope=true 为灰度双写档（body 仍是完整信封，新旧端无感）；全体进程升级到认 v4 headers 后置 false 并重启，达成 body 只留业务内容。实现见 common/envelope.py wire v4 段。"
-  },
   "cmd_exchange": "ci.cmd",
   "result_exchange": "ci.result",
   "dlx_exchange": "ci.dlx",
@@ -27,6 +21,11 @@
       "name": "ci.event",
       "type": "topic",
       "note": "事件（编排层内部产生，只进审计镜像）"
+    },
+    {
+      "name": "ci.cfg",
+      "type": "topic",
+      "note": "编排层 -> agent 配置推送（目前只有 LLM 配置）；只有 ci_orch 有 write 权限，绑定键精确到 mode"
     },
     {
       "name": "ci.dlx",
@@ -143,7 +142,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.monitor.scan",
       "account": "ci_agent_monitor_scan",
-      "http_port": 8101
+      "http_port": 8101,
+      "cfg_queue": "q.cfg.monitor.scan",
+      "cfg_binding_key": "ci.cfg.llm.monitor.scan",
+      "cfg_message_ttl_ms": 604800000
     },
     "triage.classify": {
       "stage": "triage",
@@ -159,7 +161,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.triage.classify",
       "account": "ci_agent_triage_classify",
-      "http_port": 8102
+      "http_port": 8102,
+      "cfg_queue": "q.cfg.triage.classify",
+      "cfg_binding_key": "ci.cfg.llm.triage.classify",
+      "cfg_message_ttl_ms": 604800000
     },
     "reviewer.gate1": {
       "stage": "reviewer",
@@ -175,7 +180,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.reviewer.gate1",
       "account": "ci_agent_reviewer_gate1",
-      "http_port": 8103
+      "http_port": 8103,
+      "cfg_queue": "q.cfg.reviewer.gate1",
+      "cfg_binding_key": "ci.cfg.llm.reviewer.gate1",
+      "cfg_message_ttl_ms": 604800000
     },
     "reviewer.gate2": {
       "stage": "reviewer",
@@ -191,7 +199,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.reviewer.gate2",
       "account": "ci_agent_reviewer_gate2",
-      "http_port": 8104
+      "http_port": 8104,
+      "cfg_queue": "q.cfg.reviewer.gate2",
+      "cfg_binding_key": "ci.cfg.llm.reviewer.gate2",
+      "cfg_message_ttl_ms": 604800000
     },
     "reviewer.gate3": {
       "stage": "reviewer",
@@ -207,7 +218,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.reviewer.gate3",
       "account": "ci_agent_reviewer_gate3",
-      "http_port": 8105
+      "http_port": 8105,
+      "cfg_queue": "q.cfg.reviewer.gate3",
+      "cfg_binding_key": "ci.cfg.llm.reviewer.gate3",
+      "cfg_message_ttl_ms": 604800000
     },
     "remediation.fix": {
       "stage": "remediation",
@@ -223,7 +237,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.remediation.fix",
       "account": "ci_agent_remediation_fix",
-      "http_port": 8106
+      "http_port": 8106,
+      "cfg_queue": "q.cfg.remediation.fix",
+      "cfg_binding_key": "ci.cfg.llm.remediation.fix",
+      "cfg_message_ttl_ms": 604800000
     },
     "reproduction.evidence": {
       "stage": "reproduction",
@@ -239,7 +256,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.reproduction.evidence",
       "account": "ci_agent_reproduction_evidence",
-      "http_port": 8107
+      "http_port": 8107,
+      "cfg_queue": "q.cfg.reproduction.evidence",
+      "cfg_binding_key": "ci.cfg.llm.reproduction.evidence",
+      "cfg_message_ttl_ms": 604800000
     },
     "reproduction.verify": {
       "stage": "reproduction",
@@ -255,7 +275,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.reproduction.verify",
       "account": "ci_agent_reproduction_verify",
-      "http_port": 8108
+      "http_port": 8108,
+      "cfg_queue": "q.cfg.reproduction.verify",
+      "cfg_binding_key": "ci.cfg.llm.reproduction.verify",
+      "cfg_message_ttl_ms": 604800000
     },
     "regression.check": {
       "stage": "regression",
@@ -271,7 +294,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.regression.check",
       "account": "ci_agent_regression_check",
-      "http_port": 8109
+      "http_port": 8109,
+      "cfg_queue": "q.cfg.regression.check",
+      "cfg_binding_key": "ci.cfg.llm.regression.check",
+      "cfg_message_ttl_ms": 604800000
     },
     "regression.bisect": {
       "stage": "regression",
@@ -287,7 +313,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.regression.bisect",
       "account": "ci_agent_regression_bisect",
-      "http_port": 8110
+      "http_port": 8110,
+      "cfg_queue": "q.cfg.regression.bisect",
+      "cfg_binding_key": "ci.cfg.llm.regression.bisect",
+      "cfg_message_ttl_ms": 604800000
     },
     "ticketing.create": {
       "stage": "ticketing",
@@ -303,7 +332,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.ticketing.create",
       "account": "ci_agent_ticketing_create",
-      "http_port": 8111
+      "http_port": 8111,
+      "cfg_queue": "q.cfg.ticketing.create",
+      "cfg_binding_key": "ci.cfg.llm.ticketing.create",
+      "cfg_message_ttl_ms": 604800000
     },
     "reporting.subtask": {
       "stage": "reporting",
@@ -319,7 +351,10 @@
       "dlq_exchange": "ci.dlx",
       "dlq_binding_key": "ci.dlq.reporting.subtask",
       "account": "ci_agent_reporting_subtask",
-      "http_port": 8112
+      "http_port": 8112,
+      "cfg_queue": "q.cfg.reporting.subtask",
+      "cfg_binding_key": "ci.cfg.llm.reporting.subtask",
+      "cfg_message_ttl_ms": 604800000
     }
   },
   "shared_queues": [

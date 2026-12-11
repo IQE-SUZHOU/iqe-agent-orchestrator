@@ -1,10 +1,11 @@
 {
   "orchestrator": {
-    "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78_0"
+    "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78"
   },
   "agent": {
     "scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0F",
     "lookback": "15m",
-    "jobs_filter": []
+    "url": "http://10.67.69.190:8080/job/compute/job/ROR/job/wsl/job/rocr-runtime_rocdxg_develop/trigger/",
+    "build": null
   }
 }

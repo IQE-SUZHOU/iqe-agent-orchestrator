@@ -28,6 +28,8 @@ export const ICONS = {
   filter: '<path d="M4 5h16l-6.5 7.5V19L10.5 21v-8.5z"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3-5.7"/><path d="M20 4v6h-6"/>',
   send: '<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>',
+  /* 停止生成：实心方块是「中止」的通用形状，与发送的箭头一眼能分。 */
+  stop: '<rect x="7.5" y="7.5" width="9" height="9" rx="2" fill="currentColor" stroke="none"/>',
   chevronRight: '<path d="m9 6 6 6-6 6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',

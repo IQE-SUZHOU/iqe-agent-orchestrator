@@ -1,0 +1,14 @@
+{
+  "name": "dsh-profile-webfetch-webapi",
+  "private": true,
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base"
+      ]
+    }
+  }
+}

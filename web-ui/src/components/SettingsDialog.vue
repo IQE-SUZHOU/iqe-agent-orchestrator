@@ -3,9 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useMessage } from "naive-ui";
 import Icon from "../components/ui/Icon.vue";
 import SettingsRow from "../components/ui/SettingsRow.vue";
+import SettingsModelsPanel from "./SettingsModelsPanel.vue";
 import SpecSwitch from "../components/ui/SpecSwitch.vue";
 import StatusTag from "../components/ui/StatusTag.vue";
 import { api } from "../api/client";
+import { assistantEnabled, assistantError, assistantModel } from "../api/chat";
 import type { AppConfig } from "../api/types";
 import type { IconName } from "../components/icons";
 import * as runtime from "../stores/runtime";
@@ -22,6 +24,18 @@ type NavKey = SectionKey | "bigscreen";
 /** 大屏 = 同源子路径 `/bigscreen3d/`（dev 由 vite 中间件直出，生产由 orchestrator 挂载），
  *  根路径与默认入口始终是 IQE；只有点这里才会跳过去。需要指向别处用 `VITE_BIGSCREEN_URL` 覆盖。 */
 const BIGSCREEN_URL = String(import.meta.env.VITE_BIGSCREEN_URL ?? "").trim() || "/bigscreen3d/";
+
+/** 聊天通道的状态读的是聊天页那次探测的结果（`probeAssistant()` 只在聊天页挂载时跑一次，
+ *  这里不重复探测）：三种取值各有说法，"还没探过"不等于"未启用"。
+ *  `degraded` 是有意的色调：助手不可用时页面真的退回本地演练，那是一种降级而不是错误。 */
+const chatChannelState = computed(() =>
+  assistantEnabled.value === true ? "ok" : assistantEnabled.value === false ? "degraded" : "pending",
+);
+const chatChannelLabel = computed(() => {
+  if (assistantEnabled.value === true) return t("settings.chatChannelOn", { model: assistantModel.value ?? "" });
+  if (assistantEnabled.value === false) return t("settings.chatChannelOff", { reason: assistantError.value ?? "" });
+  return t("settings.chatChannelProbing");
+});
 
 /** 这里一律存键，不存文案：常量在模块顶层求值，直接调 t() 会导致切换语言后不跟着变。 */
 const SECTIONS: { key: NavKey; labelKey: string; icon: IconName; href?: string }[] = [
@@ -357,17 +371,15 @@ onMounted(async () => {
             </SettingsRow>
           </template>
 
-          <!-- 模型 -->
+          <!-- 模型：聊天通道状态 + 模型配置（默认 / 覆盖，增删改都整代发布） -->
           <template v-else-if="section === 'models'">
             <SettingsRow
               :label="t('settings.chatChannelLabel')"
               :desc="t('settings.chatChannelDesc')"
             >
-              <StatusTag value="pending" :label="t('settings.chatChannelValue')" />
+              <StatusTag :value="chatChannelState" :label="chatChannelLabel" />
             </SettingsRow>
-            <SettingsRow :label="t('settings.defaultModelLabel')" :desc="t('settings.defaultModelDesc')">
-              <span class="val">{{ t("settings.defaultModelValue") }}</span>
-            </SettingsRow>
+            <SettingsModelsPanel />
             <SettingsRow :label="t('settings.contextLabel')" :desc="t('settings.contextDesc')">
               <span class="val">{{ t("settings.contextValue") }}</span>
             </SettingsRow>

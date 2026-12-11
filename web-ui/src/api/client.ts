@@ -68,9 +68,8 @@ export const api = {
   runScan: (body: {
     scenario?: string;
     lookback?: string;
-    jobs_filter?: string[];
-    /** 手填/拉取的 pipeline 清单：[{name, url?}]，不校验 URL 合法性（每个 pipeline 一个 task） */
-    pipelines?: { name: string; url?: string | null }[];
+    /** 巡检条目 [{url, env_id?}]（扫描条目不带 build）；url 必填，一条一个扫描 */
+    pipelines?: T.InspectionPipelineItem[];
     wait?: boolean;
   }) => request<T.ScanResult>("/api/scan", { method: "POST", body: JSON.stringify(body) }),
 
@@ -101,6 +100,9 @@ export const api = {
   /** 带 env_id 时用该环境的库内凭据拉 job 树；不带保持旧行为（全局 env 凭据） */
   jenkinsPipelines: (limit = 300, envId?: string | null) =>
     request<T.JenkinsPipelines>(`/api/jenkins/pipelines${q({ limit, env_id: envId ?? undefined })}`),
+  /** triager 刷新构建号：手填 job 地址 → 最近构建倒序；失败也回 200（ok=false） */
+  jenkinsBuilds: (url: string, envId?: string | null) =>
+    request<T.JenkinsBuilds>(`/api/jenkins/builds${q({ url, env_id: envId ?? undefined })}`),
 
   /* Jenkins 环境（巡检三层的第一层，见 orchestrator jenkins_env_api.py）。 */
   jenkinsEnvs: () => request<{ items: T.JenkinsEnv[] }>("/api/jenkins/envs"),
@@ -261,9 +263,7 @@ export const api = {
 
   /** 每条队列的运行状况（GET /api/bus/queues）：积压 / 未 ack / 消费者 / 绑定 */
   busQueues: (prefix?: string) =>
-    request<T.BusQueuesResponse>(
-      `/api/bus/queues${prefix ? `?prefix=${encodeURIComponent(prefix)}` : ""}`,
-    ),
+    request<T.BusQueuesResponse>(`/api/bus/queues${q({ prefix })}`),
 
   /** 队列最近消息摘要（GET /api/bus/queues/{queue}/peek，编排层内存环形缓冲） */
   busQueuePeek: (queue: string, limit = 10) =>
@@ -317,4 +317,24 @@ export const api = {
       `/api/review-pauses/${encodeURIComponent(pauseId)}/resume`,
       { method: "POST", body: JSON.stringify(body) },
     ),
+  /* LLM 配置世代（模型分区「模型配置」）：GET 永远给最新发布代（api_key 为原值，内网信任域）。 */
+  llmConfig: () => request<T.LlmConfigResponse>("/api/llm/config"),
+  /** 发布一代：校验 → 落库 → 物化 → 换指针 → 逐 agent 总线通知；422 时 detail 是校验原因 */
+  llmPublish: (body: { doc: T.LlmConfigDoc; note?: string; actor?: string }) =>
+    request<T.LlmPublishResult>("/api/llm/config", { method: "POST", body: JSON.stringify(body) }),
+  /** 发布前探连通性：探的是**传进去这份草稿**（不是已发布那一代）。服务端只读——
+   *  不落库、不换指针、不推总线。上游不服务你写的那个 model 名会被判 fail 并给出真实 id。 */
+  llmProbe: (body: { doc: T.LlmConfigDoc; deep?: boolean }) =>
+    request<T.LlmProbeResult>("/api/llm/config/probe", { method: "POST", body: JSON.stringify(body) }),
+  llmConfigHistory: (limit = 20) =>
+    request<T.LlmConfigHistory>(`/api/llm/config/history${q({ limit })}`),
+  /** 回滚 = 把历史那版内容作为新世代重新发布（走全部门，不就地翻指针） */
+  llmRollback: (version: string, actor = "ops") =>
+    request<T.LlmPublishResult>("/api/llm/config/rollback", {
+      method: "POST",
+      body: JSON.stringify({ version, actor }),
+    }),
+  /** 模型网关自述：现在挂在哪一代、默认是哪份、谁在用（永不含 api_key）。
+   *  这一条是「IQE 改了 → DSH 用的是不是同一代」的唯一直接证据。 */
+  llmGatewayStatus: () => request<T.LlmGatewayStatus>("/api/llm/gateway/status"),
 };

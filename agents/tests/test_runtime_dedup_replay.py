@@ -6,11 +6,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
 from iqe_agents.common.config import cfg
-from iqe_agents.common.envelope import dump, make_command, make_result
+from iqe_agents.common.envelope import (
+    make_command,
+    make_result,
+    pack_command_headers,
+    wire_command_body,
+)
 from iqe_agents.runtime import AgentRuntime
 
 pytestmark = pytest.mark.unit
@@ -54,9 +60,11 @@ def _command() -> dict:
 
 
 class FakeMessage:
+    """按 wire v4 线路唯一档构造：headers 重建信封，body = 两段式业务内容。"""
+
     def __init__(self, env: dict):
-        self.body = dump(env)
-        self.headers = None  # 无 v4 标记 → legacy load(body)，与合并前口径一致
+        self.body = json.dumps(wire_command_body(env)).encode()
+        self.headers = pack_command_headers(env)
         self.acked = 0
         self.nacked = 0
 

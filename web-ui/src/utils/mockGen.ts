@@ -35,6 +35,8 @@ const NAME_HINTS: { re: RegExp; value: (tag: string) => unknown }[] = [
   { re: /^job(_name)?$/, value: () => "os-build-demo" },
   { re: /^jobs_filter$|^jobs$/, value: () => ["os-build-demo"] },
   { re: /^lookback$/, value: () => "24h" },
+  { re: /^url$/, value: () => "http://jenkins.local/job/os-build-demo/" },
+  { re: /^building$/, value: () => false },
   { re: /^signal$/, value: () => "error" },
   { re: /^source$/, value: () => "mock-jenkins" },
   { re: /^rca$|^reason$/, value: () => "本机模拟：链接阶段缺少符号" }, // i18n-allow 样例载荷内容（发给 agent 的值），不是界面文案

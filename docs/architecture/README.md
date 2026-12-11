@@ -81,6 +81,7 @@
 | [12-队列按mode拆分与跨团队强制边界.md](12-队列按mode拆分与跨团队强制边界.md) | 把「合同」从消息字段搬到 broker 边界：12+12 队列 + 12 个 agent 进程（8101–8112）+ 星型账号权限，L1 不可路由 / L2 越权 403 / L3 回程独占，三层强制的现网自证 |
 | [13-3D大屏后端接口实现与差异裁决.md](13-3D大屏后端接口实现与差异裁决.md) | 大屏分支要的全部后端接口（快照 / WS 实时通道 / 队列速率 / peek / e2e）落地记录，两份接口文档的冲突裁决 D1–D10，以及「集成测试与现场探针互抢」这类实测坑 |
 | [14-合并jsd_web_ui_3d与巡检深度验收.md](14-合并jsd_web_ui_3d与巡检深度验收.md) | 合并 `feature/jsd_web_ui_3d`（巡检重做 + 大屏同源 + Event Bus 页）：6 处冲突怎么判、巡检五种策略的真语义、深度测试矩阵与实测数（466/43/待办 0/mypy 96）、无人值守部署实况（6 次部署里 1 次崩、最后 22 项线上验收全过）、抓出的 4 类真缺陷（含信封枚举缺码、**镜像漏装大屏**）、线上形态与配置真相（30680 才是入口、30099 已失效） |
+| [15-巡检统一下发条目与盯构建自动停止.md](15-巡检统一下发条目与盯构建自动停止.md) | 巡检形状统一（`feature/jsd_Inspection`）：计划/扫描/命令三层统一条目 `{url, build?, env_id?}`（url 硬必填、存量作废 422 点名、mock 兜底删除）；「盯构建（watch）」状态机——`building=true` 按策略续轮、`false` 收口自动停计划（FAILURE/ABORTED 立案 triage）、`max_watch_s` 兜底；monitor 契约 v2 重签与会话存储 `plans.watch_state` |
 | [16-Checkpoint-Pause-Review标准API与测试策略.md](16-Checkpoint-Pause-Review标准API与测试策略.md) | **分析稿（待拍板）**：C2 只有操作面 5 端点、LangGraph 原生 checkpoint 历史 API 零使用；为 trace/replay 预留的 A1–A5 标准 API 形态、replay 三态契约（IC-D-02）、日志现状评价（格式达标/产品化未做）、负向与端到端测试空白及四层补齐策略 |
 | [schemas/stage-contracts.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json) | mode 归属与出入参形状（唯一权威） |
 | [schemas/plan.schema.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/plan.schema.json) | 计划契约：steps / on 路由 / validator 版本 |

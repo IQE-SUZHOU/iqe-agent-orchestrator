@@ -149,6 +149,13 @@ class Config:
     plan_mock_scenario: str = field(default_factory=lambda: _s("PLAN_MOCK_SCENARIO", "internal_ok"))
     plan_ctx_chars: int = field(default_factory=lambda: _i("PLAN_CTX_CHARS", 1200))
 
+    # --- LLM 配置下发（agent 侧兜底通道；总线推送见 common/llm_config.py）---
+    # 编排层北向 API 的 base url（agent 启动拉一次 + 周期拉，永远给最新一代）。
+    # 留空 = 不拉：只靠总线推送；总线和拉取都哑时，agent 沿用自己的环境变量。
+    orch_api_url: str = field(default_factory=lambda: _s("ORCH_API_URL", ""))
+    # 周期拉取间隔（秒）：MQ 掉线/老 broker 权限没跟上时，最迟一个周期后仍收敛到最新代。
+    llm_pull_interval_s: int = field(default_factory=lambda: _i("LLM_PULL_INTERVAL_S", 300))
+
     # --- 调度 ---
     # 编排层启动后到第一次定时扫描之间的宽限期：Agent Pod / 进程通常比编排层晚几十秒就绪，
     # 宽限期内下命令会让 Monitor 命令在队列里等着，直接把第一次扫描判成 timeout。

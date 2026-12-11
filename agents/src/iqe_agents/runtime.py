@@ -27,6 +27,7 @@ import aio_pika
 
 from .common import bus as bus_mod
 from .common import bus_config
+from .common import llm_config as llmc
 from .common.config import cfg
 from .common.contracts import agent_input_schema, is_valid_mode, stage_modes, validate_stage_contract
 from .common.db import DB
@@ -34,7 +35,8 @@ from .common.envelope import (
     age_ms,
     env_from_wire,
     has_task_ref,
-    is_wire_v4,
+    # q.cfg.<mode> 上是普通信封（msg_type=control），不走 v4 的两段式线路，
+    # 所以这一路仍用 envelope.load 直接解 body。
     load,
     make_result,
     unwrap_input,
@@ -133,6 +135,9 @@ class AgentRuntime:
         self.stopped = asyncio.Event()
         # 本进程正在执行的幂等键（C4：区分"真在跑"与"死账"）
         self._inflight: set[str] = set()
+        #: run() 里传给健康页的那个 dict（同一个引用：应用新配置后原地更新版本）
+        self._probes: dict = {}
+        self._llm_task: asyncio.Task | None = None
 
     # ---------------- 入口 ----------------
     async def run(self) -> None:
@@ -148,20 +153,20 @@ class AgentRuntime:
         await self.bus.channel.declare_queue(qname, durable=True, passive=True)
         from .common.health import build_app, serve
 
-        await serve(
-            build_app(
-                title=f"ci-agent-{self.mode_key}",
-                probes={
-                    "stage": self.stage,
-                    "mode": self.mode,
-                    "queue": qname,
-                    "reply_queue": bus_config.mode_reply(mode_key)[0],
-                    "binding": bind,
-                    "prefetch": prefetch,
-                    "modes": [self.mode],
-                },
-            )
-        )
+        # 配置世代先按「上次应用到的那版」开机（落盘恢复），推送/拉取到达后原地更新。
+        # probes 传的是同一个 dict 引用：健康页上的版本永远跟着实际生效的那版走。
+        probes = {
+            "stage": self.stage,
+            "mode": self.mode,
+            "queue": qname,
+            "reply_queue": bus_config.mode_reply(mode_key)[0],
+            "binding": bind,
+            "prefetch": prefetch,
+            "modes": [self.mode],
+            "llm_config_version": self._llm_version(),
+        }
+        self._probes = probes
+        await serve(build_app(title=f"ci-agent-{self.mode_key}", probes=probes))
         log_with(
             log,
             "info",
@@ -175,6 +180,7 @@ class AgentRuntime:
         )
         counters.inc("ci_agent_ready_total", stage=self.stage, mode=self.mode)
         await bus_mod.consume_mode(self.bus, mode_key, self._handle)
+        await self._start_llm_channels()
         await self.stopped.wait()
 
     def _resolve_mode_key(self) -> str:
@@ -197,30 +203,140 @@ class AgentRuntime:
 
     async def stop(self) -> None:
         self.stopped.set()
+        if self._llm_task:
+            self._llm_task.cancel()
         if self.bus:
             await self.bus.close()
         if self.db:
             await self.db.close()
 
+    # ---------------- LLM 配置通道（推送 + 拉取，两条腿收敛到最新一代） ----------------
+    #
+    # 结构上「每个 agent 独立消费」：q.cfg.<mode_key> 是本进程独占的队列
+    # （broker 权限只发给本 mode 的账号），在独立 channel 上消费，不占命令通道的 prefetch。
+    # 「拿到的是最新」不靠消息顺序：按**内容指纹**收敛 —— sha 等于已应用版就跳过，
+    # 不等就应用；HTTP 拉取（启动 + 周期）与总线推送谁先到都一样，最终一致。
+    # 两条腿全哑时沿用自己的环境变量：配置推送是增益，不是启动依赖。
+
+    def _llm_version(self) -> str | None:
+        applied = llmc.get_applied(self.mode_key)
+        return str(applied["version"]) if applied else None
+
+    async def _start_llm_channels(self) -> None:
+        if self.bus is None:  # pragma: no cover — run() 里必先 connect
+            return
+        cfg_q, _bind = bus_config.mode_cfg(self.mode_key)
+        consumer = await bus_mod.consume_cfg(self.bus, self.mode_key, self._handle_cfg)
+        if consumer is not None:
+            log_with(log, "info", "llm_config_subscribed", mode=self.mode, queue=cfg_q)
+        if cfg.orch_api_url:
+            await self._pull_llm()
+            self._llm_task = asyncio.create_task(self._llm_pull_loop())
+        else:
+            log_with(log, "info", "llm_config_pull_disabled", mode=self.mode, why="未配 ORCH_API_URL")
+
+    async def _pull_llm(self) -> None:
+        """HTTP 拉最新发布代并应用。失败是常态分支（编排层可能在重启），只记账不抛。"""
+        status, body = await asyncio.to_thread(
+            llmc.pull_latest_blocking, cfg.orch_api_url, self.mode_key
+        )
+        if status != "ok":
+            counters.inc("ci_llm_config_pull_failed_total", mode=self.mode, status=status)
+            log_with(log, "warn", "llm_config_pull_failed", mode=self.mode, status=status,
+                     err=str(body)[:150])
+            return
+        if not body.get("published"):
+            return  # 库里一代都没发布过：保持现状，等真发布再说
+        try:
+            self._apply_llm(
+                str(body.get("version") or ""),
+                str(body.get("sha") or ""),
+                body.get("doc") or {},
+                via="pull",
+            )
+        except llmc.LlmConfigError as exc:
+            # 拉回来的理论上是过了发布门禁的那版；真坏了要喊出来，绝不静默应用坏代
+            counters.inc("ci_llm_config_rejected_total", mode=self.mode, via="pull")
+            log_with(log, "error", "llm_config_rejected", mode=self.mode, via="pull",
+                     err=str(exc)[:250])
+
+    async def _llm_pull_loop(self) -> None:
+        while not self.stopped.is_set():
+            try:
+                await asyncio.wait_for(self.stopped.wait(), timeout=max(30, cfg.llm_pull_interval_s))
+            except TimeoutError:
+                pass
+            else:
+                return
+            await self._pull_llm()
+
+    def _apply_llm(self, version: str, sha: str, doc: dict, *, via: str) -> str:
+        """应用一代 LLM 配置；不合法抛 :class:`llmc.LlmConfigError`，返回 applied/noop。
+
+        ``sha`` 校验是消息完整性这一环：发布方算的指纹与消费侧重算必须一致，
+        半截/被改过的文档到不了「生效」这一步。
+        """
+        body = llmc.validate_doc(doc)
+        actual = llmc.doc_sha(body)
+        if sha and actual != sha:
+            raise llmc.LlmConfigError(f"sha 不符：消息 {sha[:12]}，内容算出 {actual[:12]}")
+        applied = llmc.get_applied(self.mode_key)
+        if applied and applied.get("sha") == actual:
+            return "noop"
+        stamped = dict(body)
+        stamped["meta"] = {"version": version, "sha": actual}
+        llmc.set_applied(self.mode_key, version=version, sha=actual, doc=stamped)
+        self._probes["llm_config_version"] = version
+        counters.inc("ci_llm_config_applied_total", mode=self.mode, via=via)
+        log_with(log, "info", "llm_config_applied", mode=self.mode, version=version,
+                 sha=actual[:12], via=via)
+        return "applied"
+
+    async def _handle_cfg(self, message) -> None:
+        """总线配置消息：坏的进死信（q.cfg 的 DLX → q.dlq），新的应用，重复的幂等跳过。"""
+        try:
+            env = load(message.body)
+        except Exception as exc:
+            counters.inc("ci_llm_config_dlq_total", mode=self.mode, reason="envelope_invalid")
+            log_with(log, "error", "cfg_envelope_invalid", mode=self.mode, err=str(exc)[:250])
+            await bus_mod.nack_to_dlq(message)
+            return
+        try:
+            kind, version, sha, doc = llmc.parse_config_message(env)
+        except llmc.LlmConfigError as exc:
+            counters.inc("ci_llm_config_dlq_total", mode=self.mode, reason="payload_invalid")
+            log_with(log, "error", "cfg_payload_invalid", mode=self.mode, err=str(exc)[:250])
+            await bus_mod.nack_to_dlq(message)
+            return
+        if kind != llmc.KIND_LLM:
+            # 这个队列只该收 llm_config；别的 kind ack 掉 —— 队列只留最新一条，
+            # 把不认识的消息留在原地等于挡真正要来的一代。
+            log_with(log, "warn", "cfg_kind_unknown", mode=self.mode, got=kind)
+            await message.ack()
+            return
+        try:
+            self._apply_llm(version, sha, doc, via="mq")
+        except llmc.LlmConfigError as exc:
+            counters.inc("ci_llm_config_dlq_total", mode=self.mode, reason="doc_invalid")
+            log_with(log, "error", "cfg_doc_invalid", mode=self.mode, version=version,
+                     err=str(exc)[:250])
+            await bus_mod.nack_to_dlq(message)
+            return
+        await message.ack()
+
     # ---------------- 消息处理 ----------------
     async def _handle(self, message: aio_pika.abc.AbstractIncomingMessage) -> None:
         t0 = asyncio.get_event_loop().time()
-        # wire v4：headers 优先。纯内容档（wire.command_body_envelope=false）下
-        # body 只有业务区，元数据全部从 headers 重建为标准信封；双写档 body 仍是完整
-        # 信封，重建时原样取用（见 common/envelope.env_from_wire）。没有 v4 标记的
-        # 旧消息走 legacy：load(body)。两条路最终汇成同一个信封形状，后面的
-        # 校验/幂等/剧本/回执逻辑不区分来源。
+        # wire v4 唯一档：信封全在 headers，body 只有两段式业务内容。
+        # 缺 v4 标记或必备头 = 毒消息，nack 死信留证，没有 body 信封回退路径。
         headers = dict(message.headers or {})
         try:
-            if is_wire_v4(headers):
-                env = env_from_wire(
-                    headers, json.loads(message.body.decode("utf-8")), msg_type="command"
-                )
-                counters.inc("ci_wire_total", direction="cmd", transport="headers", stage=self.stage)
-            else:
-                env = load(message.body)
-                counters.inc("ci_wire_total", direction="cmd", transport="body", stage=self.stage)
+            env = env_from_wire(
+                headers, json.loads(message.body.decode("utf-8")), msg_type="command"
+            )
+            counters.inc("ci_wire_total", direction="cmd", stage=self.stage)
         except Exception as exc:
+            counters.inc("ci_wire_rejected_total", direction="cmd")
             counters.inc("ci_stage_results_total", stage=self.stage, status="rejected")
             log_with(log, "error", "envelope_invalid", stage=self.stage, err=str(exc)[:300])
             await bus_mod.nack_to_dlq(message)

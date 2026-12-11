@@ -12,9 +12,17 @@ venv/
 .coverage
 htmlcov/
 
+# ── Node / 助手运行时（openHarness）──
+# node_modules 不入库：交付物提交的是 profile 源码 + skills + 锁定的依赖清单，
+# 构建时由 openHarness/scripts/build-runtime.sh 或 npm ci 生成（镜像里也是这么装的）。
+node_modules/
+openHarness/.dsh/
+
 # ── 运行时产物（不是代码）──
 .plans/
 .run/
+# 另一份 worktree 自己那套本地栈的日志（run_local 的 LOG_DIR 指到这里）
+.run-wt/
 logs/
 *.log
 

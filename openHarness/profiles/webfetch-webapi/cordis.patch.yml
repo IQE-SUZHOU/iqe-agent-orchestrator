@@ -1,0 +1,289 @@
+# 最小化 profile：模型可见工具只保留 web_fetch（+ skill 工具，用于技能驱动网站功能）
+# 语法：`- id: <rowId>` 定位 bundle 已有行；`disabled: true` 关掉整行；`config` 整行替换。
+
+# ── 1. 模型：本机 Strata 本地模型（无密钥），关掉 deepseek 官方适配器 ──────
+- id: llm-deepseek
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: llm-pi-ai
+  config:
+    providers:
+      local-jsd-flash-next:
+        displayName: Qwen3.8 Flash Next IQ3 (本机 Strata)
+        api: openai-completions
+        # 地址由环境给：本机跑指宿主 Strata，容器里由清单指到集群内的推理服务。
+        # `!!js` 是 cordis 的 YAML 自定义标签（本文件下方 sandbox 也在用），加载时求值一次。
+        baseURL: !!js process.env.DSH_MODEL_BASE_URL || 'http://172.31.1.15:8091/v1'
+        headers:
+          Authorization: Bearer not-needed
+        models:
+          - id: qwen3.8-flash-next-iq3_xxs
+            name: Qwen3.8 Flash Next IQ3_XXS
+            contextWindow: 131072
+            maxTokens: 16384
+            input: [text]
+            reasoningEfforts: false
+      # ── IQE 模型网关这一路 ─────────────────────────────────────────────────
+      # 模型池、默认哪一份、api_key 全在 IQE 那边；DSH 这边只是「名字的目录」：
+      #   * iqe-active  永远存在，永远指向当前 active 那一份 —— 设置页换默认不用重启；
+      #   * 池内名字    由环境变量 DSH_IQE_MODELS（JSON 数组，元素 {id,name}）生成，
+      #                 聊天页才能点名用「设置 → 模型」里的某一份。
+      # 目录是启动期装配的，但**改动可以热生效**：providers 整段是 volatile
+      # （dsh-llm-pi-ai/lib/index.js:1051），那一行的值一变就重注册 provider + 重建目录，
+      # 不重启助手、不断在跑的会话（cordis-plugin-loader:393-425、dsh-llm-pi-ai:2628-2634）。
+      # 卡点在「怎么让这一行的值变」。四条路实测过，后三条断在同一处：
+      #   * 只改 env、只 touch 文件、只改注释：loader 不算这行变了（cordis-plugin-loader:376-383）。
+      #   * hmr 的文件监听：这棵精简树里起初缺依赖（@babel/helper-validator-identifier）import 失败；
+      #     补齐依赖后监听也没把改动送到这一行（手工改 home 层同样没触发重载）。
+      #   * ctx.settings.update、ctx.configEditor.edit、插件自己调 reconcileProfilePatches：都拒，
+      #     报同一句 `$.providers.local-jsd-flash-next.baseURL expected string but got [object Object]`
+      #     ——带 `!!js` 的行**不能被重新解析**，校验看到的是表达式节点而不是值。同一处失败在
+      #     volatile 通道里只 warn，于是看着就像「改了没反应」（cordis-plugin-loader:400-404）。
+      # 所以下面的 model-catalog-sync 不拿这份表达式去重解析：它轮询网关，用 Entry.evaluate 把 raw
+      # 里的 `!!js` 当场解成值，只换 providers.iqe-llm.models，再 row.update。清单照旧不进仓库。
+      # 效果：设置页新增或撤掉一份模型 → 一分钟内点名得上或点不动，不用重启助手
+      # （那一行是整行重新激活，落定要十几秒，期间请求可能短暂 500）。
+      # 设计：docs/design/llm-config-dsh-gateway.md；免重启换默认：scripts/test-llm-hotreload.sh；
+      # 免重启点名新模型：scripts/test-model-catalog-sync.sh。
+      # 下面这一段是「表达式」而不是列表：`!!js` 在每次 config 解析时求值（不是只求值一次），
+      # 缺省仍只有 iqe-active。路由级默认值补上每份模型共用的字段，清单里只需要 id。
+      iqe-llm:
+        displayName: IQE 已发布的 LLM 配置（模型网关）
+        api: openai-completions
+        baseURL: !!js process.env.IQE_GATEWAY_BASE || 'http://' + (process.env.IQE_ORCH_HOST || '127.0.0.1:8080') + '/api/llm/gateway/v1'
+        headers:
+          X-IQE-Client: dsh
+          # 这一路对 IQE 不需要凭据，但 openai-completions 这一层自己坚持要一个 key 或
+          # Authorization 头（没有就直接 "No API key for provider: iqe-llm"，助手回空话）。
+          # 写死一个自述值，比让 DSH 去配真凭据更诚实：网关侧本来也不看它。
+          Authorization: Bearer iqe-gateway
+        defaultContextWindow: 131072
+        defaultMaxTokens: 16384
+        defaultInput: [text]
+        models: !!js "(()=>{const d={contextWindow:131072,maxTokens:16384,input:['text'],reasoningEfforts:false};const def={id:'iqe-active',name:'IQE 默认那一份（active）',...d};try{const raw=(process.env.DSH_IQE_MODELS||'').trim();const list=raw?JSON.parse(raw):[];const out=(Array.isArray(list)?list:[]).filter(m=>m&&typeof m.id==='string'&&m.id).map(m=>({...d,id:m.id,name:typeof m.name==='string'&&m.name?m.name:m.id}));if(!out.some(m=>m.id==='iqe-active'))out.unshift(def);return out.length?out:[def]}catch{return[def]}})()"
+- id: agent-default-model
+  config:
+    # 一个旋钮决定用哪一路模型：本机那一路（默认）或 IQE 网关那一路（DSH_LLM_PROVIDER=iqe-llm）。
+    provider: !!js process.env.DSH_LLM_PROVIDER || 'local-jsd-flash-next'
+    model: !!js process.env.DSH_LLM_MODEL || 'qwen3.8-flash-next-iq3_xxs'
+
+# ── 1b. 模型目录同步：设置页新增/改名模型后，免重启就能点名 ──────────────
+# 见上面 iqe-llm 那段说明：它轮询网关拿当前模型池，把 raw 配置里的 `!!js` 用 Entry.evaluate
+# 当场解成值，只换 providers.iqe-llm.models，然后 row.update 那一行。它不往仓库里写清单，
+# 也不改 home 层（home 层放了这一行会让 configEditor 直接拒绝，dsh-config-editor:122）。
+# 顺带把新池写进当前进程的 env，这样上面那份表达式在下次解析（重启）时看到的也是同一份池。
+- insert:
+    - id: model-catalog-sync
+      name: './model-catalog-sync.mjs'
+      config:
+        # 网关地址留空 = 跟 iqe-llm 那一行同一口径从环境推（IQE_GATEWAY_BASE / IQE_ORCH_HOST）。
+        # 两处口径必须一致，否则「同步到的池」和「实际打的上游」会各自漂移。
+        gatewayBase: ''
+        everyMs: 15000
+        modelsEnv: DSH_IQE_MODELS
+        rowId: llm-pi-ai
+        providerKey: iqe-llm
+        alias: iqe-active
+        # 要不要把新池写进运行中的那一行（免重启点名）。false = 只同步 env，退回「发布新增模型要重启助手」。
+        applyModels: true
+
+# ── 2. 只开 web_fetch，关掉 web_search 与其 provider ─────────────────────
+# siteops：自定义抓取 provider —— 内网可达 / 可在 URL 里指定方法与请求体 / 凭据宿主侧注入
+- insert:
+    - id: siteops-fetch
+      name: './siteops-fetch.mjs'
+      config:
+        # 唯一可达的编排层地址。写成环境变量而不是常量：同一份 profile 要能在本机
+        # （127.0.0.1:8080）与集群（orchestrator:8080 / allinone:8080）之间复用，
+        # 而「允许哪些 host」是这条线最外面那道 fence，不能靠改文件来换环境。
+        allowHosts:
+          - !!js process.env.IQE_ORCH_HOST || '127.0.0.1:8080'
+        credentials: []
+        maxResponseBytes: 2000000
+        maxBodyChars: 120000
+        timeoutMs: 20000
+        # 问数：虚拟主机 http://db/ 。DSN 从环境进来，配置文件里只出现变量名——
+        # 配置是要进仓库的，而连接串里有口令。
+        dbHost: db
+        databases:
+          - alias: orch
+            kind: postgres
+            dsn: !!js process.env.IQE_PG_DSN || ''
+            readOnly: true
+            maxRows: 50
+
+# 写操作护栏（可选）：拦住非 GET 的 web_fetch。临时放行：export DSH_SITEOPS_ALLOW_WRITES=1
+    - id: siteops-write-guard
+      name: './write-guard.mjs'
+      config:
+        # 分档刻度是「改动能影响多远」，不是 HTTP 方法长什么样（理由见 write-guard.mjs 头部）。
+        # G1：允许写，但每次调用都在 stderr 留一行审计；技能要求先复述影响、等用户回「确认」。
+        allowWrites:
+          - { method: POST, path: '^/api/scan$', reason: '触发一轮巡检（可重复、无破坏）' }
+          - { method: POST, path: '^/api/report/daily$', reason: '生成当天日报' }
+          - { method: POST, path: '^/api/workflows/[a-z0-9_]+/run$', reason: '手动跑一条工作流' }
+          - { method: POST, path: '^/api/tasks/[^/]+/replay$', reason: '重放一条任务（gen+1）' }
+          - { method: POST, path: '^/api/inspections$', reason: '新建巡检计划' }
+          - { method: POST, path: '^/api/inspections/[^/]+/run$', reason: '让某个巡检计划立刻跑一轮' }
+          - { method: POST, path: '^/api/jenkins/envs/[^/]+/test$', reason: '对一个 Jenkins 环境做连通性测试' }
+          # 语义上是只读：它只回 ok/errors，不落库、不改配置（app.py:932-935 里只有一个 validate_content 调用）。
+          # 它必须出现在这一档，否则闸门按 HTTP 方法判就会拒它——被拒之后模型最容易去做的事是"试别的写法"。
+          - { method: POST, path: '^/api/agents/contracts/validate$', reason: '契约干跑校验：不落盘、不改配置' }
+        # G2：永不放行，逃生开关 DSH_SITEOPS_ALLOW_WRITES 也不给。
+        denyAlways:
+          - { method: PUT, path: '^/api/agents/contracts/', reason: '改 agent 运行时契约会影响后续所有任务' }
+          - { method: PUT, path: '^/api/workflows/drafts/', reason: '改编排草稿会改变后续计划形状' }
+          - { method: PUT, path: '^/api/bus/agents/', reason: '改总线边界配置' }
+          - { method: POST, path: '^/api/ops/inject$', reason: '往总线注入伪造消息' }
+          - { method: POST, path: '^/api/dev/agents/', reason: '手动投递自定义数据（演示口，不是生产动作）' }
+          - { method: PUT, path: '^/api/inspections/', reason: '改或启停巡检计划' }
+          - { method: DELETE, path: '.', reason: '任何删除都不由助手做' }
+        auditWrites: true
+
+- id: tool-web
+  config:
+    fetch: true
+    search: false
+    fetchTimeoutMs: 30000
+    fetchMaxOutputChars: 120000
+- id: web
+  config:
+    fetchProvider: siteops
+- id: web-search-deepseek
+  disabled: true
+
+# ── 3. 关掉其它所有工具行 ────────────────────────────────────────────────
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-todo
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: tool-ralph
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-subagent-list-agents
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: user-questions
+  disabled: true
+
+# ── 4. 关掉工具之外的子系统（降低装配面） ────────────────────────────────
+- id: subagent
+  disabled: true
+- id: subagent-spawn-in-process
+  disabled: true
+- id: subagent-fork-in-process
+  disabled: true
+- id: workflow-ptc
+  disabled: true
+- id: ptc-runtime
+  disabled: true
+- id: plan-mode
+  disabled: true
+- id: goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: commands
+  disabled: true
+- id: command-compact
+  disabled: true
+- id: command-feedback
+  disabled: true
+- id: jobs
+  disabled: true
+- id: mcp-resources
+  disabled: true
+- id: otel
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+
+# ── 5. 权限层：无文件/进程工具，沙箱收紧为只读、批准不再打扰 ──────────────
+- id: approval
+  config:
+    policy: never
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()
+- id: bash-sandbox
+  disabled: true
+- id: pwsh-sandbox
+  disabled: true
+- id: permission
+  disabled: true
+
+# ── 6. 技能根目录：驱动网站的 skill 放这里 ───────────────────────────────
+- id: skill-filesystem
+  config:
+    customSkillDirs:
+      # 技能根目录也走环境：本机 = 仓库里的 openHarness/skills，容器 = 镜像里的 /app/openHarness/skills
+      - !!js process.env.DSH_IQE_SKILLS || 'openHarness/skills'
+
+# ==== 服务档：给"别的应用的 Web 前端"用的 HTTP/WS API（无 web-app / 无 client-ui）====
+- insert:
+    - id: webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config:
+        # 默认只绑回环是有意的：本机跑时这个端口不该对内网敞开（它背后是工具闸门，不是鉴权）。
+        # 容器里不绑 0.0.0.0 就等于 Service 打不通，所以这里吃环境变量，而不是把 0.0.0.0 写进仓库。
+        host: !!js process.env.DSH_BIND_HOST || '127.0.0.1'
+        port: !!js Number(process.env.DSH_WEB_PORT || 3401)
+        # SSE 必须关压缩：gzip 中间件会缓冲，增量推不出去
+        compression: none
+
+    - id: web-integration
+      name: './web-integration.mjs'
+      config:
+        # token 从环境进来（K8s Secret → env）。空数组 = 只允许 loopback 且免鉴权，
+        # 那是本机开发档；容器里必须给值，否则助手端口对内网完全敞开。
+        tokens: !!js (process.env.DSH_TOKEN || '').split(',')
+        # 跨源白名单留空：浏览器不直连助手，它走编排层同源的 POST /api/chat。
+        # 这一路因此不需要 CORS，也不需要给前端任何长期凭据。
+        allowOrigins: []
+        # 一个旋钮决定用哪一路模型：本机那一路（默认）或 IQE 网关那一路（DSH_LLM_PROVIDER=iqe-llm）。
+        provider: !!js process.env.DSH_LLM_PROVIDER || 'local-jsd-flash-next'
+        model: !!js process.env.DSH_LLM_MODEL || 'qwen3.8-flash-next-iq3_xxs'
+        workspaceRoot: !!js process.env.DSH_WORKSPACE || 'openHarness'
+        # 一轮最多等多久。为什么从 300 秒提到 15 分钟：本机引擎实测约 17 token/s，一轮正经的
+        # 长活（工具调用 + 长回答）就是会越过 5 分钟，之前是被计时器当场砍断。安全性不靠这根
+        # 线了——到点会 cancel 这一轮、槽当场还回来（见 web-integration.mjs 的 runTurn）。
+        # 临时调不用改文件：export DSH_MAX_WAIT_MS=600000
+        maxWaitMs: !!js Number(process.env.DSH_MAX_WAIT_MS || 900000)
+        # 单路：本机推理引擎只有一个推理槽，并发第二轮只会互相拖慢并撞超时。
+        maxConcurrent: !!js Number(process.env.DSH_MAX_CONCURRENT || 1)
+        servedModels:
+          - dsh-orch-assistant
+        # SSE 心跳：链路上多了一跳转发，心跳行让「还在跑」与「已经死了」可分辨
+        heartbeatMs: 5000
+        # 这一代形态里浏览器不直连助手，WS 口不开（少一个面）
+        enableWs: false
+
+# hmr 在这个 profile 里的作用**不是**「前端热更新」，而是它监听 cordis.patch.yml
+# （dsh-hmr/lib/index.js:339-376：watch 的是 profile 层与 home 层两份 patch）。
+# 这里原来写的是 `disabled: true` + 「服务态不需要前端热更新」——把两件事当成一件事，
+# 代价是「设置页新增/改名模型必须重启助手」，而且没有任何报错。现在交回 base 缺省
+# （带 --profile 就启用），额外的前端 watcher 由 base 的 config.root 控制，缺省空列表。
+# 但要如实讲：本机这棵精简树里 hmr 一开始 import 就失败（缺 @babel/helper-validator-identifier，
+# @babel/code-frame 的依赖，已补进 runtime/node_modules），补齐后它监听的 patch 改动也没送到
+# llm-pi-ai 那一行（实测：手工往 home 层那一行加一个模型名，9 秒后点名仍是本地 no configured model）。
+# 所以 model-catalog-sync 不依赖它，走 ctx.settings 那条必定 reconcile 的路。

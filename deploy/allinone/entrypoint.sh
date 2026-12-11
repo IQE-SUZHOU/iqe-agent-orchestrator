@@ -86,6 +86,9 @@ if ! runuser -u postgres -- psql -tAc "select 1 from pg_database where datname='
   runuser -u postgres -- createdb ci_triage
 fi
 export PG_DSN="${PG_DSN:-postgresql://postgres:${CI_DEMO_PASS}@127.0.0.1:5432/ci_triage}"
+# LLM 配置兜底拉取地址（GET /api/llm/config 永远返回最新发布代；总线推送之外的第二条腿）。
+# 容器内同主机：默认指向编排层自己的 HTTP 口；外部 agent 部署时自行覆盖。
+export ORCH_API_URL="${ORCH_API_URL:-http://127.0.0.1:${HTTP_PORT}}"
 
 # ------------------------------------------------------------------ 2) RabbitMQ
 # MQ 数据目录同样要处理属主（emptyDir / PVC 挂进来属主都是 root，rabbitmq 用户建不出
@@ -135,20 +138,32 @@ log "management API 已就绪（HTTP ${MGMT_CODE}）"
 # 配好了就跳过；harden_mq 仍每次都跑（它本来就幂等，且镜像升级新增的
 # ci_integration 账号要靠它在老卷上补出来）。
 # 除了 vhost 和 ci_orch，还要确认 per-mode 账号在：卷从拆分前复用过来时，
-# ci_orch 与 27 条队列看着都在，但 ci_agent_<stage>_<mode> 一个都没有，
+# ci_orch 与 39 条队列看着都在，但 ci_agent_<stage>_<mode> 一个都没有，
 # agent 起来第一步 passive 声明就 403，现象是「容器起来了、日志里全是 ACCESS_REFUSED」。
+# 还要确认 ci_orch 的 write 权限里有 ci.cfg：配置推送（LLM 配置世代）上线前的老卷
+# 没有这一条，编排层重启后 declare_topology 建新队列/绑定会被 ACCESS_REFUSED ——
+# 与其让它 CrashLoop，不如判定「没配好」，走下面的自愈分支重跑 setup_broker。
 broker_provisioned() {
   runuser -u rabbitmq -- rabbitmqctl list_vhosts -q 2>/dev/null | grep -qx "$VHOST" \
     && runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
        | awk '{print $1}' | grep -qx ci_orch \
     && runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
-       | awk '{print $1}' | grep -qx ci_agent_monitor_scan
+       | awk '{print $1}' | grep -qx ci_agent_monitor_scan \
+    && runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
+       | awk '$1 == "ci_orch"' | grep -q cfg
 }
 
 if broker_provisioned; then
   log "vhost ${VHOST} 与账号已存在（卷复用），跳过 setup_broker"
 else
-  log "创建 vhost ${VHOST} 与 $((1 + ${#MODES[@]})) 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
+  # 自愈分支：老卷上 guest 已被 harden_mq 随机掉口令（原地重启场景），而 setup_broker
+  # 要登管理台。rabbitmqctl 走 erlang cookie 不受口令影响，先把 guest 恢复成
+  # guest/guest + administrator，跑完 setup_broker 后 harden_mq（每次都跑）会再废掉它。
+  if runuser -u rabbitmq -- rabbitmqctl -q list_users 2>/dev/null | awk '{print $1}' | grep -qx guest; then
+    runuser -u rabbitmq -- rabbitmqctl change_password guest guest >/dev/null 2>&1 || true
+    runuser -u rabbitmq -- rabbitmqctl set_user_tags guest administrator >/dev/null 2>&1 || true
+  fi
+  log "创建/补齐 vhost ${VHOST} 与 $((1 + ${#MODES[@]})) 个账号（星型权限：只有 ci_orch 能写 ci.cmd 与 ci.cfg）"
   runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
     --mgmt "http://127.0.0.1:${MGMT_PORT}" --admin-user guest --admin-pass guest \
     --vhost "$VHOST" --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \

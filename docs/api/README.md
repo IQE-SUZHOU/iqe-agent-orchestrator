@@ -110,7 +110,7 @@
 
 ---
 
-## 2. 端点索引（64 个）
+## 2. 端点索引（82 个）
 
 > **taskid 换代（目标 `v2.0.0`）**：任务台账只有一级，`/api/cases*` 与 `/api/subtasks*` 这两族路径都已下线（已废弃）
 > （前者是 004 之前的历史名，后者是 004~007 之间的历史名），现名一律是 `/api/tasks/{task_id}/…`。
@@ -126,73 +126,84 @@
 | 2 | GET | `/readyz` | 依赖就绪（探针用） | ✅ :54 | `v1.0.0` |
 | 3 | GET | `/metrics` | Prometheus 文本 | — | `v1.0.0` |
 | 4 | GET | `/api/counters` | 同上，给页面用 | ✅ :55 | `v1.0.0` |
-| 5 | GET | `/api/config` | 开关快照 + 节点世代 + 构建指纹（版本 / 构建号） | ✅ :224 | `v1.0.0` |
-| 6 | POST | `/api/scan` | 触发一轮巡检（下发 monitor，派生 task） | ✅ :75 | `v1.0.0` |
+| 5 | GET | `/api/config` | 开关快照 + 节点世代 + 构建指纹（版本 / 构建号） | ✅ :226 | `v1.0.0` |
+| 6 | POST | `/api/scan` | 触发一轮巡检（下发 monitor，派生 task） | ✅ :74 | `v1.0.0` |
 | 7 | GET | `/api/scans` | 扫描历史 | ✅ :67 | `v1.0.0` |
 | 8 | GET | `/api/scenarios` | 可用 mock 场景清单 | ✅ :57 | `v1.0.0` |
-| 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :121 | `v1.0.0` |
-| 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :227 | `v1.0.0` |
-| 11 | GET | `/api/tasks` | task 台账（过滤） | ✅ :131 | `v1.0.0` 起（`v2.0.0` 改名，旧名 `/api/cases` 已废弃） |
-| 12 | GET | `/api/tasks/{task_id}` | 单条 task（行 + plan/trace/evidence） | ✅ :141 | `v1.0.0` 起（`v2.0.0` 改名） |
-| 13 | GET | `/api/tasks/{task_id}/detail` | 详情页一次取齐（11 段） | ✅ :144 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 9 | POST | `/api/report/daily` | 触发日报生成 | ✅ :123 | `v1.0.0` |
+| 10 | GET | `/api/daily-report` | 读某天日报 | ✅ :229 | `v1.0.0` |
+| 11 | GET | `/api/tasks` | task 台账（过滤） | ✅ :133 | `v1.0.0` 起（`v2.0.0` 改名，旧名 `/api/cases` 已废弃） |
+| 12 | GET | `/api/tasks/{task_id}` | 单条 task（行 + plan/trace/evidence） | ✅ :143 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 13 | GET | `/api/tasks/{task_id}/detail` | 详情页一次取齐（11 段） | ✅ :146 | `v1.0.0` 起（`v2.0.0` 改名） |
 | 14 | GET | `/api/tasks/{task_id}/trace` | 只要执行轨迹 | — | `v1.0.0` 起（`v2.0.0` 改名） |
 | 15 | GET | `/api/tasks/{task_id}/plan` | 只要封存计划 | — | `v1.0.0` 起（`v2.0.0` 改名） |
-| 16 | GET | `/api/tasks/{task_id}/plan.yaml` | 计划原文 YAML | ✅ :156 | `v1.0.0` 起（`v2.0.0` 改名） |
+| 16 | GET | `/api/tasks/{task_id}/plan.yaml` | 计划原文 YAML | ✅ :158 | `v1.0.0` 起（`v2.0.0` 改名） |
 | 17 | GET | `/api/tasks/{task_id}/evidence` | 只要证据 | — | `v1.0.0` 起（`v2.0.0` 改名） |
-| 18 | POST | `/api/tasks/{task_id}/replay` | 重跑一代（gen+1）；`mode=from_checkpoint` 时间旅行重放 / `golden_dataset` 422 | ✅ :153 | `v1.0.0` 起（`v2.0.0` 改名；三态扩展 `v1.4.0`） |
-| 19 | GET | `/api/plans` | 计划列表 | ✅ :158 | `v1.0.0` |
-| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :165 | `v1.0.0` |
+| 18 | POST | `/api/tasks/{task_id}/replay` | 重跑一代（gen+1）；`mode=from_checkpoint` 时间旅行重放 / `golden_dataset` 422 | ✅ :155-157 | `v1.0.0` 起（`v2.0.0` 改名；三态扩展 `v1.4.0`） |
+| 19 | GET | `/api/plans` | 计划列表 | ✅ :160 | `v1.0.0` |
+| 20 | GET | `/api/workflows` | 工作流注册表 + mode 规则 | ✅ :167 | `v1.0.0` |
 | 21 | GET | `/api/stats` | 8 组分组统计 | ✅ :59 | `v1.0.0` |
 | 22 | GET | `/api/totals` | 首页 5 个 KPI | ✅ :58 | `v1.0.0` |
-| 23 | GET | `/api/dlq` | 死信队列 | ✅ :221 | `v1.0.0` |
-| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | ✅ :231 | `v1.0.0` |
-| 25 | GET | `/api/agents/contracts` | 12 个 agent 默认字段 + demos 样例 | ✅ :168 | `v1.1.0` |
-| 26 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向的契约 | ✅ :176 | `v1.1.0` |
-| 27 | POST | `/api/agents/contracts/validate` | 契约字段校验（不落库） | ✅ :184 | `v1.1.0` |
-| 28 | GET | `/api/workflows/modes` | 画布 palette + 内置默认流程 | ✅ :190 | `v1.1.0` |
-| 29 | GET | `/api/workflows/drafts/{key}` | 读编排草稿（`default` 只读） | ✅ :193-196 | `v1.1.0` |
-| 30 | PUT | `/api/workflows/drafts/{key}` | 保存编排草稿 | ✅ :193-196 | `v1.1.0` |
-| 31 | GET | `/api/inspections` | 巡检计划列表 + 策略清单 | ✅ :78-80 | `v1.2.0` |
-| 32 | POST | `/api/inspections` | 建巡检计划（201） | ✅ :78-80 | `v1.2.0` |
-| 33 | PUT | `/api/inspections/{plan_id}` | 改计划 / 启停 | ✅ :82-87 | `v1.2.0` |
-| 34 | DELETE | `/api/inspections/{plan_id}` | 删计划 | ✅ :82-87 | `v1.2.0` |
-| 35 | POST | `/api/inspections/{plan_id}/run` | 人工立刻跑一轮 | ✅ :91 | `v1.2.0` |
-| 36 | GET | `/api/inspections/{plan_id}/execs` | 某计划的执行台账 | ✅ :96 | `v1.2.0` |
-| 37 | GET | `/api/inspection-executions` | 跨计划的执行台账 | ✅ :99 | `v1.2.0` |
-| 38 | GET | `/api/jenkins/status` | Jenkins 配了没 / 连得上没 | ✅ :100 | `v1.2.0` |
-| 39 | GET | `/api/jenkins/pipelines` | 建计划时选的 pipeline | ✅ :103 | `v1.2.0` |
-| 67 | GET | `/api/jenkins/envs` | 巡检环境清单（三层第一层，路由在 jenkins_env_api.py，include_router 挂载） | ✅ :106 | `v1.4.0` |
-| 68 | POST | `/api/jenkins/envs` | 新建巡检环境（201） | ✅ :108 | `v1.4.0` |
-| 69 | PUT | `/api/jenkins/envs/{env_id}` | 更新巡检环境 | ✅ :110 | `v1.4.0` |
-| 70 | DELETE | `/api/jenkins/envs/{env_id}` | 删除巡检环境 | ✅ :115 | `v1.4.0` |
-| 71 | POST | `/api/jenkins/envs/{env_id}/test` | 环境连通性测试：拉 job 树数 job（新建环境子表单实时用） | ✅ :118 | `v1.4.0` |
-| 40 | POST | `/api/dev/agents/{stage}/send` | 「点我试试」投一条自定义数据 | ✅ :240 | `v1.2.0` |
-| 41 | GET | `/api/bus/topology` | 交换机 / 12 条边界 / 死信现值 | ✅ :249 | `v1.2.0` |
-| 42 | PUT | `/api/bus/agents/{key}` | 下发某条边界的队列配置 | ✅ :257 | `v1.2.0` |
-| 43 | GET | `/api/bus/queues` | broker 队列堆积现值 | ✅ :265 | `v1.2.0` |
+| 23 | GET | `/api/dlq` | 死信队列 | ✅ :223 | `v1.0.0` |
+| 24 | POST | `/api/ops/inject` | 故障注入（幂等/DLQ 演示） | ✅ :233 | `v1.0.0` |
+| 25 | GET | `/api/agents/contracts` | 12 个 agent 默认字段 + demos 样例 | ✅ :170 | `v1.1.0` |
+| 26 | PUT | `/api/agents/contracts/{mode_key}/{direction}` | 保存某 mode 某方向的契约 | ✅ :178 | `v1.1.0` |
+| 27 | POST | `/api/agents/contracts/validate` | 契约字段校验（不落库） | ✅ :186 | `v1.1.0` |
+| 28 | GET | `/api/workflows/modes` | 画布 palette + 内置默认流程 | ✅ :192 | `v1.1.0` |
+| 29 | GET | `/api/workflows/drafts/{key}` | 读编排草稿（`default` 只读） | ✅ :195, :195 | `v1.1.0` |
+| 30 | PUT | `/api/workflows/drafts/{key}` | 保存编排草稿 | ✅ :195, :195 | `v1.1.0` |
+| 31 | GET | `/api/inspections` | 巡检计划列表 + 策略清单 | ✅ :77, :79 | `v1.2.0` |
+| 32 | POST | `/api/inspections` | 建巡检计划（201） | ✅ :77, :79 | `v1.2.0` |
+| 33 | PUT | `/api/inspections/{plan_id}` | 改计划 / 启停 | ✅ :81, :86 | `v1.2.0` |
+| 34 | DELETE | `/api/inspections/{plan_id}` | 删计划 | ✅ :81, :86 | `v1.2.0` |
+| 35 | POST | `/api/inspections/{plan_id}/run` | 人工立刻跑一轮 | ✅ :90 | `v1.2.0` |
+| 36 | GET | `/api/inspections/{plan_id}/execs` | 某计划的执行台账 | ✅ :95 | `v1.2.0` |
+| 37 | GET | `/api/inspection-executions` | 跨计划的执行台账 | ✅ :98 | `v1.2.0` |
+| 38 | GET | `/api/jenkins/status` | Jenkins 配了没 / 连得上没 | ✅ :99 | `v1.2.0` |
+| 39 | GET | `/api/jenkins/pipelines` | 建计划时选的 pipeline | ✅ :102 | `v1.2.0` |
+| 40 | POST | `/api/dev/agents/{stage}/send` | 「点我试试」投一条自定义数据 | ✅ :242 | `v1.2.0` |
+| 41 | GET | `/api/bus/topology` | 交换机 / 12 条边界 / 死信现值 | ✅ :251 | `v1.2.0` |
+| 42 | PUT | `/api/bus/agents/{key}` | 下发某条边界的队列配置 | ✅ :259 | `v1.2.0` |
+| 43 | GET | `/api/bus/queues` | broker 队列堆积现值 | ✅ :266 | `v1.2.0` |
 | 44 | GET | `/api/bus/queues/{queue}/peek` | 队列里最近几条命令（内存摘要） | ✅ :271 | `v1.2.0` |
 | 45 | GET | `/api/bus/changes` | 总线配置变更审计 | ✅ :277 | `v1.2.0` |
 | 46 | GET | `/api/bigscreen/snapshot` | 大屏一帧全量快照 | ✅ :65 | `v1.2.0` |
-| 47 | GET | `/api/dispatches` | 下发批次台账（一次 monitor 触发派生了哪些 task） | ✅ :146 | `v2.0.0` |
-| 48 | GET | `/api/trigger/{rand16}` | 只记得 taskid 最后 16 位时的反查 | ✅ :149 | `v2.0.0` |
-| 49 | GET | `/api/scans/{scan_id}` | 单轮巡检详情（scan 行 + 它的下发批次 + 这批 task） | ✅ :151 | `v2.0.0` |
-| 50 | POST | `/api/workflows/drafts/{key}/publish` | 草稿发布为新版本并立即接管执行（422 逐条违规） | ✅ :203 | `v1.3.0` |
-| 51 | GET | `/api/workflows/versions` | 画布版本列表（新→旧，含 active 标记） | ✅ :207 | `v1.3.0` |
-| 52 | POST | `/api/workflows/versions/{version}/activate` | 回滚/切换生效版本（404=不存在） | ✅ :209 | `v1.3.0` |
-| 53 | POST | `/api/workflows/deactivate` | 撤下画布接管，新任务回落内置链路 | ✅ :214 | `v1.3.0` |
-| 54 | GET | `/api/workflows/active` | 当前接管状态与生效版本（WorkflowPage 徽标/大屏共用） | ✅ :219 | `v1.3.0` |
-| 55 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
-| 56 | POST | `/api/review-breakpoints` | 给运行中任务的某一步设一次性断点（201） | ✅ :283-285 | `v1.4.0` |
-| 57 | GET | `/api/review-breakpoints` | 查断点清单（可按 task_id 过滤） | ✅ :283-285 | `v1.4.0` |
-| 58 | DELETE | `/api/review-breakpoints/{task_id}/{step_id}` | 拆断点（404=不存在） | ✅ :291 | `v1.4.0` |
-| 59 | GET | `/api/review-pauses` | 查暂停台账（可按 status/limit 过滤，含 agent_output） | ✅ :295 | `v1.4.0` |
-| 60 | POST | `/api/review-pauses/{pause_id}/resume` | 人工决定：confirm / override / reject（202=已接受，非已跑完） | ✅ :317 | `v1.4.0` |
-| 61 | GET | `/api/tasks/{task_id}/checkpoints` | 状态快照链（get_state_history，`?gen=&limit=`，最新在前） | — | `v1.4.0` |
-| 62 | GET | `/api/tasks/{task_id}/checkpoints/{checkpoint_id}` | 时间旅行查看任意快照（get_state with checkpoint_id） | — | `v1.4.0` |
-| 63 | GET | `/api/review-pauses/{pause_id}` | 待裁决卡片完整上下文（pause + task + interrupt + 节点声明 + 断点来源） | — | `v1.4.0` |
-| 64 | GET | `/api/tasks/{task_id}/pauses` | 暂停台账 × checkpoint 交叉视图（每次暂停的 checkpoint_id 与决定） | ✅ :301 | `v1.4.0` |
-| 65 | GET | `/api/review-pauses/stats` | 效能口径（doc 16 §5.3）：响应时延 P50/P90 + 恢复扫描累计 + 命中率（N5 软删审计后接真值，全新库为 null） | ✅ :306 | `v1.4.0` |
-| 66 | GET | `/api/review-pauses/counts` | 按 task 聚合暂停台账（waiting/done/latest，latest 倒序）：任务下拉「暂停×N」徽标数据源 | ✅ :304 | `v1.4.0` |
+| 47 | GET | `/api/dispatches` | 下发批次台账（一次 monitor 触发派生了哪些 task） | ✅ :148 | `v2.0.0` |
+| 48 | GET | `/api/trigger/{rand16}` | 只记得 taskid 最后 16 位时的反查 | ✅ :151 | `v2.0.0` |
+| 49 | GET | `/api/scans/{scan_id}` | 单轮巡检详情（scan 行 + 它的下发批次 + 这批 task） | ✅ :153 | `v2.0.0` |
+| 50 | POST | `/api/workflows/drafts/{key}/publish` | 草稿发布为新版本并立即接管执行（422 逐条违规） | ✅ :205 | `v1.3.0` |
+| 51 | GET | `/api/workflows/versions` | 画布版本列表（新→旧，含 active 标记） | ✅ :209 | `v1.3.0` |
+| 52 | POST | `/api/workflows/versions/{version}/activate` | 回滚/切换生效版本（404=不存在） | ✅ :211 | `v1.3.0` |
+| 53 | POST | `/api/workflows/deactivate` | 撤下画布接管，新任务回落内置链路 | ✅ :216 | `v1.3.0` |
+| 54 | GET | `/api/workflows/active` | 当前接管状态与生效版本（WorkflowPage 徽标/大屏共用） | ✅ :221 | `v1.3.0` |
+| 55 | GET | `/api/jenkins/envs` | Jenkins 环境清单（巡检三层第一层） | ✅ :108 | `v1.4.0` |
+| 56 | POST | `/api/jenkins/envs` | 建 Jenkins 环境（同名 409） | ✅ :108 | `v1.4.0` |
+| 57 | PUT | `/api/jenkins/envs/{env_id}` | 改环境（token 留空 = 不换） | ✅ :112 | `v1.4.0` |
+| 58 | DELETE | `/api/jenkins/envs/{env_id}` | 删环境（仍被计划引用 → 409） | ✅ :112 | `v1.4.0` |
+| 59 | POST | `/api/jenkins/envs/{env_id}/test` | 连通性测试（连不上也 200，ok:false） | ✅ :120 | `v1.4.0` |
+| 60 | GET | `/api/jenkins/builds` | triager 刷新构建号（手填 job 地址 → 最近构建倒序；连不上也 200，ok:false） | ✅ :105 | `v1.4.0` |
+| 61 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
+| 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:276 | 未发布 |
+| 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:96 | 未发布 |
+| 64 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | ✅ client.ts:281 | 🆕 `v1.2.0` |
+| 65 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | ✅ :323 | 🆕 `v1.2.0` |
+| 66 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | ✅ :329-331 | 🆕 `v1.2.0` |
+| 67 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | ✅ :332-335 | 🆕 `v1.2.0` |
+| 68 | POST | `/api/llm/gateway/v1/chat/completions` | LLM 模型网关：按当前那一代路由一次补全（OpenAI 兼容；DSH 的 provider 指这儿） | — | 🆕 未发布 |
+| 69 | GET | `/api/llm/gateway/v1/models` | 网关可见的模型名：固定 `iqe-active` ＋ 模型池里的名字（`owned_by` 带世代号） | — | 🆕 未发布 |
+| 70 | GET | `/api/llm/gateway/status` | 网关自述：挂在哪一代、池里有几份、默认是哪份、谁在用 | ✅ :339 | 🆕 未发布 |
+| 71 | POST | `/api/llm/config/probe` | 连通性探针：核对上游到底服务哪些 model 名 ＋ 真跑一小口（探的是这份草稿，只读） | ✅ :327-330 | 🆕 未发布 |
+| 72 | POST | `/api/review-breakpoints` | 给运行中任务的某一步设一次性断点（201） | ✅ :283-285 | `v1.4.0` |
+| 73 | GET | `/api/review-breakpoints` | 查断点清单（可按 task_id 过滤） | ✅ :283-285 | `v1.4.0` |
+| 74 | DELETE | `/api/review-breakpoints/{task_id}/{step_id}` | 拆断点（404=不存在） | ✅ :291 | `v1.4.0` |
+| 75 | GET | `/api/review-pauses` | 查暂停台账（可按 status/limit 过滤，含 agent_output） | ✅ :295 | `v1.4.0` |
+| 76 | POST | `/api/review-pauses/{pause_id}/resume` | 人工决定：confirm / override / reject（202=已接受，非已跑完） | ✅ :317 | `v1.4.0` |
+| 77 | GET | `/api/tasks/{task_id}/checkpoints` | 状态快照链（get_state_history，`?gen=&limit=`，最新在前） | — | `v1.4.0` |
+| 78 | GET | `/api/tasks/{task_id}/checkpoints/{checkpoint_id}` | 时间旅行查看任意快照（get_state with checkpoint_id） | — | `v1.4.0` |
+| 79 | GET | `/api/review-pauses/{pause_id}` | 待裁决卡片完整上下文（pause + task + interrupt + 节点声明 + 断点来源） | — | `v1.4.0` |
+| 80 | GET | `/api/tasks/{task_id}/pauses` | 暂停台账 × checkpoint 交叉视图（每次暂停的 checkpoint_id 与决定） | ✅ :301 | `v1.4.0` |
+| 81 | GET | `/api/review-pauses/stats` | 效能口径（doc 16 §5.3）：响应时延 P50/P90 + 恢复扫描累计 + 命中率（N5 软删审计后接真值，全新库为 null） | ✅ :306 | `v1.4.0` |
+| 82 | GET | `/api/review-pauses/counts` | 按 task 聚合暂停台账（waiting/done/latest，latest 倒序）：任务下拉「暂停×N」徽标数据源 | ✅ :304 | `v1.4.0` |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -294,11 +305,13 @@
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `scenario` | string\|null | `null` | mock 场景名，见 `/api/scenarios`；`null` = `default` |
-| `lookback` | string | `"24h"` | 透传给 Monitor，后端不解析 |
-| `jobs_filter` | string[]\|null | `null` | 透传 |
-| `pipelines` | list[{name,url?}]\|null | `null` | 手填要巡检的 Jenkins pipeline（名字或完整 URL，**后端不校验合法性**）；与 `GET /api/jenkins/pipelines` 走同一套编排逻辑 |
+| `scenario` | string\|null | `null` | 场景标记（记进 scan 行做溯源，不再是夹具开关——mock 兜底已作废） |
+| `lookback` | string | `"24h"` | 回看窗口，随条目下发给 Monitor |
+| `pipelines` | list[{url, build?, env_id?}] | 必填 | 统一下发条目：`url` = Jenkins job 基址（http(s) 绝对地址 ≤512，自动补尾 `/`）；扫描条目**不带 build**；`env_id` 有则下发时注入该环境凭据 |
 | `wait` | bool | `true` | ⚠️ 默认同步等 task 跑完；UI 想立刻返回要显式传 `false` |
+
+> ⚠️ **形状收紧（本次统一改造）**：`jobs_filter` 已删除；`pipelines` 为空/缺失 → **422**（巡检要有明确对象）；
+> 条目不是对象、缺 `url`、或带 `build`（那是 watch 条目，只能走计划）→ **422** 中文 detail 点名，不静默兜底。
 
 成功（`status="done"`）：
 
@@ -345,7 +358,8 @@ Monitor 失败（**HTTP 200，不是 4xx**）：
 
 `since v1.0.0` · 前端在用：[client.ts:52](../../web-ui/src/api/client.ts#L52)
 
-给「触发扫描」面板下拉用。
+给「触发扫描」面板下拉用。注意：统一改造后 `POST /api/scan` 的 `scenario` 只是**溯源标记**（记进 scan 行，
+或作为 agent 侧 `scenario_hint` 的剧本线索），**不再是编排层的数据源开关**——巡检/扫描链路只读 Jenkins 真值。
 
 ```jsonc
 {"feed_scenarios":["aborted_infra"],
@@ -962,24 +976,33 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | 到期判定 | `enabled = true` **且** `next_run_at <= now()`；`enabled=false` 时 `next_run_at` 恒为 `null` |
 | 调度循环 | `INSPECTION_TICK_S` 秒一轮（实测环境 15），一轮最多 `INSPECTION_MAX_PER_TICK` 条（实测 5） |
 | 上一轮还没回来 | 该计划本 tick 跳过，`next_run_at` 往后推 120 秒（`inspection_skipped_overlap`），不堆命令 |
-| Jenkins 地址 | 环境变量 `JENKINS_URL`；没配就跑夹具（mock），且**计划类巡检会明确 blocked**，不会拿夹具冒充真实结果 |
+| Jenkins 地址与凭据 | 条目自带 `url`（必填，构建地址就是 `{url}{build}/`）；`env_id` 有 → 编排层下发时从 `jenkins_envs` 现取凭据注入命令（计划不存 token）；没有 → agent 用它自己的全局配置。夹具兜底已作废，读不到就 blocked |
+| 盯构建（watch）会话 | `inspection_plans.watch_state` jsonb：`{build, round, session, started_at, dispatch_task_id}`；重启续盯，收口（跑完/超时/改目标）清回 `null` |
 
 ### 10.1 计划对象（下面所有计划接口的返回体都是它）
 
 ```jsonc
-{"plan_id":"01M8RY9MM9PYK5SHCCST8S95BV","name":"文档示例-临时",
- "pipelines":["iqe-agent-orchestrator_build-image"],
- "strategy":"interval","params":{"interval_s":3600},"strategy_text":"每 1 小时一轮",
- "lookback":"168h","scenario":null,"enabled":false,
- "next_run_at":null,"last_run_at":null,"last_scan_id":null,"last_error":null,
- "run_count":0,"created_at":"2026-12-01T13:56:49.417626+00:00"}
+{"plan_id":"01M8RY9MM9PYK5SHCCST8S95BV","name":"盯 trigger #2312",
+ "pipelines":[{"url":"http://172.31.0.3:30080/job/Orchestrator_debugging/job/trigger/","build":2312,"env_id":"01M8JENKENV0000000000000AA"}],
+ "strategy":"interval","params":{"interval_s":300},"strategy_text":"每 5 分钟一轮",
+ "lookback":"168h","scenario":null,"enabled":true,
+ "watched":true,
+ "watch_state":{"build":2312,"round":5,"session":"01M8WSSESSION0000000000BB",
+                "started_at":"2026-12-01T13:56:49.417626+00:00",
+                "dispatch_task_id":"task_2026120113564941762600000000ab12cd34ef56ab78"},
+ "next_run_at":"2026-12-01T14:01:49.417626+00:00","last_run_at":"2026-12-01T13:56:49.417626+00:00",
+ "last_scan_id":"01M8RY9MMCGK8A2G85HV31CQCV","last_error":null,
+ "run_count":5,"created_at":"2026-12-01T13:56:49.417626+00:00"}
 ```
 
 | 字段 | 说明 |
 |---|---|
+| `pipelines` | 条目 `{url, build?, env_id?}`（见 10.2）；`watch_signature`（url,build）变了 → `watch_state` 自动重置 |
+| `watched` | 计划里有 watch 条目（`build` 非空）为 `true` |
+| `watch_state` | 进行中的 watch 会话；没跑过 / 已收口 / 已自动停为 `null` |
 | `strategy_text` | 后端算好的人话（"每天 08:30（Asia/Shanghai）"），列表页直接用，别自己拼 |
 | `params` | 已补默认：`daily`/`cron`/`at` 一定带 `tz`（缺省取 `REPORT_TZ`） |
-| `next_run_at` | `null` = 不会自动跑（未启用 / `once`·`at` 已跑完 / 还没排上） |
+| `next_run_at` | `null` = 不会自动跑（未启用 / `once`·`at` 已跑完 / watch 已收口自动停 / 还没排上） |
 | `last_error` | 上一轮的失败原因（`{"code":…,"detail":…}`），正常为 `null` |
 | `run_count` | 含人工触发的累计轮次 |
 
@@ -996,7 +1019,13 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 - `params` 传了策略不认的键 → **422**（`策略 once 不接受 params 里的 ['cron']（可用：无）`）。
   这条是故意的：静默忽略等于"存下来了但不生效"，是最难查的一类坑。
 - `lookback` 形如 `15m` / `1h` / `24h` / `168h`（`^(\d{1,4})([smhd])$`），上限 **168 小时**——按秒换算后比较，所以 `8d` 也挡得住。
-- `pipelines` 1~20 条、单条 ≤128 字且不含换行；空白项会被去掉，去完为空照样 422。
+- `pipelines` 1~20 条，**只收对象** `{url, build?, env_id?}`：`url` 必填（http(s) 绝对地址 ≤512，自动补尾 `/`）；
+  `build` 正整数 = 盯这个构建、`"auto"` = 盯最新构建（下发前读 `{url}api/json?tree=lastBuild[number]` 定号，只读不触发）、缺省 = 窗口扫描。
+- **盯构建（watch）条目要单独成一条计划**（每计划最多 1 条，且不能与窗口扫描条目混排）。每轮下发一条 `watch{round}` 命令，
+  monitor 回执 `building`：`true` = 本轮 exec 记 done、按策略排下一轮继续；`false` = 收口停计划（`enabled=false`、`next_run_at=null`、
+  `watch_state=null`，可手动启用复活），且 `result ∈ FAILURE / ABORTED` 时把失败构建立案成一条 triage 任务（SUCCESS 只关计划）。
+  会话状态存 `inspection_plans.watch_state`，编排层重启续盯。
+- 所有策略的 `params` 额外接受 `max_watch_s`（watch 兜底秒数，默认 86400，范围 300 ~ 604800）：超过就 blocked(`watch_timeout`) 并停计划。
 
 422 的 `detail` 是**中文句子**（不是 FastAPI 默认的 `loc/msg/type` 数组），实测样本：
 
@@ -1007,7 +1036,12 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | `interval_s: 5` | `interval_s 要在 30 到 2592000 秒之间` |
 | `at` 给了过去的时刻 | `指定时刻 2020-01-01T08:00 已经过去或无法解析，请选一个未来时刻（要立刻巡检就用策略 once）` |
 | `cron` 段数不对 | `cron 需要 5 段（分 时 日 月 周），收到 4 段：'30 8 * *'` |
-| 选 21 条 pipeline | `一条计划最多 20 个 pipeline（Monitor 契约上限）` |
+| 选 21 条 pipeline | `一条计划最多 20 个条目（Monitor 契约上限）` |
+| pipeline 传旧字符串 | `pipeline 条目必须是对象 {url, build?, env_id?}（字符串旧形状已作废）：'os-build'` |
+| `url` 不带协议 | `url 必须是 http(s) 绝对地址：'172.31.0.3/job/x'` |
+| `build: 0` | `build 只能是正整数、"auto" 或不传：0` |
+| watch 与扫描混排 | `watch 条目（带 build）要单独成一条计划，不能和窗口扫描混排` |
+| `max_watch_s: 60` | `max_watch_s 要在 300 秒到 7 天之间` |
 | `lookback:"200h"` | `lookback 最多 168h（一周），收到 200h，再长请先改成按天巡检` |
 | `params.tz` 乱填 | `params.tz 不是可用的时区名：Mars/City（…）` |
 
@@ -1041,6 +1075,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 - 空 body / 全是未声明字段 → **422** `{"detail":"没有任何要改的字段"}`；不存在 → **404** `{"detail":"没有这条巡检计划：…"}`。
 - `strategy` / `params` / `enabled` 任一变了 → **重新排期**（否则"每 1 小时"改成"每天 09:30"之后旧时刻还会照老策略触发一次）；
   只改 `name` / `pipelines` / `lookback` 不动 `next_run_at`。
+- `pipelines` 改了 watch 签名（url、build，含 auto↔换号）→ `watch_state` 清回 `null`：新目标按新会话重新定号，不会拿着旧会话盯新目标。
 
 ```jsonc
 // PUT {"enabled":true,"strategy":"interval","params":{"interval_s":7200}} 之后
@@ -1062,6 +1097,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 - 查询参数 `wait`：`false`（默认）等这一**轮扫描**回来就返回；`true` 等这一轮开出来的**案件全部跑完**，慢但拿到的 `counts` 是终值。
 - **不挪**计划自己的 `next_run_at`（按点跑的是策略，不是这个按钮）；`run_count` 照加。
+- watch 计划点这个按钮 = 手动多复查一轮：`status:"watching"`（job 还在跑，下一轮已按策略排上）或 `done`（本轮收口，计划已自动停）。
 - 真实 Jenkins 一轮实测 **3.2 秒**（`lookback=168h`、1 条 pipeline）；`wait=true` 且案件多时会到几十秒，按钮要 disable。
 
 ```jsonc
@@ -1080,6 +1116,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | `tasks_created` | 真的开出来的 task 数（同一失败签名在窗口内只开一代，所以会小于 `promoted`）。旧文档里的 `cases_created` 已废弃 |
 | `errors_promoted` / `observed_only` | 其中 error 信号数 / 只记录不开案的 |
 | `plan_id` | 计划触发时带上（手动 `POST …/run` 也有） |
+| `round` / `build` / `building` / `result` | **watch 轮专属**：第几轮复查 / 盯的构建号（auto 已定号，另有 `build_resolved`）/ job 是否还在跑 / Jenkins 结果。`building=true` 表示这一轮没完，下一轮还会来 |
 
 - 拿不到 Jenkins 时 `status:"blocked"` + `error.code ∈ jenkins_not_configured / jenkins_auth / jenkins_not_found / jenkins_unreachable / jenkins_bad_response / jenkins_no_pipeline_readable`，
   HTTP **仍是 200**：前端必须判 `body.status`（呼应 §9 第 1 条）。blocked 不会打断调度循环。
@@ -1099,7 +1136,8 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 ```jsonc
 {"items":[{"exec_id":"01M8RY9MM…","plan_id":"01M8RY9MM…","scan_id":"01M8RY9MM…",
   "fire_reason":"manual",                     // schedule=到点自动 / manual=点了「立即执行」
-  "pipelines":["iqe-agent-orchestrator_build-image"],
+  "pipelines":[{"url":"http://172.31.0.3:30080/job/iqe-agent-orchestrator/job/build-image/","build":null}],
+  "watched":false,                            // true = 这一轮是盯构建（watch）复查
   "status":"done",                            // done / blocked / running（open 未 close）
   "counts":{"dispatches":1,"observed":9,"promoted":2,"suppressed":2,"tasks_created":7,
             "observed_only":5,"errors_promoted":2,"plan_id":"01M8RY9MM…"},
@@ -1140,23 +1178,42 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | `red` / `red_anime` | 最近一次失败 / 正在跑 |
 | `notbuilt` / `disabled` / `aborted` / `yellow` | 没构建过 / 已禁用 / 中止 / 不稳定（unstable） |
 
-### Jenkins 环境（巡检三层第一层，路由在 `jenkins_env_api.py`，`include_router` 挂载）
+### `GET /api/jenkins/builds`
 
-`since v1.4.0` · 前端在用：[client.ts:106-118](../../web-ui/src/api/client.ts#L106) → Agent settings/巡检的环境子表单
+`since v1.4.0` · 前端在用：[client.ts:105](../../web-ui/src/api/client.ts#L105) → ScansPage（triager 计划「刷新」按钮）
 
-环境 = 一组 Jenkins 地址 + 凭据（user/token 落库）。**token 永不回显**：所有响应只给
-`has_token`；更新时 `token` 留空/缺省 = 保留原值。`base_url` 拒绝内嵌凭据
-（`http://user:pass@host` 一律 422），凭据只走 user/token 字段。
+- `url` 必填：用户手填的 Jenkins **job 地址**，服务端自动补 `{job}/api/json` 拉构建列表。
+- `env_id` 可选：有 → 从 `jenkins_envs` 取凭据；没有 → 匿名（或全局 `JENKINS_USER/JENKINS_TOKEN`）。
+- `limit` 默认 50，服务端夹到 `1..200`；返回**倒序**（最新在前），页面默认填最新一个。
+- **地址填错 / 连不上也回 200**：`{"ok":false,"error":"人话原因","builds":[]}`，绝不对用户 URL 抛 4xx；
+  只有 `env_id` 不存在才 404。前端按 `ok` 分支。
 
-| 端点 | 成功 | 失败 |
+```jsonc
+{"ok":true,"url":"http://172.31.0.3:30080/job/Orchestrator_debugging/job/trigger/",
+ "builds":[{"number":10,"building":false,"result":"FAILURE"},
+           {"number":9,"building":true,"result":null}]}
+```
+
+### Jenkins 环境 CRUD（`/api/jenkins/envs`，巡检三层的第一层）
+
+`since v1.4.0` · 前端在用：[client.ts:108](../../web-ui/src/api/client.ts#L108) → ScansPage / SettingsDialog
+
+环境实体存 PG `jenkins_envs`（`{env_id,name,base_url,username,token}`）；**token 永不回显**，`has_token` 表示配没配。
+巡检计划条目只存 `env_id`，下发那一刻才从这里现取凭据注入命令。
+
+| 端点 | 语义 | 错误 |
 |---|---|---|
-| `GET /api/jenkins/envs` | 200 `{"items":[env]}` | — |
-| `POST /api/jenkins/envs` | 201 env | name 空 / base_url 非法 422；同名 409 |
-| `PUT /api/jenkins/envs/{env_id}` | 200 env（PUT 增量，只改出现的字段） | 不存在 404；同名 409；非法 422 |
-| `DELETE /api/jenkins/envs/{env_id}` | 200 `{"deleted"}` | 不存在 404；被巡检计划引用 409（回执列出引用计划） |
-| `POST /api/jenkins/envs/{env_id}/test` | 200 `{"ok":true,"jobs":N,"names":[…]}`（拉 job 树数 job，folder 展开两层） | 404；连不通/认证失败**仍 200** `{"ok":false,"jobs":0,"names":[],"error":"人话原因"}` |
+| `GET /api/jenkins/envs` | `{"items":[环境公开形状…]}` | — |
+| `POST /api/jenkins/envs` | 建环境（POST 全量），**201** + 公开形状 | 名字空 → 422；同名 → **409**；`base_url` 不合法 → 422 |
+| `PUT /api/jenkins/envs/{env_id}` | 改环境（只改传上来的字段；`token` 留空 = 保留原 token） | 404 不存在；重名 409；无变化直接回当前形状 |
+| `DELETE /api/jenkins/envs/{env_id}` | `{"deleted":env_id}` | 404；**仍被计划引用 → 409**（detail 点名计划，先改计划再删） |
+| `POST /api/jenkins/envs/{env_id}/test` | 连通性测试：拉一层 job 树 → `{ok,jobs,names,error}` | 404 不存在；**连不上也回 200**，`ok:false` + 人话 `error` |
 
-env 形状：`{"env_id","name","base_url","user","has_token","created_at","updated_at"}`。
+```jsonc
+// POST 请求体 / 返回的公开形状
+{"name":"内网 Jenkins","base_url":"http://172.31.0.3:30080","user":"jsd","token":"…（只进不出）"}
+→ {"env_id":"01M8…","name":"内网 Jenkins","base_url":"http://172.31.0.3:30080","user":"jsd","has_token":true}
+```
 
 ---
 
@@ -1343,7 +1400,7 @@ env 形状：`{"env_id","name","base_url","user","has_token","created_at","updat
 ```
 
 - `skip_validation=true` 跳过 advisory 对照（**不豁免硬类**），此时 `advisory_warnings` 恒为空。
-- 成功 **200**（实测 `monitor.scan`，走夹具：`payload` 没给非空 `jobs_filter`）：
+- 成功 **200**（实测 `monitor.scan`，`payload` 的 agent 区缺必填字段时不拦投）：
 
 ```jsonc
 {"task_id":"mock-01M8RYBG3X2G","idempotency_key":"mock-01M8RYBG3X2G:s1:1",
@@ -1601,6 +1658,232 @@ Query：`gen?`（选代，缺省取 `progress.gen`）、`limit`（默认 100，�
 
 无 404 分支；空台账回 `{"items": []}`。⚠️ 注册序在 `/api/review-pauses/{pause_id}` 之前，
 否则 "counts" 被当 pause_id 吞掉。
+## 13. 自然语言入口（聊天页）
+
+> 这一族接口的特殊之处：**它不是给页面取数据用的，它是把问题转给助手服务（DSH）**。
+> 页面依赖的其它接口都是「一问一答的 JSON」，这一族是**事件流**：一次 `POST` 里持续几十秒往外推帧。
+> 编排层在这里只做三件事：同源转发、服务端注入凭据、把助手的事件翻译成页面认识的帧。
+
+### `POST /api/chat`
+
+`未发布` · 前端在用：[chat.ts:276](../../web-ui/src/api/chat.ts#L276) → ChatPage
+
+**有副作用但不写业务数据**：它会在助手侧开/续一个会话（内存里的上下文，不落库），
+并允许助手去调本编排层的**只读**接口取数。它**不是第二条写数据的通道**：
+页面上任何「让助手去触发扫描 / 重放任务」都不经由本接口，那些动作仍走各自的原始终点。
+
+请求体（`subtask_id` 可选，其余必填，[chat_api.py](../../orchestrator/src/iqe_orchestrator/chat_api.py)）：
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `message` | string | 1–4000 字符 | 问题原文。超过 4000 直接 422（粘整页日志进聊天框会被助手读成看不懂的输入） |
+| `session_id` | string\|null | ≤64 | 页面侧会话 id；`null` = 让助手新建一个会话，新 id 在首帧 `meta` 里回来 |
+| `subtask_id` | string\|null | ≤64 | 会话绑定的任务 id（命名换代后的历史字段名，见 §5 与 [chat-contract.md](../../web-ui/docs/chat-contract.md)）。**只作为上下文拼进问题文本**，不校验、不据此改数据 |
+
+响应恒为 **200 + `text/event-stream`**，一帧一行 `data: <json>`，收尾 `data: [DONE]`：
+
+| 帧 | 载荷 | 页面必须处理？ | 说明 |
+|---|---|---|---|
+| `{"meta":{…}}` | `provider` / `model` / `new_session` / `session_id` | 否（不认识要忽略） | 首帧。`new_session=true` 表示助手侧上下文是新的（此前的结论只存在于页面自己的历史里） |
+| `{"text":"…"}` | 正文增量 | ✅ | 正文只从这里来 |
+| `{"reasoning":"…"}` | 思考增量 | 否 | 可选；默认不当正文渲染 |
+| `{"trace":{"kind":"tool","name":"web_fetch","at":<epoch秒>}}` | 助手调了一次外部工具 | 否 | 「会话轨迹」Tab 的数据源 |
+| `{"usage":{"input_tokens":…,"output_tokens":…,"total_tokens":…,"cached_tokens":…}}` | 本轮 token 用量 | 否 | 上游驼峰在这里换成下划线，**不给前端漏驼峰** |
+| `{"error":"…"}` | 一句可读的失败 | ✅ | 见下 |
+| `{"done":true}` + `data: [DONE]` | 收尾 | ✅ | 页面据此把「正在思考」落成完成态 |
+| `: ping`（注释行，不是帧） | —— 不承载数据 | 否 | 上游安静超过 `DSH_KEEPALIVE_S` 秒时补一行，让「还在等」与「断了」分得开。SSE 规范里注释行不是帧，`chat.ts` 只处理 `data:` 开头的行，天然被忽略 |
+
+**每一轮都留下一行完成日志**（`svc=orchestrator`，INFO）：`助手转发完成：会话=… 结果=… 用时=…s 数据帧=… 保活帧=… 首帧=…ms`。
+`结果` 取 `完成 / 上游报错 / 上游返回 4xx / 助手这一轮超时 / 助手不可达 / 转发异常 / 客户端先挂 / 未配置助手`。
+它守的是一个具体的排障现场：界面报「流中断：…」而服务端过去什么都不记——现在写着 `结果=客户端先挂` 就是断在浏览器/网络那一跳，写着 `助手不可达` 就是断在助手服务那一跳。
+
+**错误语义（关键）**：上游助手出事**不改 HTTP 状态码**，一律 200 + 流内 `{"error": "…"}`。
+理由：页面已经渲染了助手气泡，一个 5xx 只会留下空白气泡和一条控制台报错。
+上游各种坏法的说法固定为：
+
+| 上游实况 | 页面看到的 `error` |
+|---|---|
+| 助手没配（未设 `DSH_BASE`） | `助手未启用：未配置助手服务地址（环境变量 DSH_BASE）` |
+| 助手 401 | `助手服务不接受凭据（服务端 DSH_TOKEN 与助手配置不一致）` |
+| 助手 429 | `助手正在处理另一个问题（单路并发），请等当前这一轮结束再问` |
+| 助手 404 | `助手服务上没有 /ask/stream 这个接口（检查 DSH_CHAT_PATH）` |
+| 助手 5xx | `助手服务返回 500：<上游正文前 200 字符>` |
+| 连不上 | `助手服务没连上（<base> 不可达）。聊天页已退回本地演练。` |
+| 读超时（`DSH_TIMEOUT_S`） | `助手这一轮超时了（超过 N 秒没有说完）…` |
+| 半路断流 | 已收到的 `text` 帧保留，后面补一帧 `error` |
+
+服务端配置（全部环境变量，不配就等于「助手未启用」，页面据此退回本地演练）：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `DSH_BASE` | 空 | 助手服务地址，如 `http://dsh-ops:3401`。空 = 关闭本能力 |
+| `DSH_TOKEN` | 空 | 转发时注入的 `Authorization: Bearer`。**只从服务端读，永不出现在任何一帧里** |
+| `DSH_CHAT_PATH` | `/ask/stream` | 助手侧事件流接口路径 |
+| `DSH_HEALTH_PATH` | `/health` | 助手侧健康接口路径 |
+| `DSH_TIMEOUT_S` | `300` | 整轮读超时（助手一轮里会自己发好几次请求，给足） |
+| `DSH_CONNECT_TIMEOUT_S` | `5` | 连接超时（连不上要立刻看得见，不能等满 300 秒） |
+| `DSH_KEEPALIVE_S` | `5` | 上游安静这么多秒就补一行 `: ping` 注释帧；`0` = 关掉（一个多余字节都不发） |
+
+### `GET /api/chat/health`
+
+`未发布` · 前端在用：[chat.ts:96](../../web-ui/src/api/chat.ts#L96) → ChatPage（挂载时探一次）
+
+**只读、无副作用**。页面挂载时问一次，据此决定聊天页是真助手还是本地演练——
+`dist` 是构建期产物，所以「用不用助手」必须是运行时可判定的，不能靠重新打镜像。
+
+- 200：`{"ok":true,"provider":"local-jsd-flash-next","model":"qwen3.8-flash-next-iq3_xxs","upstream_ok":true,"max_concurrent":1}`
+- 503：`{"ok":false,"error":"助手未启用：未配置助手服务地址（环境变量 DSH_BASE）"}`（或助手连不上 / 助手健康检查非 200）
+
+⚠️ 503 用结构化 body 而不是仓库常见的 `{"detail": "…"}`：探针的语义是「能力有没有」，不是「请求错了」，
+页面要能直接把 `error` 渲染成一行说明。
+## 13. LLM 配置推送（v1.2.0 · 未发布）
+
+一句话：**编排层是 12 个 agent 的 LLM 配置的唯一发布方**；HTTP 永远返回最新发布的一代，
+消息总线（`ci.cfg` → `q.cfg.<mode_key>`，见 [02-消息总线与消息契约](../architecture/02-消息总线与消息契约.md)）
+只是把「变新了」快一步送到。真源是 PG 的 `config_revisions(kind='llm')`，内存指针只是它的缓存。
+
+- **最新胜出按内容指纹**（去掉 `meta` 后的 sha256）：同内容重发 = 幂等 noop，不开新世代、不推总线；
+  agent 侧同指纹跳过，两条通道谁先到都一样，最终收敛到 published 那一版。
+- **api_key 原值只出现在 `GET /api/llm/config` 与总线消息里**（内网信任域，agent 不拿到原值没法调端点）；发布侧认两个哨兵：省略或 `"***"` = **沿用上一代同一位置的密钥**，`"-"` = 显式清空（见 §14.5，否则「只改个温度」会把密钥擦成空串）；
+  `history`、`/api/config` 摘要、日志一律打码成 `***`。
+- 一代都没发布过时 `published=false` 且 HTTP 200 —— 这是事实不是错误，agent 靠这个形状决定沿用自己的环境变量。
+
+### `GET /api/llm/config`
+
+`since v1.2.0（未发布）` · 前端未调用（agent 与运维 curl 用）
+
+查询参数 `agent=<mode_key>`（如 `monitor.scan`）时附带 `effective`：`agents[mode_key]` 覆盖 →
+`defaults` → 出厂默认，三层合并后的生效形状。**agent 拉配置就带这个参数**。
+
+```jsonc
+{"published":true,                       // 一代都没发布过时为 false，此时 doc/version 都是 null（仍回 200）
+ "version":"2026-12-04.1",               // YYYY-MM-DD.N，与 config_revisions 对齐
+ "sha":"3a1f…（64 位 hex）",              // 内容指纹（不含 meta）
+ "published_at":"2026-12-04T09:12:33.1+00:00", "actor":"ops", "note":"切推理端点",
+ "doc":{"defaults":{"provider":"openai-compatible","base_url":"http://llm.internal:8000/v1",
+                    "model":"qwen-max","api_key":"sk-…原值","temperature":0.2,"max_tokens":1024,"timeout_s":30},
+        "agents":{"triage.classify":{"model":"qwen-turbo"}},
+        "meta":{"version":"2026-12-04.1","sha":"3a1f…"}},
+ "degraded":false,                        // true = PG 不可用/库里那版校验不过（装载退化，见 operations）
+ "effective":{"enabled":true,"provider":"openai-compatible","base_url":"http://llm.internal:8000/v1",
+              "model":"qwen-turbo","api_key":"sk-…原值","temperature":0.2,"max_tokens":1024,"timeout_s":30,
+              "source":"push","version":"2026-12-04.1","sha":"3a1f…"}}   // 仅当带了 ?agent=
+```
+
+没带 `?agent=` 时**没有** `effective` 键。`?agent=` 写了拓扑表里没有的 mode → 400，
+detail 会教写法（`没有这个 agent：…（写法是 stage.mode，如 monitor.scan）`）。
+未发布过时 `effective` 也在（如果带了参数），形状固定为 `{"enabled":false,"source":"none"}`。
+
+### `POST /api/llm/config`
+
+`since v1.2.0（未发布）` · 前端未调用
+
+请求体 `{"doc": {...整份文档...}, "note": "改了什么", "actor": "ops"}`（客户端塞的 `doc.meta` 会被剥掉）。
+文档形状由 `common/data/schemas/llm-config.schema.json` 钉住；语义校验补一条 schema 表达不了的：
+**`defaults` 与每个 `agents` 覆盖项合并后 `enabled=true` ⇒ `base_url` 与 `model` 必填**。
+
+发布顺序：校验 → 落库 → 物化（`<PLANS_DIR>/llm/<version>.json` + `current.json`）→ 换指针 → 逐 mode 推总线。
+
+```jsonc
+{"version":"2026-12-04.2", "sha":"9b2c…", "noop":false,
+ "materialized":"/path/.plans/llm/current.json",
+ "mq":{"monitor.scan":"ok", "triage.classify":"ok", "reviewer.gate1":"unroutable", …}}  // 逐 mode 送达结果
+```
+
+- `noop=true`：内容与库里 published 那版相同（sha 相等）→ 没写库、没推总线，`materialized=null`、`mq={}`。
+- `mq` 每个 mode 一个值：`ok` / `unroutable`（队列没绑上：重跑 `tools/setup_broker.py` + 重新部署）/
+  `error:<一段原因>`；总线没连上时整体是 `{"skipped":"bus 未就绪"}`。
+  **通知失败不等于发布失败**：返回 200，HTTP 已经能读到新世代，agent 还有周期拉取兜底。
+- 422：文档不合法（detail 点名哪个字段）；503：数据库还没起来。
+
+### `GET /api/llm/config/history`
+
+`since v1.2.0（未发布）` · 前端未调用
+
+`limit`（1~100，默认 20）截断，新→旧。`items[]` 每行 `{version, sha(前12位), status, note, actor,
+created_at, published_at, doc}`，**doc 是打码版**：所有 `api_key` 都是 `"***"`。503：库没起来。
+
+### `POST /api/llm/config/rollback`
+
+`since v1.2.0（未发布）` · 前端未调用
+
+请求体 `{"version": "2026-12-04.1", "actor": "ops"}`。回滚 = 把历史那版的**内容**作为**新世代**
+重新发布（走全部门：落库、物化、推总线，`note` 自动写「回滚到 <version>」），不是就地翻指针。
+响应同 `POST /api/llm/config`。404：库里没有这个版本；422：其他拒绝原因；503：库没起来。
+
+### 总线侧（不是 HTTP，但排障必懂）
+
+agent 消费 `q.cfg.<mode_key>`（一 mode 一条，`x-max-length=1` + `drop-head`：broker 里永远只有最新一条），
+信封 `msg_type="control"`、`payload={"kind":"llm_config","version","sha","doc"}`。
+agent 另外两条腿：启动时 + 每 `LLM_PULL_INTERVAL_S`（默认 300s）拉一次 `GET /api/llm/config?agent=…`
+（需要 `ORCH_API_URL`，allinone/run_local 已默认注入）。详见 [operations](../operations.md)。
+
+### 14.5 LLM 模型网关：让 DSH 免重启跟着 IQE 走（未发布）
+
+`since 未发布` · 前端未调用 · 实现 `orchestrator/src/iqe_orchestrator/llm_gateway.py`
+设计定稿 [docs/design/llm-config-dsh-gateway.md](../design/llm-config-dsh-gateway.md)
+
+**为什么存在**：DSH 这一路模型的**名字**是启动期灌进进程的——profile 里 `models:` 由
+`!!js process.env.DSH_IQE_MODELS` 求值，而 `loadLayeredEnv` 只在 CLI 启动调一次
+（`dsh/lib/bin.js:216`，全库仅此一处），所以「新增/改名一份模型」要重启助手（本机实测过：改完 90 秒内不变）。
+**更正一处早先的判断**：DSH 并非没有配置热重载。真实开关是 `dsh-base/cordis.patch.yml:27-32` 的 `hmr` 行
+（`disabled: !!js "!ctx.get('profileContext')"`——只要 `--profile` 起着，就默认监听 profile 的 `cordis.patch.yml`）；
+`llm-pi-ai` 的 `providers` 整段标了 `.volatile()`（`dsh-llm-pi-ai/lib/index.js:1051`），patch 文本真变了就走
+`loader/volatile-update` → 重注册 provider 与模型目录（同文件 2628-2634、1763-1773），不重启插件、在跑的 turn 持旧快照。
+卡点不在热重载，在**取值来源**：`!!js` 读的是当前进程 env（`cordis-plugin-loader/lib/index.js:233-244、604-609`），
+而 hmr 对 patch 内容有短路（`dsh-hmr/lib/index.js:360-368`：内容没变直接 return）——所以只改旁路 JSON 什么都不会发生。
+「把池子写进 patch 文本、由外部 poller 真改写那一行」是让 DSH 目录跟着 IQE 走的可行路，**尚未在本机端到端验证**。
+于是这里不依赖 DSH 的目录变化，反过来做：**DSH 只声明一路永不变化的 provider `iqe-llm` 与一个模型名 `iqe-active`**，
+「这次用池里哪一份」由网关在每个请求上现读现路由——IQE 设置页点「发布」的下一跳就生效。
+（代价：池里**新加一份**或**改名**，DSH 要点名它仍要重启一次助手；只有「换默认那份」免重启。）
+
+- `POST /api/llm/gateway/v1/chat/completions`：OpenAI 兼容。`model` 取 `iqe-active`（默认那一份）或池内某个名字
+  （名字原样匹配，允许中文与空格）；**池外一律 400**（这一层不能变成任意 URL 的跳板）。
+  调用方没写 `temperature`/`max_tokens` 时才用配置里的值；写了以调用方为准。
+  `stream=true` 时上游 SSE 字节**原样透传**（不聚合、不改写），连接失败在开流之前判定 → 干净 502/504。
+  非流式响应里附 `iqe: {version, sha, model_name, active, upstream_host}`，「到底走了哪一代」一眼可见。
+- `GET /api/llm/gateway/v1/models`：`data[0].id` 恒为 `iqe-active`，其余是池内名字；`owned_by: "iqe:<version>"`。
+- `GET /api/llm/gateway/status`：世代号、指纹、active、池内每份的 `enabled/active/host`（**只露 host:port**），
+  以及消费方记账（`X-IQE-Client` 自报名 + 来源 + 用过哪一代 + 时间）。
+
+状态码口径：没发布过任何一代 → **503**（网关没有兜底模型可兜）；那份 `enabled=false` 或 `base_url`/`model` 为空 → 409；
+上游 4xx/5xx → 502 且带 `upstream_status`；上游超时 → 504；模型不在池里 → 400（报错里列出可用的名字）。
+**任何响应与日志都不含 api_key。**
+
+DSH 侧接入（`openHarness/profiles/webfetch-{min,http,webapi}/cordis.patch.yml`）：provider `iqe-llm` 的
+`baseURL` 由 `IQE_ORCH_HOST` 拼出，`headers` 带 `X-IQE-Client: dsh` 与一个自述的 `Authorization`
+（openai-completions 这一层坚持要 key 或 Authorization 头，缺了助手就回空话——已锁进 `scripts/check-provider-auth.py`）。
+用哪一路模型由一个旋钮决定：`DSH_LLM_PROVIDER` / `DSH_LLM_MODEL`（默认本机那一路）。
+端到端证明脚本 `openHarness/scripts/test-llm-hotreload.sh`：真网关 + 真发布路径 + 真 DSH 进程 + 真本机模型，
+验证「切 active 产生新一代 → 同一 pid 不重启 → 下一跳走到新那一份」。
+
+### 14.6 连通性探针：点「保存修改」之前先问一遍这份模型到底能不能用（未发布）
+
+`since 未发布` · 前端已调用（`client.ts:288`，「设置 → 模型」的「测试连通性」按钮） · 实现 `orchestrator/src/iqe_orchestrator/llm_probe.py`
+
+**为什么存在**：`base_url` 或 `model` 写错一个字符，页面毫无异常，要到真提问时才炸——而且炸点离写错的地方隔着两层：
+先是 DSH 里 `pi-ai provider "iqe-llm" has no configured model "..."`，再往后才是上游那句
+`model 'x' is not served by this process`。本机 2026-12-10 就是这么踩的：池里写 `model=qwen3.8`，
+那台上游只服务 `Qwen3.8-Flash-Next-UD-Q4_K_XL`。这条端点把判定点搬回到写错的地方。
+
+`POST /api/llm/config/probe`，请求体 `{doc, deep?}`（`doc` 与发布用的同一个形状，`deep` 默认 `true`）：
+
+- 探的是**请求里这份草稿**，不是已发布那一代——正在改的东西才是要验的东西。
+- 两段探法：① 拿上游的 `/v1/models` 核对「你写的那个 model 名到底在不在」；② 真跑一小口
+  （`max_tokens=24` 的非流式补全）。清单里已经没有那个名字 → **直接判死、不再真跑**（本机引擎只有一路，不白占槽）。
+- **只读**：不落库、不换指针、不推总线、不写 `llm/current.json`——探十次也不会多出一个世代。
+- **不回 422**：草稿形状不合法也照探，原因进 `doc_errors`（那条对发布是真拦）；上游失败同样不回错误码。
+- 逐份结果：`{name, level, stage, reason, model, base_url, upstream_host, enabled, served, latency_ms}`，
+  外加 `summary:{ok,warn,fail}`、`doc_errors`、`active`、`checked_at`、`note`。
+  上游不服务那个名字时，`reason` 里直接给出它那边真实的 id 与**最接近的写法**（可抄）。
+- `level` 三档：`fail` = 明确不行（连不上、鉴权不对、名字不在清单、上游 4xx）；`warn` = 探不到或答得含糊
+  （上游没有 `/v1/models`、`max_tokens` 太小被自带 reasoning 吃满导致正文空、引擎被占着导致超时）；`ok` = 通了。
+  **warn 不算坏**：没有 `/v1/models` 但真跑通了 → 判 `ok`。所以这个按钮只警告、不拦发布。
+- 并发上限 3 份（`MAX_PARALLEL`），超时分别 6s（清单）／45s（真跑）。
+- **响应与日志不含 api_key**：上游原文先按这份配置里真实的 key 精确替换，再扫 `sk-…`／`Bearer …`／`api_key=…` 三种形状统一换成 `‹已隐去›`
+  （上游把凭据回显进 401 正文这种情况也拦得住，`tests/test_llm_probe.py` 钉了这条）。
+
+状态码：`422` 只有一种——`doc` 根本不是 JSON 对象（探针自己没法开工）。其余一律 **200**，好坏都在 `level` 里。
 
 ---
 

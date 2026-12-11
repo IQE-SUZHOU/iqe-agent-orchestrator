@@ -36,7 +36,7 @@ src/
   pages/*.vue            L2 页面（路由级，懒加载）
   api/client.ts          JSON API 客户端（ApiError）
   api/types.ts           与 orchestrator 响应形状一一对应
-  api/chat.ts            聊天适配器（mock / http），首页聊天的后端边界
+  api/chat.ts            聊天适配器（http 缺省 / mock 演练）+ 助手可用性探测，首页聊天的后端边界
   stores/chat.ts         会话与消息（模块级单例 + localStorage）
   stores/runtime.ts      /readyz + /api/config 共享快照
   utils/format.ts        statusTone / fmtTime / relTime / fmtNum / stepChainSummary / textOf
@@ -136,11 +136,15 @@ src/
 
 ---
 
-## 7. 首页聊天＝前端预留（不许越界）
+## 7. 首页聊天＝已接线（不许越界）
 
-1. 后端**没有** `/api/chat`。首页聊天只能通过 `src/api/chat.ts` 的 `ChatAdapter` 走 mock（默认）。
-2. 换真实后端 = 新增适配器 + 环境变量 `VITE_CHAT_BACKEND=http`（SSE）。**不许**在页面里直接 `fetch("/api/chat")`。
-3. mock 不许伪装成真数据：状态行必须写明 `后端未接入 · 本地演练`（`adapter.live === false`）。
+1. 后端有 `POST /api/chat`（事件流）与 `GET /api/chat/health`，实现在 `orchestrator/.../chat_api.py`；
+   它是**转发到助手服务**的通道，凭据只在服务端，前端拿不到也不该拿。
+2. 缺省就是真后端（`httpAdapter`）。只有 `VITE_CHAT_BACKEND=mock` 才是本地演练——
+   构建期开关只管"要不要演练"，运行时由 `probeAssistant()` 决定实际用哪个适配器
+   （`dist` 是构建期产物，靠重新打镜像开关不现实）。**不许**在页面里直接 `fetch("/api/chat")`。
+3. mock 不许伪装成真数据：状态行必须写明助手状态（已启用 / 未启用+原因 / 检测中），
+   不许因为"还没探测出来"就显示成未启用，也不许静默假装有助手。
 4. 会话状态只在 `stores/chat.ts`（模块级单例，`localStorage` 键 `iqe.chat.sessions.v1`，上限 50 条）；侧栏会话树和聊天页共享它。
 5. 正文 Markdown 一律经 `utils/markdown.ts`（DOMPurify 净化）再 `v-html`；正文内部链接由聊天页拦截交给 `router.push`（避免整页刷新）。
 6. 契约细节（事件形状、错误语义、后续 `/api/chat` 请求体）见 `docs/chat-contract.md`。
@@ -225,9 +229,9 @@ nohup ../.venv/bin/python -m iqe_orchestrator.main
 
 - 深色主题（第二期，仅覆盖 `tokens.css` 变量）。
 - 无测试框架：`vitest`（组件单测）与 Playwright（视觉回归 / 断点截图）尚未接入，属下一阶段。
-- 聊天后端 `/api/chat` 未实现；`httpAdapter` 是待接线的样板。
+- 聊天后端已实现（`POST /api/chat` + `GET /api/chat/health`，见 `docs/api/README.md` §13）；`mockAdapter` 只保留给离线演示与 `VITE_CHAT_BACKEND=mock` 构建。
 - `StepChain.vue` 已删除：步骤链改用 `stepChainSummary()` + `.kv` / `.spec-table`。
-- 聊天「会话轨迹」Tab 是占位，等后端提供事件流后落地。
+- 聊天「会话轨迹」Tab 读的是事件流里的 `trace` 帧（助手每调一次外部工具一帧），按轮次排成时间线。
 - **两边后端暂时不一致**：主 worktree `code/` 有一批未提交的后端改动（`stage-contracts.json` 扩容、
   `common/contracts.py`、`app.py` ±4 行、新增 `docs/architecture/08_*` `09_*`、`tests/contract/test_modes_detail.py`、
   `tools/`、`scripts/dev_infra.sh`），尚未并入 `feature/jsd_web_ui`。合并前不要假设两个 worktree 的后端等价。

@@ -1,16 +1,20 @@
-"""巡检执行：pipeline 拆分 → 逐 pipeline 推队 → 汇总分析。
+"""巡检执行：把统一下发型 ``{url, build}`` 的条目逐条推队 → 汇总分析。
 
-  每个 pipeline 各发一条命令进 ``q.agent.monitor``（prefetch=1 天然串行消费），命令带的是触发 id
-  ``task_<ts32>_<rand16>``（不占 tasks 行，归档进 dispatch_detail）。全部返回后编排对 observations
-  做提升分析，每个提升的 job 建一条 task：只回一个 jenkins pipeline job 时 taskid 第三段固定 ``0``，
-  回多个 job 时每个 task 各带新的 16 位随机段（见 common/ids.py）。
+  每个 pipeline 条目各发一条命令进 ``q.agent.monitor.scan``（prefetch=1 天然串行消费），
+  命令带的是触发 id ``task_<ts32>_<rand16>``（不占 tasks 行，归档进 dispatch_detail）。
+  全部返回后编排对 observations 做提升分析，每个提升的 job 建一条 task：只回一个
+  jenkins pipeline job 时 taskid 第三段固定 ``0``，回多个 job 时每个 task 各带新的
+  16 位随机段（见 common/ids.py）。
 
-pipeline 清单（三者合并去重；均不校验 URL 合法性，按配置原样拼接推送）：
-1. 调用方请求参数 ``pipelines=[{name, url?}]``（手填完整 Jenkins pipeline URL 或名字）；
-2. 登记文件 ``fixtures/jenkins_pipelines.json``（``[{name, url}]``）；
-3. 兜底：scenario mock feed 中出现过的 job 集合（mock 数据源，沿用旧行为）。
+条目来源**只有一个**：调用方（API 或巡检计划）给的 ``pipelines=[{url, build?, env_id?}]``。
+``url`` 硬性必填（v1.5）；没有登记文件、没有 mock 兜底 —— 演示假数据是 agent 侧按
+``scenario_hint`` 的剧本行为，不占编排层的下发路径。旧字段 pipeline / pipeline_url /
+source / jobs_filter / dry_run 已随契约一并退役。
 
-前两类视为 Jenkins 巡检意图（source=jenkins），兜底为 mock 数据源（source=mock）。
+``watch_once`` 是 watch 轮的下发原语（``{url, build:N}``，一次一条）：状态机在
+inspection.InspectionRunner 里，这里只管发一条、记一轮 scans 台账、把结果递回去。
+``promote_watch_failure`` 把「盯到的失败构建」提升成一条 task（走既有 start_task 链路）。
+
 抑制规则不变：suppressed 的观测不建 task，只留 Monitor 证据与计数。
 """
 
@@ -18,101 +22,35 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 
 from iqe_orchestrator.common.envelope import ulid
 from iqe_orchestrator.common.ids import new_dispatch_task_id, new_task_id, trigger_rand
+from iqe_orchestrator.common.jenkins_url import job_path_from_url, normalize_base
 from iqe_orchestrator.common.logs import counters, log_with
-from iqe_orchestrator.common.mock import Fixtures
 
 from .dispatch import BusGateway
 from .graph import TaskEngine
 
 log = logging.getLogger("orchestrator.scan")
 
-PIPELINES_FILE = "jenkins_pipelines.json"
 
-# 手填条目是不是完整地址，就看这个头；合法与否不在这里校验
-_URL_RE = re.compile(r"^https?://", re.I)
+def parse_scan_entry(item: object) -> dict:
+    """API/计划条目 → 下发条目 ``{url, build:None, env_id?}``（扫描条目 build 必为空）。
 
-
-def _normalize_pipeline(item: dict | str) -> dict:
-    """归一化 pipeline 条目为 {name, url, env_id}；手填内容原样透传，不校验 URL 合法性。
-
-    http(s):// 开头的条目一律把 url 字段填上：只进 name 的话，Monitor 会把整条
-    URL 当 job 名拼出 {base}/job/http:/... 这种坏地址，整轮 blocked·source_unavailable。
-    env_id 是 Jenkins 环境的引用（巡检计划新形状），下发时由 run_scan 解析成凭据。
+    严格形状：只收对象、``url`` 必填；watch 条目（带 build）不走这里 —— 由计划层分流。
+    不合法 ValueError（API 层 422），绝不静默兜底。
     """
-    if isinstance(item, str):
-        s = item.strip()
-        url = s if _URL_RE.match(s) else None
-        return {"name": s, "url": url, "env_id": None}
-    name = str(item.get("name") or item.get("pipeline") or "").strip()
-    url = str(item.get("url") or item.get("pipeline_url") or "").strip()
-    if not url and _URL_RE.match(name):
-        url = name  # dict 条目同口径：name 是完整地址时把 url 也补上
-    if not name:
-        name = url  # 只有 URL 的条目：pipeline 名就用 URL 本身
-    return {"name": name, "url": url or None, "env_id": item.get("env_id") or None}
-
-
-def _feed_names(scenario: str) -> list[str]:
-    """剧本名兼容：与 monitor playbook 的 fixture_names 同口径（连字符/下划线互换）。"""
-    out: list[str] = []
-    for name in (scenario, scenario.replace("-", "_"), scenario.replace("_", "-")):
-        if name and name not in out:
-            out.append(name)
-    return out
-
-
-def _feed_jobs(fx: Fixtures, scenario: str) -> list[str]:
-    """兜底清单来源：scenario mock feed 中出现过的 job 集合。"""
-    for name in _feed_names(scenario):
-        try:
-            doc = fx.json("ci_feed", f"{name}.json")
-        except Exception:
-            continue
-        return sorted({str(b.get("job")) for b in doc.get("builds") or [] if b.get("job")})
-    return []
-
-
-def _pipeline_manifest(pipelines: list[dict] | None, fx: Fixtures, scenario: str) -> list[dict]:
-    """pipeline 清单：请求参数 + 登记文件 + mock feed 兜底，合并去重（先到先得）。
-
-    返回 ``[{pipeline, pipeline_url, source}]``。
-    """
-    manifest: list[dict] = []
-    seen: set[str] = set()
-
-    def _add(item: dict | str, source: str) -> None:
-        entry = _normalize_pipeline(item)
-        if not entry["name"]:
-            return
-        key = entry["url"] or entry["name"]
-        if key in seen:
-            return
-        seen.add(key)
-        manifest.append(
-            {
-                "pipeline": entry["name"],
-                "pipeline_url": entry["url"],
-                "source": source,
-                "env_id": entry["env_id"],
-            }
-        )
-
-    for item in pipelines or []:
-        _add(item, "jenkins")
-    try:
-        registered = fx.json(PIPELINES_FILE) or []
-    except Exception:
-        registered = []
-    for item in registered:
-        _add(item, "jenkins")
-    if not manifest:  # 兜底：参数与登记文件都为空时，沿用 mock feed 的 job 全集
-        for job in _feed_jobs(fx, scenario):
-            _add({"name": job}, "mock")
-    return manifest
+    if not isinstance(item, dict):
+        raise ValueError(f"pipeline 条目必须是对象 {{url, build?, env_id?}}：{item!r}")
+    url = normalize_base(item.get("url"))
+    build = item.get("build")
+    if build is not None:
+        raise ValueError(f"扫描条目不带 build（watch 计划由计划层分流）：{item!r}")
+    entry: dict = {"url": url, "build": None}
+    env_id = str(item.get("env_id") or "").strip()
+    if env_id:
+        entry["env_id"] = env_id
+    return entry
 
 
 class ScanRunner:
@@ -121,28 +59,44 @@ class ScanRunner:
         self.gw = gateway
         self.engine = engine
 
+    # ---- 环境凭据：下发时实时解析（token 不落进计划本身），一轮内同 env_id 只查一次库 ----
+    async def jenkins_creds(self, env_id: str | None, *, cache: dict | None = None) -> dict | None:
+        if not env_id:
+            return None
+        if cache is None:
+            cache = {}
+        if env_id not in cache:
+            cache[env_id] = await self.db.jenkins_env_get(env_id)
+        env = cache[env_id]
+        if not env:
+            return None
+        return {
+            "name": env["name"],
+            "base_url": env["base_url"],
+            "username": env.get("username") or "",
+            "token": env.get("token") or "",
+        }
+
     async def run_scan(
         self,
         *,
+        pipelines: list[dict],
         scenario: str | None = None,
         lookback: str = "24h",
-        jobs_filter: list[str] | None = None,
-        pipelines: list[dict] | None = None,
         wait_tasks: bool = False,
         scan_id: str | None = None,
         inspection: dict | None = None,
     ) -> dict:
-        """一轮巡检：pipeline 拆分 → 逐 pipeline 推队 → 汇总分析。
+        """一轮窗口扫描：逐条目推队 → 汇总分析。
 
         scan_id 可由调用方（巡检计划）预生成，便于台账先落「执行中」；inspection
-        非空时原样进每条 Monitor 命令的 ``payload.input.inspection``（这轮必须真去
-        Jenkins 读数，读不到 Blocked，不回落夹具）。
+        非空时原样进每条 Monitor 命令的 ``agent.inspection``（这轮必须真去 Jenkins
+        读数，读不到 Blocked，不回落夹具）。
         """
         scan_id = scan_id or ulid()
         run_id = ulid()
         scenario = scenario or "default"
         await self.db.scan_open(scan_id, run_id, scenario)
-        manifest = _pipeline_manifest(pipelines, Fixtures(), scenario)
         zero_counts = {
             "dispatches": 0,
             "observed": 0,
@@ -152,20 +106,15 @@ class ScanRunner:
         }
         if inspection:
             zero_counts["plan_id"] = inspection.get("plan_id")
-        if not manifest:
-            # 语义细分：mock feed 缺失（数据源不可用）≠ 真的没登记任何 pipeline
-            fx0 = Fixtures()
-            has_feed = any(fx0.exists("ci_feed", f"{n}.json") for n in _feed_names(scenario))
-            code = "no_pipelines" if has_feed else "source_unavailable"
-            detail = (
-                "没有可巡检的 pipeline：请求参数、登记文件与 mock feed 均为空"
-                if has_feed
-                else f"mock feed 缺失且未登记任何 pipeline（scenario={scenario}）"
-            )
-            err = {"code": code, "detail": detail}
+        if not pipelines:
+            # v1.5：无 mock 兜底 —— 没条目就是没条目，直接 blocked（API 层本应先 422 挡住）
+            err = {
+                "code": "no_pipelines",
+                "detail": "没有可巡检的 pipeline：必须给出 [{url, build?, env_id?}]，url 必填",
+            }
             await self.db.scan_close(scan_id, "blocked", zero_counts, err)
             counters.inc("ci_scans_total", status="blocked")
-            log_with(log, "warn", "scan_blocked", scan_id=scan_id, scenario=scenario, reason=code)
+            log_with(log, "warn", "scan_blocked", scan_id=scan_id, scenario=scenario, reason="no_pipelines")
             return {
                 "scan_id": scan_id,
                 "status": "blocked",
@@ -173,34 +122,17 @@ class ScanRunner:
                 "dispatch_task_ids": [],
                 "dispatch_detail": [],
                 "tasks": [],
+                "observations": [],
                 "error": err,
             }
-        # ---- 拆分：每个 pipeline 一个 task、一条 monitor 命令 ----
-        # 环境凭据下发时实时解析（token 不落进计划本身）：同一 env_id 一轮只查一次库。
-        env_cache: dict[str, dict | None] = {}
-
-        async def _jenkins_creds(env_id: str | None) -> dict | None:
-            if not env_id:
-                return None
-            if env_id not in env_cache:
-                env_cache[env_id] = await self.db.jenkins_env_get(env_id)
-            env = env_cache[env_id]
-            if not env:
-                log_with(log, "warn", "scan_env_missing", scan_id=scan_id, env_id=env_id)
-                return None
-            return {
-                "name": env["name"],
-                "base_url": env["base_url"],
-                "username": env.get("username") or "",
-                "token": env.get("token") or "",
-            }
-
-        dispatches: list[dict] = []  # 每个 pipeline 一次下发：dispatch_task_id 不占 tasks 行
+        # ---- 拆分：每个条目一条 monitor 命令 ----
+        cred_cache: dict = {}
+        dispatches: list[dict] = []  # 每个条目一次下发：dispatch_task_id 不占 tasks 行
         pending = []
-        for i, entry in enumerate(manifest):
+        for i, entry in enumerate(pipelines):
             dispatch_id = new_dispatch_task_id()
             dispatches.append({"dispatch_task_id": dispatch_id, **entry})
-            jenkins_env = await _jenkins_creds(entry.get("env_id"))
+            jenkins_env = await self.jenkins_creds(entry.get("env_id"), cache=cred_cache)
             pending.append(
                 self.gw.dispatch(
                     stage="monitor",
@@ -208,16 +140,14 @@ class ScanRunner:
                     payload={
                         "scan_id": scan_id,
                         "task_id": dispatch_id,
-                        "pipeline": entry["pipeline"],
-                        "pipeline_url": entry["pipeline_url"],
-                        "source": entry["source"],
                         "lookback": lookback,
-                        "jobs_filter": jobs_filter or [],
+                        "url": entry["url"],
+                        "build": None,
                         **({"jenkins": jenkins_env} if jenkins_env else {}),
                         **({"inspection": inspection} if inspection else {}),
                     },
                     run_id=run_id,
-                    step_id=f"scan{i}",  # idempotency_key 含 step_id，逐 pipeline 必须唯一
+                    step_id=f"scan{i}",  # idempotency_key 含 step_id，逐条目必须唯一
                     attempt=1,
                     task_id=dispatch_id,  # 下发用的触发 id：回执与派生 task 都靠它对齐
                     scan_id=scan_id,
@@ -248,9 +178,8 @@ class ScanRunner:
             did = entry["dispatch_task_id"]
             detail = {
                 "dispatch_task_id": did,
-                "pipeline": entry["pipeline"],
-                "pipeline_url": entry["pipeline_url"],
-                "source": entry["source"],
+                "url": entry["url"],
+                "build": None,
                 "status": res.status,
                 "tasks": [],
             }
@@ -265,29 +194,25 @@ class ScanRunner:
             jobs = errors + nones
             # 第三段规则：这次下发只有一个 job → 固定 _0；多个 job → 每个 task 各带 16 位随机
             single_job = len(jobs) == 1
-            t_counts = {
-                "observed": len(observations),
-                "promoted": len(errors),
-                "suppressed": sum(1 for o in observations if o.get("suppressed")),
-                "tasks_created": len(jobs),
-            }
             for obs in jobs:
                 tid = new_task_id(did, single_job=single_job)
+                # job 口径：优先采信 agent 回填的 obs.job，url 解析只是兜底锚点
+                job = str(obs.get("job") or "") or job_path_from_url(entry["url"])
                 tid = await self.engine.start_task(
                     obs=obs,
                     run_id=run_id,
                     scan_id=scan_id,
                     task_id=tid,
                     dispatch_task_id=did,
-                    pipeline=entry["pipeline"],
-                    pipeline_url=entry["pipeline_url"],
+                    pipeline=job,
+                    pipeline_url=entry["url"],
                 )
                 detail["tasks"].append(tid)
                 tasks_all.append(tid)
-            counts["promoted"] += t_counts["promoted"]
-            counts["observed"] += t_counts["observed"]
-            counts["suppressed"] += t_counts["suppressed"]
-            counts["tasks_created"] += t_counts["tasks_created"]
+            counts["promoted"] += len(errors)
+            counts["observed"] += len(observations)
+            counts["suppressed"] += sum(1 for o in observations if o.get("suppressed"))
+            counts["tasks_created"] += len(jobs)
             if detail["tasks"]:
                 await self.gw.publish_event(
                     rk="ci.event.task.created",
@@ -296,7 +221,7 @@ class ScanRunner:
                         "scan_id": scan_id,
                         "dispatch_task_id": did,
                         "trigger_rand": trigger_rand(did),
-                        "pipeline": entry["pipeline"],
+                        "pipeline": entry["url"],
                         "tasks": len(detail["tasks"]),
                     },
                 )
@@ -335,3 +260,119 @@ class ScanRunner:
             "error": scan_err,
             "run_id": run_id,
         }
+
+    # ------------------------------------------------------------------ watch 原语
+    async def watch_once(
+        self,
+        *,
+        scan_id: str,
+        run_id: str,
+        url: str,
+        build: int,
+        round_no: int,
+        lookback: str = "24h",
+        jenkins: dict | None = None,
+        inspection: dict | None = None,
+        scenario: str | None = None,
+    ) -> tuple[str, object]:
+        """watch 一轮：对 ``{url}{build}`` 发一条检查命令并等回执（step_id=watch{round}）。
+
+        返回 ``(dispatch_task_id, StepResult)``；scans 台账各记一行（这一轮检查的
+        实际记录），building 判定与排期由调用方（计划状态机）负责。
+        """
+        dispatch_id = new_dispatch_task_id()
+        await self.db.scan_open(scan_id, run_id, scenario or "default")
+        res = await self.gw.dispatch(
+            stage="monitor",
+            mode="scan",
+            payload={
+                "scan_id": scan_id,
+                "task_id": dispatch_id,
+                "lookback": lookback,
+                "url": url,
+                "build": build,
+                **({"jenkins": jenkins} if jenkins else {}),
+                **({"inspection": inspection} if inspection else {}),
+            },
+            run_id=run_id,
+            step_id=f"watch{round_no}",  # 同一 watch 会话逐轮唯一，撞幂等键即重放保护
+            attempt=1,
+            task_id=dispatch_id,
+            scan_id=scan_id,
+            scenario_hint=scenario,
+            occupies_ledger=False,
+        )
+        out = res.output or {}
+        counts = {
+            "dispatches": 1,
+            "watched": 1,
+            "round": round_no,
+            "build": build,
+            "building": out.get("building") if res.status == "ok" else None,
+            "result": out.get("result") if res.status == "ok" else None,
+            "tasks_created": 0,
+        }
+        if inspection:
+            counts["plan_id"] = inspection.get("plan_id")
+        if res.status == "ok":
+            await self.db.scan_close(
+                scan_id, "done", counts, None, dispatch_task_ids=[dispatch_id]
+            )
+        else:
+            await self.db.scan_close(
+                scan_id, "blocked", counts, res.error, dispatch_task_ids=[dispatch_id]
+            )
+        counters.inc("ci_watch_total", status=res.status)
+        return dispatch_id, res
+
+    async def promote_watch_failure(
+        self,
+        *,
+        scan_id: str,
+        run_id: str,
+        dispatch_task_id: str,
+        url: str,
+        build: int,
+        watch_output: dict,
+    ) -> str:
+        """watch 结果 building=false 且 FAILURE/ABORTED → 提升一条 task 进 triage 链路。
+
+        observation 由 watch 回执构造（契约 §2.5 watch 分支）：job 口径优先取回执里的
+        ``job``，url 解析兜底；log_excerpt 随行，后续复现链路自己拉全量日志。
+        """
+        job = str(watch_output.get("job") or "") or job_path_from_url(url)
+        obs = {
+            "source": "jenkins",
+            "job": job,
+            "build": build,
+            "result": str(watch_output.get("result") or "FAILURE").upper(),
+            "signal": "error",
+            "log_excerpt": watch_output.get("log_excerpt"),
+            "promoted_reason": "watch_failure",
+        }
+        tid = await self.engine.start_task(
+            obs=obs,
+            run_id=run_id,
+            scan_id=scan_id,
+            task_id=new_task_id(dispatch_task_id, single_job=True),
+            dispatch_task_id=dispatch_task_id,
+            pipeline=job,
+            pipeline_url=url,
+        )
+        await self.gw.publish_event(
+            rk="ci.event.task.created",
+            correlation_id=scan_id,
+            data={
+                "scan_id": scan_id,
+                "dispatch_task_id": dispatch_task_id,
+                "trigger_rand": trigger_rand(dispatch_task_id),
+                "pipeline": url,
+                "tasks": 1,
+                "watch": True,
+            },
+        )
+        log_with(
+            log, "info", "watch_failure_promoted",
+            scan_id=scan_id, task_id=tid, build=build, result=obs["result"],
+        )
+        return tid

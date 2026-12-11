@@ -34,6 +34,9 @@ WEB_PY = ROOT / "orchestrator/src/iqe_orchestrator/web.py"
 BUS_API_PY = ROOT / "orchestrator/src/iqe_orchestrator/bus_api.py"
 BIGSCREEN_PY = ROOT / "orchestrator/src/iqe_orchestrator/bigscreen.py"
 JENKINS_ENV_API_PY = ROOT / "orchestrator/src/iqe_orchestrator/jenkins_env_api.py"
+#: 自然语言入口 POST /api/chat（事件流）+ GET /api/chat/health，独立模块挂在 APIRouter 上
+CHAT_API_PY = ROOT / "orchestrator/src/iqe_orchestrator/chat_api.py"
+LLM_GATEWAY_PY = ROOT / "orchestrator/src/iqe_orchestrator/llm_gateway.py"
 DOC = ROOT / "docs/api/README.md"
 CHANGELOG = ROOT / "docs/api/CHANGELOG.md"
 SNAPSHOT = ROOT / "docs/api/openapi.snapshot.json"
@@ -50,10 +53,13 @@ PAGE_EXEMPT = {"/", "/docs", "/openapi.json", "/redoc", "/bigscreen3d"}
 #: 前端只当外链入口展示（SettingsPage 的地址速查清单），不走 fetch：不算数据依赖。
 LINK_ONLY = {"/metrics"}
 
-PLANNED_CALLS = {
-    # web-ui/docs/chat-contract.md 定义的 SSE 契约；VITE_CHAT_BACKEND=http 才会真的请求
-    "/api/chat",
-}
+#: 聊天页的数据依赖不走 client.ts，它有自己的适配器 api/chat.ts（SSE 要自己读流）。
+#: 所以索引表里这两行的行号只能拿 chat.ts 校验，拿 client.ts 必然对不上。
+UI_SRC_OF = {"/api/chat": "api/chat.ts", "/api/chat/health": "api/chat.ts"}
+
+#: 契约已定、后端还没实现的调用。`/api/chat` 已在 chat_api.py 实现（事件流转发），
+#: 从这张表里挪出去，改由索引表 + 正文小节记账；这张表留给以后新的「先定契约后实现」。
+PLANNED_CALLS: set[str] = set()
 
 
 def is_page(path: str) -> bool:
@@ -143,7 +149,7 @@ def routes_from_code() -> list[tuple[str, str, bool]]:
     out: list[tuple[str, str, bool]] = []
     out += _routes_in(APP_PY, {"app"})
     out += _routes_in(WEB_PY, {"app"})
-    for src_file in (BUS_API_PY, BIGSCREEN_PY, JENKINS_ENV_API_PY):
+    for src_file in (BUS_API_PY, BIGSCREEN_PY, JENKINS_ENV_API_PY, CHAT_API_PY, LLM_GATEWAY_PY):
         out += _routes_in(src_file, {"router"}, _router_prefix(_read(src_file)))
     return out
 
@@ -226,8 +232,15 @@ def _ui_paths_in(line: str) -> set[str]:
 def check_ui_refs(refs: dict[str, dict], ui: dict[str, list[str]]) -> list[str]:
     """索引表 UI 列的两类偏差（死链与未标注），UI-LINE/UI-MARK。"""
     out: list[str] = []
-    src = UI_SRC / "api/client.ts"
-    src_lines = src.read_text(encoding="utf-8").splitlines() if src.is_file() else []
+    src_lines_of: dict[str, list[str]] = {}
+
+    def lines_of(path: str) -> list[str]:
+        """按端点挑校验用的前端文件：默认 client.ts，聊天页那两个走 api/chat.ts。"""
+        rel = UI_SRC_OF.get(path, "api/client.ts")
+        if rel not in src_lines_of:
+            f = UI_SRC / rel
+            src_lines_of[rel] = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
+        return src_lines_of[rel]
     real = real_calls(ui)
     for path, ref in sorted(refs.items()):
         if path in PLANNED_CALLS or path in LINK_ONLY:
@@ -236,12 +249,14 @@ def check_ui_refs(refs: dict[str, dict], ui: dict[str, list[str]]) -> list[str]:
             out.append(f"UI-MARK  {path} — 索引表标「—」，但前端在调：{ui[path][0]}")
         if not ref["used"] or path not in real:
             continue  # 未用的端点没有行号可校验；标了在用却搜不到由 UI-DEAD 报
+        src_lines = lines_of(path)
         for n in ref["lines"]:
             window = src_lines[max(0, n - 1) : n + 1]  # ±1 行：模板字符串常跨两行
             if any(path in _ui_paths_in(ln) for ln in window):
                 break
         else:
-            out.append(f"UI-LINE  {path} — 索引表指向 client.ts:{ref['lines']}，那里调的不是它")
+            rel = UI_SRC_OF.get(path, "api/client.ts")
+            out.append(f"UI-LINE  {path} — 索引表指向 {rel}:{ref['lines']}，那里调的不是它")
     return out
 
 

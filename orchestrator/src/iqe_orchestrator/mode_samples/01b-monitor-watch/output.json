@@ -1,0 +1,18 @@
+{
+  "orchestrator": {
+    "task_id": "task_20261125091203181234567890123456_cd98ef76ab54cd32",
+    "produced_by": "monitor",
+    "duration_ms": 240
+  },
+  "agent": {
+    "url": "http://10.67.69.190:8080/job/compute/job/ROR/job/wsl/job/rocr-runtime_rocdxg_develop/trigger/",
+    "build": 2312,
+    "building": false,
+    "result": "FAILURE",
+    "duration_ms": 1012400,
+    "build_url": "http://10.67.69.190:8080/job/compute/job/ROR/job/wsl/job/rocr-runtime_rocdxg_develop/trigger/2312/",
+    "job": "compute/ROR/wsl/rocr-runtime_rocdxg_develop",
+    "log_excerpt": "[pipeline] rocr-runtime_rocdxg #2312 started\n[stage: build] error: undefined reference to `hsa_amd_ipc_signal_attach'\n汇总：2 个 stage 失败\nFinished: FAILURE",
+    "task_id": "task_20261125091203181234567890123456_cd98ef76ab54cd32"
+  }
+}

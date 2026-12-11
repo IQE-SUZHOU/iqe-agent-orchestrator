@@ -86,7 +86,8 @@ def rt(monkeypatch):
     return db, gw
 
 
-OK_SCAN = {"mode": "scan", "input": {"scan_id": "scan-9f2c1a", "lookback": "24h"}}
+OK_SCAN = {"mode": "scan", "input": {"scan_id": "scan-9f2c1a", "lookback": "24h",
+            "url": "http://h/job/demo/", "build": None}}
 
 
 def test_happy_path_returns_counts_and_case(rt):
