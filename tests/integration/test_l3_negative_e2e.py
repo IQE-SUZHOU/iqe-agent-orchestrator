@@ -347,3 +347,36 @@ def test_l3_4_replay_during_pause_abandons_old_gen(stack: Stack):
     assert r2.status_code == 409, f"作废暂停再裁决应 409：{r2.status_code}"
 
 
+# ─────────────────────────── L3-5：长 waiting 后关开关 ───────────────────────────
+
+
+def test_l3_5_switch_off_keeps_existing_pause_resumable(stack: Stack):
+    """REVIEW_PAUSES_ENABLED=false 重启后：waiting_review 不被启动扫描自动续跑，
+    存量 waiting 暂停原样保留，人工放行照常生效（R1：中途关开关不得静默丢弃 decision）。
+    """
+    _q, q1 = make_q(stack)
+    tid, pause = paused_task(stack, q1)
+    pid = pause["pause_id"]
+
+    stack.kill_orchestrators()
+    # 关开关 + 开启动恢复扫描：证明排除靠 _SCAN_EXCLUDE 而不是「没开扫描」
+    stack.start_orch({"REVIEW_PAUSES_ENABLED": "false", "RESUME_ON_START": "true"})
+    time.sleep(4)  # 启动扫描在 /readyz 放行前已跑完（lifespan await），这里再宽限一下
+
+    row = q1("select * from tasks where task_id=$1", tid)
+    assert row["status"] == "waiting_review", (
+        f"等待人审的任务被启动扫描自动续跑了：{row['status']}"
+    )
+    kept = q1("select * from review_pauses where pause_id=$1", pid)
+    assert kept["status"] == "waiting" and kept["decision"] is None, kept
+
+    # 人工放行照常：开关关不拦存量暂停的重入守卫
+    ret = resume_pause(stack, pid, {"action": "confirm", "actor": "l3-5"})
+    assert ret is None or ret["status"] == "resuming", ret
+    row = wait_task_status(stack, q1, tid, TERMINAL, 240)
+    assert row["status"] in {"closed", "closed_rejected"}, (
+        f"放行后未正常收口：{row['status']} / {row['blocked_reason']}"
+    )
+    done = q1("select * from review_pauses where pause_id=$1", pid)
+    assert done["status"] == "done", done
+    assert (done["decision"] or {}).get("actor") == "l3-5", done
