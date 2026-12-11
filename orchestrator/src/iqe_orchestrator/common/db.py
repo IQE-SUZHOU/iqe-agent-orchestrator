@@ -1403,7 +1403,8 @@ class DB:
             await conn.execute(
                 """insert into reviews(task_id, gate, verdict, reason_code, requested_info,
                                        checks, quality, loop_seq)
-                   values($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8)""",
+                   values($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8)
+                   on conflict (task_id, coalesce(gate, ''), loop_seq) do nothing""",
                 task_id,
                 gate or output.get("gate"),
                 output.get("verdict"),

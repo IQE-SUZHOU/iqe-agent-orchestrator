@@ -184,10 +184,10 @@ def test_l4_before_artifacts_writes_once_after_replay(stack: Stack):
 def test_l4_before_finish_pause_replay_rewrites_reviews(stack: Stack):
     """_persist 后、finish_pause 前自杀：业务写入已发生、台账停在 resuming。
 
-    实测（characterization，真实缺陷）：恢复重放会**再走一次**本步的
-    _store_artifacts，而 save_review 没有唯一键约束 → 同 loop_seq 的评审行
-    重复落行（loop_seq 1 出现两次）。「不丢 decision / pause 收尾 / stage_runs
-    不重行」仍全部成立；业务 writer 幂等化属后续修复项（见旁路 md 缺陷登记）。
+    修复后口径（原为 characterization 缺陷登记）：恢复重放会**再走一次**本步的
+    _store_artifacts，save_review 必须幂等（唯一键 (task_id, gate, loop_seq) +
+    ON CONFLICT DO NOTHING，迁移 010）→ 每轮评审恰好一行，不重不丢。
+    「不丢 decision / pause 收尾 / stage_runs 不重行」同时成立。
     """
     q, q1 = make_q(stack)
     tid, pid = _pause_then_crash(stack, q1, "before_finish_pause")
@@ -203,6 +203,6 @@ def test_l4_before_finish_pause_replay_rewrites_reviews(stack: Stack):
     reviews = _gate1_reviews(q, tid)
     seqs = [r["loop_seq"] for r in reviews]
     dup = {s for s in seqs if seqs.count(s) > 1}
-    assert len(reviews) == 4 and dup == {1}, (
-        f"现状固化：第 1 轮评审重放多写一行（save_review 无幂等键），实际 {reviews}"
+    assert len(reviews) == 3 and dup == set(), (
+        f"save_review 必须幂等：每轮恰好一行、无重复 loop_seq，实际 {reviews}"
     )
