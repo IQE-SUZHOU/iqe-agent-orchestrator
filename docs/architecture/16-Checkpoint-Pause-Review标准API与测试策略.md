@@ -99,8 +99,8 @@
 |---|---|---|
 | L1 原生机制 | 12 条（interrupt_after / response_schema / strict resume / 歧义 / 重启可见） | 并行 interrupt 部分失败不吞其他已答任务（上游 `test_invalid_resume_lets_other_answered_tasks_finish` 已适配） |
 | L2 IQE 业务 | 21+10=31 条（三态 / 日志 / 指标 / 并发 / 声明式） | 12 mode 参数化、非 reviewer 节点 override 下游路由、旧 gen pause claim（Q1/Q3） |
-| L3 端到端 | D1–D5 正向演练（真 PG，FakeGateway 或 dev 栈真 MQ） | **负向端到端空白**： kill -9 在飞、多副本单飞、真 MQ 迟到结果、暂停期间 replay 误点、长时间 waiting 后关开关 |
-| L4 故障注入 | 无 | 用 `scripts/dev_infra.sh` + `POST /api/ops/inject` 注入四类崩溃点，断言不丢 decision、不重复落账 |
+| L3 端到端 | D1–D5 正向演练（真 PG，FakeGateway 或 dev 栈真 MQ）；✅ **负向五场景已落地（2026-12-11，真 PG + 真 MQ dev 栈）**：`tests/integration/test_l3_negative_e2e.py` 5 条全过——kill -9 在飞（同幂等键重发被 A1 缓存吸收、decision 不丢）、多副本单飞（确认「多副本会坏」并留账面证据，不修多副本）、真 MQ 迟到结果（记 late 台账、不进 DLQ、不复活 attempt）、暂停期间 replay（new_gen 作废旧暂停 + from_checkpoint 409）、长 waiting 后关开关（不自动续跑、存量暂停可放行）。实测结论见旁路 `tests/integration/test_l3_negative_e2e.md` | 多副本守卫的声明性兜底验证（k8s 层，仓库外） |
+| L4 故障注入 | ✅ **graph 四崩溃点钩子已落地（2026-12-11）**：`CRASH_POINT` env（after_dispatch / after_decision / before_artifacts / before_finish_pause，SIGKILL 自杀、关闭零开销），`tests/integration/test_l4_crash_points.py` 4 条全过——三点「不丢 decision、不重复落账」通过；**before_finish_pause 实测出真实缺陷：save_review 无幂等键，中断重放同 (task, gate, loop_seq) 重复落行**（现状固化在用例里，修复方向见旁路 `tests/integration/test_l4_crash_points.md`）。钩子覆盖不到的注入面继续用 `/api/ops/inject`（test_duplicate_command / test_bad_command_goes_to_dlq） | save_review 等业务 writer 幂等化（ON CONFLICT by task+gate+loop_seq） |
 
 ### 5.3 效能评估口径（用户要求「评估当前效能」）
 
@@ -120,7 +120,11 @@
    （new_gen 换代作废旧暂停，from_checkpoint 仍拒绝）。
 3. 双合并分支（`feature/zx_review-pauses` vs `feature/zx_checkpointing_and_review-pauses`）哪条是主干。
 4. develop 的 32 提交与本轮 18 脏文件的合并窗口；谁负责解 5 个重叠文件。
-5. 负向端到端（kill -9 / 多副本 / 真 MQ 迟到）排期与演练环境归属（上海侧 shadow mode？）。
+5. ~~负向端到端（kill -9 / 多副本 / 真 MQ 迟到）排期与演练环境归属（上海侧 shadow mode？）。~~
+   **已落地（2026-12-11，本机 dev 栈）**：L3 五场景 + L4 四崩溃点注入（CRASH_POINT 钩子）
+   全部可复跑（`../.venv/bin/python -m pytest tests/integration/test_l3_negative_e2e.py
+   tests/integration/test_l4_crash_points.py -m integration`）；唯一实测缺陷
+   （save_review 重放不幂等）已登记，见 `tests/integration/test_l4_crash_points.md`。
 6. 日志产品化（dump/导出/脱敏）是否在 C6「Tracing + delivery package」里一并做。
 
 ## 7. 与其他文档的关系
