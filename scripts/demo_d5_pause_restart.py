@@ -127,8 +127,8 @@ async def main() -> int:
     bp = await db2.get_breakpoint(tid, "g1")
     pause = await db2.get_pause(pid)
     check(
-        "P2 重启后断点行与 pause 行仍在（PG 持久化）",
-        bp is not None and pause is not None and pause["status"] == "waiting",
+        "P2 重启后 pause 行仍在（PG 持久化）；API 断点命中即拆（一次性，12-09 拍板）",
+        bp is None and pause is not None and pause["status"] == "waiting",
         f"bp={bp is not None} pause={None if pause is None else pause['status']}",
     )
     summary = await engine2.resume_incomplete()
