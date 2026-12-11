@@ -234,3 +234,62 @@ def test_l3_2_two_replicas_break_reply_pairing(stack: Stack):
     assert not dup, f"幂等键重复落行：{dup}"
 
 
+# ─────────────────────────── L3-3：真 MQ 迟到结果 ───────────────────────────
+
+
+def test_l3_3_late_result_is_ledgered_not_revived(stack: Stack):
+    """命令超时后才回 result：迟到结果记 late 台账 + 计数器，不复活 attempt、不进 DLQ。
+
+    现行语义（dispatch._handle_result / db.stage_run_mark_late）：pending Future 已被
+    超时摘除 → 结果按「迟到」记入 stage_runs（status=late，只允许改写 dispatched/
+    timeout/failed），编排层不会把它当成功继续推进图，也不 nack 进死信。
+    """
+    _q, q1 = make_q(stack)
+    # STAGE_MAX_ATTEMPTS=1：60s 超时一次即 blocked，不必等第二次重试再等 60s
+    stack.start_orch({"STAGE_MAX_ATTEMPTS": "1"})
+    # 临时把 evidence agent 换成 timeout 夹具（sleep 75s > e1 的 60s 超时窗）：
+    # v1.5 REST 路径的观察行不携带 mock_scenario，进程级 MOCK_SCENARIO 是唯一注入口。
+    # 用完在 finally 恢复默认夹具，避免污染同 session 的其它用例。
+    stack.restart_agent("reproduction.evidence", {"MOCK_SCENARIO": "timeout"})
+    try:
+        scan_id = _trigger_scan(stack, "default")  # evidence 夹具 sleep 75s > e1 的 60s
+        e1 = _wait_e1_inflight(stack, q1, scan_id)
+        tid = e1["tid"]
+
+        row = wait_task_status(
+            stack, q1, tid, {"blocked", "closed", "closed_rejected"}, 200
+        )
+        assert row["status"] == "blocked", row
+        assert "timeout" in (row["blocked_reason"] or "").lower(), row["blocked_reason"]
+
+        e1_row = q1("select * from stage_runs where task_id=$1 and step_id='e1'", tid)
+        assert e1_row["status"] == "timeout", e1_row
+        key = e1_row["idempotency_key"]
+
+        # 75s 夹具睡醒后回执到达（约在判超时 ~15s 后）：台账被改写为 late
+        deadline = time.time() + 40
+        late = None
+        while time.time() < deadline:
+            late = q1("select * from stage_runs where idempotency_key=$1", key)
+            if late["status"] == "late":
+                break
+            time.sleep(1)
+        assert late and late["status"] == "late", (
+            f"迟到结果未被记 late 台账：{late and late['status']}"
+        )
+        assert late["output"], "迟到产物应随 late 行留档（可追溯，不可复活）"
+        # 不进 DLQ：迟到不是毒消息（信封合法、对得上队列），只是没人等
+        n = q1("select count(*) n from dlq where idempotency_key=$1", key)
+        assert n["n"] == 0, n
+        # 计数器可见
+        metrics = requests.get(f"{stack.base_url}/metrics", timeout=10).text
+        assert counter_total(metrics, "ci_late_or_duplicate_results_total") >= 1, (
+            "ci_late_or_duplicate_results_total 应 ≥ 1"
+        )
+        # 任务仍是 blocked：迟到结果没有把已判死的 attempt 复活成 done
+        row2 = q1("select status from tasks where task_id=$1", tid)
+        assert row2["status"] == "blocked", row2
+    finally:
+        stack.restart_agent("reproduction.evidence", {})
+
+
