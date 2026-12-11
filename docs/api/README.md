@@ -183,16 +183,18 @@
 | 59 | POST | `/api/jenkins/envs/{env_id}/test` | 连通性测试（连不上也 200，ok:false） | ✅ :120 | `v1.4.0` |
 | 60 | GET | `/api/jenkins/builds` | triager 刷新构建号（手填 job 地址 → 最近构建倒序；连不上也 200，ok:false） | ✅ :105 | `v1.4.0` |
 | 61 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
-| 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:279 | 未发布 |
-| 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:99 | 未发布 |
-| 64 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | ✅ client.ts:281 | 🆕 `v1.2.0` |
-| 65 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | ✅ client.ts:284 | 🆕 `v1.2.0` |
-| 66 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | ✅ client.ts:290 | 🆕 `v1.2.0` |
-| 67 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | ✅ client.ts:292 | 🆕 `v1.2.0` |
-| 68 | POST | `/api/llm/gateway/v1/chat/completions` | LLM 模型网关：按当前那一代路由一次补全（OpenAI 兼容；DSH 的 provider 指这儿） | — | 🆕 未发布 |
-| 69 | GET | `/api/llm/gateway/v1/models` | 网关可见的模型名：固定 `iqe-active` ＋ 模型池里的名字（`owned_by` 带世代号） | — | 🆕 未发布 |
-| 70 | GET | `/api/llm/gateway/status` | 网关自述：挂在哪一代、池里有几份、默认是哪份、谁在用 | ✅ :299 | 🆕 未发布 |
-| 71 | POST | `/api/llm/config/probe` | 连通性探针：核对上游到底服务哪些 model 名 ＋ 真跑一小口（探的是这份草稿，只读） | ✅ :288 | 🆕 未发布 |
+| 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:324 | 未发布 |
+| 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:122 | 未发布 |
+| 64 | GET | `/api/chat/turns` | 取回这一会话在服务端跑过的轮次（断流以后别急着重问） | ✅ chat.ts:459 | 未发布 |
+
+| 65 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | ✅ client.ts:281 | 🆕 `v1.2.0` |
+| 66 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | ✅ client.ts:284 | 🆕 `v1.2.0` |
+| 67 | GET | `/api/llm/config/history` | LLM 配置发布历史（api_key 打码） | ✅ client.ts:290 | 🆕 `v1.2.0` |
+| 68 | POST | `/api/llm/config/rollback` | 把历史某版作为**新世代**重新发布 | ✅ client.ts:292 | 🆕 `v1.2.0` |
+| 69 | POST | `/api/llm/gateway/v1/chat/completions` | LLM 模型网关：按当前那一代路由一次补全（OpenAI 兼容；DSH 的 provider 指这儿） | — | 🆕 未发布 |
+| 70 | GET | `/api/llm/gateway/v1/models` | 网关可见的模型名：固定 `iqe-active` ＋ 模型池里的名字（`owned_by` 带世代号） | — | 🆕 未发布 |
+| 71 | GET | `/api/llm/gateway/status` | 网关自述：挂在哪一代、池里有几份、默认是哪份、谁在用 | ✅ :299 | 🆕 未发布 |
+| 72 | POST | `/api/llm/config/probe` | 连通性探针：核对上游到底服务哪些 model 名 ＋ 真跑一小口（探的是这份草稿，只读） | ✅ :288 | 🆕 未发布 |
 
 外加非 API 路由：`/` 302、`/ui/*` SPA、`/bigscreen3d/` 大屏静态页（§7）、`/docs`、`/openapi.json`；
 以及一条 WebSocket：`WS /ws/bigscreen`（升级协议，不走 REST，见 §11 末尾）。
@@ -1464,7 +1466,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 ### `POST /api/chat`
 
-`未发布` · 前端在用：[chat.ts:279](../../web-ui/src/api/chat.ts#L279) → ChatPage
+`未发布` · 前端在用：[chat.ts:324](../../web-ui/src/api/chat.ts#L324) → ChatPage
 
 **有副作用但不写业务数据**：它会在助手侧开/续一个会话（内存里的上下文，不落库），
 并允许助手去调本编排层的**只读**接口取数。它**不是第二条写数据的通道**：
@@ -1483,18 +1485,20 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 | 帧 | 载荷 | 页面必须处理？ | 说明 |
 |---|---|---|---|
-| `{"meta":{…}}` | `provider` / `model` / `new_session` / `session_id` | 否（不认识要忽略） | 首帧。`new_session=true` 表示助手侧上下文是新的（此前的结论只存在于页面自己的历史里） |
+| `{"meta":{…}}` | `provider` / `model` / `new_session` / `session_id` /（排过队时）`queued_ms` / `ahead_turns` | 否（不认识要忽略） | 首帧。`new_session=true` 表示助手侧上下文是新的（此前的结论只存在于页面自己的历史里）；`queued_ms` 是助手槽满时这一轮排过的队（毫秒，没排队就不出现） |
 | `{"text":"…"}` | 正文增量 | ✅ | 正文只从这里来 |
-| `{"reasoning":"…"}` | 思考增量 | 否 | 可选；默认不当正文渲染 |
+| `{"reasoning":"…"}` | 思考增量 | 否 | 渲染成正文上方的**折叠思考块**，但**不进正文**：思考链不是结论，混进正文会让用户把猜测当事实 |
 | `{"trace":{"kind":"tool","name":"web_fetch","at":<epoch秒>}}` | 助手调了一次外部工具 | 否 | 「会话轨迹」Tab 的数据源 |
 | `{"usage":{"input_tokens":…,"output_tokens":…,"total_tokens":…,"cached_tokens":…}}` | 本轮 token 用量 | 否 | 上游驼峰在这里换成下划线，**不给前端漏驼峰** |
 | `{"error":"…"}` | 一句可读的失败 | ✅ | 见下 |
 | `{"done":true}` + `data: [DONE]` | 收尾 | ✅ | 页面据此把「正在思考」落成完成态 |
 | `: ping`（注释行，不是帧） | —— 不承载数据 | 否 | 上游安静超过 `DSH_KEEPALIVE_S` 秒时补一行，让「还在等」与「断了」分得开。SSE 规范里注释行不是帧，`chat.ts` 只处理 `data:` 开头的行，天然被忽略 |
+| `{"status":{"elapsed_s":42.3,"quiet_s":5.0,"chars":0,"reasoning_chars":1200,"tools":2,"last_tool":"web_fetch"}}` | 安静期进度事实 | 否 | 与那一行 `: ping` 同时发（`DSH_KEEPALIVE_S=0` 时两者一起关）。只有注释帧的安静期在界面上和断流一模一样，所以还要一条**能读**的帧；这里只给数字与工具名，那句话由界面按语言说 |
 
-**每一轮都留下一行完成日志**（`svc=orchestrator`，INFO）：`助手转发完成：会话=… 结果=… 用时=…s 数据帧=… 保活帧=… 首帧=…ms`。
+**每一轮都留下一行完成日志**（`svc=orchestrator`，INFO）：`助手转发完成：会话=… 结果=… 用时=…s 数据帧=… 状态帧=… 保活帧=… 首帧=…ms 存档=完整|不完整|交给陪跑任务`。
 `结果` 取 `完成 / 上游报错 / 上游返回 4xx / 助手这一轮超时 / 助手不可达 / 转发异常 / 客户端先挂 / 未配置助手`。
-它守的是一个具体的排障现场：界面报「流中断：…」而服务端过去什么都不记——现在写着 `结果=客户端先挂` 就是断在浏览器/网络那一跳，写着 `助手不可达` 就是断在助手服务那一跳。
+它守的是一个具体的排障现场：界面报「流中断」而服务端过去什么都看不出来——现在写着 `结果=客户端先挂` 就是断在浏览器/网络那一跳，写着 `助手不可达` 就是断在助手服务那一跳。
+**断流不等于丢答案**：页面先挂时中继不撒手，改成后台陪跑最多 `DSH_CHAT_DRAIN_S` 秒把这一轮读完（助手侧是单路并发，所以有上限），并把这一轮落进 `chat_turns` 台账（`migrations/009_chat_turns.sql`）——因为**已经发生的写不会撤回**，页面上那句「流中断」很容易被读成失败，用户重发一次「确认」在带写操作的轮次里就是再触发一次。取回走 `GET /api/chat/turns`。没配库时台账自动降级：问答照跑，取回接口明确说「台账没启用」，不装作「没有历史」。
 
 **错误语义（关键）**：上游助手出事**不改 HTTP 状态码**，一律 200 + 流内 `{"error": "…"}`。
 理由：页面已经渲染了助手气泡，一个 5xx 只会留下空白气泡和一条控制台报错。
@@ -1504,7 +1508,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 |---|---|
 | 助手没配（未设 `DSH_BASE`） | `助手未启用：未配置助手服务地址（环境变量 DSH_BASE）` |
 | 助手 401 | `助手服务不接受凭据（服务端 DSH_TOKEN 与助手配置不一致）` |
-| 助手 429 | `助手正在处理另一个问题（单路并发），请等当前这一轮结束再问` |
+| 助手 429 | `助手那边的槽与队伍都满了（正在跑的和排队的都到上限了）。稍等一下再问，或者先去另一个会话。`——助手槽满先排队，排不到才回这一句（`maxQueue` / `maxQueueWaitMs`），不再是「单路并发被占了」 |
 | 助手 404 | `助手服务上没有 /ask/stream 这个接口（检查 DSH_CHAT_PATH）` |
 | 助手 5xx | `助手服务返回 500：<上游正文前 200 字符>` |
 | 连不上 | `助手服务没连上（<base> 不可达）。聊天页已退回本地演练。` |
@@ -1521,11 +1525,12 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 | `DSH_HEALTH_PATH` | `/health` | 助手侧健康接口路径 |
 | `DSH_TIMEOUT_S` | `300` | 整轮读超时（助手一轮里会自己发好几次请求，给足） |
 | `DSH_CONNECT_TIMEOUT_S` | `5` | 连接超时（连不上要立刻看得见，不能等满 300 秒） |
-| `DSH_KEEPALIVE_S` | `5` | 上游安静这么多秒就补一行 `: ping` 注释帧；`0` = 关掉（一个多余字节都不发） |
+| `DSH_KEEPALIVE_S` | `5` | 上游安静这么多秒就补一行 `: ping` 注释帧 **加一帧 `status`**；`0` = 两者一起关 |
+| `DSH_CHAT_DRAIN_S` | `90` | 页面先挂以后，后台最多再陪跑这么多秒把这一轮读完并存档；`0` = 不陪跑 |
 
 ### `GET /api/chat/health`
 
-`未发布` · 前端在用：[chat.ts:99](../../web-ui/src/api/chat.ts#L99) → ChatPage（挂载时探一次）
+`未发布` · 前端在用：[chat.ts:122](../../web-ui/src/api/chat.ts#L122) → ChatPage（挂载时探一次）
 
 **只读、无副作用**。页面挂载时问一次，据此决定聊天页是真助手还是本地演练——
 `dist` 是构建期产物，所以「用不用助手」必须是运行时可判定的，不能靠重新打镜像。
@@ -1535,6 +1540,22 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 ⚠️ 503 用结构化 body 而不是仓库常见的 `{"detail": "…"}`：探针的语义是「能力有没有」，不是「请求错了」，
 页面要能直接把 `error` 渲染成一行说明。
+### `GET /api/chat/turns`
+
+`未发布` · 前端在用：[chat.ts:459](../../web-ui/src/api/chat.ts#L459) → ChatPage（「取回这一轮结果」按钮）
+
+**只读、无副作用**。 query：`session_id`（必填，≤64）、`limit`（1..50，默认 10，新的在前）。
+
+- 200：`{"ok":true,"session_id":"…","turns":[{"question","answer","reasoning","tools":[…],
+  "usage":{…},"model","provider","outcome","error","frames","keepalives","first_frame_ms",
+  "elapsed_s","partial","created_at"}]}`
+- 503：`{"ok":false,"error":"聊天台账没启用：编排层没有可用的库"}`；读表失败（老库没跑迁移）同样
+  是 503 + 一句 `读聊天台账失败（类型）`，不吐 500 堆栈。
+
+**为什么要有这条**：浏览器掐流时那一轮往往照样跑完、写也落了，页面上却只剩一条看着像失败的
+「流中断」。有了台账，界面可以说「这一轮服务端跑出了什么」，而不是把用户推向「重问一遍」。
+`partial=true` 表示上游没说完就被截断——界面必须把它显示成**不完整**，不许装作完整。
+
 ## 13. LLM 配置推送（v1.2.0 · 未发布）
 
 一句话：**编排层是 12 个 agent 的 LLM 配置的唯一发布方**；HTTP 永远返回最新发布的一代，

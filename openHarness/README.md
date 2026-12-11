@@ -567,7 +567,7 @@ curl -X POST -H 'Authorization: Bearer svc-demo-token' -H 'content-type: applica
 
 | 路由 | 方法 | 鉴权 | 请求体 | 响应 |
 |---|---|---|---|---|
-| `/health` | GET | Bearer | — | `{ok,provider,model,models,sessions,live,maxConcurrent,endpoints,allow_origins}` |
+| `/health` | GET | Bearer | — | `{ok,provider,model,models,sessions,live,maxConcurrent,queued,maxQueue,maxQueueWaitMs,endpoints,allow_origins}` |
 | `/ask` | POST | Bearer | `{q, session_id?, instruction?}` | `{ok,answer,session_id,turns,tools,elapsed_ms}` |
 | `/ask/stream` | POST | Bearer | 同上 | **SSE**：`meta` / `delta` / `reasoning` / `tool` / `usage` / `done` / `error` |
 | `/v1/models` | GET | Bearer | — | OpenAI model list（`servedModels`，`owned_by: dsh:<provider>`） |
@@ -588,7 +588,9 @@ curl -X POST -H 'Authorization: Bearer svc-demo-token' -H 'content-type: applica
     servedModels: ["dsh-webops"]            # 对外只暴露这个"模型名"，内部再映射 provider/model
     workspaceRoot: /home/amd/dsh_ws/2016_10_08
     maxWaitMs: 300000
-    maxConcurrent: 2                        # 超了返 429（OpenAI 面是 rate_limit_error）
+    maxConcurrent: 2                        # 同时在跑的轮数（插件缺省 2）
+    maxQueue: 8                             # 槽满时排队的人数上限；队满才返 429（OpenAI 面 rate_limit_error）
+    maxQueueWaitMs: 120000                  # 一个人最多等多久，超了当场回一句「助手在跑 n/max 轮」
     allowTools: []                          # 空 = 沿用 profile 工具面；要收紧就写 [skill, web_fetch]
     includeReasoning: true
     heartbeatMs: 5000                       # SSE 心跳，防反向代理掐 idle 流
@@ -753,11 +755,13 @@ const r = await cli.chat.completions.create({
 2. `allowOrigins` **只写精确 Origin，别写 `*`**（插件也不支持 `*`：不在白名单就干脆不发 ACAO 头）。加了新前端站点就是一次配置改动 + 重启。
 3. **预检不带凭据**，所以 OPTIONS 必须在鉴权之前应答（插件里 `guard()` 就是这个顺序），否则浏览器只会给你一个 `Failed to fetch`。
 4. **只读立场不因换前端而松动**：`write-guard` 行仍在，站点侧 `POST/PUT/PATCH/DELETE` 一律拒；`allowTools` 可以进一步锁成 `["skill","web_fetch"]`。
-5. `maxConcurrent` 打满返 **429**（OpenAI 面是 `rate_limit_error`），前端要做退避重试；本地模型一轮 7–30 s，面板上别放并发按钮。
+5. **槽满不赶人，排队**：`maxConcurrent` 打满后新请求进队伍（`maxQueue` 上限、`maxQueueWaitMs` 超时），排到了才开工，并在 `meta` 里带 `queued_ms` / `ahead_turns` 说清等了多久、前面有几轮；队满或等超时才返 **429**（OpenAI 面是 `rate_limit_error`），文案是人话不是「并发已满」。排队放在助手这一层是因为它是唯一同时管着 `/ask`、`/ask/stream`、OpenAI 面和 `/ws` 四个入口的地方——放在中继就等于只给聊天页排队，其它入口照样互相撞。
 6. **SSE 路由所在实例要 `compression: none`**（§10.7.5）；反代（nginx）加 `X-Accel-Buffering: no`（插件已回这个头）并关掉 `proxy_buffering`，心跳 `heartbeatMs` 小于反代的 idle 超时。
 7. 会话在**内存**里：重启即失忆，前端存的 `session_id` 会被当作新会话（`meta.new_session: true`）。要跨重启就改用 `ctx.agents.resume`（见 §10.4）。
 8. `?token=` 只放开给 WebSocket 升级，HTTP 接口不认查询参数令牌（避免令牌大面积进访问日志）；仍建议内网用 + 日志脱敏。
 9. 端口从 3399（`ask-http` 单路由）迁到 3401（本插件）是**平滑的**：`/ask` 与 `/health` 语义兼容，`/ask` 响应多了 `turns/tools/elapsed_ms`。
+10. **「会话」与「槽」是两件事**（聊天页按会话独立发问靠的就是这一条）：会话 = 外部 `session_id` 对应进程内一个 agent（各自的上下文，`/health` 里的 `sessions`）；槽 = 全局计数 `live`，限的是**同时在跑的轮数**，不是会话数。会话本身没有数量上限也没有过期（要跨重启见第 7 条）。同一会话的多条提问**必然串行**：两条提问涌进同一个 agent（`followup` 进了同一个 inbox，`whenIdle` 却在等整段对话安静）会把第一条的答案配到第二条上——那是比排队更难查的故障，所以宁可排队。
+11. `/ask` 响应里的 `turns` / `tools` / `usage` 是**这一会话累计**的，不是这一轮的：读它们时按累计理解（要单轮的数据，用中继那边的聊天台账 `GET /api/chat/turns`）。
 
 ---
 

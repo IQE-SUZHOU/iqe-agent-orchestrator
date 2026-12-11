@@ -86,7 +86,8 @@ const modelStale = computed(
 );
 
 function toggleModelMenu() {
-  if (chat.sending.value) return;
+  // 门按「正在看的那个会话」算：别的会话在跑不该锁这里的模型选择
+  if (chat.busyNow.value) return;
   modelMenu.value = !modelMenu.value;
   // 每次打开都顺手刷新：设置页刚发布完，这里立刻能看到新池子
   if (modelMenu.value) void loadChatModels();
@@ -104,7 +105,7 @@ function subOf(opt: ChatModelOption): string {
 }
 
 function pickModel(opt: ChatModelOption) {
-  if (!opt.enabled || chat.sending.value) return;
+  if (!opt.enabled || chat.busyNow.value) return;
   // 别名项存成 null：以后设置页换默认，这个会话跟着换
   chat.setModel(opt.fallback ? null : opt.name);
   modelMenu.value = false;
@@ -163,6 +164,46 @@ const traceRounds = computed<TraceRound[]>(() => {
   return rounds;
 });
 
+/* ---------------- 思考块、安静期进度、断流取回 ---------------- */
+
+const recoveringId = ref<string | null>(null);
+
+/** 折叠块的标题：把「这一轮动过几次手」直接写在上面，用户不必点开就知道深浅。 */
+function thinkTitle(m: ChatMessage): string {
+  const steps = m.trace?.length ?? 0;
+  return steps > 0 ? t("chat.thinkTitle", { steps }) : t("chat.thinkTitleNoTools");
+}
+
+/** 安静期那句话。数据来自中继的状态帧：没有状态帧就退回原来的「正在思考…」，不编进度。
+ *  只有 `: ping` 的安静期在界面上和断流长得一模一样——这一句就是来补这个区别的。 */
+/** 排队时长换算成秒给界面看：毫秒数在状态帧里是事实，在界面上要说成人话。 */
+function queuedSeconds(m: ChatMessage): number {
+  return Math.round((m.queuedMs ?? 0) / 1000);
+}
+
+function progressLine(m: ChatMessage): string {
+  const p = m.progress;
+  if (!p) return "";
+  const elapsed = Math.round(p.elapsed_s ?? p.quiet_s ?? 0);
+  if (p.last_tool) return t("chat.progressRunning", { tool: p.last_tool, elapsed });
+  const thoughts = p.reasoning_chars ?? 0;
+  if (thoughts > 0) return t("chat.progressThinking", { elapsed, thoughts });
+  return t("chat.progressWaiting", { elapsed });
+}
+
+/** 取回断流那一轮在服务端跑出来的结果：比「重发一遍确认」安全，也顺手把看着像失败的
+ *  那条红字换回事实。成功与否都由 store 写进 hint，界面上看得见到底取没取到。 */
+async function recover(m: ChatMessage): Promise<void> {
+  const session = chat.active.value;
+  if (!session || recoveringId.value) return;
+  recoveringId.value = m.id;
+  try {
+    await chat.recoverTurn(session.id, m.id);
+  } finally {
+    recoveringId.value = null;
+  }
+}
+
 /* ---------------- 状态行与页头运行态 ---------------- */
 
 /** 助手通道的三种状态必须分开说：还没探测出来 / 已启用（带 model 名）/ 明确未启用。
@@ -204,12 +245,17 @@ const runtimeNote = computed(() => {
 const statusLine = computed(() => {
   const parts = [assistantNote.value, t("chat.enterToSend"), t("chat.shiftEnter")];
   if (chat.aborting.value) parts.push(t("chat.stopping"));
+  // 别的会话在跑要说出来：这一页的输入框没被锁、能发能停，是因为槽按会话算。
+  // 不说，用户只能自己猜「那个会话为什么还在转」。
+  const others = Object.keys(chat.busy.value).length - (chat.busyNow.value ? 1 : 0);
+  if (others > 0) parts.push(t("chat.otherRunning", { n: others }));
   return parts.join(" · ");
 });
 
 async function submit() {
   const text = draft.value.trim();
-  if (!text || chat.sending.value) return;
+  // 只挡这个会话自己那一轮：同一个会话串行走，别的会话照发
+  if (!text || chat.busyNow.value) return;
   draft.value = "";
   await chat.send(text);
   followScroll();
@@ -302,10 +348,37 @@ onBeforeUnmount(() => {
           <span class="msg-time tnum">{{ fmtTime(m.created_at, "hms") }}</span>
         </p>
         <p v-if="m.contextReset" class="ctx-reset">{{ t("chat.contextReset") }}</p>
+        <!-- 思考块：reasoning 帧与这一轮的外部调用折叠在这里，**不进正文**——
+             推理不是结论，混进正文会让用户把猜测当事实。 -->
+        <details v-if="m.reasoning || (m.trace && m.trace.length)" class="think">
+          <summary>{{ thinkTitle(m) }}</summary>
+          <ul v-if="m.trace && m.trace.length" class="think-tools">
+            <li v-for="(s, i) in m.trace" :key="`${m.id}-think-${i}`" class="mono">
+              {{ s.name || t("chat.traceUnnamed") }}
+            </li>
+          </ul>
+          <pre v-if="m.reasoning" class="think-text">{{ m.reasoning }}</pre>
+        </details>
         <div v-if="m.text" class="md-body" @click="onBodyClick" v-html="md(m)" />
-        <p v-if="m.streaming" class="streaming">{{ t("chat.streaming") }}</p>
+        <!-- 排过队要在界面上说出来：「等了 14 秒才开口、前面有 2 轮」是一次正常排队，
+             不是卡死；不说的话用户只能对着安静期猜。 -->
+        <p v-if="m.queuedMs" class="queued-note">
+          {{ t("chat.queuedNote", { s: queuedSeconds(m), n: m.aheadTurns ?? 0 }) }}
+        </p>
+        <!-- 安静期不许看起来像卡死：状态帧到了就说清「在等什么、等了多久」 -->
+        <p v-if="m.streaming" class="streaming">{{ progressLine(m) || t("chat.streaming") }}</p>
         <p v-if="m.error && !m.interrupted" class="err">{{ m.error }}</p>
         <p v-else-if="m.interrupted" class="interrupted">{{ m.error || t("chat.aborted") }}</p>
+        <p v-if="m.hint" class="hint">{{ m.hint }}</p>
+        <!-- 浏览器原话只给排障看：那是「连接断了」这一类，不是「助手算错了」 -->
+        <p v-if="m.browserDetail" class="browser-detail mono">
+          {{ t("chat.browserSaid", { msg: m.browserDetail }) }}
+        </p>
+        <p v-if="m.recoverable" class="msg-actions">
+          <button type="button" class="btn-secondary" :disabled="recoveringId === m.id" @click="recover(m)">
+            {{ recoveringId === m.id ? t("chat.recovering") : t("chat.recover") }}
+          </button>
+        </p>
       </article>
 
       <div ref="tail" class="tail" aria-hidden="true" />
@@ -357,7 +430,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="model-btn"
-              :disabled="chat.sending.value"
+              :disabled="chat.busyNow.value"
               :aria-expanded="modelMenu"
               :aria-label="t('chat.modelPickerAria')"
               :data-stale="modelStale"
@@ -379,7 +452,7 @@ onBeforeUnmount(() => {
                 role="option"
                 :aria-selected="currentModel === opt.name"
                 :data-current="currentModel === opt.name"
-                :disabled="!opt.enabled || chat.sending.value"
+                :disabled="!opt.enabled || chat.busyNow.value"
                 @click="pickModel(opt)"
               >
                 <span class="menu-label">
@@ -403,8 +476,9 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <!-- 停止只作用**当前这个会话**那一轮：后台还在跑的会话要切回去才停得掉 -->
           <button
-            v-if="chat.sending.value"
+            v-if="chat.busyNow.value"
             type="button"
             class="btn-send"
             data-stop="true"
@@ -418,9 +492,9 @@ onBeforeUnmount(() => {
             v-else
             type="button"
             class="btn-send"
-            :data-ready="draft.trim().length > 0 && !chat.sending.value"
+            :data-ready="draft.trim().length > 0 && !chat.busyNow.value"
             :aria-label="t('chat.sendAria')"
-            :disabled="!draft.trim() || chat.sending.value"
+            :disabled="!draft.trim() || chat.busyNow.value"
             @click="submit"
           >
             <Icon name="send" :size="16" />
@@ -526,6 +600,63 @@ onBeforeUnmount(() => {
 .interrupted {
   font-size: var(--fs-secondary);
   color: var(--text-secondary);
+  margin-top: var(--sp-8);
+}
+/* 思考块：折叠在正文上方，默认收起。思考链不是结论，不该抢正文的位置。 */
+.think {
+  margin-bottom: var(--sp-8);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-field);
+  padding: var(--sp-8) var(--sp-14);
+  background: var(--surface-subtle);
+}
+.think summary {
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.think-tools {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+  margin: var(--sp-8) 0 0;
+  padding: 0;
+  font-size: var(--fs-min);
+  color: var(--text-secondary);
+}
+/* 思考原文用 pre + 等宽：模型写的换行与列表就是它的意思，不该被当正文二次加工 */
+.think-text {
+  margin: var(--sp-8) 0 0;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-min);
+  line-height: 1.6;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* 「接下来该怎么办」：跟在错误后面的是行动指引，不是第二句错误，所以不用 --danger */
+.hint {
+  font-size: var(--fs-secondary);
+  color: var(--text-secondary);
+  margin-top: var(--sp-8);
+}
+/* 排队那一行：事实小字，不是状态结论。安静期与「排了 14 秒才开口」是两件事，各说各的。 */
+.queued-note {
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
+  margin-top: var(--sp-8);
+}
+/* 浏览器/传输层的原话：给排障看的一行小字，不承担界面结论 */
+.browser-detail {
+  font-family: var(--font-mono);
+  font-size: var(--fs-min);
+  color: var(--text-faint);
+  margin-top: var(--sp-8);
+  word-break: break-word;
+}
+.msg-actions {
   margin-top: var(--sp-8);
 }
 .tail {

@@ -50,13 +50,15 @@ import logging
 import os
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+
+from .common.db import DB
 
 log = logging.getLogger("iqe.chat")
 
@@ -74,6 +76,16 @@ DEFAULT_KEEPALIVE_S = 5.0
 
 #: 保活帧本体。SSE 的注释行不承载数据，页面解析器只处理 ``data:`` 开头的行，所以它安全。
 _PING_FRAME = ": ping\n\n"
+
+#: 页面先走了以后，最多再陪跑这么多秒，把这一轮的结果读完并存档。
+#: 为什么要有这一段：浏览器掐流时，助手那一轮往往还在跑，而且**已经发生的写不会撤回**；
+#: 中继一撒手，那轮的结论就只存在于服务端，页面上看到的是一条「流中断」——像失败，其实是结果被吞。
+#: 上限必须存在：助手那边排到一定深度就会拒收新提问（槽满先排队，排队有上限），陪跑太久会把下一个问的人堵在门外（见 ``DSH_CHAT_DRAIN_S``）。
+#: 0 = 不陪跑，页面走了就立刻放弃这一轮。
+DEFAULT_DRAIN_S = 90.0
+
+#: 存档时答案与思考链的字数上限。一轮长答案可以上十万字，聊天存档不是文档存储。
+MAX_STORED_CHARS = 60_000
 
 
 @dataclass(frozen=True)
@@ -93,6 +105,8 @@ class AssistantSettings:
     connect_timeout_s: float
     #: 安静多少秒补一行保活注释帧；0 关掉
     keepalive_s: float
+    #: 页面先走了以后，最多再陪跑这么多秒把这一轮读完并存档；0 不陪跑
+    drain_s: float
 
     @property
     def enabled(self) -> bool:
@@ -112,6 +126,8 @@ def settings() -> AssistantSettings:
         connect_timeout_s=float(os.environ.get("DSH_CONNECT_TIMEOUT_S", "5")),
         # 保活帧的节拍。给 0 就是不发——有的现场要的是「一个多余字节都没有」，让它可关。
         keepalive_s=float(os.environ.get("DSH_KEEPALIVE_S", str(DEFAULT_KEEPALIVE_S))),
+        # 页面走了以后陪跑多久把这一轮读完存档。助手单路并发，这个值就是「下一个问的人等多久」的上限。
+        drain_s=float(os.environ.get("DSH_CHAT_DRAIN_S", str(DEFAULT_DRAIN_S))),
     )
 
 
@@ -161,12 +177,18 @@ def _friendly_upstream_error(status: int, body: str) -> str:
     if status == 403:
         return "助手服务拒绝了这个来源（检查它的 allowOrigins）"
     if status == 429:
-        return "助手正在处理另一个问题（单路并发），请等当前这一轮结束再问"
+        return ("助手那边的槽与队伍都满了（正在跑的和排队的都到上限了）。"               "稍等一下再问，或者先去另一个会话。")
     if status == 404:
         return f"助手服务上没有 {settings().chat_path} 这个接口（检查 DSH_CHAT_PATH）"
     detail = body.strip().replace("\n", " ")[:200]
     return f"助手服务返回 {status}" + (f"：{detail}" if detail else "")
 
+
+#: meta 帧里要送到页面的键。助手排队成功时会多带 queued_ms / ahead_turns：
+#: 「等了 14 秒才开口、前面有 2 轮」在页面上是一次正常排队，不是卡死。
+_META_KEYS = (
+    "provider", "model", "new_session", "session_id", "queued_ms", "ahead_turns",
+)
 
 #: 上游事件名 → 页面帧的键。上游每来一个事件，我们只换外壳，不改内容语义。
 _FRAME_OF_EVENT = {
@@ -213,7 +235,7 @@ def _map_event(event: str, data: dict[str, Any]) -> dict[str, Any] | None:
     if key == "usage":
         usage = _map_usage(data if isinstance(data, dict) else {})
         return {"usage": usage} if usage else None
-    return {"meta": {k: data[k] for k in ("provider", "model", "new_session", "session_id") if k in data}}
+    return {"meta": {k: data[k] for k in _META_KEYS if k in data}}
 
 
 async def _iter_upstream_events(
@@ -246,7 +268,10 @@ async def _iter_upstream_events(
             except json.JSONDecodeError:
                 log.warning("助手事件不是合法 JSON，已跳过：%s", raw[:120])
                 continue
-            yield (event if event != "message" else "delta", payload if isinstance(payload, dict) else {})
+            yield (
+                event if event != "message" else "delta",
+                payload if isinstance(payload, dict) else {},
+            )
 
 
 class UpstreamHTTPError(Exception):
@@ -308,6 +333,203 @@ def _drain_pump(task: asyncio.Task[None]) -> None:
         log.warning("助手上游任务残留异常（队列已收不到，忽略）：%s", exc)
 
 
+# ---------------------------------------------------------------------------
+# 一轮的存档：断流不等于丢答案
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _TurnLog:
+    """这一轮**服务端**实际收到了什么。页面收没收到是另一回事，两者分开记才看得见「被吞了」。"""
+
+    session_id: str | None
+    question: str
+    started: float = field(default_factory=time.monotonic)
+    model: str | None = None
+    provider: str | None = None
+    text: list[str] = field(default_factory=list)
+    reasoning: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    usage: dict[str, Any] = field(default_factory=dict)
+    outcome: str = "完成"
+    error: str | None = None
+    #: 给页面推过多少帧正文：全文兜底那一帧只在一次都没推过时才补
+    text_frames: int = 0
+    #: 上游自己说完了没有。False = 这一轮被客户端或我们半路截断，存档是不完整的。
+    finished: bool = False
+    sent_frames: int = 0
+    #: 安静期补的状态帧。不混进「数据帧」：否则排障时看不出真正推了几帧正文。
+    status_frames: int = 0
+    sent_pings: int = 0
+    first_frame_ms: float | None = None
+
+    def answer(self) -> str:
+        return "".join(self.text)
+
+    def thinking(self) -> str:
+        return "".join(self.reasoning)
+
+    def elapsed_s(self) -> float:
+        return time.monotonic() - self.started
+
+
+def _absorb(turn: _TurnLog, event: str, data: dict[str, Any]) -> None:
+    """把上游事件的内容并进存档。与 ``_map_event`` 各干各的：那边是「给页面什么」，这边是「服务端留下了什么」。"""
+    if event == "meta":
+        turn.model = data.get("model") or turn.model
+        turn.provider = data.get("provider") or turn.provider
+        # 页面没给会话 id 时，助手新建的那一个只有这里知道——存档要按会话找得回来
+        sid = data.get("session_id")
+        if isinstance(sid, str) and sid and not turn.session_id:
+            turn.session_id = sid
+        return
+    if event == "delta":
+        text = data.get("text")
+        if isinstance(text, str):
+            turn.text.append(text)
+        return
+    if event == "reasoning":
+        text = data.get("text")
+        if isinstance(text, str):
+            turn.reasoning.append(text)
+        return
+    if event == "tool":
+        name = data.get("name")
+        if isinstance(name, str) and name:
+            turn.tools.append(name)
+        return
+    if event == "usage":
+        mapped = _map_usage(data)
+        if mapped:
+            turn.usage = mapped
+        return
+    if event == "done":
+        # 与给页面补那一帧正文同一条口径：增量没推出来时才用全文
+        answer = data.get("answer")
+        if isinstance(answer, str) and answer != "" and not turn.text:
+            turn.text.append(answer)
+        # 「上游说到哪儿算说完」由这一帧定义：存档的完整/不完整以后照它判，
+        # 不出错、超时、半路截断都算不完整——半截答案混进完整里最误导人。
+        turn.finished = True
+
+
+def _status_payload(turn: _TurnLog, quiet_s: float) -> dict[str, Any]:
+    """安静期给页面的一口「现在在干什么」。只给事实，话怎么说归前端（它要按语言说）。"""
+    return {
+        "elapsed_s": round(turn.elapsed_s(), 1),
+        "quiet_s": round(quiet_s, 1),
+        "chars": len(turn.answer()),
+        "reasoning_chars": len(turn.thinking()),
+        "tools": len(turn.tools),
+        "last_tool": turn.tools[-1] if turn.tools else None,
+    }
+
+
+#: 聊天存档用的库。没库（Agent 侧、单测）时存档与取回自动降级，聊天本身照跑。
+_db: DB | None = None
+
+
+def configure(db: DB | None) -> None:
+    """把库交给本模块。由 ``app.lifespan`` 在建库之后调一次。"""
+    global _db
+    _db = db
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= MAX_STORED_CHARS else text[:MAX_STORED_CHARS] + "…（存档截断）"
+
+
+async def _persist_turn(turn: _TurnLog) -> None:
+    """把这一轮落进 ``chat_turns``。存不下不是聊天的错：任何失败只记账、不掀这一轮。"""
+    if _db is None:
+        return
+    answer = _clip(turn.answer())
+    if answer == "" and turn.error is None:
+        # 一个字都没收到也没有失败话：这条记录没有价值，页面那边同样是空气
+        return
+    try:
+        async with _db.pool.acquire() as conn:
+            await conn.execute(
+                """
+                insert into chat_turns (
+                    session_id, question, answer, reasoning, tools, usage, model, provider,
+                    outcome, error, frames, keepalives, first_frame_ms, elapsed_s, partial
+                ) values (
+                    $1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15
+                )
+                """,
+                turn.session_id,
+                _clip(turn.question),
+                answer,
+                _clip(turn.thinking()),
+                json.dumps(turn.tools, ensure_ascii=False),
+                json.dumps(turn.usage, ensure_ascii=False),
+                turn.model,
+                turn.provider,
+                turn.outcome,
+                turn.error,
+                turn.sent_frames,
+                turn.sent_pings,
+                None if turn.first_frame_ms is None else int(turn.first_frame_ms),
+                round(turn.elapsed_s(), 2),
+                not turn.finished,
+            )
+    except Exception as exc:  # 库没了 / 表没建 / 值太长：都不该让一次问答变成 500
+        log.warning("聊天轮次存档失败（这一轮本身不受影响）：%s: %s", type(exc).__name__, exc)
+
+
+#: 收尾里派出去的后台任务（存档、陪跑）。不抓住引用会被垃圾回收半路杀掉。
+_BG_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _spawn(coro: Any) -> asyncio.Task[Any]:
+    task = asyncio.create_task(coro)
+    _BG_TASKS.add(task)
+
+    def _done(t: asyncio.Task[Any]) -> None:
+        _BG_TASKS.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            log.warning("聊天后台收尾出事（不影响问答本身）：%s", t.exception())
+
+    task.add_done_callback(_done)
+    return task
+
+
+async def _drain_after_client_gone(
+    queue: asyncio.Queue[_QueueItem], turn: _TurnLog, pump: asyncio.Task[None], limit_s: float
+) -> None:
+    """页面先走了，也把这一轮的上游读完并存档。
+
+    浏览器掐流时助手那一轮往往还在跑，**已经发生的写不会撤回**；中继一撒手，结论就只活在服务端，
+    页面上留下的是一条看着像失败的「流中断」。为什么要设上限：助手侧单路并发，这里多占一秒，
+    下一个问的人就多等一秒。
+    """
+    deadline = time.monotonic() + limit_s
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                turn.error = (
+                    turn.error or f"客户端先挂后陪跑 {limit_s:g} 秒仍未跑完，这一轮存档不完整"
+                )
+                break
+            try:
+                kind, event, data = await asyncio.wait_for(queue.get(), timeout=min(left, 10.0))
+            except TimeoutError:
+                continue
+            if kind == "end":
+                turn.finished = True
+                break
+            if kind == "raise":
+                turn.error = turn.error or f"客户端先挂之后上游出事：{type(event).__name__}"
+                break
+            _absorb(turn, event, data)
+    finally:
+        if not pump.done():
+            pump.cancel()
+        await _persist_turn(turn)
+
+
 def _question(req: ChatRequest) -> str:
     """把「会话绑定了哪条任务」拼进问题文本。
 
@@ -326,21 +548,17 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     cfg = settings()
 
     async def stream() -> AsyncIterator[str]:
-        started = time.monotonic()
-        sent_frames = 0  # 真正带数据的帧
-        sent_pings = 0  # 保活注释帧
-        first_frame_ms: float | None = None
-        outcome = "完成"
+        turn = _TurnLog(session_id=req.session_id, question=_question(req))
         pump: asyncio.Task[None] | None = None
         pump_done = False  # 上游自己说完了，就不必再取消它
+        handed_off = False  # 页面先走了：上游归陪跑任务读完并存档，这里不能取消它
         queue: asyncio.Queue[_QueueItem] = asyncio.Queue()
-        got_text = False
-        answer_fallback = ""
 
         try:
             if not cfg.enabled:
                 # 助手没配：不连上游，直接给页面一句可操作的说明（页面据此退回本地演练）
-                outcome = "未配置助手"
+                turn.outcome = "未配置助手"
+                turn.error = DISABLED_HINT
                 yield _error_then_done(DISABLED_HINT)
                 return
 
@@ -360,12 +578,17 @@ async def chat(req: ChatRequest) -> StreamingResponse:
             while True:
                 if cfg.keepalive_s > 0:
                     try:
-                        kind, event, data = await asyncio.wait_for(queue.get(), timeout=cfg.keepalive_s)
+                        kind, event, data = await asyncio.wait_for(
+                            queue.get(), timeout=cfg.keepalive_s
+                        )
                     except TimeoutError:
-                        # 这一段上游没东西：补一行注释帧，让「还在等」在页面和日志里都看得见
-                        # （py312 起 asyncio.TimeoutError 就是内置 TimeoutError）
-                        sent_pings += 1
+                        # 这一段上游没东西。注释帧让浏览器和中间层不掐流；状态帧让页面能说出
+                        # 「还在等、等到第几秒、正在跑第几个工具」。只有注释帧的安静期，在页面上
+                        # 和断流长得一模一样——线上那条「流中断」就是这么被当成失败读出来的。
+                        turn.sent_pings += 1
                         yield _PING_FRAME
+                        turn.status_frames += 1
+                        yield _frame({"status": _status_payload(turn, cfg.keepalive_s)})
                         continue
                 else:
                     kind, event, data = await queue.get()
@@ -376,68 +599,83 @@ async def chat(req: ChatRequest) -> StreamingResponse:
                     raise event
                 if kind == "end":
                     pump_done = True
+                    turn.finished = True
                     break
-                if event == "done":
-                    # 上游的最终答案与它推过的增量应当一致；万一增量没推出来
-                    # （模型只在本地产出全文），用全文补一帧正文，页面就不会是空气泡。
-                    answer = data.get("answer")
-                    if isinstance(answer, str) and answer != "":
-                        answer_fallback = answer
-                    continue
                 if event == "error":
-                    outcome = "上游报错"
-                    yield _error_then_done(str(data.get("error") or "助手没有给出原因"))
+                    turn.outcome = "上游报错"
+                    turn.error = str(data.get("error") or "助手没有给出原因")
+                    yield _error_then_done(turn.error)
                     return
-                if event == "delta":
-                    got_text = True
+                _absorb(turn, event, data)
+                if event == "done":
+                    # 最终答案与推过的增量应当一致；全文已经并进存档（没推增量时才算进来），
+                    # 正文帧在循环外面统一补，不在这里各走一遍。
+                    continue
                 frame = _map_event(event, data)
                 if frame is not None:
-                    if first_frame_ms is None:
-                        first_frame_ms = (time.monotonic() - started) * 1000
-                    sent_frames += 1
+                    if turn.first_frame_ms is None:
+                        turn.first_frame_ms = turn.elapsed_s() * 1000
+                    turn.sent_frames += 1
+                    if "text" in frame:
+                        turn.text_frames += 1
                     yield _frame(frame)
 
-            if not got_text and answer_fallback != "":
-                sent_frames += 1
-                yield _frame({"text": answer_fallback})
-            sent_frames += 1
+            if turn.text and turn.text_frames == 0:
+                # 模型只在本地产出全文（没推增量）：补一帧正文，页面就不会是空气泡。
+                turn.sent_frames += 1
+                turn.text_frames += 1
+                yield _frame({"text": turn.answer()})
+            turn.sent_frames += 1
             yield _final_frames()
         except UpstreamHTTPError as exc:
-            outcome = f"上游返回 {exc.status}"
+            turn.outcome = f"上游返回 {exc.status}"
+            turn.error = _friendly_upstream_error(exc.status, exc.body)
             log.warning("助手返回 %s：%s", exc.status, exc.body[:200])
-            yield _error_then_done(_friendly_upstream_error(exc.status, exc.body))
+            yield _error_then_done(turn.error)
         except httpx.HTTPError as exc:
             # 连不上 / 读超时 / 连接被助手侧掐断：三种都翻译成能操作的一句话
             log.warning("助手转发失败：%s: %s", type(exc).__name__, exc)
             if isinstance(exc, httpx.TimeoutException):
-                outcome = "助手这一轮超时"
-                yield _error_then_done(
+                turn.outcome = "助手这一轮超时"
+                turn.error = (
                     f"助手这一轮超时了（超过 {int(cfg.timeout_s)} 秒没有说完）。"
                     "问题拆小一点，或去聊天页点「停止」后重试。"
                 )
             else:
-                outcome = "助手不可达"
-                yield _error_then_done(f"助手服务没连上（{cfg.base} 不可达）。聊天页已退回本地演练。")
+                turn.outcome = "助手不可达"
+                turn.error = f"助手服务没连上（{cfg.base} 不可达）。聊天页已退回本地演练。"
+            yield _error_then_done(turn.error)
         except Exception as exc:
-            outcome = "转发异常"
+            turn.outcome = "转发异常"
+            turn.error = f"助手转发异常：{exc}"
             log.exception("助手转发异常")
-            yield _error_then_done(f"助手转发异常：{exc}")
+            yield _error_then_done(turn.error)
         except (GeneratorExit, asyncio.CancelledError):
-            # 页面关了标签页、点了「停止」，或者中继进程被重启：浏览器那边只看到一句
-            # 「流中断」。以前这一条在服务端完全静默，现在它是一条可读的记账。
-            outcome = "客户端先挂"
+            # 页面关了标签页、点了「停止」，或者浏览器把这条流掐了（Firefox 那句
+            # "Error in input stream" 就是这一类）：页面那侧报「流中断」。
+            turn.outcome = "客户端先挂"
+            if cfg.drain_s > 0 and pump is not None and not pump_done and not pump.done():
+                # 别撒手：这一轮往往还在跑，写也已经落了。陪跑到它说完（上限 drain_s 秒），
+                # 把结论存进台账，页面就能「取回这一轮结果」而不是只能重问一遍。
+                _spawn(_drain_after_client_gone(queue, turn, pump, cfg.drain_s))
+                handed_off = True
             raise
         finally:
-            if pump is not None and not pump_done and not pump.done():
-                pump.cancel()  # 不 await：这段收尾可能正跑在一个已被取消的任务里
+            if not handed_off:
+                if pump is not None and not pump_done and not pump.done():
+                    pump.cancel()  # 不 await：这段收尾可能正跑在一个已被取消的任务里
+                # 被取消的生成器里不要 await 存档：把它丢给后台任务，收尾保持干净。
+                _spawn(_persist_turn(turn))
             log.info(
-                "助手转发完成：会话=%s 结果=%s 用时=%.1fs 数据帧=%d 保活帧=%d 首帧=%s",
+                "助手转发完成：会话=%s 结果=%s 用时=%.1fs 数据帧=%d 状态帧=%d 保活帧=%d 首帧=%s 存档=%s",
                 req.session_id or "（页面未给）",
-                outcome,
-                time.monotonic() - started,
-                sent_frames,
-                sent_pings,
-                "未出帧" if first_frame_ms is None else f"{first_frame_ms:.0f}ms",
+                turn.outcome,
+                turn.elapsed_s(),
+                turn.sent_frames,
+                turn.status_frames,
+                turn.sent_pings,
+                "未出帧" if turn.first_frame_ms is None else f"{turn.first_frame_ms:.0f}ms",
+                "交给陪跑任务" if handed_off else ("完整" if turn.finished else "不完整"),
             )
 
     return StreamingResponse(
@@ -469,7 +707,10 @@ async def chat_health() -> JSONResponse:
     except httpx.HTTPError as exc:
         return JSONResponse(
             status_code=503,
-            content={"ok": False, "error": f"助手服务没连上（{cfg.base} 不可达）：{type(exc).__name__}"},
+            content={
+                "ok": False,
+                "error": f"助手服务没连上（{cfg.base} 不可达）：{type(exc).__name__}",
+            },
         )
     if resp.status_code != 200:
         return JSONResponse(
@@ -491,3 +732,81 @@ async def chat_health() -> JSONResponse:
             "max_concurrent": info.get("maxConcurrent"),
         },
     )
+
+
+@router.get("/api/chat/turns")
+async def chat_turns(
+    session_id: str = Query(..., min_length=1, max_length=64, description="页面侧的会话 id"),
+    limit: int = Query(default=10, ge=1, le=50, description="最多回几条，新的在前"),
+) -> JSONResponse:
+    """把这一会话已经跑完的轮次捞回来。
+
+    为什么要有这条：浏览器掐流时中继报「客户端先挂」，但助手那一轮常常照样跑完，
+    写也落了——页面上只剩一条看着像失败的「流中断」。有了台账，页面可以问「这一轮
+    服务端到底跑出了什么」，而不是让用户重问一遍（重问在带写的轮次里是危险动作）。
+    没配库时明确说不支持，不装作「没有历史」。
+    """
+    if _db is None:
+        return JSONResponse(
+            status_code=503,
+            content={"ok": False, "error": "聊天台账没启用：编排层没有可用的库"},
+        )
+    try:
+        async with _db.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                select session_id, question, answer, reasoning, tools, usage, model, provider,
+                       outcome, error, frames, keepalives, first_frame_ms, elapsed_s, partial, created_at
+                from chat_turns
+                where session_id = $1
+                order by created_at desc, id desc
+                limit $2
+                """,
+                session_id,
+                limit,
+            )
+    except Exception as exc:  # 表没建（老库没跑迁移）与库掉了要分得开，但都不该是 500 堆栈
+        log.warning("读聊天台账失败：session=%s err=%s: %s", session_id, type(exc).__name__, exc)
+        return JSONResponse(
+            status_code=503,
+            content={"ok": False, "error": f"读聊天台账失败（{type(exc).__name__}）"},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "ok": True,
+            "session_id": session_id,
+            "turns": [
+                {
+                    "question": r["question"],
+                    "answer": r["answer"],
+                    "reasoning": r["reasoning"],
+                    "tools": _json_or(r["tools"], []),
+                    "usage": _json_or(r["usage"], {}),
+                    "model": r["model"],
+                    "provider": r["provider"],
+                    "outcome": r["outcome"],
+                    "error": r["error"],
+                    "frames": r["frames"],
+                    "keepalives": r["keepalives"],
+                    "first_frame_ms": r["first_frame_ms"],
+                    "elapsed_s": float(r["elapsed_s"]) if r["elapsed_s"] is not None else None,
+                    "partial": r["partial"],
+                    "created_at": r["created_at"].isoformat(),
+                }
+                for r in rows
+            ],
+        },
+    )
+
+
+def _json_or(raw: Any, fallback: Any) -> Any:
+    """asyncpg 的 jsonb 回的是字符串。这里解一次，别让页面自己猜类型。"""
+    if isinstance(raw, (dict, list)):
+        return raw
+    if not isinstance(raw, str) or raw == "":
+        return fallback
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return fallback

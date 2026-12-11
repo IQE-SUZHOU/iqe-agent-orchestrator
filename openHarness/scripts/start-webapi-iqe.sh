@@ -29,7 +29,7 @@ export IQE_ORCH_HOST="${IQE_ORCH_HOST:-127.0.0.1:8081}"
 export DSH_LLM_PROVIDER="${DSH_LLM_PROVIDER:-iqe-llm}"
 export DSH_LLM_MODEL="${DSH_LLM_MODEL:-iqe-active}"
 export DSH_WEB_PORT="${DSH_WEB_PORT:-3403}"
-export DSH_MAX_CONCURRENT="${DSH_MAX_CONCURRENT:-1}"
+export DSH_MAX_CONCURRENT="${DSH_MAX_CONCURRENT:-2}"
 export DSH_HOME="$here/.dsh"
 
 # 技能文档里的 <BASE> 换成实际主机：助手只有 skill + web_fetch，占位符留着，它就只能照形状猜

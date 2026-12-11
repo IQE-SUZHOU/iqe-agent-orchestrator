@@ -269,8 +269,14 @@
         # 线了——到点会 cancel 这一轮、槽当场还回来（见 web-integration.mjs 的 runTurn）。
         # 临时调不用改文件：export DSH_MAX_WAIT_MS=600000
         maxWaitMs: !!js Number(process.env.DSH_MAX_WAIT_MS || 900000)
-        # 单路：本机推理引擎只有一个推理槽，并发第二轮只会互相拖慢并撞超时。
-        maxConcurrent: !!js Number(process.env.DSH_MAX_CONCURRENT || 1)
+        # 并发按 DSH 这个插件自己的缺省（2）放行，不再为了「本机只有一路引擎」把它压成 1。
+        # 压成 1 的代价实测过：任何第二个请求——哪怕是另一个会话——当场 429，会话之间在
+        # 「能不能同时跑」这件事上互相阻塞。现在满了是排队（见 web-integration.mjs 的 acquireSlot）。
+        # 真想把引擎让出一条路时不用改文件：export DSH_MAX_CONCURRENT=1
+        maxConcurrent: !!js Number(process.env.DSH_MAX_CONCURRENT || 2)
+        # 排队的上限与最长久等：队满直接回话，等超时会说「助手在跑 n/max 轮」。
+        maxQueue: !!js Number(process.env.DSH_MAX_QUEUE || 8)
+        maxQueueWaitMs: !!js Number(process.env.DSH_MAX_QUEUE_WAIT_MS || 120000)
         servedModels:
           - dsh-orch-assistant
         # SSE 心跳：链路上多了一跳转发，心跳行让「还在跑」与「已经死了」可分辨
