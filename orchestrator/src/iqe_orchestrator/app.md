@@ -35,14 +35,26 @@ FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 
 | `GET /api/review-breakpoints?task_id=` | 200 `{items}` | — |
 | `DELETE /api/review-breakpoints/{task_id}/{step_id}` | 200 | 不存在 404 |
 | `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 `agent_output`；limit 夹取 [1,500]） | — |
-| `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}`（waiting 首次 claim；或 resuming 同 decision 重试的幂等重投递） | pause 不存在 404；action/actor 非法、reject 带 output、override output 过不了 mode output schema 422；非 waiting / claim 竞态失败 / resuming 不同 decision / task 非 waiting_review / worker busy 409 |
+| `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}`（waiting 首次 claim；或 resuming 同 decision 重试的幂等重投递）；resuming 残留且任务已终态/已换代 → 202 `{status:"done"}`（F4 收敛，decision 不变） | pause 不存在 404；action/actor 非法、reject 带 output、override output 过不了 mode output schema 422；非 waiting / claim 竞态失败 / resuming 不同 decision / 任务同 gen 且推进中（非 waiting_review） / worker busy 409 |
 | `GET /api/review-pauses/stats` | 200 `{hit_rate, latency_seconds:{p50,p90,samples}, recovery:{scanned,resumed,success_rate}}`（效能口径，见下） | —（无 404；db 缺席时 latency 全 null、recovery 仍回计数实际值） |
 | `GET /api/review-pauses/counts` | 200 `{items:[{task_id, waiting, done, latest_created_at}]}`（按 latest 倒序；resuming 等过渡态不计入口径但 task 行仍出现） | —（无 404；空台账回空 items）。任务下拉「暂停×N」徽标数据源；**必须注册在 `{pause_id}` 路由之前**（FastAPI 注册序匹配，落在后面 "counts" 被当 pause_id 吞掉） |
 
 `action` 三态（12-09 增补 §6.6）：`confirm` / `override` / `reject`。reject 不得带 output（422），
 任务转终态 `blocked` 后不可再 resume（409，首次 claim 路径也补了 task 状态守卫）。
 决议计数在 claim 成功后 `counters.inc("review_pauses_decisions_total", action=…)`，
-幂等重投递不重复计数。`/metrics` 另暴露等待数/最老等待秒数（库查询）与恢复失败数。
+幂等重投递不重复计数（F4 收敛路径同样不计数）。`/metrics` 另暴露等待数/最老等待秒数
+（库查询）与恢复失败数。
+
+### resuming 残留收敛（F4，2026-12-11）
+
+claim 后、投递/收尾前崩溃会留下 resuming 行，两种残留各有收敛出口：
+
+- **人工 decision 残留**（同 gen 崩溃后任务又走到终态，或 replay 换代）：
+  同 decision 重试 resume → 任务终态（TERMINAL_STATUSES）或 pause.gen ≠ 任务当前 gen
+  时直接 finish_pause 收尾，回 202 `{status:"done"}`；任务同 gen 且推进中仍 409
+  （不能抢在 worker 前面收尾）。
+- **replay 作废残留**（abandoned_by_replay 行 claim→finish 间崩溃）：
+  下次对 waiting_review 任务 replay(new_gen) 时补 finish_pause，不改已落库 decision。
 
 所有端点经 `_review_ready()` 门卫：`RT.db` 或 `RT.engine` 未就绪 → 503。
 

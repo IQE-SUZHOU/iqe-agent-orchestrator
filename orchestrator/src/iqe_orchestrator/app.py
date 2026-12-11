@@ -61,7 +61,7 @@ from . import workflow_compile as wc
 from . import llm_publish
 from . import llm_probe
 from .dispatch import BusGateway, UnroutableCommand
-from .graph import NON_ADVANCING_STATUSES, TaskEngine
+from .graph import NON_ADVANCING_STATUSES, TERMINAL_STATUSES, TaskEngine
 from .inspection import (
     InspectionRunner,
     StrategyError,
@@ -895,6 +895,13 @@ async def api_task_replay(task_id: str, req: TaskReplayRequest | None = None):
                 },
             ):
                 await RT.db.finish_pause(p["pause_id"])
+            elif (
+                # F4 收敛：作废链路 claim→finish 之间崩溃会残留 resuming +
+                # abandoned_by_replay 行，下次 replay 补收尾（不改已落库 decision）。
+                p.get("status") == "resuming"
+                and (p.get("decision") or {}).get("action") == "abandoned_by_replay"
+            ):
+                await RT.db.finish_pause(p["pause_id"])
     if body.mode == "from_checkpoint":
         res = await RT.engine.replay_from_checkpoint(
             task_id, body.from_checkpoint_id or "", include_pauses=body.include_pauses
@@ -1004,7 +1011,18 @@ async def api_resume_review(pause_id: str, req: ReviewResumeRequest):
         if decision != (pause.get("decision") or {}):
             raise HTTPException(409, "decision_immutable")
         task = await db.get_task(pause["task_id"])
-        if not task or task.get("status") != "waiting_review":
+        current_gen = int((task.get("progress") or {}).get("gen", 1)) if task else 0
+        # F4 收敛：claim 后任务已换代（replay 开新 gen）或走到终态，这个 pause
+        # 永远等不到 waiting_review——同 decision 重试直接收尾为 done（台账闭合），
+        # 不再 409 永久卡死；decision 原样保留可审计。
+        if (
+            task is None
+            or pause.get("gen") != current_gen
+            or task.get("status") in TERMINAL_STATUSES
+        ):
+            await db.finish_pause(pause_id)
+            return {"status": "done", "pause_id": pause_id}
+        if task.get("status") != "waiting_review":
             raise HTTPException(409, "task_not_waiting_review")
         try:
             await engine.resume_review(pause["task_id"], pause["decision"])

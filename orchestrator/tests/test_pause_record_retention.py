@@ -158,6 +158,90 @@ def test_r3_replay_abandon_keeps_ledger_row(monkeypatch: pytest.MonkeyPatch) -> 
     asyncio.run(scenario())
 
 
+# ── F4：resuming 残留收敛（两条路径）──────────────────────────────────────────
+
+
+_ABANDON = {
+    "action": "abandoned_by_replay",
+    "actor": "system",
+    "reason": "replay 放行换代，旧 gen 暂停作废",
+}
+
+
+def test_f4_resuming_stale_gen_converges_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F4-a：claim 后任务换代（replay 开新 gen）→ 同 decision 重试收敛 done，不再 409 卡死。"""
+
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "review_pauses_enabled", True)
+        db, saver, gw = CkptFakeDB(), MemorySaver(), FakeGateway()
+        tid = ulid()
+        await _paused_engine(db, saver, gw, tid)
+        pid = f"{tid}#1:g1:1"
+        assert await db.claim_pause(pid, _CONFIRM)  # 模拟 claim 后、投递前崩溃
+        db.tasks[tid]["progress"]["gen"] = 2  # 随后 replay 换代：pause.gen=1 ≠ 任务 gen=2
+        async with _api(db, _engine(db, gw, MemorySaver())) as c:
+            url = f"/api/review-pauses/{quote(pid, safe='')}/resume"
+            r = await c.post(url, json=_CONFIRM)
+            assert r.status_code == 202 and r.json()["status"] == "done"
+            row = db.pauses[pid]
+            assert row["status"] == "done"
+            assert row["decision"] == _CONFIRM  # decision 原样保留可审计
+
+    asyncio.run(scenario())
+
+
+def test_f4_resuming_terminal_task_converges_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F4-a：claim 后任务走到终态（blocked）→ 同 decision 重试收敛 done。
+
+    对照：任务仍在推进中（running）同 decision 重试仍 409——不能抢在 worker 前面收尾。
+    """
+
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "review_pauses_enabled", True)
+        db, saver, gw = CkptFakeDB(), MemorySaver(), FakeGateway()
+        tid = ulid()
+        await _paused_engine(db, saver, gw, tid)
+        pid = f"{tid}#1:g1:1"
+        assert await db.claim_pause(pid, _CONFIRM)
+        db.tasks[tid]["status"] = "running"  # 同 gen、推进中 → 维持 409
+        async with _api(db, _engine(db, gw, MemorySaver())) as c:
+            url = f"/api/review-pauses/{quote(pid, safe='')}/resume"
+            r = await c.post(url, json=_CONFIRM)
+            assert r.status_code == 409
+        db.tasks[tid]["status"] = "blocked"  # 之后走到终态 → 收敛 done
+        async with _api(db, _engine(db, gw, MemorySaver())) as c:
+            url = f"/api/review-pauses/{quote(pid, safe='')}/resume"
+            r = await c.post(url, json=_CONFIRM)
+            assert r.status_code == 202 and r.json()["status"] == "done"
+        assert db.pauses[pid]["status"] == "done"
+
+    asyncio.run(scenario())
+
+
+def test_f4_replay_converges_abandoned_resuming_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F4-b：作废链路 claim→finish 间崩溃残留 resuming——下次 replay 补收尾为 done。
+
+    decision 是 claim 时落库的 abandoned_by_replay，补收尾不改它。
+    """
+
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "review_pauses_enabled", True)
+        db, saver, gw = CkptFakeDB(), MemorySaver(), FakeGateway()
+        tid = ulid()
+        e2 = await _paused_engine(db, saver, gw, tid)
+        pid = f"{tid}#1:g1:1"
+        assert await db.claim_pause(pid, _ABANDON)  # 崩溃现场：已 claim 未 finish
+        async with _api(db, e2) as c:
+            r = await c.post(f"/api/tasks/{tid}/replay")
+            assert r.status_code == 200 and r.json()["gen"] == 2
+        await asyncio.gather(*list(e2.tasks))
+        row = db.pauses[pid]
+        assert row["status"] == "done"
+        assert row["decision"] == _ABANDON  # 不改已落库 decision
+
+    asyncio.run(scenario())
+
+
 # ── R4：删断点不删台账（两条拆除断点路径都只动断点配置）───────────────────────
 
 
