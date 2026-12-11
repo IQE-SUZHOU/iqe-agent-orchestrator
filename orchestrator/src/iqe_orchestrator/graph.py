@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import signal
 from typing import Any, ClassVar, TypedDict, cast
 
 from langchain_core.runnables import RunnableConfig
@@ -51,6 +53,26 @@ log = logging.getLogger("orchestrator.graph")
 #: 终态词表（_finalize 用；nodes.json 的 terminal_statuses 由此生成，见 doc 09 §3.1）。
 #: 这是**内核**语义不是节点语义：图走到头怎么收口，与有几个节点无关。
 TERMINAL_STATUSES: tuple[str, ...] = ("blocked", "closed", "closed_rejected")
+
+#: L4 故障注入崩溃点词表（doc 16 §5.1 四观测点）：发命令后 / 落 decision 后 /
+#: 业务写入前 / finish_pause 前。与 ``cfg.crash_point``（CRASH_POINT env）配套，
+#: 词表放在内核旁边是为了让「能崩在哪」与「崩了怎么恢复」在同一屏里对得上。
+CRASH_POINTS: frozenset[str] = frozenset(
+    {"after_dispatch", "after_decision", "before_artifacts", "before_finish_pause"}
+)
+
+
+def _crash(point: str) -> None:
+    """崩溃注入钩子（L4 故障注入）：``cfg.crash_point`` 命中点名即 SIGKILL 自杀。
+
+    关闭时（默认，env 未设）只是一次字符串比较——不许 try/except 也不许额外 IO，
+    这是热路径上的 R0 同款零开销约束。命中用 SIGKILL 而不是 raise：异常会被 ``_run``
+    的 graph_crash 分支接住改成 blocked，那是「优雅失败」；故障注入要的是 kill -9 的
+    「一切戛然而止」，恢复路径（checkpoint 续跑 / 人工放行）完全不同。
+    """
+    if cfg.crash_point == point:
+        log_with(log, "error", "crash_point_hit", point=point)
+        os.kill(os.getpid(), signal.SIGKILL)
 
 
 class TaskState(TypedDict, total=False):
@@ -878,6 +900,9 @@ class TaskEngine:
                     raw, "timeout_s", (node["dispatch"] or {}).get("timeout_s"), cfg.stage_timeout_s
                 ),
             )
+            # L4 注入点 a（发命令后）：命令已发出、回执可能已回，本步的业务写入与
+            # checkpoint 都还没落——崩溃续跑必须靠同幂等键重发被 A1 缓存吸收。
+            _crash("after_dispatch")
             trace.append(
                 {
                     "at": now_iso(),
@@ -1037,6 +1062,9 @@ class TaskEngine:
                     "verb": verb,
                 }
             )
+            # L4 注入点 b（落 decision 后）：decision 已由 API claim 原子落库（resuming），
+            # 崩溃后不丢 decision，恢复走幂等重投递（同 decision 复用，不同 decision 409）。
+            _crash("after_decision")
         elif (
             existing
             and existing["status"] == "done"
@@ -1082,6 +1110,8 @@ class TaskEngine:
             )
 
         evidence_count = len(await self.db.evidence(s["task_id"]))
+        # L4 注入点 c（业务写入前）：产物一行未写，崩溃续跑重放本步时写入恰好一次。
+        _crash("before_artifacts")
         await self._store_artifacts(s, node, outputs.get(step_id) or {}, status)
         completed = [sid for sid in s.get("completed", []) if sid != step_id] + [step_id]
         await self.gw.publish_event(
@@ -1121,6 +1151,9 @@ class TaskEngine:
                 }
             )
         await self._persist({**dict(s), **merged})
+        # L4 注入点 d（finish_pause 前）：业务写入与 _persist 已落库、台账还是 resuming，
+        # 崩溃后恢复重放会再走一次本步写入（writer 幂等性由此处实测检验，doc 16 §5.2 L4）。
+        _crash("before_finish_pause")
         if pause_id:
             await self.db.finish_pause(pause_id)
         return merged

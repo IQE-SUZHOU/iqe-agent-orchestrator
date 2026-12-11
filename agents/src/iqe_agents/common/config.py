@@ -137,6 +137,11 @@ class Config:
     # （巡检一轮秒级跑完，断点来不及挂——2026-12-10 用户实测）。0 = 零开销（R0 同款保证）；
     # demo/dev 旋钮，生产必须保持 0。env 启动时定型，改了要重启编排进程。
     review_step_delay_s: float = field(default_factory=lambda: _f("REVIEW_STEP_DELAY_S", 0.0))
+    # 崩溃注入点（L4 故障注入，doc 16 §5.1 四观测点）：CRASH_POINT=after_dispatch /
+    # after_decision / before_artifacts / before_finish_pause，钩子命中即 SIGKILL 自杀
+    # （等价 kill -9，不走 graph_crash 兜底）。空 = 关闭，钩子点只剩一次字符串比较（零开销）。
+    # env 启动时定型；重启恢复时必须清掉它，否则同一点会再次崩溃（测试用它控制只崩一次）。
+    crash_point: str = field(default_factory=lambda: _s("CRASH_POINT", ""))
 
     # --- 计划层 ---
     plan_mode: str = field(default_factory=lambda: _s("PLAN_MODE", "auto"))  # auto|strict|llm_only

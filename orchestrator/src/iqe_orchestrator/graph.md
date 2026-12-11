@@ -95,6 +95,29 @@ demo/dev 用：巡检一轮秒级跑完，人手来不及在检查点页给未�
 重试与恢复重放不额外加窗；恢复重放路径会再经过一次 sleep（节点从头重执行的固有语义）。
 生产必须保持 0；env 启动时定型，改了要重启编排进程。
 
+### 崩溃注入钩子（CRASH_POINT，默认空）
+
+L4 故障注入用（doc 16 §5.1 四观测点 / §5.2 L4 层）：`CRASH_POINT` 定型于进程启动，
+命中即 `_crash()` SIGKILL 自杀——等价外部 kill -9，但不依赖测试掐秒表，能崩在
+「命令已发出、decision 已收、产物未写、台账未收尾」这类毫秒级窗口的正中央。
+
+| 点名 | 位置 | 崩溃后恢复语义（实测口径） |
+|---|---|---|
+| `after_dispatch` | dispatch 返回后、trace 落账前 | checkpoint 停在上个 advance；续跑同幂等键重发，A1 缓存吸收，业务写入恰好一次 |
+| `after_decision` | interrupt 返回 decision 后 | decision 已被 API claim 落库（resuming）；重启不丢，幂等重投递同 decision 续跑 |
+| `before_artifacts` | `_store_artifacts` 前 | 产物零写入；续跑重放本步写入恰好一次 |
+| `before_finish_pause` | `_persist` 后、`finish_pause` 前 | 业务写入已发生；续跑重放会再写一次——writer 幂等性由 L4 用例实测（save_review 无幂等键，会重复落行，见 tests/integration/test_l4_crash_points.py） |
+
+约束与边界：
+
+- **零开销**：关闭时每个钩子点只剩一次字符串比较，无 try/except、无 IO（热路径 R0 同款）。
+- **SIGKILL 而非 raise**：异常会被 `_run` 的 graph_crash 分支改成 blocked（优雅失败），
+  与「进程当场死亡」的恢复路径不同，注入要的是后者。
+- **只崩一次由重启方保证**：钩子本身不带一次性标记，重启恢复时必须清掉
+  `CRASH_POINT`，否则同一步会再次命中（测试用它控制「每类崩溃点崩一次」）。
+- 词表 `CRASH_POINTS` 与开关 `cfg.crash_point` 均注册在 `common/config.py`
+  （旁路 config.md）；`/api/config` 暴露 `crash_point` 供运维确认实例是否武装。
+
 ### `resume_review(task_id, decision)`
 
 decision 已由 API 层 `claim_pause` 原子落库（waiting→resuming，并发只赢一个）；

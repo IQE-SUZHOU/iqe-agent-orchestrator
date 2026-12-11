@@ -263,6 +263,7 @@
 
 ```json
 {"plan_mode":"auto","scan_interval_s":3600,"repro_enabled":true,"ticket_autocreate":true,
+ "crash_point":"",
  "nodes":{"nodes_version":"2026-11-27.4","nodes_sha":"47f46cdd7a15",
           "nodes_origin":"pg:2026-11-27.4","degraded_config":false,
           "nodes_history":[{"version":"2026-11-27.4","sha":"47f46cdd7a15","origin":"pg:2026-11-27.4"}]},
@@ -273,7 +274,10 @@
           "origin":"env","fingerprint_broken":false}}
 ```
 
-只暴露 6 个开关 + 节点配置世代 + 构建指纹（[app.py](../../orchestrator/src/iqe_orchestrator/app.py) 的 `api_config`），不是全量配置。密码类字段永不出现。
+只暴露 6 个开关 + `crash_point` + 节点配置世代 + 构建指纹（[app.py](../../orchestrator/src/iqe_orchestrator/app.py) 的 `api_config`），不是全量配置。密码类字段永不出现。
+
+**`crash_point`（doc 16 §5，L4 故障注入）**：编排进程武装的崩溃注入点，命中即 SIGKILL 自杀。
+空串 = 未武装（生产必须为空）；非空只该出现在演练实例上，运维据此一眼识别「会随时自杀的进程」。
 
 **`build` 段（C8）= 这个实例是哪一版、哪一次构建**，设置页「关于」显示的就是它：
 

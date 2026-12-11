@@ -13,6 +13,13 @@
 > 原则：以 LangGraph 原语为准（get_state_history / get_state / checkpoint_id），不自造 second source of truth。
 > 契约冻结：`thread_id = task_id#gen`、`pause_id = task_id#gen:step_id:attempt`；`checkpoint_id` 由 checkpointer 生成。
 
+### 📝 DOCS（/api/config 增加 crash_point 字段，L4 故障注入旋钮可见性，2026-12-11）
+
+- `GET /api/config` 响应新增 `crash_point`（字符串，默认空串）：L4 故障注入崩溃点
+  （`after_dispatch` / `after_decision` / `before_artifacts` / `before_finish_pause`，
+  命中即编排进程 SIGKILL 自杀，doc 16 §5）。空串 = 未武装。前端动作：无需
+  （运维用——演练实例上要能一眼看出进程带着「随时会自杀」的旋钮）。
+
 ### 📝 DOCS（review-pauses 错误 detail 中文化修复，2026-12-10）
 
 - 评审暂停组端点的错误 detail 从写死的中文句子改为**稳定错误码**（前端按 code 走 i18n，
