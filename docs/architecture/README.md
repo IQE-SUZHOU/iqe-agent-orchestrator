@@ -66,6 +66,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [views/ · 4+1 五视图](views/README.md) | **先读这组**：[场景](views/01-场景视图.md) / [逻辑](views/02-逻辑视图.md) / [进程](views/03-进程视图.md) / [开发](views/04-开发视图.md) / [物理](views/05-物理视图.md)；一页纸综述见 [架构说明](../架构说明.md) |
 | [00-代码结构与拆分.md](00-代码结构与拆分.md) | 代码布局、两个子项目拆分、共享层真源/副本/门禁、设计条目 ↔ 代码位置 |
 | [01-架构总览.md](01-架构总览.md) | 组件拓扑、两分支时序、状态机、设计原则 |
 | [02-消息总线与消息契约.md](02-消息总线与消息契约.md) | exchange/queue/binding、subject 注册表、Envelope、幂等、DLX、权限矩阵 |
@@ -95,8 +96,8 @@
 - **Plan**：一条 task 的执行路径（YAML）。`source=workflow`（命中 `workflows/*.yaml`）或 `source=llm`。
 - **Workflow**：可复用的流程定义（`key/title/enabled/priority/match` + `steps`），人工编写、PR 评审。
 - **Step**：计划里的一步 = 一个 Agent + 一个 mode（`id` 在计划内唯一，输出按 `id` 存放）。
-- **Execution unit**：`stage:mode`，共 13 个（monitor 1 / triage 1 / reviewer 3 / remediation 1 /
-  reproduction 2 / regression 2 / ticketing 1 / reporting 2）。
+- **Execution unit**：`stage:mode`，共 **12 个**（monitor 1 / triage 1 / reviewer 3 / remediation 1 /
+  reproduction 2 / regression 2 / ticketing 1 / reporting 1）。
 - **Verb**：result 里的结论词，路由用它选下一步：`internal/external/approve/rework/needs_info/reject/
   regression/not_regression/blocked/end`。
 - **Signal**：Monitor 对一次构建的判定（`none` / `error`）。

@@ -1,210 +1,179 @@
 # IQE Agent Orchestrator
 
-A runnable **CI-failure triage pipeline**: one orchestrator (Python + LangGraph), twelve
-mode-scoped agents behind strict message contracts (mock reference implementations included,
-real consumers plug in interchangeably), a Vue 3 SPA, a 3D operations big-screen, and an
-optional in-container DSH assistant — all shipped as a single **all-in-one image** deployed
-to three isolated environments.
+**一条可运行的 CI 失败分诊流水线**：1 个编排层（Python + LangGraph）+ **12 个按 mode 拆分的 agent**
+（一 mode 一进程一队列对，参考实现为夹具驱动 mock，真实实现按同一契约即插即用）+
+Vue 3 中英双语单页应用 + 3D 实时大屏 + 可选 DSH 对话助手，打成**一个 all-in-one 镜像**
+跑三套隔离环境（dev / dev_red / dev_blue）。
 
-> **Before you hack, read [AGENTS.md](AGENTS.md)** (zh): six architectural invariants,
-> contract-change procedure, the坑 list, and hard collaboration rules.
-> 中文用户可直接看[中文说明](#中文说明)与[功能说明](docs/功能说明.md)。
+> **第一次来**：先读 [docs/用户手册.md](docs/用户手册.md)（怎么装、怎么点、怎么排错）。
+> **要动手改**：先读 [AGENTS.md](AGENTS.md)（六条架构不变量 + 改契约流程 + 硬红线）。
+> **只看界面**：[docs/功能说明.md](docs/功能说明.md)（13 张真实截图）。
 
----
-
-## Feature tour
-
-The fastest way in: **Workbench → Tasks → Inspections**. Full screenshot tour (zh):
-[docs/功能说明.md](docs/功能说明.md).
-
-![Workbench](docs/images/01-dashboard.png)
-
-### Workbench (`/ui/dashboard`)
-Sticky-note wall of live system state — latest task progress with its stage track,
-"needs attention" notes (DLQ backlog, blocked tasks, degraded plans) each linking to the
-exact filtered page, per-mode agent lamps with queue backlogs, and durable ledger totals.
-
-### Task ledger & detail (`/ui/tasks`, `/ui/tasks/:id`)
-One-level ledger (legacy two-level sub-tasks were retired; migration `007`) keyed by a
-**three-segment task id** (timestamp + dispatch random + sequence). Every task shows its
-stage track, per-step attempts, evidence (log slices, reproduction bundles, verdicts), and
-can be linked to multiple Harness sessions for follow-up work.
-
-![Task detail](docs/images/03-task-detail.png)
-
-### Inspection plans (`/ui/scans`) — scheduled scans & build watching
-Five schedule strategies (`once / at / interval / daily / cron`) over plan entries with a
-unified shape `{url, build?}`:
-
-* **classic** — list of Jenkins job URLs, window scan over the last N hours;
-* **triager (watch)** — a single job URL + build number. The build-number field is a
-  combobox: hit *Refresh builds* to pull the recent builds (newest first, status-colored),
-  or type any number / `auto` when nothing is fetchable.
-
-![Triager modal with build picker](docs/images/06-scan-modal-triager-builds.png)
-
-Watch semantics: each round the orchestrator just asks for the `building` flag of
-`{url}{build}/api/json`. `building=false` **auto-stops the plan**; a `FAILURE` also files a
-triage task straight into the pipeline. The contract is the acceptance gate — a receipt
-without `building` blocks as `watch_bad_output` and retries until `max_watch_s`.
-Details: [scenario S1](docs/architecture/views/01-场景视图.md#s1-盯构建watch--triager-类型),
-[topic doc 15](docs/architecture/15-巡检统一下发条目与盯构建自动停止.md).
-
-### Orchestration canvas (`/ui/workflows`)
-Canvas drafts truly drive execution: publish → effective immediately; in-flight tasks stay
-**pinned to their plan version**; the engine routes via `branch_map`. Same schema and same
-V0–V9 validators as hand-written `workflows/*.yaml`.
-
-### Agent settings & LLM config push (`/ui/agents`)
-Per-mode agent configuration. Publishing an LLM config generation goes HTTP → model gateway
-(authoritative, always-latest) → `ci.cfg.llm.<mode>` MQ push to a single agent → DSH follows
-**without a restart**.
-
-### Event Bus (`/ui/bus`)
-Read/write console for 12 mode queue pairs (`q.agent.*` / `q.reply.*`), binding keys and
-concurrency. Star-shaped broker accounts make other teams' queues unroutable at the broker
-level ([topic doc 12](docs/architecture/12-队列按mode拆分与跨团队强制边界.md)).
-
-### Reports & ops (`/ui/reports`, `/ui/ops`)
-Daily/weekly/monthly rollups; component health, failure aggregation and the dead-letter
-scene (drills available from the big-screen's poison-message control).
-
-### DSH assistant (`/ui/`)
-Chat-style session page for asking about tasks and mutating plans. In the all-in-one image
-the assistant runs **in the same container** (loopback :3401, see
-[openHarness/README.md](openHarness/README.md)); without `DSH_BASE` the page gracefully
-degrades to a local rehearsal mode.
-
-### 3D big screen (`:8080/bigscreen3d/`)
-"Interstellar station" view of message flow: 12 buildings = 12 modes, messages as light
-packets over a road network via WebSocket. Controls: pause, **inject cases**, **poison
-messages**, speed/injection-rate/quality, camera, layer toggles.
-
-![Big screen](docs/images/13-bigscreen3d.png)
-
-### Bilingual UI
-Every string lives in `web-ui/src/i18n/dicts/` (zh + en); one toggle switches the whole app.
+<p align="center">
+  <img src="docs/images/01-dashboard.png" width="880" alt="工作台">
+</p>
 
 ---
 
-## Core pipeline: 12 stages, 2 branches, 3 gates
+## 1. 它解决什么问题
 
-Stages are carried by **12 modes** — one mode, one process, one dedicated queue pair
-(`q.agent.<stage>.<mode>` + `q.reply.<stage>.<mode>`); local full stack = 13 processes.
+Jenkins 上的构建失败后，人工分诊要做的事是重复的：判断归谁、复现、定位可疑改动、决定修还是建单、
+复核、归档。本项目把这套动作固化成**可运行、可观测、可回放**的流水线：
+
+- **确定性优先**：路线由 plan 决定，执行期**零模型调用**；模型只在「计划生成」这一步兜底；
+- **契约即验收**：agent 回执不合 JSON Schema 直接 `contract_violation`，不做宽容解析；
+- **全链路可审计**：每次派发/回执/重试/DLQ 都有幂等键与台账，能重放、能对账；
+- **失败有语义**：超时重试、闸门回炉（≤2 圈）、死信兜底，全部有明确状态而不是「卡住」。
+
+## 2. 功能导览
+
+| 页面 | 路由 | 一句话 |
+|---|---|---|
+| **助手** | `/ui/` | DSH 会话页：问任务、改计划、查线索；**模型按已发布配置可选**（跟随默认 / 点名某一份） |
+| **工作台** | `/ui/dashboard` | 便签墙：最新任务进展、待处理（DLQ/blocked/degraded）、12 盏 agent 灯、台账总量 |
+| **任务台账** | `/ui/tasks` | 一级台账 + 阶段轨；状态 `running / done / blocked / closed` |
+| **任务详情** | `/ui/tasks/:id` | 阶段轨、证据、plan 与 plan.yaml、trace、重放 |
+| **巡检计划** | `/ui/scans` | 五种调度策略；**triager 盯构建**：`building=false` 自动停，FAILURE 顺带立单 |
+| **Workflow 编排** | `/ui/workflows` | 画布草稿**接管执行**：发布即生效、在途任务按版本钉住、`branch_map` 路由 |
+| **Agent 设置** | `/ui/agents` | 契约查看/校验；LLM 配置发布 → 网关 → MQ 推送，**DSH 免重启换代** |
+| **Event Bus** | `/ui/bus` | 5 exchange / 39 队列的拓扑、绑定键、并发度读写与 peek |
+| **报告** | `/ui/reports` | 日/周/月：吞吐、成功率、卡点、DLQ 原因 |
+| **运行状态** | `/ui/ops` | 组件探活、失败聚合、DLQ 现场与重放 |
+| **点我试试** | `/ui/debug` | 给单个 mode 投模拟命令，验证「它能不能收/回」 |
+| **3D 大屏** | `/bigscreen3d/` | 12 栋楼 = 12 mode，消息光点实时投递；可注入案件、投毒消息演练 |
+
+界面细节与操作步骤：[用户手册 §4](docs/用户手册.md#4-逐页操作手册)；
+逐页截图讲解：[功能说明](docs/功能说明.md)。
+
+## 3. 核心流水线：8 stage / 12 mode / 2 分支 / 3 闸门
+
+阶段（stage）由 **mode** 承载——一 mode 一进程一队列对（`q.agent.<stage>.<mode>` + `q.reply.<stage>.<mode>`）：
 
 ```text
-1 Monitor(scan) ─► 2 Triage(classify) ─► 3 Reviewer(gate1) ─┬─ internal ─► 4a Remediation(fix)
-                                                            │              ─► 5a Reproduction(verify)
-                                                            │              ─► 6a Reviewer(gate2) ─┐
-                                                            └─ external ─► 4b Reproduction(evidence)
-                                                                           ─► 5b Regression(check)
-                                                                           ─► 6c Regression(bisect)
-                                                                           ─► 7b Ticketing(create)
-                                                                           ─► 8b Reviewer(gate3) ─┤
-                                                                                                  ▼
-                                                                             9 Reporting(case)
+        ┌─ internal ─► r1 fix ─► v1 verify ─► g2 gate2 ─┐
+t1 classify ─► g1 gate1                                 ├─► p1 subtask（结案 + 知识库回写）
+        └─ external ─► e1 evidence ─► c1 check ─┬─ regression ─► b1 bisect ─► k1 create ─► g3 gate3 ─┘
+                                                 └─ not_regression ──────────► k1 ─► g3
 ```
 
-* Any gate may `needs_info` / `rework` (jump back, capped by `MAX_REVIEW_LOOPS=2`) or `reject`.
-* Test-class failures (`test:*` signatures) skip controlled reproduction; evidence merges into 5b.
-* Knowledge base is consulted at 2 / 4a / 6c and written back at 9.
-* Agent business logic is fixture-driven mock, but **topology, plan validation, routing,
-  idempotency, timeout-retry, gate rework, DLQ and accounting are all real**.
+- **12 mode**：`monitor.scan`、`triage.classify`、`reviewer.gate1|gate2|gate3`、`remediation.fix`、
+  `reproduction.evidence|verify`、`regression.check|bisect`、`ticketing.create`、`reporting.subtask`；
+- **三条内置路线**：`s1_observe_only`（只观察）、`s2_full`（全链路）、`s3_test_no_repro`（测试类失败跳过受控复现）；
+- **闸门动作**：`approve / needs_info / rework / reject`；回炉走 `jump`，`max_loops=2`（`MAX_REVIEW_LOOPS`）；
+- **知识库检索点**：triage（历史同类）、remediation（修复方案）、regression.bisect（可疑补丁）；reporting 回写。
 
-## Architecture at a glance (4+1)
+## 4. 架构一页（4+1）
 
-| View | One-liner | Doc |
+| 视图 | 一句话 | 文档 |
 |---|---|---|
-| **+1 Scenarios** | a failed build's full journey; watch, canvas, red/blue, drills | [01 · 场景视图](docs/architecture/views/01-场景视图.md) |
-| **Logical** | layers, domain objects, contract-as-acceptance | [02 · 逻辑视图](docs/architecture/views/02-逻辑视图.md) |
-| **Process** | 13 processes or one container; Dispatch-Await; watch state machine; failure semantics | [03 · 进程视图](docs/architecture/views/03-进程视图.md) |
-| **Development** | self-contained sub-projects, dual common copies locked by gates | [04 · 开发视图](docs/architecture/views/04-开发视图.md) |
-| **Physical** | 3 envs from one image on one host; release chain; rollback anchor | [05 · 物理视图](docs/architecture/views/05-物理视图.md) |
+| **+1 场景** | S0 一条失败构建的完整旅程 + S1–S9 九个次要场景（watch / 分流 / 回炉 / 故障 / 配置 / 画布 / 观测 / 红蓝 / 助手） | [01 · 场景视图](docs/architecture/views/01-场景视图.md) |
+| **逻辑** | 五层职责、21 张表、39 队列、8×12 契约矩阵 | [02 · 逻辑视图](docs/architecture/views/02-逻辑视图.md) |
+| **进程** | 13 进程 / 单容器 / k8s 三形态；Dispatch-Await；watch 状态机；失败四件套 | [03 · 进程视图](docs/architecture/views/03-进程视图.md) |
+| **开发** | 两个自包含 Python 子项目 + 双份 common 用 sha256 门禁锁死；测试 647 例 | [04 · 开发视图](docs/architecture/views/04-开发视图.md) |
+| **物理** | 一套镜像三环境一台主机；发布链 / 回滚锚点 / inotify 事故 | [05 · 物理视图](docs/architecture/views/05-物理视图.md) |
 
-Index & reading paths: [views/README](docs/architecture/views/README.md) ·
-one-page summary (zh): [docs/架构说明.md](docs/架构说明.md).
+一页纸综述（中文）：[docs/架构说明.md](docs/架构说明.md)；五视图索引：[views/README.md](docs/architecture/views/README.md)。
 
-## Repository layout
+## 5. 仓库结构
 
-| Module | What it is |
+| 目录 | 是什么 | 规模 |
+|---|---|---|
+| [`orchestrator/`](orchestrator/README.md) | `iqe-orchestrator`：LangGraph 引擎、计划层、巡检/watch、HTTP API（74 条路由）、SPA 托管、迁移 001–008 | ~21.5k 行 |
+| [`agents/`](agents/README.md) | `iqe-agents`：消费循环、契约校验、四层幂等、8 stage 包 × 12 mode 剧本 | ~11.2k 行 |
+| [`web-ui/`](web-ui/README.md) | Vue 3 + Naive UI + Vite（base `/ui/`），14 个页面，zh/en 词典 | — |
+| [`openHarness/`](openHarness/README.md) | DSH 助手落地包（profiles / skills / runtime / vendor 离线依赖） | — |
+| `bigscreen3d/` | 3D 大屏（Three.js，静态资源由编排层托管） | — |
+| `demos/` | 8 个自包含单文件 agent 接入 demo（给外部团队照抄） | — |
+| `docs/` · `deploy/` | 文档树 · 三环境部署与 Jenkins | — |
+
+## 6. 快速开始（本机全栈）
+
+```bash
+make install-dev                        # editable 安装两个 Python 子项目
+cd web-ui && npm install && npm run build && cd ..
+
+bash scripts/dev_infra.sh up            # docker 起 PG :5432 + RabbitMQ :5672（管理台 :15673）
+LOCAL_INFRA=1 bash scripts/run_local.sh # 13 进程：编排 :8080 + agent :8101–8112
+
+open http://127.0.0.1:8080/ui/          # UI 与 API 同口（本机无鉴权）
+# 前端开发模式：cd web-ui && npm run dev → :5173/ui/（/api 代理到 8080）
+```
+
+**助手（可选）**：另起 DSH（默认 `127.0.0.1:3401`），编排层带 `DSH_BASE=http://127.0.0.1:3401`
+`DSH_TOKEN=<token>` 启动；不配 `DSH_BASE` 时聊天页自动降级「本地演练」，其余功能不受影响。
+详见 [openHarness/QUICKSTART.md](openHarness/QUICKSTART.md) 与
+[用户手册 §4.1](docs/用户手册.md#41-助手uidsh-对话页)。
+
+## 7. 质量门（改代码后的最低集合）
+
+```bash
+make test           # 单元 + 契约（含 common 双份 sha256、plan schema、watch 分支）
+make lint           # ruff（两个子项目）
+make gen-check      # 生成物不漂移（stamp / bus 派生 / 契约版本）
+make selfcheck      # 8 stage / 12 mode 行为断言 + 夹具
+make api-audit      # 未标注的 HTTP / 前端 client 变更 → 退出 1
+make ui-check       # /api 契约断言（活库 + 空库）
+make test-integration   # 打真栈（ORCH_BASE_URL + PG_DSN）
+```
+
+当前基线：**647 个测试函数 / 60 个测试文件**；`web-ui` 侧 `vue-tsc` 零错 + i18n 审计全绿为基线。
+
+## 8. 部署
+
+```text
+git push ─► Jenkins …allinone-image（deploy/build_allinone.sh，tag=YYYYmmdd-HHMM-<sha>）
+        ─► Harbor 172.31.0.3:7777/library
+        ─► Jenkins …allinone-deploy（deploy/allinone_env.sh deploy <env> <TAG>）
+        ─► ns ci-triage(-red/-blue) rollout → Ready 自证
+```
+
+- 三环境 NodePort：**30680 / 30681 / 30684**（均在 `dell-r7625 = 172.31.0.3`）；
+- 回滚：用上一次 TAG 再 deploy；锚点 `~/.iqe-allinone/allinone_prev`（**SCM 目录之外**，`ALLINONE_PREV_FILE` 可覆盖）；
+- 自 2026-12-08 起 **mock agent 不进镜像**：消费端是外部服务，未接入时任务停在 blocked（等补料）；
+- 权威矩阵与演练史：[deploy/THREE_ENVS.md](deploy/THREE_ENVS.md)、[11 · 交付链路](docs/architecture/11-前后端部署与交付链路.md)。
+
+## 9. 文档地图
+
+| 你想做什么 | 读这个 |
 |---|---|
-| [`orchestrator/`](orchestrator/README.md) | `iqe-orchestrator`: LangGraph engine, plan layer, inspections/watch, HTTP API, SPA hosting, migrations |
-| [`agents/`](agents/README.md) | `iqe-agents`: consumer loop, contract validation, 4-layer idempotency, 8 stage packs × 12 modes |
-| [`web-ui/`](web-ui/README.md) | Vue 3 + Naive UI SPA; `dist` hosted by the orchestrator at `/ui/*` |
-| [`openHarness/`](openHarness/README.md) | DSH assistant package (profiles / skills / offline vendor) |
-| `bigscreen3d/` · `demos/` | 3D big-screen assets · 8 self-contained single-file agent demos |
-| `docs/` · `deploy/` | documentation tree · images & three-env deployment |
-
-## Quick start (local, full stack)
-
-```bash
-make install-dev                     # editable-install both Python sub-projects
-make web-ui                          # build SPA (served by the orchestrator at /ui/*)
-
-# Middleware — pick one:
-#   a) local docker (recommended): scripts/dev_infra.sh  → container "ci-dev-infra"
-#   b) reuse the cluster: deploy/secrets.env already points at it
-LOCAL_INFRA=1 bash scripts/run_local.sh   # 13 processes: orchestrator :8080 + agents :8101-8112
-
-open http://127.0.0.1:8080/ui/       # UI + API on :8080 (no auth locally)
-cd web-ui && npm run dev             # dev mode :5173/ui/ (proxies /api to 8080)
-```
-
-## Quality gates (minimum set after any code change)
-
-```bash
-make test              # unit + contract (incl. common-parity sha256, plan schema, watch branch)
-make lint              # ruff across both sub-projects
-make gen-check         # generated artifacts don't drift (stamp, bus-queues derivations)
-make selfcheck         # behavior assertions for 8 stages / 12 modes + fixtures
-make api-audit         # undocumented HTTP/client changes fail the build (pointer-checked)
-make ui-check          # /api contract assertions against live data + empty DB
-make test-integration  # against a running stack (ORCH_BASE_URL + PG_DSN)
-```
-
-## Deployment
-
-One image (`deploy/build_allinone.sh`, tag `YYYYmmdd-HHMM-<sha>`) → Harbor →
-`deploy/allinone_env.sh deploy dev|dev_red|dev_blue <TAG>` (or the two Jenkins jobs).
-Environments dev/red/blue = NodePort **30680/30681/30684** on node `dell-r7625`
-(172.31.0.3), fully isolated namespaces/PVCs/credentials. Rollback anchor lives outside the
-SCM tree: `~/.iqe-allinone/allinone_prev` (override via `ALLINONE_PREV_FILE`).
-Since 2026-12-08 mock agents are **out of the image** — consumers are external services.
-Authoritative matrix & drill history: [deploy/THREE_ENVS.md](deploy/THREE_ENVS.md),
-[11 · delivery chain](docs/architecture/11-前后端部署与交付链路.md).
-
-## References
-
-1. [docs/功能说明.md](docs/功能说明.md) — feature tour with 13 real screenshots (zh)
-2. [docs/架构说明.md](docs/架构说明.md) — one-page 4+1 summary (zh)
-3. [docs/architecture/views/](docs/architecture/views/README.md) — the five detailed views
-   ([scenarios](docs/architecture/views/01-场景视图.md) ·
-   [logical](docs/architecture/views/02-逻辑视图.md) ·
-   [process](docs/architecture/views/03-进程视图.md) ·
-   [development](docs/architecture/views/04-开发视图.md) ·
-   [physical](docs/architecture/views/05-物理视图.md))
-4. [docs/architecture/](docs/architecture/README.md) — topic docs 00–15 (bus contracts,
-   LangGraph, data model, mode isolation, big-screen, inspection/watch, delivery…)
-5. [docs/api/README.md](docs/api/README.md) + [CHANGELOG](docs/api/CHANGELOG.md) — northbound
-   HTTP API, pointer-audited
-6. [docs/operations.md](docs/operations.md) — operations manual & war stories
-7. [AGENTS.md](AGENTS.md) — invariants and collaboration hard rules (zh)
-8. [deploy/THREE_ENVS.md](deploy/THREE_ENVS.md) — three-environment deployment authority
-9. [demos/README.md](demos/README.md) — single-file agent demos for integrators
-10. [openHarness/README.md](openHarness/README.md) · [QUICKSTART](openHarness/QUICKSTART.md) — DSH assistant
+| 装起来、点一遍、排错 | [docs/用户手册.md](docs/用户手册.md)（含 7 个典型剧本 R1–R7 + 20 条 FAQ） |
+| 看界面长什么样 | [docs/功能说明.md](docs/功能说明.md)（13 张截图） |
+| 一页看懂架构 | [docs/架构说明.md](docs/架构说明.md) |
+| 4+1 深挖 | [views/](docs/architecture/views/README.md)：[场景](docs/architecture/views/01-场景视图.md) · [逻辑](docs/architecture/views/02-逻辑视图.md) · [进程](docs/architecture/views/03-进程视图.md) · [开发](docs/architecture/views/04-开发视图.md) · [物理](docs/architecture/views/05-物理视图.md) |
+| 专题设计 00–15 | [docs/architecture/README.md](docs/architecture/README.md)（总线契约 / LangGraph / 数据模型 / mode 隔离 / 大屏 / 巡检 / 交付…） |
+| 对接 HTTP | [docs/api/README.md](docs/api/README.md) + [CHANGELOG](docs/api/CHANGELOG.md) |
+| 运维与踩坑史 | [docs/operations.md](docs/operations.md) |
+| 协作红线 | [AGENTS.md](AGENTS.md) |
+| 写一个 agent 接进来 | [demos/README.md](demos/README.md)（单文件 demo）→ [04 · Mock Agent 设计](docs/architecture/04-Mock-Agent设计.md) |
 
 ---
 
-## 中文说明
+## English summary
 
-本项目是 CI Staging 失败分诊的可运行实现：**1 个编排层**（Python + LangGraph）+
-**12 个按 mode 拆分的 Agent**（参考实现为夹具驱动 mock，真实消费者按同一契约即插即用）+
-**Vue 3 中英文界面** + **3D 实时大屏** + 可选 **DSH 助手**（同镜像同容器）。
-业务口径为「12 阶段、两条分支、三道闸门」；契约即验收，幂等/超时/回炉/DLQ/记账全真。
+A runnable **CI-failure triage pipeline**: one Python + LangGraph orchestrator, **twelve mode-scoped
+agents** on strict message contracts (fixture-driven mocks today, drop-in for real consumers), a
+bilingual Vue 3 SPA, a 3D operations big-screen, and an optional in-container DSH assistant —
+all shipped as a single all-in-one image across three isolated environments.
 
-中文读者建议路径：[功能说明（截图版）](docs/功能说明.md) →
-[架构说明（4+1 综述）](docs/架构说明.md) →
-[五视图详解](docs/architecture/views/README.md) →
-[AGENTS.md](AGENTS.md)（动手前必读）→ [运行手册](docs/operations.md)。
-部署与环境矩阵见 [deploy/THREE_ENVS.md](deploy/THREE_ENVS.md)；
-接口对接看 [docs/api/README.md](docs/api/README.md)。
+- **Deterministic by default**: routes come from a validated plan; zero model calls at execution
+  time (the LLM only drafts a plan when no workflow matches).
+- **Contract as acceptance**: receipts that violate `stage-contracts.json` become
+  `contract_violation` / `watch_bad_output` — no lenient parsing.
+- **Dispatch-Await** with four-layer idempotency, timeout-retry, gate rework (`max_loops=2`),
+  dead-letter fallback and full accounting.
+- **17 routes → 14 page components** (`/ui/*`), 75 HTTP endpoints under `/api` (73 unique
+  paths), 21 active tables, 39 queues on 5 exchanges, 647 tests.
+
+Start here: [User manual (zh)](docs/用户手册.md) · [Feature tour (zh)](docs/功能说明.md) ·
+[Architecture in one page (zh)](docs/架构说明.md) · [4+1 views](docs/architecture/views/README.md) ·
+[HTTP API](docs/api/README.md) · [AGENTS.md](AGENTS.md) (invariants, zh).
+
+---
+
+## 引用与出处
+
+1. 版本：`VERSION` = `0.8.0`；镜像 tag 与构建号由 `tools/build_stamp.py` 生成。
+2. 契约真源：`orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json`（agents 侧同构副本）。
+3. 队列真源：`.../common/data/bus-queues.json`（`setup_broker` 与 `run_local.sh` 都从这里推导，无第二份清单）。
+4. 迁移链：`orchestrator/src/iqe_orchestrator/migrations/001–008.sql`（幂等重放）。
+5. 本文中的数字（75 路由 / 21 活跃表 / 39 队列 / 12 mode / 647 用例）均取自 develop 分支代码实测。
