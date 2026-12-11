@@ -682,19 +682,20 @@ watch(
     <template v-else>
       <div ref="taskPickEl" class="task-bar">
         <label class="task-label" for="cp-task-trigger">{{ t("checkpoints.taskLabel") }}</label>
-        <button
-          id="cp-task-trigger"
-          type="button"
-          class="input select-el task-trigger"
-          aria-haspopup="listbox"
-          aria-controls="cp-task-list"
-          :aria-expanded="taskOpen"
-          @click="taskOpen ? closeTasks() : openTasks()"
-        >
-          <span class="task-cur">{{ selectedLabel || t("checkpoints.taskChoose") }}</span>
-          <Icon name="chevronDown" :size="14" class="task-caret" />
-        </button>
-        <div v-if="taskOpen" class="task-pop">
+        <div class="task-pick">
+          <button
+            id="cp-task-trigger"
+            type="button"
+            class="input select-el task-trigger"
+            aria-haspopup="listbox"
+            aria-controls="cp-task-list"
+            :aria-expanded="taskOpen"
+            @click="taskOpen ? closeTasks() : openTasks()"
+          >
+            <span class="task-cur">{{ selectedLabel || t("checkpoints.taskChoose") }}</span>
+            <Icon name="chevronDown" :size="14" class="task-caret" />
+          </button>
+          <div v-if="taskOpen" class="task-pop">
           <div class="task-search">
             <Icon name="search" :size="14" class="task-search-ic" />
             <input
@@ -739,6 +740,7 @@ watch(
             </button>
           </div>
           <p class="task-foot">{{ t("checkpoints.taskHint") }}</p>
+          </div>
         </div>
       </div>
 
@@ -884,10 +886,17 @@ watch(
   color: var(--text-muted);
 }
 .task-bar {
-  position: relative;
   display: flex;
   align-items: center;
   gap: var(--sp-12);
+}
+/* 触发框 + 浮层的相对定位容器：浮层 absolute 以它为参照，
+   宽度 = 触发框宽度（不含左侧「选择任务」标签），左右边缘严格对齐 */
+.task-pick {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
 }
 .task-label {
   flex: none;
