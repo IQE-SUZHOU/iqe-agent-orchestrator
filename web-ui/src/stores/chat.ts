@@ -45,6 +45,11 @@ export interface ChatMessage {
   contextReset?: boolean;
   /** 这一轮的 token 用量与耗时（usage 帧） */
   usage?: ChatUsage;
+  /** 助手槽满时这一轮排过队：等了多久（毫秒）。界面据此说「排了 14 秒才开口」，
+   *  而不是让用户对着一段安静期猜是不是卡死了。 */
+  queuedMs?: number;
+  /** 排到它之前已有多少轮在跑或先排队 */
+  aheadTurns?: number;
 }
 
 export interface ChatSession {
@@ -98,18 +103,62 @@ function load(): ChatSession[] {
     const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as ChatSession[];
-    return Array.isArray(parsed) ? parsed.slice(0, MAX_SESSIONS) : [];
+    return Array.isArray(parsed) ? markOrphanTurns(parsed.slice(0, MAX_SESSIONS)) : [];
   } catch {
     return [];
   }
 }
 
+/**
+ * 落盘时正在流的那一条会被原样存成 `streaming: true`，但内存里那条流跟着页面一起没了。
+ * 原样读回来，界面上就永远挂着一个「正在跑」的圆点和一条没人听的流：既不能停，也不能重发。
+ * 读回来时落成「这一页刷新时断了」——正文还在，并给出「取回这一轮结果」这条路
+ * （服务端往往已经跑完，重发一遍才是真危险的动作）。
+ */
+function markOrphanTurns(list: ChatSession[]): ChatSession[] {
+  for (const s of list) {
+    for (const m of s.messages) {
+      if (!m.streaming) continue;
+      m.streaming = false;
+      m.progress = undefined;
+      m.interrupted = true;
+      m.recoverable = true;
+      m.hint = t("chat.reloadBroken");
+    }
+  }
+  return list;
+}
+
 /* 模块级单例：侧栏会话树与聊天页共享同一份状态。 */
 const sessions = ref<ChatSession[]>(load());
 const activeId = ref<string | null>(sessions.value[0]?.id ?? null);
-const sending = ref(false);
-/** 点了「停止」到这一轮真正收摊之间：按钮要 disable，防止连点。 */
-const aborting = ref(false);
+/**
+ * 每个会话一条槽。
+ *
+ * 为什么不能是一个全局 `sending` 布尔：会话在服务端本来就是各自一个 session（各自的上下文），
+ * 界面上却只有一个「正在发送」——B 会话在跑会把 A 会话的输入框也锁掉，A 的「停止」按钮还会
+ * 去断 B 的请求。切换会话本该互不影响，第一个被打断的就是这里。
+ * 现在按会话记账：谁能发、谁在跑、谁能停，都看这一条。
+ */
+const busy = ref<Record<string, { aborting: boolean }>>({});
+/** 任何一个会话在跑（状态行、侧栏汇总用）。 */
+const sending = computed(() => Object.keys(busy.value).length > 0);
+/** **当前在看**的这个会话在跑（输入框与「停止」按钮的门）。 */
+const busyNow = computed(() => activeId.value !== null && busy.value[activeId.value] !== undefined);
+/** 当前会话的「停止」已按下、这一轮还没收摊：按钮 disable，防连点。 */
+const aborting = computed(() => busy.value[activeId.value ?? ""]?.aborting === true);
+
+function isBusy(sessionId: string): boolean {
+  return busy.value[sessionId] !== undefined;
+}
+
+function markRunning(sessionId: string): void {
+  busy.value[sessionId] = { aborting: false };
+}
+
+function markStopped(sessionId: string): void {
+  delete busy.value[sessionId];
+}
 
 /* ── 落盘节流 ─────────────────────────────────────────────────────────────
  * 流式期间每个 token 都会写一次 sessions（正文追加），deep watch 每次都触发一遍
@@ -190,6 +239,9 @@ function select(id: string) {
  *  换模型会让服务端重开上下文（助手那边按模型建 agent），这里的既有一轮不受影响。 */
 function setModel(model: string | null) {
   const s = ensureSession();
+  // 正在跑的时候不换：换模型在助手那边等于重开这个会话（旧 agent 被 dispose），
+  // 流到一半换等于把这一轮的上下文抽掉。要换就等这一轮结束。
+  if (isBusy(s.id)) return;
   s.model = model && model.trim() !== "" ? model : null;
   s.updated_at = new Date().toISOString();
   saveDefaultModel(s.model ?? null);
@@ -197,6 +249,11 @@ function setModel(model: string | null) {
 }
 
 function remove(id: string) {
+  // 删一个正在跑的会话：先把它那一轮断掉。否则请求还在跑，正文往一个已经不在列表里的
+  // 对象上追加，界面上什么都看不见，槽也白占着。
+  aborts.get(id)?.abort();
+  aborts.delete(id);
+  markStopped(id);
   sessions.value = sessions.value.filter((s) => s.id !== id);
   if (activeId.value === id) activeId.value = sessions.value[0]?.id ?? null;
   // 删除立刻落盘：节流的下一班可能等不到用户刷新页面
@@ -210,13 +267,16 @@ function ensureSession(): ChatSession {
   return sessions.value.find((x) => x.id === current.id) ?? current;
 }
 
-/** 当前这一轮请求的 abort 句柄（模块级：`stop()` 与 `send()` 不在同一个调用栈里）。 */
-let currentAbort: AbortController | null = null;
+/** 每个会话自己的中止句柄（模块级：`stop()` 与 `send()` 不在同一个调用栈里）。
+ *  一个会话一个把手，「停止」才可能只停它自己。 */
+const aborts = new Map<string, AbortController>();
 
 async function send(input: string, taskId?: string | null): Promise<void> {
   const text = input.trim();
-  if (!text || sending.value) return;
   const s = ensureSession();
+  // 只挡这个会话自己：同一会话串行走（不然服务端会把两条提问合并进同一段对话，答案会错配），
+  // 别的会话在跑不该挡这里——它们各自一个 session，各自一条流。
+  if (!text || isBusy(s.id)) return;
   const now = new Date().toISOString();
   // 先记下「此前有没有历史」：meta.new_session 只有在这个前提下才需要提示用户
   const hadHistory = s.messages.length > 0;
@@ -237,11 +297,10 @@ async function send(input: string, taskId?: string | null): Promise<void> {
     s.untitled = false;
   }
   s.updated_at = now;
-  sending.value = true;
-  aborting.value = false;
+  markRunning(s.id);
 
   const ac = new AbortController();
-  currentAbort = ac;
+  aborts.set(s.id, ac);
 
   const ctx: ChatContext = {
     sessionId: s.id,
@@ -264,6 +323,8 @@ async function send(input: string, taskId?: string | null): Promise<void> {
       if (delta.meta) {
         if (typeof delta.meta.model === "string") live.model = delta.meta.model;
         if (delta.meta.new_session === true && hadHistory) live.contextReset = true;
+        if (typeof delta.meta.queued_ms === "number") live.queuedMs = delta.meta.queued_ms;
+        if (typeof delta.meta.ahead_turns === "number") live.aheadTurns = delta.meta.ahead_turns;
       }
       if (delta.stopped) live.interrupted = true;
       if (delta.error) live.error = delta.error;
@@ -278,19 +339,23 @@ async function send(input: string, taskId?: string | null): Promise<void> {
     // 进度只在这一轮流着的时候有意义：留下来就是一条过期的「正在跑」
     live.progress = undefined;
     if (ac.signal.aborted) live.interrupted = true;
-    currentAbort = null;
-    aborting.value = false;
+    aborts.delete(s.id);
+    markStopped(s.id);
     s.updated_at = new Date().toISOString();
-    sending.value = false;
     flushChatSessions(); // 一轮结束：立刻落一次盘，不等节流的下一班
   }
 }
 
-/** 停止生成：断掉当前请求。已收到的正文与 trace 留在消息里，标 interrupted。 */
-function stop(): void {
-  if (!currentAbort || aborting.value) return;
-  aborting.value = true;
-  currentAbort.abort();
+/** 停止生成：只断**这一个会话**那一轮。已收到的正文与 trace 留在消息里，标 interrupted。
+ *  不传 sessionId 就是「停当前正在看的这一轮」。别的会话照跑，不受影响。 */
+function stop(sessionId?: string): void {
+  const id = sessionId ?? activeId.value;
+  if (!id) return;
+  const slot = busy.value[id];
+  const ac = aborts.get(id);
+  if (!ac || !slot || slot.aborting) return;
+  slot.aborting = true;
+  ac.abort();
 }
 
 /** 把断流那一轮在服务端跑出来的结果取回页面。
@@ -344,6 +409,9 @@ export function useChat() {
     sorted,
     active,
     activeId,
+    busy,
+    busyNow,
+    isBusy,
     sending,
     aborting,
     statusOf,

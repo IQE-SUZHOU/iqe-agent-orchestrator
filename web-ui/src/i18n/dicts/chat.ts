@@ -92,6 +92,20 @@ const dict = {
   },
   "chat.stopping": { zh: "正在停止…", en: "Stopping…" },
   "chat.stopAria": { zh: "停止生成", en: "Stop generating" },
+  /* 槽按会话记账之后的三条文案。为什么要有：会话在服务端本来就各自一个 session，
+     界面上一旦只有一个「正在发送」，切换会话就会互相牵连——那三条必须说出来。 */
+  "chat.reloadBroken": {
+    zh: "这一页刷新时那条流断了：正文保留，服务端那一轮往往已经跑完",
+    en: "This page reloaded while that stream was open: the text is kept, and server-side the turn usually finished",
+  },
+  "chat.otherRunning": {
+    zh: "另有 {n} 个会话正在跑（槽按会话算，这一条照发照停）",
+    en: "{n} other session(s) are running (slots are per session; this one can still send and stop)",
+  },
+  "chat.queuedNote": {
+    zh: "这一轮排了 {s} 秒才开口（前面有 {n} 轮）",
+    en: "This turn waited {s}s for a slot ({n} turn(s) ahead of it)",
+  },
 
   /* ---- 助手通道状态（运行时探测 GET /api/chat/health） ----
      「还没探测出来」与「探测出未启用」必须分开：前者不许写成已接入（静默假装成功），

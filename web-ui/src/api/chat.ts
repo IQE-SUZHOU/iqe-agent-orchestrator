@@ -37,6 +37,10 @@ export interface ChatMeta {
   provider?: string;
   model?: string;
   new_session?: boolean;
+  /** 助手槽满时这一轮排过队：等了多久（毫秒）。没排队就不会出现这两个键。 */
+  queued_ms?: number;
+  /** 排到它之前已有多少轮在跑或先排队。 */
+  ahead_turns?: number;
 }
 
 /** 安静期的一口事实（中继在保活节拍上补的）。这里只收数字与名字：

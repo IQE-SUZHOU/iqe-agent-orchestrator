@@ -42,7 +42,11 @@ export interface ChatContext {
 
 export interface ChatTraceStep { kind?: string; name: string; at?: string }  // at 已归一成 ISO
 export interface ChatUsage { input_tokens?: number; output_tokens?: number; total_tokens?: number; elapsed_ms?: number }
-export interface ChatMeta { provider?: string; model?: string; new_session?: boolean }
+export interface ChatMeta {
+  provider?: string; model?: string; new_session?: boolean;
+  queued_ms?: number;     // 助手槽满时这一轮排过队：等了多久（没排队就不会出现）
+  ahead_turns?: number;   // 排到它之前已有多少轮在跑或先排队
+}
 
 /** 安静期的一口事实（中继与 `: ping` 同时发的状态帧）。只有数字与工具名：话由界面按语言说。 */
 export interface ChatProgress {
@@ -100,6 +104,8 @@ ChatMessage {
   hint?: string;               // 「接下来该怎么办」，不是第二句错误
   recoverable?: boolean;       // 给不给「取回这一轮结果」按钮
   recovered?: boolean;         // 已取回：不再给按钮，红字换成事实
+  queuedMs?: number;           // 这一轮排过队：等了多久（来自 meta.queued_ms）
+  aheadTurns?: number;         // 前面有几轮（来自 meta.ahead_turns）
   browserDetail?: string;      // 浏览器原话（Firefox 的 "Error in input stream" 这类）
 }
 ChatSession { id; title; created_at; updated_at; task_id?; model?: string | null; messages: ChatMessage[] }
@@ -117,6 +123,26 @@ ChatSession { id; title; created_at; updated_at; task_id?; model?: string | null
 - 会话状态是**前端本地概念**，后端接入后应换成服务端会话 id（见 §4.1 的 `session_id` 语义）。
 
 ---
+
+### 3.1 会话各自一条槽（切换会话互不影响）
+
+`stores/chat.ts` 里的门按会话记账：`busy: Record<sessionId, { aborting }>` 加 `aborts: Map<sessionId, AbortController>`。
+为什么不能是一个全局 `sending`：会话在服务端本来就各自一个 agent（各自的上下文），界面上一旦只有一个
+「正在发送」，B 在跑就会锁掉 A 的输入框，A 的「停止」还会去断 B 那一轮。
+
+| 事实 | 界面表现 |
+|---|---|
+| `busyNow` = **当前在看**的那个会话在跑 | 输入框与发送钮 disable、「停止」钮出现——只看这一条 |
+| `sending` = 任意会话在跑 | 状态行加「另有 N 个会话正在跑」；侧栏对应那行圆点是 running |
+| `stop(sessionId?)` | 不传就是停当前这一轮，别的会话照跑。侧栏**不给**每条会话一个停止钮：停错会话比不停更难发现 |
+| 同一会话第二条提问 | 挡住：助手那边同一会话必然排队串行（两条提问进同一个 agent 会让答案错配） |
+| 删一个正在跑的会话 | 先 abort 它那一轮再删：不许继续往一个已经不在列表里的对象上追加正文 |
+| 正在跑时换模型 | 挡住：换模型在助手那边等于重开这个会话（旧 agent 被 dispose、`meta.new_session: true`），流到一半换等于把上下文抽掉 |
+| 落盘时 `streaming: true` 被原样读回 | 落成「这一页刷新时那条流断了」并给出「取回这一轮结果」；不许留一条没人听的流和一个永远转着的圆点 |
+
+排队那一侧：助手排到之后在 `meta` 里带 `queued_ms` / `ahead_turns`，存进 `ChatMessage.queuedMs / aheadTurns`，
+气泡下面一行小字「这一轮排了 14 秒才开口（前面有 2 轮）」。**安静期与排队是两件事**：
+前者靠 `status` 帧说「还在等、已等多久」，后者是已经排到之后才知道的事实。
 
 ## 4. 后端接口
 
@@ -147,6 +173,7 @@ ChatSession { id; title; created_at; updated_at; task_id?; model?: string | null
 | 帧 | 含义 | 前端行为 |
 | --- | --- | --- |
 | `data: {"meta":{"provider":"local-jsd-flash-next","model":"qwen3.8-flash-next-iq3_xxs","new_session":true}}` | 本轮模型身份；`new_session: true` = 服务端上下文重开 | 记到当前 assistant 消息；若该会话此前已有历史消息，气泡顶部显示「服务端上下文已重置…」 |
+| `data: {"meta":{…,"queued_ms":14000,"ahead_turns":2}}` | 这一轮排过队（助手槽满） | 存进 `queuedMs/aheadTurns`，气泡下面一行小字说等了多久、前面有几轮；没排队就没有这两个键，不许凭空造 |
 | `data: {"text":"正文增量"}` | 正文增量（Markdown） | 逐块追加并渲染 |
 | `data: {"reasoning":"思考增量"}` | 思考增量（可选） | 累加到 `ChatMessage.reasoning`，渲染成正文上方的**折叠思考块**（`<details>`），**不进正文**：思考链不是结论 |
 | `data: {"trace":{"kind":"tool","name":"web_fetch","at":1733385600}}` | 一次外部调用 | 按顺序存进当前 assistant 消息 →「会话轨迹」Tab |
@@ -258,3 +285,8 @@ mock 只允许在两种情况下出现：构建期显式 `VITE_CHAT_BACKEND=mock
 14. [ ] 所有新增文案 zh/en 成对（`npm run i18n-check` 全绿），界面里没有硬编码中文。
 15. [ ] 聊天页仍是 A 型 680 列 + Composer（规范 §5.9）：不许因为接入后端就改布局。
 16. [ ] 会话持久化迁移到服务端后，删除 `localStorage` 写入路径并在 `AGENTS.md` §7 标注。
+
+17. [ ] 两个会话同时在跑：各自一条流、各自收自己的字；A 会话的「停止」不断 B 会话那一轮（状态行写出「另有 N 个会话正在跑」）。
+18. [ ] 同一会话连问两轮：第二轮正文仍是逐块出现（不是整段补一帧），且 `meta.new_session: false`（上下文没被拆）。
+19. [ ] 助手排队：气泡上有「排了 N 秒才开口（前面有 M 轮）」；排队期间安静期的状态帧仍在说「还在等」。
+20. [ ] 刷新页面后：此前正在流的那一条变成「这一页刷新时那条流断了」并带「取回这一轮结果」按钮，侧栏圆点不再常驻 running。

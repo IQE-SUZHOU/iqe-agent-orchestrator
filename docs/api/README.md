@@ -183,9 +183,9 @@
 | 59 | POST | `/api/jenkins/envs/{env_id}/test` | 连通性测试（连不上也 200，ok:false） | ✅ :120 | `v1.4.0` |
 | 60 | GET | `/api/jenkins/builds` | triager 刷新构建号（手填 job 地址 → 最近构建倒序；连不上也 200，ok:false） | ✅ :105 | `v1.4.0` |
 | 61 | POST | `/api/workflows/{key}/run` | 手动触发一条 workflow（显式起始节点；画布接管时按当下 active 版本钉住） | — | `v1.1.0` |
-| 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:320 | 未发布 |
-| 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:118 | 未发布 |
-| 64 | GET | `/api/chat/turns` | 取回这一会话在服务端跑过的轮次（断流以后别急着重问） | ✅ chat.ts:455 | 未发布 |
+| 62 | POST | `/api/chat` | 问助手一句话，事件流回吐（转发助手服务，凭据在服务端） | ✅ chat.ts:324 | 未发布 |
+| 63 | GET | `/api/chat/health` | 助手可用性探针（页面据此决定真助手还是本地演练） | ✅ chat.ts:122 | 未发布 |
+| 64 | GET | `/api/chat/turns` | 取回这一会话在服务端跑过的轮次（断流以后别急着重问） | ✅ chat.ts:459 | 未发布 |
 
 | 65 | GET | `/api/llm/config` | 最新发布的一代 LLM 配置（`?agent=` 附带解析好的 effective） | ✅ client.ts:281 | 🆕 `v1.2.0` |
 | 66 | POST | `/api/llm/config` | 发布一代 LLM 配置（落库 + 逐 agent 总线推送） | ✅ client.ts:284 | 🆕 `v1.2.0` |
@@ -1466,7 +1466,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 ### `POST /api/chat`
 
-`未发布` · 前端在用：[chat.ts:320](../../web-ui/src/api/chat.ts#L320) → ChatPage
+`未发布` · 前端在用：[chat.ts:324](../../web-ui/src/api/chat.ts#L324) → ChatPage
 
 **有副作用但不写业务数据**：它会在助手侧开/续一个会话（内存里的上下文，不落库），
 并允许助手去调本编排层的**只读**接口取数。它**不是第二条写数据的通道**：
@@ -1485,7 +1485,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 | 帧 | 载荷 | 页面必须处理？ | 说明 |
 |---|---|---|---|
-| `{"meta":{…}}` | `provider` / `model` / `new_session` / `session_id` | 否（不认识要忽略） | 首帧。`new_session=true` 表示助手侧上下文是新的（此前的结论只存在于页面自己的历史里） |
+| `{"meta":{…}}` | `provider` / `model` / `new_session` / `session_id` /（排过队时）`queued_ms` / `ahead_turns` | 否（不认识要忽略） | 首帧。`new_session=true` 表示助手侧上下文是新的（此前的结论只存在于页面自己的历史里）；`queued_ms` 是助手槽满时这一轮排过的队（毫秒，没排队就不出现） |
 | `{"text":"…"}` | 正文增量 | ✅ | 正文只从这里来 |
 | `{"reasoning":"…"}` | 思考增量 | 否 | 渲染成正文上方的**折叠思考块**，但**不进正文**：思考链不是结论，混进正文会让用户把猜测当事实 |
 | `{"trace":{"kind":"tool","name":"web_fetch","at":<epoch秒>}}` | 助手调了一次外部工具 | 否 | 「会话轨迹」Tab 的数据源 |
@@ -1508,7 +1508,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 |---|---|
 | 助手没配（未设 `DSH_BASE`） | `助手未启用：未配置助手服务地址（环境变量 DSH_BASE）` |
 | 助手 401 | `助手服务不接受凭据（服务端 DSH_TOKEN 与助手配置不一致）` |
-| 助手 429 | `助手正在处理另一个问题（单路并发），请等当前这一轮结束再问` |
+| 助手 429 | `助手那边的槽与队伍都满了（正在跑的和排队的都到上限了）。稍等一下再问，或者先去另一个会话。`——助手槽满先排队，排不到才回这一句（`maxQueue` / `maxQueueWaitMs`），不再是「单路并发被占了」 |
 | 助手 404 | `助手服务上没有 /ask/stream 这个接口（检查 DSH_CHAT_PATH）` |
 | 助手 5xx | `助手服务返回 500：<上游正文前 200 字符>` |
 | 连不上 | `助手服务没连上（<base> 不可达）。聊天页已退回本地演练。` |
@@ -1530,7 +1530,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 
 ### `GET /api/chat/health`
 
-`未发布` · 前端在用：[chat.ts:118](../../web-ui/src/api/chat.ts#L118) → ChatPage（挂载时探一次）
+`未发布` · 前端在用：[chat.ts:122](../../web-ui/src/api/chat.ts#L122) → ChatPage（挂载时探一次）
 
 **只读、无副作用**。页面挂载时问一次，据此决定聊天页是真助手还是本地演练——
 `dist` 是构建期产物，所以「用不用助手」必须是运行时可判定的，不能靠重新打镜像。
@@ -1542,7 +1542,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 页面要能直接把 `error` 渲染成一行说明。
 ### `GET /api/chat/turns`
 
-`未发布` · 前端在用：[chat.ts:455](../../web-ui/src/api/chat.ts#L455) → ChatPage（「取回这一轮结果」按钮）
+`未发布` · 前端在用：[chat.ts:459](../../web-ui/src/api/chat.ts#L459) → ChatPage（「取回这一轮结果」按钮）
 
 **只读、无副作用**。 query：`session_id`（必填，≤64）、`limit`（1..50，默认 10，新的在前）。
 

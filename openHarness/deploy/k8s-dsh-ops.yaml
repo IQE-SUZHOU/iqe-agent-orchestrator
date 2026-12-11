@@ -70,7 +70,9 @@ spec:
             - name: DSH_WORKSPACE
               value: /app/openHarness
             - name: DSH_MAX_CONCURRENT
-              value: "1"          # 单路：模型只有一个推理槽，并发只会互相拖慢并撞超时
+              value: "2"          # 与助手插件缺省一致。会话各自一个 session，压成 1 会让
+                                  # 「另一个会话正在跑」当场拒掉这一问（实测 429 并发已满）。
+                                  # 要串行就在这里写 "1"；模型池只有一份时这才是需要收紧的地方并撞超时
             - name: HOME
               value: /data/dsh-home
             # 必须显式给：profile 的 webserver.host 兜底是 127.0.0.1，容器里只监听回环

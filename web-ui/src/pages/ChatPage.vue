@@ -86,7 +86,8 @@ const modelStale = computed(
 );
 
 function toggleModelMenu() {
-  if (chat.sending.value) return;
+  // 门按「正在看的那个会话」算：别的会话在跑不该锁这里的模型选择
+  if (chat.busyNow.value) return;
   modelMenu.value = !modelMenu.value;
   // 每次打开都顺手刷新：设置页刚发布完，这里立刻能看到新池子
   if (modelMenu.value) void loadChatModels();
@@ -104,7 +105,7 @@ function subOf(opt: ChatModelOption): string {
 }
 
 function pickModel(opt: ChatModelOption) {
-  if (!opt.enabled || chat.sending.value) return;
+  if (!opt.enabled || chat.busyNow.value) return;
   // 别名项存成 null：以后设置页换默认，这个会话跟着换
   chat.setModel(opt.fallback ? null : opt.name);
   modelMenu.value = false;
@@ -175,6 +176,11 @@ function thinkTitle(m: ChatMessage): string {
 
 /** 安静期那句话。数据来自中继的状态帧：没有状态帧就退回原来的「正在思考…」，不编进度。
  *  只有 `: ping` 的安静期在界面上和断流长得一模一样——这一句就是来补这个区别的。 */
+/** 排队时长换算成秒给界面看：毫秒数在状态帧里是事实，在界面上要说成人话。 */
+function queuedSeconds(m: ChatMessage): number {
+  return Math.round((m.queuedMs ?? 0) / 1000);
+}
+
 function progressLine(m: ChatMessage): string {
   const p = m.progress;
   if (!p) return "";
@@ -239,12 +245,17 @@ const runtimeNote = computed(() => {
 const statusLine = computed(() => {
   const parts = [assistantNote.value, t("chat.enterToSend"), t("chat.shiftEnter")];
   if (chat.aborting.value) parts.push(t("chat.stopping"));
+  // 别的会话在跑要说出来：这一页的输入框没被锁、能发能停，是因为槽按会话算。
+  // 不说，用户只能自己猜「那个会话为什么还在转」。
+  const others = Object.keys(chat.busy.value).length - (chat.busyNow.value ? 1 : 0);
+  if (others > 0) parts.push(t("chat.otherRunning", { n: others }));
   return parts.join(" · ");
 });
 
 async function submit() {
   const text = draft.value.trim();
-  if (!text || chat.sending.value) return;
+  // 只挡这个会话自己那一轮：同一个会话串行走，别的会话照发
+  if (!text || chat.busyNow.value) return;
   draft.value = "";
   await chat.send(text);
   followScroll();
@@ -349,6 +360,11 @@ onBeforeUnmount(() => {
           <pre v-if="m.reasoning" class="think-text">{{ m.reasoning }}</pre>
         </details>
         <div v-if="m.text" class="md-body" @click="onBodyClick" v-html="md(m)" />
+        <!-- 排过队要在界面上说出来：「等了 14 秒才开口、前面有 2 轮」是一次正常排队，
+             不是卡死；不说的话用户只能对着安静期猜。 -->
+        <p v-if="m.queuedMs" class="queued-note">
+          {{ t("chat.queuedNote", { s: queuedSeconds(m), n: m.aheadTurns ?? 0 }) }}
+        </p>
         <!-- 安静期不许看起来像卡死：状态帧到了就说清「在等什么、等了多久」 -->
         <p v-if="m.streaming" class="streaming">{{ progressLine(m) || t("chat.streaming") }}</p>
         <p v-if="m.error && !m.interrupted" class="err">{{ m.error }}</p>
@@ -414,7 +430,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="model-btn"
-              :disabled="chat.sending.value"
+              :disabled="chat.busyNow.value"
               :aria-expanded="modelMenu"
               :aria-label="t('chat.modelPickerAria')"
               :data-stale="modelStale"
@@ -436,7 +452,7 @@ onBeforeUnmount(() => {
                 role="option"
                 :aria-selected="currentModel === opt.name"
                 :data-current="currentModel === opt.name"
-                :disabled="!opt.enabled || chat.sending.value"
+                :disabled="!opt.enabled || chat.busyNow.value"
                 @click="pickModel(opt)"
               >
                 <span class="menu-label">
@@ -460,8 +476,9 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <!-- 停止只作用**当前这个会话**那一轮：后台还在跑的会话要切回去才停得掉 -->
           <button
-            v-if="chat.sending.value"
+            v-if="chat.busyNow.value"
             type="button"
             class="btn-send"
             data-stop="true"
@@ -475,9 +492,9 @@ onBeforeUnmount(() => {
             v-else
             type="button"
             class="btn-send"
-            :data-ready="draft.trim().length > 0 && !chat.sending.value"
+            :data-ready="draft.trim().length > 0 && !chat.busyNow.value"
             :aria-label="t('chat.sendAria')"
-            :disabled="!draft.trim() || chat.sending.value"
+            :disabled="!draft.trim() || chat.busyNow.value"
             @click="submit"
           >
             <Icon name="send" :size="16" />
@@ -623,6 +640,12 @@ onBeforeUnmount(() => {
 .hint {
   font-size: var(--fs-secondary);
   color: var(--text-secondary);
+  margin-top: var(--sp-8);
+}
+/* 排队那一行：事实小字，不是状态结论。安静期与「排了 14 秒才开口」是两件事，各说各的。 */
+.queued-note {
+  font-size: var(--fs-secondary);
+  color: var(--text-muted);
   margin-top: var(--sp-8);
 }
 /* 浏览器/传输层的原话：给排障看的一行小字，不承担界面结论 */

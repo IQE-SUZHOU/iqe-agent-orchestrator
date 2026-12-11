@@ -80,7 +80,7 @@ _PING_FRAME = ": ping\n\n"
 #: 页面先走了以后，最多再陪跑这么多秒，把这一轮的结果读完并存档。
 #: 为什么要有这一段：浏览器掐流时，助手那一轮往往还在跑，而且**已经发生的写不会撤回**；
 #: 中继一撒手，那轮的结论就只存在于服务端，页面上看到的是一条「流中断」——像失败，其实是结果被吞。
-#: 上限必须存在：助手侧是单路并发，陪跑太久会把下一个问的人堵在门外（见 ``DSH_CHAT_DRAIN_S``）。
+#: 上限必须存在：助手那边排到一定深度就会拒收新提问（槽满先排队，排队有上限），陪跑太久会把下一个问的人堵在门外（见 ``DSH_CHAT_DRAIN_S``）。
 #: 0 = 不陪跑，页面走了就立刻放弃这一轮。
 DEFAULT_DRAIN_S = 90.0
 
@@ -177,12 +177,18 @@ def _friendly_upstream_error(status: int, body: str) -> str:
     if status == 403:
         return "助手服务拒绝了这个来源（检查它的 allowOrigins）"
     if status == 429:
-        return "助手正在处理另一个问题（单路并发），请等当前这一轮结束再问"
+        return ("助手那边的槽与队伍都满了（正在跑的和排队的都到上限了）。"               "稍等一下再问，或者先去另一个会话。")
     if status == 404:
         return f"助手服务上没有 {settings().chat_path} 这个接口（检查 DSH_CHAT_PATH）"
     detail = body.strip().replace("\n", " ")[:200]
     return f"助手服务返回 {status}" + (f"：{detail}" if detail else "")
 
+
+#: meta 帧里要送到页面的键。助手排队成功时会多带 queued_ms / ahead_turns：
+#: 「等了 14 秒才开口、前面有 2 轮」在页面上是一次正常排队，不是卡死。
+_META_KEYS = (
+    "provider", "model", "new_session", "session_id", "queued_ms", "ahead_turns",
+)
 
 #: 上游事件名 → 页面帧的键。上游每来一个事件，我们只换外壳，不改内容语义。
 _FRAME_OF_EVENT = {
@@ -229,7 +235,7 @@ def _map_event(event: str, data: dict[str, Any]) -> dict[str, Any] | None:
     if key == "usage":
         usage = _map_usage(data if isinstance(data, dict) else {})
         return {"usage": usage} if usage else None
-    return {"meta": {k: data[k] for k in ("provider", "model", "new_session", "session_id") if k in data}}
+    return {"meta": {k: data[k] for k in _META_KEYS if k in data}}
 
 
 async def _iter_upstream_events(

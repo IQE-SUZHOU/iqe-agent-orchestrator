@@ -89,7 +89,8 @@ curl -s -H 'authorization: Bearer svc-demo-token' http://127.0.0.1:3401/health |
 | `IQE_GATEWAY_BASE` | 由 `IQE_ORCH_HOST` 拼出 | 显式指定网关地址（非常规端口时用） |
 | `IQE_PG_DSN` | 空 | 只读问数通道（`http://db/`）；不给就没有这条通道 |
 | `DSH_MAX_WAIT_MS` | `900000` | 一轮最多等多久。**到点或客户端断开都会当场 `cancel` 这一轮并把并发槽还回来**（旧行为是只把错误抛出去、agent 继续跑，于是下一个问的人只能看见「并发已满」）。本机引擎约 17 token/s，一轮带工具调用的长活就是会越过 5 分钟，别把它调回 300000 |
-| `DSH_MAX_CONCURRENT` | `1` | 并发轮数：本机单路推理，>1 只会互相拖慢 |
+| `DSH_MAX_CONCURRENT` | `2` | 并发轮数（插件自己的缺省）。满了**不赶人**：另两个旋钮管排队 |
+| `DSH_MAX_QUEUE` / `DSH_MAX_QUEUE_WAIT_MS` | `8` / `120000` | 同时在等的人数上限 / 一个人最多等多久。等超时会回「助手在跑 n/max 轮」；队满直接回一句「太多人在等」。**同一会话始终串行**：两条提问涌进同一个 agent 会让答案错配，那是比排队更难查的故障 |
 | `DSH_IQE_SKILLS` / `DSH_WORKSPACE` | 相对路径 | 技能目录与工作区：别依赖缺省，用 `.dsh/env.sh`。**`DSH_WORKSPACE` 起 HTTP 服务时必须有**，缺了 `/ask` 会回 `session header cwd must be an absolute path`（`/health` 仍然是好的，容易误判成服务正常） |
 
 `compression` 仍然钉在 `none`（SSE 不能被 gzip 中间层重写，README §10.7.5）；`allowOrigins` 缺省是空数组——

@@ -246,12 +246,30 @@ def test_删除类动作全在黑名单里() -> None:
     assert "DELETE" in methods, "闸门没有整体禁掉 DELETE"
 
 
-def test_助手侧并发是单路() -> None:
+def test_助手并发按插件缺省放行且排队有上限() -> None:
+    """会话各自一条槽之后，「第二个请求（哪怕属于另一个会话）当场被拒」就是缺陷而不是保护。
+    并发按 DSH 这个插件自己的缺省（2）放行，槽满改成排队。这里守四件事：
+
+    1. profile 的缺省与插件源码的缺省是同一个数——改一处不改另一处，线上就跟文档不一样；
+    2. 两个排队旋钮存在且都能用环境变量临时调（想把引擎让出一条路，不必改文件）；
+    3. 队伍长度出现在 `/health` 里：有没有人在排队，运维不必翻日志；
+    4. 同一会话串行这件事在源码里是**显式排队**，不是「撞上了才发现」。
+    """
     profile = _text(PROFILE)
-    at = profile.index("maxConcurrent:")
-    window = profile[at : at + 120]
-    assert "1" in window and "2" not in window.split("\n")[0], (
-        f"助手并发不是 1：{window.splitlines()[0]}（本机推理引擎只有一个推理槽，并发只会互相拖慢并撞超时）"
+    line = next((row for row in profile.splitlines() if "maxConcurrent:" in row), "")
+    assert "DSH_MAX_CONCURRENT || 2" in line, f"助手并发缺省不是 2：{line.strip()}"
+
+    plugin = _text(ROOT / "openHarness/profiles/webfetch-webapi/web-integration.mjs")
+    m = re.search(r"maxConcurrent:\s*z\.number\(\)\.default\((\d+)\)", plugin)
+    assert m, "助手插件里没有 maxConcurrent 的缺省声明：profile 与插件谁说了算？"
+    assert m.group(1) == "2", f"插件缺省是 {m.group(1)}，profile 按 2 写：两边不一致"
+
+    for knob, env in (("maxQueue", "DSH_MAX_QUEUE"), ("maxQueueWaitMs", "DSH_MAX_QUEUE_WAIT_MS")):
+        assert f"{knob}: !!js Number(process.env.{env}" in profile, f"profile 里 {knob} 没接环境变量：想收紧只能改文件"
+
+    assert "queued: queue.length" in plugin, "/health 里没有队伍长度：有没有人排队只能翻日志"
+    assert "const acquireSlot = (" in plugin and "queue.push(waiter)" in plugin, (
+        "助手里没有真正的排队（先入队再争取放行）：槽满就会回到当场拒绝"
     )
 
 

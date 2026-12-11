@@ -285,7 +285,10 @@ if [ "${DSH_ASSISTANT}" = "on" ]; then
         DSH_WORKSPACE=/app/openHarness DSH_IQE_SKILLS="$SKILLS_DIR" \
         DSH_LLM_PROVIDER=iqe-llm DSH_LLM_MODEL=iqe-active \
         DSH_TOKEN="${DSH_TOKEN:-}" DSH_BIND_HOST=127.0.0.1 DSH_WEB_PORT="${DSH_ASSISTANT_PORT}" \
-        DSH_MAX_CONCURRENT=1 \
+        # 并发按助手插件自己的缺省（2）放行：会话之间各自一个 session，压成 1 会让
+        # 「另一个会话正在跑」当场把这一问拒掉（实测 429 并发已满）。要串行就在这个
+        # Deployment 的环境里写 DSH_MAX_CONCURRENT=1，不必改镜像。
+        DSH_MAX_CONCURRENT="${DSH_MAX_CONCURRENT:-2}" \
         PATH=/usr/local/bin:/usr/bin:/bin \
         /app/openHarness/runtime/bin/dsh --profile webfetch-webapi \
         >>"$LOG_DIR/dsh-assistant.log" 2>&1 || rc=$?

@@ -146,6 +146,39 @@ def test_一轮对话按上游事件顺序翻成页面帧(monkeypatch) -> None:
     assert "inputTokens" not in r.text
 
 
+def test_助手排过队要在meta帧里说出来(monkeypatch) -> None:
+    """助手现在会排队（槽满不赶人）。排到之后 meta 里带 queued_ms / ahead_turns：
+    「等了 14 秒才开口、前面有 2 轮」是一次正常排队，页面上不许把它演成卡死，
+    也不许在中继这里被白名单丢掉。"""
+    handler = _handler_of(
+        [
+            _ev(
+                "meta",
+                {
+                    "session_id": "s1",
+                    "provider": "local",
+                    "model": "qwen-x",
+                    "new_session": False,
+                    "queued_ms": 14000,
+                    "ahead_turns": 2,
+                },
+            ),
+            _ev("delta", {"text": "跑了 12 条"}),
+            _ev("done", {"answer": "跑了 12 条"}),
+        ]
+    )
+    client = _make_client(monkeypatch, handler)
+    r = client.post("/api/chat", json={"session_id": "s1", "message": "今天跑了多少条"})
+    frames = _frames(r.text)
+    meta = frames[0]["meta"]
+    assert meta["queued_ms"] == 14000
+    assert meta["ahead_turns"] == 2
+    # 没排队时不许凭空造出这两个键
+    plain = _make_client(monkeypatch, _handler_of([_ev("meta", {"session_id": "s1"}), _ev("done", {"answer": "x"})]))
+    f2 = _frames(plain.post("/api/chat", json={"session_id": "s1", "message": "你好"}).text)
+    assert "queued_ms" not in f2[0]["meta"] and "ahead_turns" not in f2[0]["meta"]
+
+
 def test_正文增量一个字节都不许丢(monkeypatch) -> None:
     pieces = ["Jenkins 今", "天有 ", "7 条", "失败"]
     handler = _handler_of([_ev("delta", {"text": p}) for p in pieces] + [_ev("done", {"answer": "".join(pieces)})])
@@ -305,7 +338,7 @@ def test_模型名过长直接422不送助手(monkeypatch) -> None:
     ("status", "body", "expected"),
     [
         (401, '{"ok":false,"error":"unauthorized"}', "不接受凭据"),
-        (429, '{"ok":false,"error":"并发已满"}', "单路并发"),
+        (429, '{"ok":false,"error":"并发已满"}', "槽与队伍都满了"),
         (404, '{"detail":"Not Found"}', "ask/stream"),
         (500, "boom from assistant", "助手服务返回 500"),
     ],
