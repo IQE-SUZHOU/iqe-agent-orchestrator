@@ -268,7 +268,9 @@ class DB:
 
         offset 供启动恢复扫描分页翻全量（resume_incomplete），普通调用不用传。
         """
-        where, args = "where true", []
+        # 过滤值 str + limit/offset int 混装：显式放开元素类型（mypy arg-type）
+        where = "where true"
+        args: list[Any] = []
         for col, val in (
             ("status", status),
             ("signal", signal),

@@ -876,6 +876,9 @@ async def api_task_replay(task_id: str, req: TaskReplayRequest | None = None):
     task = await RT.db.get_task(task_id) if RT.db is not None else None
     if not task:
         raise HTTPException(404, "task_not_found")
+    db = RT.db
+    if db is None:  # 不可达（db 缺席时上面已 404），仅供类型收窄
+        raise HTTPException(503, "review_not_ready")
     if task.get("status") == "waiting_review":
         if body.mode != "new_gen":
             raise HTTPException(
@@ -885,23 +888,25 @@ async def api_task_replay(task_id: str, req: TaskReplayRequest | None = None):
             )
         # 放行副作用：作废旧 gen 等待中的暂停。claim+finish 走原子状态机，
         # 并发裁决天然互斥；决定落库不可改，审计可见。
-        for p in await RT.db.list_pauses_by_task(task_id):
-            if p.get("status") == "waiting" and await RT.db.claim_pause(
-                p["pause_id"],
-                {
-                    "action": "abandoned_by_replay",
-                    "actor": "system",
-                    "reason": "replay 放行换代，旧 gen 暂停作废",
-                },
-            ):
-                await RT.db.finish_pause(p["pause_id"])
+        for p in await db.list_pauses_by_task(task_id):
+            if p.get("status") == "waiting":
+                claimed = await db.claim_pause(
+                    p["pause_id"],
+                    {
+                        "action": "abandoned_by_replay",
+                        "actor": "system",
+                        "reason": "replay 放行换代，旧 gen 暂停作废",
+                    },
+                )
+                if claimed:
+                    await db.finish_pause(p["pause_id"])
             elif (
                 # F4 收敛：作废链路 claim→finish 之间崩溃会残留 resuming +
                 # abandoned_by_replay 行，下次 replay 补收尾（不改已落库 decision）。
                 p.get("status") == "resuming"
                 and (p.get("decision") or {}).get("action") == "abandoned_by_replay"
             ):
-                await RT.db.finish_pause(p["pause_id"])
+                await db.finish_pause(p["pause_id"])
     if body.mode == "from_checkpoint":
         res = await RT.engine.replay_from_checkpoint(
             task_id, body.from_checkpoint_id or "", include_pauses=body.include_pauses
