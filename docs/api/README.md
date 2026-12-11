@@ -1503,7 +1503,7 @@ make api-audit-update                # 变更已被前端吸收，刷新 openapi
 |---|---|---|
 | 成功 | 201 | `{ok:true, task_id, step_id}` |
 | task 不存在 | 404 | `{detail:"task_not_found"}` |
-| task 终态/不再自动推进 | 409 | `{detail:{code:"task_not_advancing", status:"<终态名>"}}` |
+| task 终态/不再自动推进（含 blocked） | 409 | `{detail:{code:"task_not_advancing", status:"<状态名>"}}` |
 | step 不在 `progress.plan_steps` | 422 | `{detail:"step_not_in_plan"}` |
 | step 已在 `progress.completed` | 409 | `{detail:"step_already_completed"}` |
 
@@ -1523,7 +1523,8 @@ Query：`task_id?`。200 → `{items:[{task_id, step_id, created_at?}…]}`。
 
 `since v1.4.0` · 前端在用：[client.ts:295](../../web-ui/src/api/client.ts#L295)
 
-Query：`status?`（waiting/resuming/done）、`limit`（默认 50）。200 → `{items:[…]}`，每行含
+Query：`status?`（waiting/resuming/done）、`limit`（默认 50，**夹取 [1,500]**——负数在 PG
+里是「不限行数」，直传等于全表泄漏）。200 → `{items:[…]}`，每行含
 `pause_id/task_id/gen/step_id/attempt/mode/agent_output/status/decision/created_at/decided_at`。
 `agent_output` 是暂停瞬间的原判定存档，永不改写。
 
@@ -1536,12 +1537,13 @@ Query：`status?`（waiting/resuming/done）、`limit`（默认 50）。200 → 
 | 结果 | HTTP | Body |
 |---|---|---|
 | 已接受（非已跑完） | 202 | `{status:"resuming", pause_id}` |
+| resuming 残留收敛（任务已终态/已换代，同 decision 重试） | 202 | `{status:"done", pause_id}` |
 | 未知 pause | 404 | `{detail:"pause_not_found"}` |
 | action 非法 / actor 空 | 422 | `{detail:"invalid_resume_request"}` |
 | reject 带 output / override 缺 output | 422 | `{detail:"reject_no_output"}` / `{detail:"override_requires_output"}` |
 | override 契约校验失败 | 422 | `{detail:"output_schema_violation: …"}` |
 | pause 非 waiting / claim 竞态失败 | 409 | `{detail:{code:"pause_not_waiting", status:"<当前态>"}}` |
-| task 非 `waiting_review` | 409 | `{detail:"task_not_waiting_review"}` |
+| task 非 `waiting_review`（同 gen 且推进中） | 409 | `{detail:"task_not_waiting_review"}` |
 | decision 不可变（异 decision 重试） | 409 | `{detail:"decision_immutable"}` |
 | worker busy | 409 | `{detail:"busy"}` |
 
@@ -1552,6 +1554,11 @@ Query：`status?`（waiting/resuming/done）、`limit`（默认 50）。200 → 
 `reject` 废弃任务——不写业务产物、不推进路由，任务转终态 `blocked`（`blocked_reason` 记 `human rejected` + reason），
 reject 后不可再 resume（409）。`pause_id` 含 `#`，URL 路径须 percent-encode（`%23`）。
 同 decision 重试幂等（202 重投递），不同 decision 409（不可变）。
+
+**resuming 残留收敛（2026-12-11 F4）**：claim 后投递/收尾前崩溃会留下 resuming 行。
+同 decision 重试时，任务已换代（`pause.gen` ≠ 任务当前 gen）或已终态 → 直接 finish_pause
+收尾回 202 `{status:"done"}`，decision 原样保留可审计，不再 409 永久卡死；
+任务同 gen 且推进中（running 等）仍 409——不能抢在 worker 前面收尾。
 
 ### 配套可观测指标（`/metrics`）
 

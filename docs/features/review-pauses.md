@@ -28,11 +28,11 @@
 
 | 端点 | 成功 | 失败 |
 |---|---|---|
-| `POST /api/review-breakpoints` `{task_id, step_id}` | 201 | task 不存在 404；终态/暂停中等状态（_SCAN_EXCLUDE 词表）409；step 不在 `progress.plan_steps` 422；step 已 completed 409 |
+| `POST /api/review-breakpoints` `{task_id, step_id}` | 201 | task 不存在 404；终态（含 blocked）/暂停中等状态（NON_ADVANCING_STATUSES 词表）409；step 不在 `progress.plan_steps` 422；step 已 completed 409 |
 | `GET /api/review-breakpoints?task_id=` | 200 `{items}` | — |
 | `DELETE /api/review-breakpoints/{task_id}/{step_id}` | 200 | 不存在 404 |
-| `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 agent_output 原输出） | — |
-| `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}` | pause 不存在 404；action/actor 非法、reject 带 output、override 过不了 mode 契约 422；非 waiting / task 非 waiting_review / claim 竞态 / worker busy 409 |
+| `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 agent_output 原输出；limit 夹取 [1,500]） | — |
+| `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}`；resuming 残留且任务已终态/已换代 → 202 `{status:"done"}`（F4 收敛） | pause 不存在 404；action/actor 非法、reject 带 output、override 过不了 mode 契约 422；非 waiting / task 非 waiting_review（同 gen 推进中）/ claim 竞态 / worker busy 409 |
 
 `action` 三态：`confirm` 按原输出续跑；`override` 用 output 覆盖并重算路由；**`reject`（12-09 增补）**
 人工废弃任务——不写业务产物、不推进路由，任务转终态 `blocked`
@@ -43,6 +43,10 @@ reject 后不可再 resume（409），可人工 replay 重开新 gen。
 - resume 顺序：校验 → `claim_pause` 原子抢锁（waiting→resuming，decision 落库不可变）
   → `engine.resume_review` → 202。202 只表示决定已持久化，执行进度走现有 task API。
 - resuming 残留态：同 decision 重复 resume 幂等重投（202）；不同 decision 或 worker busy 409。
+  **残留收敛（2026-12-11 F4）**：claim 后任务已换代（pause.gen ≠ 任务当前 gen）或已终态时，
+  同 decision 重试直接收尾回 202 `{status:"done"}`（decision 原样保留可审计），不再 409 卡死；
+  任务同 gen 且推进中仍 409。replay 作废链路（abandoned_by_replay）claim→finish 间崩溃的
+  残留行由下次 replay(new_gen) 补收尾，不改 decision。
 - override output 直接 `jsonschema.validate` + `validate_stage_contract` 硬校验
   （`TaskEngine._check_output` 是软校验，不当门口）；422 的校验错误是唯一纠错线索。
 
@@ -109,6 +113,8 @@ curl -s -X POST "http://127.0.0.1:8080/api/review-pauses/<task_id>%231:g1:1/resu
   decision（业务落库后、checkpoint 前崩溃也安全）。
 - 开关只门控新断点命中；存量 waiting/resuming 重入与 done 复用不受开关影响（终审修复）。
 - A3 启动恢复扫描 `_SCAN_EXCLUDE` 增加 `waiting_review`：等人审 ≠ 崩溃，扫描后不自动续跑。
+  **blocked 细分（2026-12-11 F1）**：`blocked_reason` 以 `graph_crash` 开头的崩溃现场可续跑；
+  human rejected 等业务终态跳过且不计 scanned（重放会把人工裁决再执行一遍）。
 - worker 单飞：`resume_review` 复用 workers 注册入口，busy → RuntimeError → API 409。
 - override 只替换 output，verb/route 仍由 `resolve_verb` + `_route_for` 计算（路由语义不变）。
 

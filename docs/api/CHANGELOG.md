@@ -13,6 +13,23 @@
 > 原则：以 LangGraph 原语为准（get_state_history / get_state / checkpoint_id），不自造 second source of truth。
 > 契约冻结：`thread_id = task_id#gen`、`pause_id = task_id#gen:step_id:attempt`；`checkpoint_id` 由 checkpointer 生成。
 
+### ♻️ COMPAT（评审暂停语义收敛三件套 F1/F2/F4，2026-12-11）
+
+- `POST /api/review-breakpoints`：blocked 任务从放行（201）改为 409
+  `{detail:{code:"task_not_advancing", status:"blocked"}}`——blocked 属终态词表
+  （human rejected 等业务终态不该再收新断点）；graph_crash 崩溃现场的自动续跑
+  是内核恢复语义，不影响断点守卫。前端动作：无需（`checkpoints.err.*` 已有映射）。
+- `GET /api/review-pauses`：`limit` 夹取到 `[1,500]`——负数在 PG 里语义是
+  「不限行数」（全表泄漏），0/超大值同样兜住。前端动作：无需（默认 50 不受影响）。
+- `POST /api/review-pauses/{pause_id}/resume`：resuming 残留收敛——同 decision 重试时，
+  若任务已换代（pause.gen ≠ 任务当前 gen）或已终态，直接收尾回
+  `202 {status:"done", pause_id}`（decision 原样保留可审计），不再 409 永久卡死；
+  任务同 gen 且推进中仍 409 `task_not_waiting_review`。前端动作：可选优化——
+  收到 `status:"done"` 时把该行从待办列表标记为已收敛。
+- `POST /api/tasks/{task_id}/replay`（mode=new_gen）：作废循环同时补收
+  resuming 且 decision.action=abandoned_by_replay 的残留行（finish_pause，
+  不改 decision）——claim→finish 之间崩溃不再留悬空台账行。
+
 ### 📝 DOCS（/api/config 增加 crash_point 字段，L4 故障注入旋钮可见性，2026-12-11）
 
 - `GET /api/config` 响应新增 `crash_point`（字符串，默认空串）：L4 故障注入崩溃点
