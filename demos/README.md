@@ -240,4 +240,4 @@ demo 与生产共用同一份契约与同一个 handler 入口，替换点只有
 6. **`--as-agent` 不能配合 `--send`**：Agent 账号对 `ci.cmd` 没有 write 权限，程序会直接退出码 2。
 7. **manager UI 端口是 15673**（dev-infra 映射的 15672），不是 15672 默认值。
 
-按阶段的 12 步视角见 [`../README.md`](../README.md)；批量验收用 `make demos-check`（只验 MQ）与 `make demos`（全链路）；布局/自包含单测在 `tests/unit/test_demos_layout.py`。
+按阶段的 12 步视角见 [`../README.zh.md`](../README.zh.md)；批量验收用 `make demos-check`（只验 MQ）与 `make demos`（全链路）；布局/自包含单测在 `tests/unit/test_demos_layout.py`。

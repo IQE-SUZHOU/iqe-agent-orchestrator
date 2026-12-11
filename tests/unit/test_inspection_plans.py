@@ -114,15 +114,14 @@ def test_bad_strategy_input_is_rejected(strategy, params, why):
 
 
 @pytest.mark.unit
-def test_plan_pipelines_accept_env_layered_objects():
-    """三层新形状 {env_id, name, url} 原样直通落库；空 env_id 归一为 None。"""
+def test_plan_pipelines_are_strict_unified_entries():
+    """统一形状 {url, build?, env_id?}：url 必填、尾斜杠补齐、去重；旧形状一律 422。"""
     plan = normalize_plan(
-        name="env layered",
+        name="unified entries",
         pipelines=[
-            {"env_id": "01ENV", "name": "folder/job-a", "url": None},
-            {"env_id": "01ENV", "name": "folder/job-a", "url": None},
-            {"name": "http://x/job/y", "url": "http://x/job/y", "env_id": ""},
-            "legacy-plain",
+            {"url": "http://h/job/a/", "build": None, "env_id": "01ENV"},
+            {"url": "http://h/job/a", "build": None, "env_id": "01ENV"},  # 与上一条归一后重复
+            {"url": "http://h/job/b", "env_id": ""},
         ],
         strategy="interval",
         params={"interval_s": 600},
@@ -131,27 +130,62 @@ def test_plan_pipelines_accept_env_layered_objects():
         enabled=True,
     )
     assert plan["pipelines"] == [
-        {"name": "folder/job-a", "url": None, "env_id": "01ENV"},
-        {"name": "http://x/job/y", "url": "http://x/job/y"},
-        "legacy-plain",
-    ], "对象去重直通、空 env_id 不落键；字符串元素保持旧行为"
-    with pytest.raises(StrategyError):
-        normalize_plan(
-            name="too long",
-            pipelines=[{"name": "a", "url": "u" * 513}],
+        {"url": "http://h/job/a/", "build": None, "env_id": "01ENV"},
+        {"url": "http://h/job/b/", "build": None},
+    ], "归一去重；空 env_id 不落键"
+    for bad in (
+        ["legacy-plain"],  # 旧字符串形状
+        [{"name": "jobA"}],  # 缺 url
+        [{"url": "not-a-url"}],
+        [{"url": "http://h/a", "build": 0}],
+        [{"url": "http://h/a", "build": False}],
+        [{"url": "http://h/a", "build": 3}, {"url": "http://h/a", "build": 4}],  # 两个 watch
+        [{"url": "http://h/a", "build": 3}, {"url": "http://h/b"}],  # watch 混扫描
+    ):
+        with pytest.raises(StrategyError):
+            normalize_plan(
+                name="bad",
+                pipelines=bad,
+                strategy="interval",
+                params={"interval_s": 600},
+                lookback="24h",
+                scenario=None,
+                enabled=True,
+            )
+
+
+@pytest.mark.unit
+def test_watch_entry_accepts_manual_and_auto_build_and_max_watch_s():
+    for build in (2312, "auto"):
+        plan = normalize_plan(
+            name="watch",
+            pipelines=[{"url": "http://h/trigger/", "build": build}],
             strategy="interval",
-            params={"interval_s": 600},
+            params={"interval_s": 300, "max_watch_s": 7200},
             lookback="24h",
             scenario=None,
             enabled=True,
         )
+        assert plan["pipelines"][0]["build"] == build
+        assert plan["params"]["max_watch_s"] == 7200
+    for bad_watch_s in (60, 30 * 24 * 3600, "1h"):
+        with pytest.raises(StrategyError):
+            normalize_plan(
+                name="watch",
+                pipelines=[{"url": "http://h/trigger/", "build": "auto"}],
+                strategy="interval",
+                params={"interval_s": 300, "max_watch_s": bad_watch_s},
+                lookback="24h",
+                scenario=None,
+                enabled=True,
+            )
 
 
 @pytest.mark.unit
 def test_plan_validation_is_strict_where_silence_would_be_expensive():
     plan = normalize_plan(
         name="  SUT 每日巡检  ",
-        pipelines=[" ci-infra ", "ci-infra", "team/folder/job-a"],
+        pipelines=[{"url": "http://h/job/ci-infra"}, {"url": "http://h/team/folder/job-a"}],
         strategy="cron",
         params={"cron": "30 9 * * 1-5"},
         lookback="6h",
@@ -159,10 +193,10 @@ def test_plan_validation_is_strict_where_silence_would_be_expensive():
         enabled=True,
     )
     assert plan["name"] == "SUT 每日巡检"
-    assert plan["pipelines"] == [
-        "ci-infra",
-        "team/folder/job-a",
-    ], "去空白 + 去重，文件夹路径原样保留"
+    assert [p["url"] for p in plan["pipelines"]] == [
+        "http://h/job/ci-infra/",
+        "http://h/team/folder/job-a/",
+    ], "尾斜杠补齐，文件夹路径原样保留"
     # 没写 tz 就补服务器的时区，并且把它写进 params：UI 之后能显示「每天 09:30（UTC）」这种话
     assert plan["params"]["tz"]
 
@@ -170,7 +204,7 @@ def test_plan_validation_is_strict_where_silence_would_be_expensive():
         (
             {
                 "name": "",
-                "pipelines": ["a"],
+                "pipelines": [{"url": "http://h/a"}],
                 "strategy": "once",
                 "params": {},
                 "lookback": "24h",
@@ -194,7 +228,7 @@ def test_plan_validation_is_strict_where_silence_would_be_expensive():
         (
             {
                 "name": "x",
-                "pipelines": [f"j{i}" for i in range(21)],
+                "pipelines": [{"url": f"http://h/j{i}"} for i in range(21)],
                 "strategy": "once",
                 "params": {},
                 "lookback": "24h",
@@ -206,7 +240,7 @@ def test_plan_validation_is_strict_where_silence_would_be_expensive():
         (
             {
                 "name": "x",
-                "pipelines": ["a"],
+                "pipelines": [{"url": "http://h/a"}],
                 "strategy": "once",
                 "params": {"cron": "0 0 * * *"},
                 "lookback": "24h",
@@ -218,7 +252,7 @@ def test_plan_validation_is_strict_where_silence_would_be_expensive():
         (
             {
                 "name": "x",
-                "pipelines": ["a"],
+                "pipelines": [{"url": "http://h/a"}],
                 "strategy": "interval",
                 "params": {"interval_s": 60, "tz": "UTC"},
                 "lookback": "24h",
@@ -230,7 +264,7 @@ def test_plan_validation_is_strict_where_silence_would_be_expensive():
         (
             {
                 "name": "x",
-                "pipelines": ["a"],
+                "pipelines": [{"url": "http://h/a"}],
                 "strategy": "daily",
                 "params": {"daily_at": "09:30", **TZ},
                 "lookback": "169h",
@@ -242,7 +276,7 @@ def test_plan_validation_is_strict_where_silence_would_be_expensive():
         (
             {
                 "name": "x",
-                "pipelines": ["a"],
+                "pipelines": [{"url": "http://h/a"}],
                 "strategy": "daily",
                 "params": {"daily_at": "09:30", **TZ},
                 "lookback": "24x",
@@ -250,18 +284,6 @@ def test_plan_validation_is_strict_where_silence_would_be_expensive():
                 "enabled": True,
             },
             "lookback 形状",
-        ),
-        (
-            {
-                "name": "x",
-                "pipelines": ["a\nb"],
-                "strategy": "once",
-                "params": {},
-                "lookback": "24h",
-                "scenario": None,
-                "enabled": True,
-            },
-            "pipeline 名里不能换行",
         ),
     ]:
         with pytest.raises(StrategyError):
@@ -276,7 +298,7 @@ def test_lookback_upper_bound_is_measured_in_seconds():
     """
     ok = normalize_plan(
         name="x",
-        pipelines=["a"],
+        pipelines=[{"url": "http://h/a"}],
         strategy="once",
         params={},
         lookback="168h",
@@ -303,7 +325,7 @@ def test_params_can_be_omitted_but_must_be_an_object():
     for omitted in (None, {}):
         plan = normalize_plan(
             name="跑一轮",
-            pipelines=["a"],
+            pipelines=[{"url": "http://h/a"}],
             strategy="once",
             params=omitted,
             lookback="24h",
@@ -315,7 +337,7 @@ def test_params_can_be_omitted_but_must_be_an_object():
     with pytest.raises(StrategyError):
         normalize_plan(
             name="x",
-            pipelines=["a"],
+            pipelines=[{"url": "http://h/a"}],
             strategy="once",
             params="cron",
             lookback="24h",
@@ -469,6 +491,7 @@ class FakeDB:
             "last_scan_id": None,
             "last_error": None,
             "run_count": 0,
+            "watch_state": None,
         }
         self.plans[plan_id] = row
         return dict(row)
@@ -488,7 +511,9 @@ class FakeDB:
     async def delete_inspection_plan(self, plan_id):
         return self.plans.pop(plan_id, None) is not None
 
-    async def inspection_exec_open(self, *, exec_id, plan_id, scan_id, fire_reason, pipelines):
+    async def inspection_exec_open(
+        self, *, exec_id, plan_id, scan_id, fire_reason, pipelines, watched=False
+    ):
         self.execs.append(
             {
                 "exec_id": exec_id,
@@ -496,6 +521,7 @@ class FakeDB:
                 "scan_id": scan_id,
                 "fire_reason": fire_reason,
                 "pipelines": list(pipelines),
+                "watched": watched,
                 "status": "running",
                 "started_at": datetime.now(UTC),
                 "finished_at": None,
@@ -526,7 +552,10 @@ def sample_plan(**over) -> dict:
     base = {
         "plan_id": "plan-1",
         "name": "SUT 每日巡检",
-        "pipelines": ["ci-infra", "os-build"],
+        "pipelines": [
+            {"url": "http://h/job/ci-infra/", "build": None},
+            {"url": "http://h/job/os-build/", "build": None},
+        ],
         "strategy": "daily",
         "params": {"daily_at": "09:30", "tz": "Asia/Shanghai"},
         "lookback": "6h",
@@ -553,11 +582,12 @@ async def _firing_pushes_a_contract_valid_json_command_to_monitor():
     runner, db, gw, engine = make_runner(sample_plan())
     res = await runner.run_plan(sample_plan(), fire_reason="schedule")
 
-    assert len(gw.dispatched) == 2, "每条 pipeline 一次下发（一次 monitor 触发）"
-    assert [d["payload"]["pipeline"] for d in gw.dispatched] == [
-        "ci-infra",
-        "os-build",
-    ], "计划选中的 pipeline 就是拆分对象"
+    assert len(gw.dispatched) == 2, "每个条目一次下发（一次 monitor 触发）"
+    assert [d["payload"]["url"] for d in gw.dispatched] == [
+        "http://h/job/ci-infra/",
+        "http://h/job/os-build/",
+    ], "计划选中的条目就是拆分对象"
+    assert all(d["payload"]["build"] is None for d in gw.dispatched), "窗口扫描：build 恒 null"
     assert len({d["payload"]["task_id"] for d in gw.dispatched}) == len(
         gw.dispatched
     ), "taskid 逐 pipeline 唯一"
@@ -571,12 +601,6 @@ async def _firing_pushes_a_contract_valid_json_command_to_monitor():
     assert cmd["scan_id"] == res["scan_id"]
     dispatch_ids = [d["payload"]["task_id"] for d in gw.dispatched]
     assert len(set(dispatch_ids)) == 2, "逐 pipeline 一次下发，触发随机段不许撞车"
-    assert cmd["payload"]["pipeline_url"] is None
-    assert cmd["payload"]["source"] == "jenkins", "计划指定的 pipeline 视为 Jenkins 巡检意图"
-    assert cmd["payload"]["jobs_filter"] == [
-        "ci-infra",
-        "os-build",
-    ], "计划选中的 pipeline 就是巡检对象"
     assert cmd["payload"]["lookback"] == "6h"
     insp = cmd["payload"]["inspection"]
     assert (
@@ -589,7 +613,7 @@ async def _firing_pushes_a_contract_valid_json_command_to_monitor():
     # 校验不过的命令不会报错，而是进 q.dlq —— 所以这里用同一份契约先验一遍。
     envelope_payload = {"mode": cmd["mode"], "input": cmd["payload"]}
     jsonschema.validate(
-        instance=envelope_payload, schema=validate_stage_contract("monitor", "input")
+        instance=envelope_payload, schema=validate_stage_contract("monitor", "input", "scan")
     )
 
     # 台账：先开（running）后关（done），并且带 scan_id 关联回 scans；tasks 逐 pipeline 一条
@@ -597,10 +621,25 @@ async def _firing_pushes_a_contract_valid_json_command_to_monitor():
     assert db.execs[0]["scan_id"] == res["scan_id"] == db.scans[0]["scan_id"]
     assert db.execs[0]["counts"]["promoted"] == 2, "两个 pipeline 各提升一条失败观测"
     assert db.execs[0]["counts"]["tasks_created"] == 4, "error+none 观测各建一个 task"
-    assert db.execs[0]["pipelines"] == ["ci-infra", "os-build"], "计划后来被改也不影响这轮的历史"
+    assert [p["url"] for p in db.execs[0]["pipelines"]] == [
+        "http://h/job/ci-infra/",
+        "http://h/job/os-build/",
+    ], "计划后来被改也不影响这轮的历史"
+    assert db.execs[0]["watched"] is False, "扫描轮不打 watch 标"
     assert db.scans[0]["counts"]["plan_id"] == "plan-1"
     # 起跑的是 job 级 task（每 pipeline 两条观测 → 4 条），每条都挂得到一个下发 id
-    assert [x["pipeline"] for x in engine.tasks] == ["ci-infra", "ci-infra", "os-build", "os-build"]
+    assert [x["pipeline"] for x in engine.tasks] == [
+        "ci-infra",
+        "ci-infra",
+        "ci-infra",
+        "ci-infra",
+    ], "job 口径优先采信 agent 回填的 obs.job（夹具两条下发回同一 job）"
+    assert [x["pipeline_url"] for x in engine.tasks] == [
+        "http://h/job/ci-infra/",
+        "http://h/job/ci-infra/",
+        "http://h/job/os-build/",
+        "http://h/job/os-build/",
+    ], "pipeline_url 记下发条目的 url，反查不丢"
     assert {x["dispatch_task_id"] for x in engine.tasks} == set(dispatch_ids)
     for x in engine.tasks:
         tail = _job_suffix(x["task_id"], x["dispatch_task_id"])
@@ -736,7 +775,7 @@ async def _interval_of_a_day_is_not_allowed():
     with pytest.raises(StrategyError):
         await runner.create_plan(
             name="太密",
-            pipelines=["ci-infra"],
+            pipelines=[{"url": "http://h/job/ci-infra"}],
             strategy="interval",
             params={"interval_s": 5},
             lookback="24h",
@@ -745,7 +784,7 @@ async def _interval_of_a_day_is_not_allowed():
         )
     plan = await runner.create_plan(
         name="每天",
-        pipelines=["ci-infra"],
+        pipelines=[{"url": "http://h/job/ci-infra"}],
         strategy="daily",
         params={"daily_at": "09:30"},
         lookback="24h",
@@ -767,7 +806,7 @@ async def _lookback_and_pipelines_survive_a_round_as_json():
     runner, db, gw, _e = make_runner()
     plan = await runner.create_plan(
         name="文件夹任务",
-        pipelines=["team/folder/job-a", "ci-infra"],
+        pipelines=[{"url": "http://h/team/folder/job-a/"}, {"url": "http://h/job/ci-infra"}],
         strategy="once",
         params={},
         lookback="15m",
@@ -777,19 +816,18 @@ async def _lookback_and_pipelines_survive_a_round_as_json():
     await runner.run_plan(plan, fire_reason="schedule")
     assert len(gw.dispatched) == 2
     sent = gw.dispatched[0]["payload"]
-    assert sent["pipeline"] == "team/folder/job-a", "第一条命令就是第一个 pipeline"
-    assert sent["jobs_filter"] == ["team/folder/job-a", "ci-infra"]
+    assert sent["url"] == "http://h/team/folder/job-a/", "第一条命令就是第一个条目"
     assert sent["lookback"] == "15m"
     assert (
         json.loads(json.dumps(sent, ensure_ascii=False))["inspection"]["plan_name"] == "文件夹任务"
     )
-    assert db.execs[0]["pipelines"] == sent["jobs_filter"]
-    assert [x["pipeline"] for x in _e.tasks] == [
-        "team/folder/job-a",
-        "team/folder/job-a",
-        "ci-infra",
-        "ci-infra",
-    ], "task 只按 job 建行，pipeline 挂在行上"
+    assert db.execs[0]["pipelines"][0]["url"] == sent["url"]
+    assert [x["pipeline_url"] for x in _e.tasks] == [
+        "http://h/team/folder/job-a/",
+        "http://h/team/folder/job-a/",
+        "http://h/job/ci-infra/",
+        "http://h/job/ci-infra/",
+    ], "task 只按 job 建行，pipeline_url 记条目地址"
 
 
 @pytest.mark.unit
@@ -842,8 +880,10 @@ async def _single_job_dispatch_pins_third_segment_to_zero():
         ],
         "counts": {"observed": 1, "promoted": 1, "suppressed": 0},
     }
-    runner, _db, gw, engine = make_runner(sample_plan(pipelines=["ci-infra"]), gateway=FakeGateway(output=one_job))
-    res = await runner.run_plan(sample_plan(pipelines=["ci-infra"]), fire_reason="schedule")
+    runner, _db, gw, engine = make_runner(sample_plan(pipelines=[{"url": "http://h/job/ci-infra", "build": None}]), gateway=FakeGateway(output=one_job))
+    res = await runner.run_plan(
+        sample_plan(pipelines=[{"url": "http://h/job/ci-infra", "build": None}]), fire_reason="schedule"
+    )
 
     did = gw.dispatched[0]["payload"]["task_id"]
     assert len(engine.tasks) == 1 and res["counts"]["tasks_created"] == 1
@@ -862,8 +902,10 @@ def test_task_created_event_carries_trigger_rand():
 
 
 async def _task_created_event_carries_trigger_rand():
-    runner, _db, gw, _engine = make_runner(sample_plan(pipelines=["ci-infra"]))
-    res = await runner.run_plan(sample_plan(pipelines=["ci-infra"]), fire_reason="schedule")
+    runner, _db, gw, _engine = make_runner(sample_plan(pipelines=[{"url": "http://h/job/ci-infra", "build": None}]))
+    res = await runner.run_plan(
+        sample_plan(pipelines=[{"url": "http://h/job/ci-infra", "build": None}]), fire_reason="schedule"
+    )
 
     ev = [e for e in gw.events if e.get("rk") == "ci.event.task.created"]
     assert ev, "起跑出 task 就必须发一条 task.created 事件"

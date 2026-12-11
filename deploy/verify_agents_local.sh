@@ -101,7 +101,8 @@ fi
 log "✓ 消费挂载：线上 q.agent.* 消费者合计 $CSUM"
 
 # 5) 触发一轮 mock feed 扫描（不带 pipelines），等闭环
-SCAN_JSON=$(curl -fsS -m 60 --noproxy '*' -XPOST -H 'content-type: application/json' -d '{}' "$BASE/api/scan")
+# 2026-12-08：wait 语义的 scan 在派发节流（inflight=4）下可超 60s，客户端超时实测被掐过一次，放宽到 240s
+SCAN_JSON=$(curl -fsS -m 240 --noproxy '*' -XPOST -H 'content-type: application/json' -d '{}' "$BASE/api/scan")
 CREATED=$(echo "$SCAN_JSON" | "$PY" -c 'import json,sys; d=json.load(sys.stdin); print((d.get("counts") or {}).get("tasks_created", 0))' 2>/dev/null)
 (( ${CREATED:-0} >= 1 )) || die "扫描没建任务：$SCAN_JSON"
 log "✓ 扫描入队：tasks_created=$CREATED"

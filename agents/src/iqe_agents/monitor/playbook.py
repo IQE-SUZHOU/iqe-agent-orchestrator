@@ -1,12 +1,18 @@
 """Monitor 剧本：双数据源（Jenkins REST / mock feed）→ 逐 build 签名 → 去噪/合并 → observations + counts。
 
-数据源（input.source，编排层拆分 pipeline 后逐条命令传入）：
-- jenkins：凭据来自 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN env（未配置 → Blocked(source_unavailable)）。
-  pipeline 是完整 URL（手填，不校验合法性，按配置拼接直接请求）或仅名字（按 JENKINS_URL 拼 job 路径）；
-  命中 folder/视图（返回 jobs）时逐子 job 展开——同一 pipeline 返回多个 job，每个 job 的 build
-  拉取最近 20 个，失败 build 取 consoleText 尾部 8KB；超出 lookback 窗口的 build 丢弃。
-- mock：读 ci_feed/<scenario>.json；input.pipeline 存在时按 job 名过滤（feed 不含该 job → 空
-  observations 而非 blocked）。
+输入（契约 2026.12.09.102904）：``{scan_id, lookback, url, build?}``——
+- build 为正整数 → **watch 分支**：读 ``{url}{build}/api/json`` 的 building，回
+  ``{url, build, building, result?, …}``；不产 observations（编排层据此推进盯构建状态机）。
+- build 为 null/缺 → 窗口扫描：按 ``url``（老命令的 pipeline/pipeline_url 仍兼容）拉
+  最近 builds → observations + counts。
+
+数据源：
+- jenkins：凭据来自命令 ``input.jenkins``（环境分层）或 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN env
+  （未配置且读不到 → Blocked(source_unavailable)）。
+  url 是 job 基地址（…/job/a/job/b/）；命中 folder/视图（返回 jobs）时逐子 job 展开——同一
+  pipeline 返回多个 job，每个 job 的 build 拉取最近 20 个，失败 build 取 consoleText 尾部 8KB；
+  超出 lookback 窗口的 build 丢弃。
+- mock（仅老形状、无 url 的命令）：读 ci_feed/<scenario>.json。
 
 剧本规则（确定性，同一输入同一输出）：
 1. SUCCESS            → signal=none，signature=null，不占用下游。
@@ -28,6 +34,7 @@ from datetime import datetime, UTC
 from typing import Any
 
 from iqe_agents.common.config import cfg
+from iqe_agents.common.jenkins_url import build_api_url, build_url, job_path_from_url, normalize_base
 from iqe_agents.common.tools.fingerprint import component_of, signature_family, signature_of
 from iqe_agents.runtime import Blocked, Ctx
 
@@ -43,7 +50,9 @@ MERGE_KEEP = "max_build"  # 同签名族保留 build 号最大的一条
 
 JENKINS_TREE = "name,builds[number,result,timestamp,duration,url]{0,20},jobs[name,url]{0,40}"
 SUB_TREE = "name,builds[number,result,timestamp,duration,url]{0,20}"
+BUILD_TREE = "building,result,duration,url"
 CONSOLE_TAIL = 8192  # Jenkins consoleText 取尾部 8KB 作 log_excerpt
+WATCH_LOG_TAIL = 4000  # watch 分支回执里 log_excerpt 的契约上限（maxLength 4000）
 SOURCE_JENKINS = "jenkins-rest"
 
 
@@ -125,11 +134,14 @@ def _redact(text: str) -> str:
     return _REDACT_RE.sub(r"\1***@", str(text))
 
 
-def _jenkins_session(jenkins_env: dict | None = None):
+def _jenkins_session(jenkins_env: dict | None = None, *, allow_anon: bool = False):
     """Jenkins REST 会话：命令里的 ``input.jenkins``（环境分层）优先于进程 env。
 
     jenkins_env 由编排层下发时按 env_id 实时解析（{base_url, username, token}），
     每请求级生效；没带环境时才退回 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN。
+    allow_anon=True 用于**命令自带完整 URL** 的场合（watch / 手填地址）：此时 base
+    只是摆设，匿名请求即可（与编排层 /api/jenkins/builds 同一权限模型）；
+    只有「按 job 名拼路径」才真正要求 base 存在。
     """
     import requests
 
@@ -139,7 +151,7 @@ def _jenkins_session(jenkins_env: dict | None = None):
     if not base:
         base = (os.environ.get("JENKINS_URL") or "").rstrip("/")
         user, token = os.environ.get("JENKINS_USER") or "", os.environ.get("JENKINS_TOKEN") or ""
-    if not base:
+    if not base and not allow_anon:
         raise Blocked(
             "source_unavailable",
             "Jenkins 未配置：命令未携带环境凭据，且无 JENKINS_URL/JENKINS_USER/JENKINS_TOKEN 环境变量",
@@ -164,6 +176,11 @@ def _pipeline_api(base: str, pipeline: str | None, pipeline_url: str | None) -> 
     segs = [s for s in str(pipeline or "").split("/") if s and s.lower() != "job"]
     if not segs:
         raise Blocked("source_unavailable", f"pipeline 标识不可用: {pipeline!r}")
+    if not base:
+        raise Blocked(
+            "source_unavailable",
+            f"按 job 名「{pipeline}」拼地址需要 Jenkins base：命令未携带环境且无 JENKINS_URL 环境变量",
+        )
     return f"{base}/job/" + "/job/".join(segs) + "/api/json"
 
 
@@ -227,7 +244,10 @@ def _fetch_jenkins_builds(
     jenkins_env: dict | None = None,
 ) -> list[dict[str, Any]]:
     """Jenkins REST 拉最近 builds，归一成 feed 兼容行；请求失败走 Blocked(source_unavailable)。"""
-    sess, base = _jenkins_session(jenkins_env)
+    # 手填全地址时 base 只是摆设，匿名请求即可（与编排层刷新构建号接口同一权限模型）；
+    # 只有名字拼接路径才真正要求 base，由 _pipeline_api 自己拦。
+    has_full_url = bool(pipeline_url) or bool(re.match(r"^https?://", str(pipeline or ""), re.I))
+    sess, base = _jenkins_session(jenkins_env, allow_anon=has_full_url)
     api = _pipeline_api(base, pipeline, pipeline_url)
     try:
         resp = sess.get(api, params={"tree": JENKINS_TREE}, timeout=15)
@@ -258,6 +278,42 @@ def _fetch_jenkins_builds(
     return rows
 
 
+def _watch_build(url: str, build: int, jenkins_env: dict | None) -> dict[str, Any]:
+    """watch 分支（契约 §1.1）：读 ``{url}{build}/api/json`` 的 building 进度位，不做窗口扫描。
+
+    回执形状 ``{url, build, building, result?, duration_ms?, build_url?, job?, log_excerpt?}``；
+    地址读不到（404/网络）→ Blocked(source_unavailable)，由编排层保留会话按策略重试。
+    """
+    sess, _base = _jenkins_session(jenkins_env, allow_anon=True)
+    api = build_api_url(url, build)
+    try:
+        resp = sess.get(api, params={"tree": BUILD_TREE}, timeout=15)
+        resp.raise_for_status()
+        doc = resp.json()
+    except Blocked:
+        raise
+    except Exception as exc:
+        raise Blocked("source_unavailable", _redact(f"Jenkins 请求失败 {api}: {exc}")) from exc
+    building = bool(doc.get("building"))
+    result = None if building else (str(doc.get("result") or "").upper() or None)
+    out: dict[str, Any] = {
+        "url": normalize_base(url),
+        "build": int(build),
+        "building": building,
+        "result": result,
+        "duration_ms": doc.get("duration") if isinstance(doc.get("duration"), int) else None,
+        "build_url": str(doc.get("url") or build_url(url, build)),
+    }
+    job = job_path_from_url(url)
+    if job:
+        out["job"] = job
+    if not building and result in ERROR_RESULTS:  # 失败回执带控制台尾部，供立案取证
+        tail = _console_tail(sess, doc.get("url") or build_url(url, build), build)
+        if tail:
+            out["log_excerpt"] = tail[:WATCH_LOG_TAIL]
+    return out
+
+
 def _row_epoch(row: dict) -> float:
     try:
         return datetime.fromisoformat(str(row.get("started_at"))).timestamp()
@@ -273,9 +329,27 @@ async def handler(ctx: Ctx) -> dict[str, Any]:
     jobs_filter = list(src.get("jobs_filter") or [])
     task_id = src.get("task_id")
     pipeline = src.get("pipeline")
-    pipeline_url = src.get("pipeline_url")
-    source = src.get("source") or ("jenkins" if (pipeline or pipeline_url) else "mock")
     jenkins_env = src.get("jenkins") if isinstance(src.get("jenkins"), dict) else None
+
+    # 契约 2026.12.09.102904：url 是唯一地址字段；老命令的 pipeline_url 仍兜住
+    url = str(src.get("url") or "").strip()
+    pipeline_url = str(src.get("pipeline_url") or "").strip() or (
+        url if re.match(r"^https?://", url, re.I) else None
+    )
+
+    # ---- watch 分支（build=正整数）：只问一次 building 进度位，立刻回，不做窗口扫描 ----
+    build = src.get("build")
+    if isinstance(build, int) and not isinstance(build, bool):
+        if not pipeline_url:
+            raise Blocked("source_unavailable", f"watch 命令缺可请求的 job 地址：url={url!r}")
+        out = await asyncio.to_thread(_watch_build, pipeline_url, build, jenkins_env)
+        log.info(
+            "watch_status_fetched",
+            extra={"ctx": {"build": build, "building": out["building"], "result": out.get("result")}},
+        )
+        return out
+
+    source = src.get("source") or ("jenkins" if (pipeline or pipeline_url) else "mock")
 
     if source == "jenkins":  # 真实 Jenkins 巡检：REST 拉取（阻塞 REST 放线程池，不卡事件循环）
         builds = await asyncio.to_thread(

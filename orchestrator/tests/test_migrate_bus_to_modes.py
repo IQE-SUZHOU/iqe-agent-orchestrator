@@ -170,7 +170,7 @@ def test_plan_deletes_stage_accounts_only() -> None:
 
 def test_plan_counts_match_contract() -> None:
     p = plan([], {}, [])
-    assert p["want_queue_count"] == 27
+    assert p["want_queue_count"] == 39
     assert p["want_account_count"] == 12
 
 
@@ -179,10 +179,12 @@ def test_expected_bindings_one_exact_key_per_mode_queue() -> None:
     for mode_key in bus_config.mode_keys():
         cmd_q = f"q.agent.{mode_key}"
         reply_q = f"q.reply.{mode_key}"
+        cfg_q = f"q.cfg.{mode_key}"
         assert eb[("ci.cmd", cmd_q)] == f"ci.cmd.{mode_key}"
         assert eb[("ci.result", reply_q)] == f"ci.result.{mode_key}"
+        assert eb[("ci.cfg", cfg_q)] == f"ci.cfg.llm.{mode_key}"
     mirror_names = {str(r.get("name")) for r in bus_config.shared_queues()}
     wildcard_queues = {q for (_src, q), k in eb.items() if "#" in k or k.endswith(".*")}
     # 通配只允许出现在死信与两条审计镜像上 —— 它们是汇聚点，精确键等于漏收
     assert wildcard_queues == mirror_names == {"q.dlq", "q.audit.results", "q.audit.events"}
-    assert len(eb) == 2 * len(bus_config.mode_keys()) + len(mirror_names)
+    assert len(eb) == 3 * len(bus_config.mode_keys()) + len(mirror_names)

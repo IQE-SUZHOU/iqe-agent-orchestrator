@@ -1,0 +1,66 @@
+# dsh-ops：把 openHarness 的「只有 skill + web_fetch」服务档（profile webfetch-webapi）打成容器。
+#
+# 构建上下文 = `openHarness/` 目录本身：
+#   docker build -f openHarness/deploy/Dockerfile.dsh-ops openHarness \
+#     -t 172.31.0.3:7777/iqe-agent-orchestrator/dsh-ops:<tag>
+# 与 deploy/k8s-dsh-ops.yaml 对齐的三件事：镜像内布局 /app/openHarness、数字 UID 10001、监听 3401。
+#
+# 三条前置（详见 deploy/README.md，都不在仓库里现成成立）：
+#   1) `runtime/bin/dsh` 必须在构建上下文里存在。`openHarness/.gitignore` 排除了 `runtime/`
+#      （它是 scripts/build-runtime.sh 的产物）；本 Dockerfile 只取它的**三行入口**，依赖树改由下面的 npm 层生成。
+#   2) npm 层要能访问 registry（公网 npmjs 或内网镜像）。离线环境改走「COPY runtime/node_modules」那条注释路线。
+#   3) 生产构建把基座 `node:22-slim` 换成 Harbor 里的 node 镜像 tag（基座从公网拉在集群侧不通，见 README）。
+#
+# 本文件是**构建清单**，不是 shell 脚本：RUN 全部单行、无 here-doc、无独占一行的裸单词，
+# 也不往 deploy/ 里加 .sh（仓库门禁 tests/unit/test_deploy_scripts_static.py 会 rglob 全仓 *.sh 做 bash -n 与裸词检查）。
+
+FROM node:22-slim AS deps
+
+WORKDIR /app/openHarness/runtime
+# 依赖层用 npm ci（node_modules 不进仓库，构建时生成）。
+# 仓库里没有 openHarness 层的 package-lock.json，所以 lock 在**构建期**由钉死的顶层版本生成一次再交给 npm ci：
+# 顶层版本可复现，传递依赖固定在那一次构建。要完全可复现就把生成的 lock 落进仓库，并删掉中间那段 npm install。
+# 版本与本机 runtime 一致（@deepseek-ai/dsh 0.2.0-rc.2，dsh-base / dsh-host-webserver 同版）。
+# 需要虚拟主机问 Postgres（profile 里 kind: postgres）时再补驱动：把 pg@8 加进下面这行的包名列表。
+RUN npm init -y --silent >/dev/null 2>&1 && npm install --package-lock-only --no-audit --no-fund --silent @deepseek-ai/dsh@0.2.0-rc.2 @deepseek-ai/dsh-base@0.2.0-rc.2 @deepseek-ai/dsh-host-webserver@0.2.0-rc.2 undici@6 compression@1 negotiator@0.6 && npm ci --omit=dev --no-audit --no-fund --silent
+
+FROM node:22-slim
+
+# DSH_HOME 指**镜像内** profile 所在目录：`--profile <名字>` 解析的是 $DSH_HOME/profiles/<名字>。
+# 运行态可写的 HOME 由清单给（k8s-dsh-ops.yaml 里 HOME=/data/dsh-home，挂 emptyDir 带 sizeLimit）。
+# 离线兜底路线（不用 registry）：删掉上面 deps 阶段与下面的 COPY --from=deps，
+# 改成 `COPY runtime/ ./runtime/`，前提是先跑 `bash openHarness/scripts/build-runtime.sh webfetch-min ./runtime`。
+ENV NODE_ENV=production \
+    DSH_HOME=/app/openHarness \
+    npm_config_update_notifier=false
+
+WORKDIR /app/openHarness
+
+# 自带 CLI 入口（bin/dsh 用自己的上级目录找 node_modules）+ deps 层生成的依赖树
+COPY runtime/bin/dsh ./runtime/bin/dsh
+COPY --from=deps /app/openHarness/runtime/node_modules ./runtime/node_modules
+
+# 交付物本体：profile（含 siteops-fetch / write-guard / web-integration 的 .mjs）与技能目录
+COPY profiles/ ./profiles/
+COPY skills/ ./skills/
+
+# profile 的 bundle / 本地插件解析点：install.sh 本机就是这么链的（profiles/<p>/node_modules → 依赖树）
+RUN ln -sfn /app/openHarness/runtime/node_modules /app/openHarness/profiles/webfetch-webapi/node_modules && ln -sfn /app/openHarness/runtime/node_modules /app/openHarness/profiles/webfetch-http/node_modules && ln -sfn /app/openHarness/runtime/node_modules /app/openHarness/profiles/webfetch-min/node_modules
+
+# profile 不再写死本机绝对路径，改为吃环境变量（customSkillDirs / workspaceRoot / databases.dsn / tokens / baseURL）。
+# 代价是这些变量**必须给**：profile 的兜底是相对路径（'openHarness/skills' / 'openHarness'），
+# 在 WORKDIR=/app/openHarness 下会解析成 /app/openHarness/openHarness/skills（不存在）。
+# 清单里必须设置：DSH_IQE_SKILLS=/app/openHarness/skills、DSH_WORKSPACE=/app/openHarness（见 k8s-dsh-ops.yaml），
+# 本机跑则用 openHarness/install.sh 重写或从 openHarness/ 目录作为 cwd 起。
+
+# 非 root 数字 UID/GID 10001（避开 node:22-slim 自带的 node=1000）；与 k8s 清单的 runAsUser/fsGroup 对齐。
+# 数字 UID 的另一个理由：不指望镜像里有可用的用户名，清单侧 runAsNonRoot 只校验 UID。
+RUN groupadd --gid 10001 dshops && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin dshops && mkdir -p /data/dsh-home && chown -R 10001:10001 /app/openHarness /data/dsh-home
+
+USER 10001:10001
+EXPOSE 3401
+
+# 服务档自己起 HTTP/WS：host/port 由 profile 的 webserver 段决定，两边都吃环境变量。
+# ⚠️ 兜底值是 `127.0.0.1`：容器里只监听回环就等于 ClusterIP 打不进来（Service 有 endpoint 也连不上）。
+# 所以清单里必须显式给 `DSH_BIND_HOST=0.0.0.0`（端口用兜底的 3401，要与 Service 的 targetPort 对齐）。
+CMD ["/app/openHarness/runtime/bin/dsh", "--profile", "webfetch-webapi"]

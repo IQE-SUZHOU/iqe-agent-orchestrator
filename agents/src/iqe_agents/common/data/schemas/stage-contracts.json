@@ -115,7 +115,8 @@
             "type": "object",
             "required": [
               "scan_id",
-              "lookback"
+              "lookback",
+              "url"
             ],
             "properties": {
               "scan_id": {
@@ -125,39 +126,23 @@
                 "type": "string",
                 "maxLength": 16
               },
-              "jobs_filter": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "maxLength": 128
-                },
-                "maxItems": 20,
-                "description": "要巡检哪些 pipeline（Jenkins job 全名，可含文件夹路径）。巡检计划到点下发时，这里就是计划选中的 pipeline 列表。"
+              "url": {
+                "type": "string",
+                "pattern": "^https?://",
+                "maxLength": 512,
+                "description": "Jenkins pipeline 基地址（以 / 结尾）。构建地址按 {url}{build}/ 拼接；v1.5 起为唯一地址字段，硬性必填。"
               },
-              "dry_run": {
-                "type": "boolean"
+              "build": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1,
+                "description": "null=窗口扫描（lookback 窗口内多构建 → observations）；N=watch：盯 {url}{N}/api/json 的 building 直到 false。线上永远没有 \"auto\"（那是计划配置层哨兵）。"
               },
               "task_id": {
                 "type": "string",
                 "description": "本命令对应的 pipeline 级巡检任务 id（task_<ts32>_<rand16>）"
-              },
-              "pipeline": {
-                "type": "string",
-                "description": "pipeline 名（Jenkins job 路径）或完整 URL，原样透传不校验"
-              },
-              "pipeline_url": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "description": "完整 Jenkins pipeline URL；仅名字时为 null，agent 按 JENKINS_URL 拼接"
-              },
-              "source": {
-                "enum": [
-                  "jenkins",
-                  "mock"
-                ],
-                "description": "数据源：jenkins=Jenkins REST；mock=mock feed 按 pipeline 过滤"
               },
               "inspection": {
                 "type": "object",
@@ -225,10 +210,192 @@
         }
       },
       "output": {
-        "required": [
-          "scan_id",
-          "observations",
-          "counts"
+        "anyOf": [
+          {
+            "required": [
+              "scan_id",
+              "observations",
+              "counts"
+            ],
+            "properties": {
+              "scan_id": {
+                "type": "string"
+              },
+              "observations": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "source",
+                    "job",
+                    "build",
+                    "result",
+                    "signal"
+                  ],
+                  "properties": {
+                    "obs_id": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string",
+                      "maxLength": 32
+                    },
+                    "job": {
+                      "type": "string",
+                      "maxLength": 128
+                    },
+                    "build": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "result": {
+                      "type": "string",
+                      "maxLength": 32
+                    },
+                    "signal": {
+                      "$ref": "#/$defs/signal"
+                    },
+                    "signature": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "noise_score": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "known_issue_ref": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "promoted_reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "suppressed": {
+                      "type": "boolean"
+                    },
+                    "log_excerpt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 4000
+                    },
+                    "evidence_refs": {
+                      "type": "array",
+                      "maxItems": 20
+                    },
+                    "context": {
+                      "type": "object"
+                    }
+                  }
+                }
+              },
+              "counts": {
+                "type": "object",
+                "required": [
+                  "observed",
+                  "promoted",
+                  "suppressed"
+                ],
+                "properties": {
+                  "observed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "promoted": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "suppressed": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "scan_window": {
+                "type": "string"
+              },
+              "source_status": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "task_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "所属 pipeline 级巡检任务 id（demo/手动调用无编排上下文时为 null）"
+              }
+            }
+          },
+          {
+            "required": [
+              "url",
+              "build",
+              "building"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "build": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "building": {
+                "type": "boolean",
+                "description": "false=构建执行完成；true=仍在运行。watch 分支的唯一进度位。"
+              },
+              "result": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 32,
+                "description": "SUCCESS / FAILURE / ABORTED；building=true 时为 null"
+              },
+              "duration_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "build_url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 512
+              },
+              "job": {
+                "type": "string",
+                "maxLength": 128,
+                "description": "可选：agent 回填的 job 全名（编排层提升建 task 时优先采信）"
+              },
+              "log_excerpt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 4000
+              }
+            }
+          }
         ],
         "properties": {
           "scan_id": {
@@ -352,19 +519,51 @@
             ],
             "description": "所属 pipeline 级巡检任务 id（demo/手动调用无编排上下文时为 null）"
           },
-          "pipeline": {
+          "url": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "build": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "building": {
+            "type": "boolean",
+            "description": "false=构建执行完成；true=仍在运行。watch 分支的唯一进度位。"
+          },
+          "result": {
             "type": [
               "string",
               "null"
             ],
-            "description": "pipeline 名或 URL 原样回显（demo/手动调用无编排上下文时为 null）"
+            "maxLength": 32,
+            "description": "SUCCESS / FAILURE / ABORTED；building=true 时为 null"
           },
-          "source": {
-            "enum": [
-              "jenkins",
-              "mock"
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
             ],
-            "description": "实际使用的数据源"
+            "minimum": 0
+          },
+          "build_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 512
+          },
+          "job": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "可选：agent 回填的 job 全名（编排层提升建 task 时优先采信）"
+          },
+          "log_excerpt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 4000
           }
         }
       }
@@ -1438,7 +1637,8 @@
           "type": "object",
           "required": [
             "scan_id",
-            "lookback"
+            "lookback",
+            "url"
           ],
           "properties": {
             "scan_id": {
@@ -1448,39 +1648,23 @@
               "type": "string",
               "maxLength": 16
             },
-            "jobs_filter": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "maxLength": 128
-              },
-              "maxItems": 20,
-              "description": "要巡检哪些 pipeline（Jenkins job 全名，可含文件夹路径）。巡检计划到点下发时，这里就是计划选中的 pipeline 列表。"
+            "url": {
+              "type": "string",
+              "pattern": "^https?://",
+              "maxLength": 512,
+              "description": "Jenkins pipeline 基地址（以 / 结尾）。构建地址按 {url}{build}/ 拼接；v1.5 起为唯一地址字段，硬性必填。"
             },
-            "dry_run": {
-              "type": "boolean"
+            "build": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "description": "null=窗口扫描（lookback 窗口内多构建 → observations）；N=watch：盯 {url}{N}/api/json 的 building 直到 false。线上永远没有 \"auto\"（那是计划配置层哨兵）。"
             },
             "task_id": {
               "type": "string",
               "description": "本命令对应的 pipeline 级巡检任务 id（task_<ts32>_<rand16>）"
-            },
-            "pipeline": {
-              "type": "string",
-              "description": "pipeline 名（Jenkins job 路径）或完整 URL，原样透传不校验"
-            },
-            "pipeline_url": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "完整 Jenkins pipeline URL；仅名字时为 null，agent 按 JENKINS_URL 拼接"
-            },
-            "source": {
-              "enum": [
-                "jenkins",
-                "mock"
-              ],
-              "description": "数据源：jenkins=Jenkins REST；mock=mock feed 按 pipeline 过滤"
             },
             "inspection": {
               "type": "object",
@@ -1546,10 +1730,192 @@
           }
         },
         "output": {
-          "required": [
-            "scan_id",
-            "observations",
-            "counts"
+          "anyOf": [
+            {
+              "required": [
+                "scan_id",
+                "observations",
+                "counts"
+              ],
+              "properties": {
+                "scan_id": {
+                  "type": "string"
+                },
+                "observations": {
+                  "type": "array",
+                  "maxItems": 200,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "source",
+                      "job",
+                      "build",
+                      "result",
+                      "signal"
+                    ],
+                    "properties": {
+                      "obs_id": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string",
+                        "maxLength": 32
+                      },
+                      "job": {
+                        "type": "string",
+                        "maxLength": 128
+                      },
+                      "build": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "result": {
+                        "type": "string",
+                        "maxLength": 32
+                      },
+                      "signal": {
+                        "$ref": "#/$defs/signal"
+                      },
+                      "signature": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "noise_score": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "known_issue_ref": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "promoted_reason": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "suppressed": {
+                        "type": "boolean"
+                      },
+                      "log_excerpt": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "maxLength": 4000
+                      },
+                      "evidence_refs": {
+                        "type": "array",
+                        "maxItems": 20
+                      },
+                      "context": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                },
+                "counts": {
+                  "type": "object",
+                  "required": [
+                    "observed",
+                    "promoted",
+                    "suppressed"
+                  ],
+                  "properties": {
+                    "observed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "promoted": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "suppressed": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "scan_window": {
+                  "type": "string"
+                },
+                "source_status": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "task_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "所属 pipeline 级巡检任务 id（demo/手动调用无编排上下文时为 null）"
+                }
+              }
+            },
+            {
+              "required": [
+                "url",
+                "build",
+                "building"
+              ],
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "build": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "building": {
+                  "type": "boolean",
+                  "description": "false=构建执行完成；true=仍在运行。watch 分支的唯一进度位。"
+                },
+                "result": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 32,
+                  "description": "SUCCESS / FAILURE / ABORTED；building=true 时为 null"
+                },
+                "duration_ms": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "build_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 512
+                },
+                "job": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "description": "可选：agent 回填的 job 全名（编排层提升建 task 时优先采信）"
+                },
+                "log_excerpt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 4000
+                }
+              }
+            }
           ],
           "properties": {
             "scan_id": {
@@ -1673,19 +2039,51 @@
               ],
               "description": "所属 pipeline 级巡检任务 id（demo/手动调用无编排上下文时为 null）"
             },
-            "pipeline": {
+            "url": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "build": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "building": {
+              "type": "boolean",
+              "description": "false=构建执行完成；true=仍在运行。watch 分支的唯一进度位。"
+            },
+            "result": {
               "type": [
                 "string",
                 "null"
               ],
-              "description": "pipeline 名或 URL 原样回显（demo/手动调用无编排上下文时为 null）"
+              "maxLength": 32,
+              "description": "SUCCESS / FAILURE / ABORTED；building=true 时为 null"
             },
-            "source": {
-              "enum": [
-                "jenkins",
-                "mock"
+            "duration_ms": {
+              "type": [
+                "integer",
+                "null"
               ],
-              "description": "实际使用的数据源"
+              "minimum": 0
+            },
+            "build_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 512
+            },
+            "job": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "可选：agent 回填的 job 全名（编排层提升建 task 时优先采信）"
+            },
+            "log_excerpt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
             }
           }
         }

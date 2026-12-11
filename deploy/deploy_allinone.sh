@@ -39,7 +39,17 @@ BRANCH="${BRANCH:-develop}"
 REGISTRY="${HARBOR_REGISTRY:-172.31.0.3:7777}"
 REGISTRY="${REGISTRY#http://}"; REGISTRY="${REGISTRY#https://}"
 REPO="${ALLINONE_REPO:-$REGISTRY/iqe-agent-orchestrator/iqe-agent-orchestrator-allinone}"
-PREV="$(dirname "$0")/.allinone_prev"
+# 回滚锚点必须放在 SCM 目录之外：取码步骤每次都 `git clean -qfdx`，仓库内的文件会被清掉。
+# 这一课 marker 早就学到了（jenkinsfile 里写着"marker 必须放在 clone 目录之外"），锚点没学到
+# → 2026-12-10 连踩三次：锚点被抹掉后，下一次部署只能记到"现在 orchestrator 是 0"，
+# MODE=restore 就把形态 A「恢复」成 0。放在 $HOME 下才能活过每次取码。
+# 换机器/换用户跑想换位置，给 ALLINONE_PREV_FILE 一个绝对路径即可。
+LEGACY_PREV="$(dirname "$0")/.allinone_prev"
+PREV="${ALLINONE_PREV_FILE:-${HOME:-/tmp}/.iqe-allinone/allinone_prev}"
+if [ ! -f "$PREV" ] && [ -f "$LEGACY_PREV" ]; then
+  mkdir -p "$(dirname "$PREV")" 2>/dev/null || true
+  cp "$LEGACY_PREV" "$PREV" 2>/dev/null || true   # 旧位置那份一次性迁过来；之后只认 $PREV
+fi
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 case "$MODE" in
@@ -143,7 +153,24 @@ fi
 if [ "$ENV_NAME" = "dev" ]; then
   echo "== 2) 互斥（只 dev 有这步）：记录形态 A 副本数 → $PREV，再 scale 到 0"
   ka get deploy -o jsonpath='{range .items[*]}{.metadata.name}={.spec.replicas}{"\n"}{end}' \
-    | grep -v -E '^allinone(-[A-Za-z0-9._-]+)?=' > "$PREV" || true
+    | grep -v -E '^allinone(-[A-Za-z0-9._-]+)?=' > "$PREV.now" || true
+  # 锚点取「旧值与本次观测的较大者」，不能直接覆盖（2026-12-10 连踩三次）：
+  # 第一次 all-in-one 部署把 orchestrator=1 写进锚点再 scale 到 0；此后每次部署看到的都已经是 0，
+  # 直接覆盖就把锚点写成了 orchestrator=0——MODE=restore 会「恢复」成 0，形态 A 等于被永久停用。
+  # 锚点该记的是"互斥之前它有几份"，不是"现在它有几份"。
+  # 拿不到实况（kubectl 失败/形态 A 本来就没有）就不动锚点：空锚点比旧锚点更糟，restore 会谁都不恢复。
+  if [ -s "$PREV.now" ]; then
+    if [ -f "$PREV" ]; then
+      awk -F= 'NR==FNR { if ($2+0 > 0) old[$1]=$2+0; next }
+               { n = ($1 in old && old[$1] > $2+0) ? old[$1] : $2+0; print $1 "=" n }' \
+        "$PREV" "$PREV.now" > "$PREV.merged" && mv "$PREV.merged" "$PREV"
+    else
+      mv "$PREV.now" "$PREV"
+    fi
+  else
+    echo "   ! 没拿到形态 A 的副本数实况，保留现有锚点不动"
+  fi
+  rm -f "$PREV.now" "$PREV.merged"
   cat "$PREV"
   ka scale deploy orchestrator --replicas=0 2>/dev/null || true
   ka scale deploy -l app=ci-triage-agent --replicas=0 2>/dev/null || true

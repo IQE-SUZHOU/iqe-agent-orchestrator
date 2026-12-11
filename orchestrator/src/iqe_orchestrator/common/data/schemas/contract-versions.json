@@ -7,20 +7,24 @@
   "pin": "full-version",
   "behind": "warn-if-compatible"
  },
- "updated_at": "2026-12-08T07:06:58.808Z",
+ "updated_at": "2026-12-09T10:29:04.216Z",
  "modes": {
   "monitor.scan": {
-   "version": "2026.12.02.083203",
-   "digest": "fe1bbf764355",
-   "level": "compatible",
-   "note": "monitor.scan 输入新增可选 jenkins 环境凭据字段（巡检环境分层：编排层按 env_id 注入 base/凭据，agent 每请求级覆盖进程 env；老命令形状不变）",
+   "version": "2026.12.09.102904",
+   "digest": "59941642f6c6",
+   "level": "breaking",
+   "note": "巡检统一下发型 {url,build}：monitor.scan input 增 url(必填)/build 删 pipeline/pipeline_url/source/jobs_filter/dry_run；output anyOf 窗口扫描|watch(building 进度位)",
    "actor": "cli",
-   "at": "2026-12-02T08:32:03.798Z",
+   "at": "2026-12-09T10:29:04.216Z",
    "spec": {
     "input": {
      "fields": {
-      "dry_run": {
-       "type": "boolean"
+      "build": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
       },
       "inspection": {
        "type": "object"
@@ -28,47 +32,59 @@
       "jenkins": {
        "type": "object"
       },
-      "jobs_filter": {
-       "type": "array",
-       "items": {
-        "type": "string"
-       }
-      },
       "lookback": {
        "type": "string"
       },
-      "pipeline": {
+      "scan_id": {
        "type": "string"
       },
-      "pipeline_url": {
+      "task_id": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "scan_id",
+      "lookback",
+      "url"
+     ]
+    },
+    "output": {
+     "fields": {
+      "build": {
+       "type": "integer"
+      },
+      "build_url": {
        "type": [
         "string",
         "null"
        ],
        "nullable": true
       },
-      "scan_id": {
-       "type": "string"
+      "building": {
+       "type": "boolean"
       },
-      "source": {
-       "enum": [
-        "jenkins",
-        "mock"
-       ]
-      },
-      "task_id": {
-       "type": "string"
-      }
-     },
-     "required": [
-      "scan_id",
-      "lookback"
-     ]
-    },
-    "output": {
-     "fields": {
       "counts": {
        "type": "object"
+      },
+      "duration_ms": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "nullable": true
+      },
+      "job": {
+       "type": "string"
+      },
+      "log_excerpt": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "nullable": true
       },
       "observations": {
        "type": "array",
@@ -76,7 +92,7 @@
         "type": "object"
        }
       },
-      "pipeline": {
+      "result": {
        "type": [
         "string",
         "null"
@@ -88,12 +104,6 @@
       },
       "scan_window": {
        "type": "string"
-      },
-      "source": {
-       "enum": [
-        "jenkins",
-        "mock"
-       ]
       },
       "source_status": {
        "type": "array",
@@ -107,16 +117,123 @@
         "null"
        ],
        "nullable": true
+      },
+      "url": {
+       "type": "string"
       }
      },
-     "required": [
-      "scan_id",
-      "observations",
-      "counts"
-     ]
+     "required": []
     }
    },
    "history": [
+    {
+     "version": "2026.12.02.083203",
+     "digest": "fe1bbf764355",
+     "level": "compatible",
+     "note": "monitor.scan 输入新增可选 jenkins 环境凭据字段（巡检环境分层：编排层按 env_id 注入 base/凭据，agent 每请求级覆盖进程 env；老命令形状不变）",
+     "actor": "cli",
+     "at": "2026-12-02T08:32:03.798Z",
+     "spec": {
+      "input": {
+       "fields": {
+        "dry_run": {
+         "type": "boolean"
+        },
+        "inspection": {
+         "type": "object"
+        },
+        "jenkins": {
+         "type": "object"
+        },
+        "jobs_filter": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "lookback": {
+         "type": "string"
+        },
+        "pipeline": {
+         "type": "string"
+        },
+        "pipeline_url": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "task_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "scan_id",
+        "lookback"
+       ]
+      },
+      "output": {
+       "fields": {
+        "counts": {
+         "type": "object"
+        },
+        "observations": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "pipeline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        },
+        "scan_id": {
+         "type": "string"
+        },
+        "scan_window": {
+         "type": "string"
+        },
+        "source": {
+         "enum": [
+          "jenkins",
+          "mock"
+         ]
+        },
+        "source_status": {
+         "type": "array",
+         "items": {
+          "type": "object"
+         }
+        },
+        "task_id": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "nullable": true
+        }
+       },
+       "required": [
+        "scan_id",
+        "observations",
+        "counts"
+       ]
+      }
+     }
+    },
     {
      "version": "2026.12.02.054342",
      "digest": "c3c83de6a117",

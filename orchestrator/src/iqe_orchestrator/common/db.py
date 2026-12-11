@@ -54,6 +54,7 @@ PLAN_UPDATE_COLS: dict[str, str] = {
     "last_scan_id": "last_scan_id = $",
     "last_error": "last_error = $::jsonb",
     "run_count": "run_count = $",
+    "watch_state": "watch_state = $::jsonb",  # 008：watch 会话上下文（见 migrations/008）
 }
 
 
@@ -658,12 +659,24 @@ class DB:
             )
         return dict(row) if row else None
 
-    async def config_history(self, kind: str = "nodes", limit: int = 20) -> list[dict]:
-        """最近 N 版清单（不带 doc 正文，只给大小与时间，列表页够用）。"""
+    async def config_history(
+        self, kind: str = "nodes", limit: int = 20, *, include_doc: bool = False
+    ) -> list[dict]:
+        """最近 N 版清单（默认不带 doc 正文，只给大小与时间，列表页够用）。
+
+        ``include_doc=True`` 才把 doc 正文一起取回（LLM 配置历史要看内容做对比）。
+        正文里可能有 api_key —— **调用方必须负责打码再外曝**；
+        节点版本对照 / 列表页不需要，别顺手开这个参数。
+        """
+        cols = (
+            "version, sha256, status, note, actor, created_at, published_at, "
+            "octet_length(doc::text) as bytes"
+        )
+        if include_doc:
+            cols += ", doc"
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                """select version, sha256, status, note, actor, created_at, published_at,
-                          octet_length(doc::text) as bytes
+                f"""select {cols}
                    from config_revisions
                    where kind=$1
                    order by coalesce(published_at, created_at) desc
@@ -927,7 +940,7 @@ class DB:
         *,
         plan_id: str,
         name: str,
-        pipelines: list[str],
+        pipelines: list[dict],
         strategy: str,
         params: dict,
         lookback: str,
@@ -965,7 +978,7 @@ class DB:
             cols.append(PLAN_UPDATE_COLS[k].replace("$", f"${i}"))
             args.append(
                 json.dumps(v, ensure_ascii=False)
-                if k in ("pipelines", "params", "last_error")
+                if k in ("pipelines", "params", "last_error", "watch_state")
                 else v
             )
         if not cols:
@@ -1015,17 +1028,19 @@ class DB:
         plan_id: str,
         scan_id: str | None,
         fire_reason: str,
-        pipelines: list[str],
+        pipelines: list[dict],
+        watched: bool = False,
     ) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                "insert into inspection_execs(exec_id, plan_id, scan_id, fire_reason, pipelines) "
-                "values($1,$2,$3,$4,$5::jsonb) on conflict (exec_id) do nothing",
+                "insert into inspection_execs(exec_id, plan_id, scan_id, fire_reason, pipelines, watched) "
+                "values($1,$2,$3,$4,$5::jsonb,$6) on conflict (exec_id) do nothing",
                 exec_id,
                 plan_id,
                 scan_id,
                 fire_reason,
                 json.dumps(pipelines, ensure_ascii=False),
+                watched,
             )
 
     async def inspection_exec_close(

@@ -117,6 +117,7 @@ web-ui/
 
 ## 聊天（本期预留）
 
-首页是**纯前端**聊天壳：`src/api/chat.ts` 定义了 `ChatAdapter` 接口，`mockAdapter` 走本地演练并在
+首页聊天走真后端：`src/api/chat.ts` 定义 `ChatAdapter` 接口，缺省是 `httpAdapter`（`POST /api/chat` 事件流，
+后端由编排层转发给助手服务），页面挂载时探一次 `GET /api/chat/health` 决定用哪个适配器。`mockAdapter` 走本地演练并在
 首行声明「未接入模型与后端」。接真实后端时按 `docs/chat-contract.md` 实现 SSE 端点
-`POST /api/chat`，用 `VITE_CHAT_BACKEND=http` 切换适配器，页面代码不改。
+`POST /api/chat`，用 `VITE_CHAT_BACKEND=mock` 才切到演练适配器，页面代码不改。

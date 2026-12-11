@@ -1,0 +1,19 @@
+{
+  "orchestrator": {
+    "task_id": "task_20261125091203181234567890123456_ab12cd34ef56ab78"
+  },
+  "agent": {
+    "scan_id": "01J8ZQ4V7K2M9XN3TPEYB6RD0W",
+    "lookback": "24h",
+    "url": "http://10.67.69.190:8080/job/compute/job/ROR/job/wsl/job/rocr-runtime_rocdxg_develop/trigger/",
+    "build": 2312,
+    "inspection": {
+      "plan_id": "01J8ZQPLAN0000000000WATCH1",
+      "plan_name": "rocr-runtime watch 2312",
+      "strategy": "interval",
+      "params": {"interval_s": 300, "max_watch_s": 86400},
+      "exec_id": "01J8ZQEXEC000000000000ROUND5",
+      "fire_reason": "schedule"
+    }
+  }
+}

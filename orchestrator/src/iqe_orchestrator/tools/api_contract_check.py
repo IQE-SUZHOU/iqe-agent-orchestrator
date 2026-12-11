@@ -85,48 +85,32 @@ BUS_COUNTS_KEYS = {
     "missing",
     "consistency",
 }
-#: 27 条队列 = 12 个 mode ×（收 + 回） + 死信井 + 2 条审计镜像。
-#: 对外说的是 **25 条**：审计那两条是我们自己的影子（复制一份留着查），不在交付合同里。
+#: 39 条队列 = 12 个 mode ×（收 + 回 + 配置） + 死信井 + 2 条审计镜像。
+#: 对外说的是 **37 条**：审计那两条是我们自己的影子（复制一份留着查），不在交付合同里。
+#: q.cfg.* 那 12 条是 LLM 配置推送的收队列（ci.cfg 交换机，一 mode 一条，只有 ci_orch 能写）。
 #: 旧的 13 条（8 agent + q.orch.results/events + dlq + audit×2）已随拆分删除，
 #: 少一条或多一条都是拓扑漂移，这条常量就是钉住它的钉子（见 docs/architecture/12）。
+_BUS_MODE_KEYS = (
+    "monitor.scan",
+    "triage.classify",
+    "reviewer.gate1",
+    "reviewer.gate2",
+    "reviewer.gate3",
+    "remediation.fix",
+    "reproduction.evidence",
+    "reproduction.verify",
+    "regression.check",
+    "regression.bisect",
+    "ticketing.create",
+    "reporting.subtask",
+)
 BUS_QUEUE_NAMES = {
     "q.dlq",
     "q.audit.results",
     "q.audit.events",
-    *(
-        f"q.agent.{m}"
-        for m in (
-            "monitor.scan",
-            "triage.classify",
-            "reviewer.gate1",
-            "reviewer.gate2",
-            "reviewer.gate3",
-            "remediation.fix",
-            "reproduction.evidence",
-            "reproduction.verify",
-            "regression.check",
-            "regression.bisect",
-            "ticketing.create",
-            "reporting.subtask",
-        )
-    ),
-    *(
-        f"q.reply.{m}"
-        for m in (
-            "monitor.scan",
-            "triage.classify",
-            "reviewer.gate1",
-            "reviewer.gate2",
-            "reviewer.gate3",
-            "remediation.fix",
-            "reproduction.evidence",
-            "reproduction.verify",
-            "regression.check",
-            "regression.bisect",
-            "ticketing.create",
-            "reporting.subtask",
-        )
-    ),
+    *(f"q.agent.{m}" for m in _BUS_MODE_KEYS),
+    *(f"q.reply.{m}" for m in _BUS_MODE_KEYS),
+    *(f"q.cfg.{m}" for m in _BUS_MODE_KEYS),
 }
 #: ``snapshot`` 帧 = ``GET /api/bigscreen/snapshot`` 的顶层键（§4.1）
 BS_SNAPSHOT_KEYS = {
@@ -494,7 +478,7 @@ async def _bus_checks() -> None:
         items = queues.get("items") or []
         names = {i.get("name") for i in items}
         check(
-            "GET /api/bus/queues 覆盖 27 条队列（12×2 + dlq + 2 audit；对外合同 25 条）",
+            "GET /api/bus/queues 覆盖 39 条队列（12×3 + dlq + 2 audit；对外合同 37 条）",
             names >= BUS_QUEUE_NAMES,
             f"缺 {sorted(BUS_QUEUE_NAMES - names)[:6]}",
         )
@@ -523,6 +507,7 @@ async def _bus_checks() -> None:
                 in {
                     "agent_cmd",
                     "agent_reply",
+                    "agent_cfg",
                     "audit",
                     "dlq",
                     "legacy_stage",
@@ -537,7 +522,7 @@ async def _bus_checks() -> None:
         )
         check(
             "expected 与 category 自相矛盾不算数：表里该有的才 expected=True",
-            all(bool(i.get("expected")) == (i.get("category") in {"agent_cmd", "agent_reply", "audit", "dlq"}) for i in items),
+            all(bool(i.get("expected")) == (i.get("category") in {"agent_cmd", "agent_reply", "agent_cfg", "audit", "dlq"}) for i in items),
             str([(i.get("name"), i.get("category"), i.get("expected")) for i in items if not i.get("expected")][:4]),
         )
         check(
@@ -690,6 +675,172 @@ async def _bus_checks() -> None:
         os.environ.pop("BUS_QUEUES_PATH", None)
         bus_config._read.cache_clear()
         tmp.unlink(missing_ok=True)
+
+
+async def _llm_config_checks() -> None:
+    """LLM 配置推送（POST/GET /api/llm/config 一族）的合同。
+
+    钉住的语义：GET 永远返回 published 的最新一代；同内容重发 = noop；
+    历史与 /api/config 摘要里 api_key 必须打码，只有 GET 本体回原值；
+    回滚是「把旧内容作为新世代重发」，不是就地翻指针。
+    总线侧（RT.bus）本工具不连，mq 允许是 ``{"skipped": ...}``——
+    送达语义由集成验证与 test_llm_publish 覆盖，这里只钉 HTTP 面。
+    """
+    import re as _re
+    from uuid import uuid4
+
+    llmp = A.llm_publish
+    # 每次跑都用新内容：库里可能还留着上一次跑的 published 代，同内容会被
+    # 正确地 noop 掉 —— 那不是 bug，但会让「首发必须开新世代」这条钉不上。
+    rid = uuid4().hex[:6]
+    doc_a = {
+        "defaults": {
+            "provider": "openai-compatible",
+            "base_url": "http://127.0.0.1:9/v1",
+            "model": f"check-a-{rid}",
+            "api_key": "sk-check-secret",
+        },
+        "agents": {"monitor.scan": {"model": f"check-a-scan-{rid}"}},
+    }
+    doc_b = {**doc_a, "defaults": {**doc_a["defaults"], "model": f"check-b-{rid}"}}
+
+    ver_re = _re.compile(r"^\d{4}-\d{2}-\d{2}\.\d+$")
+
+    try:
+        # ---- 读侧空态：一代都没发布过时 published=false 而不是 404
+        first = await A.api_llm_config(agent=None)
+        check(
+            "GET /api/llm/config 空态回 200 + published=false（agent 靠这个形状决定沿用环境变量）",
+            first.get("published") in (True, False)
+            and isinstance(first.get("published"), bool)
+            and set(first) >= {"published", "version", "sha", "published_at", "actor", "note", "doc", "degraded"},
+            str(sorted(first)),
+        )
+        try:
+            await A.api_llm_config(agent="nobody.here")
+            check("GET ?agent= 不存在的 mode → 400", False, "没抛 400")
+        except HTTPException as exc:
+            check(
+                "GET ?agent= 不存在的 mode → 400 且提示写法是 stage.mode",
+                exc.status_code == 400 and "monitor.scan" in str(exc.detail),
+                f"{exc.status_code} {exc.detail}",
+            )
+
+        # ---- 写侧：坏文档必须在落库前被挡下
+        try:
+            await A.api_llm_config_publish(A.LlmConfigRequest(doc={"defaults": {}}))
+            check("POST 非法 doc → 422", False, "没抛 422")
+        except HTTPException as exc:
+            check(
+                "POST 非法 doc（defaults 缺 base_url/model）→ 422 且 detail 说清缺什么",
+                exc.status_code == 422 and bool(str(exc.detail)),
+                f"{exc.status_code} {str(exc.detail)[:160]}",
+            )
+
+        pub_a = await A.api_llm_config_publish(
+            A.LlmConfigRequest(doc=doc_a, note="api_contract_check 自动发布，可覆盖", actor="ui-check")
+        )
+        v1 = str(pub_a.get("version"))
+        check(
+            "POST 合法 doc → 版本号形如 YYYY-MM-DD.N，noop=false，mq 逐 mode 有交代",
+            bool(ver_re.fullmatch(v1)) and pub_a.get("noop") is False and isinstance(pub_a.get("mq"), dict),
+            str({k: pub_a.get(k) for k in ("version", "noop", "mq")})[:200],
+        )
+        got = await A.api_llm_config(agent=None)
+        check(
+            "发布后 GET 就是这一代：version 对上、doc 原值可见（api_key 不打码——agent 拉配置全靠它）",
+            got.get("published") is True
+            and got.get("version") == v1
+            and ((got.get("doc") or {}).get("defaults") or {}).get("api_key") == "sk-check-secret",
+            str({k: got.get(k) for k in ("published", "version")}),
+        )
+        eff = await A.api_llm_config(agent="monitor.scan")
+        check(
+            "?agent=monitor.scan 给解析好的 effective：agents 覆盖生效（model 是覆盖值，source=push）",
+            (eff.get("effective") or {}).get("model") == f"check-a-scan-{rid}"
+            and (eff.get("effective") or {}).get("source") == "push",
+            str(eff.get("effective"))[:200],
+        )
+        eff2 = await A.api_llm_config(agent="triage.classify")
+        check(
+            "?agent= 没覆盖的 mode 落到 defaults",
+            (eff2.get("effective") or {}).get("model") == f"check-a-{rid}",
+            str(eff2.get("effective"))[:160],
+        )
+
+        # ---- 幂等：同内容重发不开新世代、不推总线
+        again = await A.api_llm_config_publish(A.LlmConfigRequest(doc=doc_a, actor="ui-check"))
+        check(
+            "同内容重发 → noop=true、版本号不跳、mq 为空（没新东西可推）",
+            again.get("noop") is True and again.get("version") == v1 and again.get("mq") == {},
+            str({k: again.get(k) for k in ("noop", "version", "mq")}),
+        )
+
+        # ---- 最新胜出：换内容 → 新世代，GET 立刻改口
+        pub_b = await A.api_llm_config_publish(A.LlmConfigRequest(doc=doc_b, actor="ui-check"))
+        v2 = str(pub_b.get("version"))
+        got_b = await A.api_llm_config(agent=None)
+        check(
+            "换内容再发 → 新世代，GET 永远返回最新一代",
+            pub_b.get("noop") is False
+            and v2 != v1
+            and ((got_b.get("doc") or {}).get("defaults") or {}).get("model") == f"check-b-{rid}",
+            f"v1={v1} v2={v2} now={got_b.get('version')}",
+        )
+
+        # ---- 历史：新→旧、api_key 全打码
+        hist = await A.api_llm_config_history(limit=50)
+        versions = [i.get("version") for i in hist.get("items") or []]
+        check(
+            "GET /api/llm/config/history 新→旧，最新在第一位",
+            hist.get("kind") == llmp.KIND and versions[:2] == [v2, v1][:2],
+            str(versions[:5]),
+        )
+        check(
+            "history 里 api_key 一律 ***（key 只允许出现在 GET 本体与总线消息里）",
+            all(
+                ((i.get("doc") or {}).get("defaults") or {}).get("api_key") == "***"
+                for i in hist.get("items") or []
+            ),
+            str([((i.get("doc") or {}).get("defaults") or {}).get("api_key") for i in (hist.get("items") or [])[:3]]),
+        )
+
+        # ---- 回滚 = 旧内容作为新世代重发
+        rb = await A.api_llm_config_rollback(A.LlmRollbackRequest(version=v1, actor="ui-check"))
+        got_rb = await A.api_llm_config(agent=None)
+        v3 = str(rb.get("version"))
+        check(
+            "POST /api/llm/config/rollback → 新世代且内容回到 v1 那一版",
+            rb.get("noop") is False
+            and v3 not in (v1, v2)
+            and ((got_rb.get("doc") or {}).get("defaults") or {}).get("model") == f"check-a-{rid}"
+            and got_rb.get("version") == v3,
+            f"v1={v1} v2={v2} v3={v3}",
+        )
+        try:
+            await A.api_llm_config_rollback(A.LlmRollbackRequest(version="1970-01-01.1"))
+            check("回滚到不存在的版本 → 404", False, "没抛 404")
+        except HTTPException as exc:
+            check(
+                "回滚到库里没有的版本 → 404 且 detail 点名版本号",
+                exc.status_code == 404 and "1970-01-01.1" in str(exc.detail),
+                f"{exc.status_code} {exc.detail}",
+            )
+
+        # ---- /api/config 摘要：带 llm 状态但不带 key
+        cfgsnap = await A.api_config()
+        blob = json.dumps(cfgsnap, ensure_ascii=False, default=str)
+        check(
+            "GET /api/config 带 llm 摘要（published/version/sha）且整个响应里摸不到 api_key 原值",
+            (cfgsnap.get("llm") or {}).get("published") is True
+            and (cfgsnap.get("llm") or {}).get("version") == v3
+            and "sk-check-secret" not in blob,
+            str(cfgsnap.get("llm"))[:160],
+        )
+    finally:
+        # 本工具跑完进程就退，指针留在最后一代没关系；库里留的
+        # 「api_contract_check 自动发布」行是明牌的测试数据，随时可被真发布覆盖。
+        pass
 
 
 async def _bigscreen_checks() -> None:
@@ -1227,6 +1378,7 @@ async def main() -> int:
             skip("「点我试试」的 mock 案件详情", "库里还没有 mock_done 案件")
 
         await _bus_checks()
+        await _llm_config_checks()
         await _bigscreen_checks()
     finally:
         await db.pool.close()

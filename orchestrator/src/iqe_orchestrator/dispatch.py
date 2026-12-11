@@ -24,7 +24,17 @@ from iqe_orchestrator.common import bus as bus_mod
 from iqe_orchestrator.common import bus_config
 from iqe_orchestrator.common.config import cfg
 from iqe_orchestrator.common.db import DB
-from iqe_orchestrator.common.envelope import age_ms, has_task_ref, load, make_command, now_iso, unwrap_output
+from iqe_orchestrator.common.envelope import (
+    age_ms,
+    env_from_wire,
+    has_task_ref,
+    load,
+    make_command,
+    now_iso,
+    pack_command_headers,
+    unwrap_output,
+    wire_command_body,
+)
 from iqe_orchestrator.common.logs import counters, log_io, log_with
 
 # 大屏实时中枢的三个埋点（命令投递 / 结果回传 / 死信归档）。三个 ``on_*`` 都是同步、
@@ -381,17 +391,18 @@ class BusGateway:
             )
             raise UnroutableCommand(fallback_rk, mode_key)
         cmd_queue, routing_key, _prefetch = bus_config.mode_queue(mode_key)
+        # wire v4 唯一档：信封全量走 headers（x-ci-schema=v4 + task_id/step_id/attempt/
+        # 幂等键/ttl 等），body 只带 payload.input 两段式业务内容。
+        cmd_headers = pack_command_headers(env)
+        body = wire_command_body(env)
+        counters.inc("ci_wire_total", direction="cmd", stage=stage)
         published = await self.bus.publish(
             bus_mod.CMD_EXCHANGE,
             routing_key,
-            env,
+            body,
             message_id=env["msg_id"],
             correlation_id=env["correlation_id"],
-            headers={
-                "idempotency_key": key,
-                "task_id": task_id or "",
-                "attempt": env.get("attempt", 1),
-            },
+            headers=cmd_headers,
             priority=env.get("priority"),
         )
         if bus_mod.is_unroutable(published):
@@ -630,9 +641,17 @@ class BusGateway:
         self, message: aio_pika.abc.AbstractIncomingMessage, mode_key: str
     ) -> bool:
         """处理一条 result。返回 ``True`` 表示这条消息该进死信（调用方负责 nack）。"""
+        # wire v4 唯一档：信封与控制字段（x-ci-status 等）全在 headers，
+        # body 只有 payload.output 两段式（与命令 body 同构）。
+        # 缺 v4 标记或必备头 = 毒消息，走既有 envelope_invalid 路径，无 body 信封回退。
+        headers = dict(message.headers or {})
         try:
-            env = load(message.body)
+            env = env_from_wire(
+                headers, json.loads(message.body.decode("utf-8", "replace")), msg_type="result"
+            )
+            counters.inc("ci_wire_total", direction="result", stage="unknown")
         except Exception as exc:
+            counters.inc("ci_wire_rejected_total", direction="result")
             log_with(log, "error", "result_envelope_invalid", mode_key=mode_key, err=str(exc)[:300])
             return False
         # 追踪契约：回执必须带回 task_id，否则这条结果无法对号入座到任何任务。
@@ -752,7 +771,24 @@ class BusGateway:
             env = load(message.body)
             key, task_id = env["idempotency_key"], env.get("task_id")
         except Exception:
-            env, key, task_id = None, headers.get("idempotency_key") or "unknown", None
+            # 唯一档线路的死信：body 是两段式业务内容，信封在 headers（RabbitMQ 死信
+            # 保留原 headers）。用 env_from_wire 重建出台账定性要的 env —— 只按
+            # load(body) 认会把所有毒消息写成泛化的 envelope_invalid，丢掉
+            # orchestrator_task_mismatch / contract_violation 这些可定位的口径。
+            env = None
+            try:
+                wire_body = json.loads(message.body.decode("utf-8", "replace"))
+            except Exception:
+                wire_body = None
+            if wire_body is not None:
+                for mt in ("command", "result"):
+                    try:
+                        env = env_from_wire(headers, wire_body, msg_type=mt)
+                        break
+                    except Exception:
+                        continue
+            key = (env or {}).get("idempotency_key") or headers.get("idempotency_key") or "unknown"
+            task_id = (env or {}).get("task_id")
         # 死信消息自己的 routing key 已经是 ci.dlq.<stage>.<mode>；命令原本的 routing key 在 x-death 头里。
         # 实测（RabbitMQ 4.3.6）：x-death 条目用的是 **routing-keys**（复数、数组），没有 routing-key。
         xdeath = headers.get("x-death")

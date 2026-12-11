@@ -1,7 +1,8 @@
 """总线封装（RabbitMQ / aio_pika）：拓扑声明、发布（publisher confirm + mandatory）、消费。
 
-拓扑与 docs/architecture/12 一致：exchange ``ci.cmd|ci.result|ci.event|ci.dlx``；
-队列 ``q.agent.<stage>.<mode>``（收）/ ``q.reply.<stage>.<mode>``（回）/ ``q.audit.results`` /
+拓扑与 docs/architecture/12 一致：exchange ``ci.cmd|ci.result|ci.event|ci.cfg|ci.dlx``；
+队列 ``q.agent.<stage>.<mode>``（收）/ ``q.reply.<stage>.<mode>``（回）/
+``q.cfg.<stage>.<mode>``（配置推送，只留最新一条）/ ``q.audit.results`` /
 ``q.audit.events`` / ``q.dlq``。**一个 mode 一套队列，绑定键精确到 mode，没有 ``#``。**
 
 **为什么要拆到 mode**（改前是一个 stage 一条队列 + ``ci.cmd.<stage>.#``）：跨团队交付时
@@ -29,7 +30,7 @@ from aio_pika import DeliveryMode, ExchangeType, Message
 
 from . import bus_config
 from .config import cfg
-from .envelope import dump
+from .envelope import dump, pack_result_headers, wire_result_body
 
 log = logging.getLogger("ci_triage.common.bus")
 
@@ -37,6 +38,8 @@ CMD_EXCHANGE = "ci.cmd"
 RESULT_EXCHANGE = "ci.result"
 EVENT_EXCHANGE = "ci.event"
 DLX_EXCHANGE = "ci.dlx"
+#: 配置推送（编排层 → agent）：目前只有 LLM 配置世代，见 common/llm_config.py
+CFG_EXCHANGE = "ci.cfg"
 
 #: 共享队列（不属于任何单个 mode，全 broker 各一条）
 DLQ_QUEUE = "q.dlq"
@@ -120,25 +123,45 @@ class Bus:
                 f"（一个 mode 一条回程队列，请先确认 bus-queues.json 的 modes 表）"
             )
         _rq, reply_key = bus_config.mode_reply(mode_key)
+        headers = {
+            # 幂等键与 attempt 来自**命令**信封：result 信封里根本没有这两个字段
+            # （envelope.schema.json 里它们只有命令才带）。写成 body[...] 会 KeyError，
+            # 而 KeyError 发生在 consumer 回调里，表面现象是「agent 跑完了、日志也打了，
+            # 编排层却一直 timeout」—— 现网第一次跑端到端就是这么栽的。
+            "idempotency_key": str(command.get("idempotency_key") or ""),
+            "task_id": body.get("task_id") or command.get("task_id") or "",
+            "attempt": command.get("attempt", 1),
+            # 队列名进 header：排查时一眼看出这条 result 该落哪条回程队列，
+            # 不用再去反推 mode（broker 的 management 页面上也只有队列名）
+            "reply_queue": str(cfg_row.get("reply_queue") or ""),
+        }
+        # wire v4：全量传输元数据头（x-ci-schema=v4 标记 + 回执信封字段）。
+        # 幂等三件套**以命令为准**再钉一遍：result 信封里那份是 make_result 抄的，
+        # 真实事故里出问题的正是「两份不一致」时的取值来源（见 test_bus_publish_result）。
+        headers.update(pack_result_headers(body, command))
+        headers["idempotency_key"] = str(command.get("idempotency_key") or "")
+        headers["attempt"] = command.get("attempt", 1)
+        # body 唯一档：payload.output 原样（两段式，含 orchestrator 回显），与命令 body 同构；
+        # status/error/evidence_refs/duration_ms 走 headers（x-ci-*），信封不再进 body。
+        wire_body = wire_result_body(body)
         return await self.publish(
             RESULT_EXCHANGE,
             reply_key,
-            body,
+            wire_body,
             message_id=body["msg_id"],
             correlation_id=body["correlation_id"],
-            headers={
-                # 幂等键与 attempt 来自**命令**信封：result 信封里根本没有这两个字段
-                # （envelope.schema.json 里它们只有命令才带）。写成 body[...] 会 KeyError，
-                # 而 KeyError 发生在 consumer 回调里，表面现象是「agent 跑完了、日志也打了，
-                # 编排层却一直 timeout」—— 现网第一次跑端到端就是这么栽的。
-                "idempotency_key": str(command.get("idempotency_key") or ""),
-                "task_id": body.get("task_id") or command.get("task_id") or "",
-                "attempt": command.get("attempt", 1),
-                # 队列名进 header：排查时一眼看出这条 result 该落哪条回程队列，
-                # 不用再去反推 mode（broker 的 management 页面上也只有队列名）
-                "reply_queue": str(cfg_row.get("reply_queue") or ""),
-            },
+            headers=headers,
         )
+
+    async def publish_config(self, mode_key: str, body: dict) -> Any:
+        """把一个配置世代推给**某一个** agent（``ci.cfg.llm.<mode_key>``）。
+
+        逐 mode 单发而不是一条广播全收：mandatory=True 下「这个 agent 的配置队列在不在」
+        是每次投递各自的答案，发布方因此能对 12 个 agent 逐个报送达结果 ——
+        广播做不到的正是这件必须做到的事（谁没收到要能点名）。
+        """
+        _q, bind = bus_config.mode_cfg(mode_key)
+        return await self.publish(CFG_EXCHANGE, bind, body, message_id=body["msg_id"])
 
     async def close(self) -> None:
         try:
@@ -219,6 +242,7 @@ async def declare_topology(channel: aio_pika.abc.AbstractChannel) -> None:
         (CMD_EXCHANGE, ExchangeType.TOPIC),
         (RESULT_EXCHANGE, ExchangeType.TOPIC),
         (EVENT_EXCHANGE, ExchangeType.TOPIC),
+        (CFG_EXCHANGE, ExchangeType.TOPIC),
         (DLX_EXCHANGE, ExchangeType.TOPIC),
     ):
         await channel.declare_exchange(name, kind, durable=True)
@@ -234,6 +258,10 @@ async def declare_topology(channel: aio_pika.abc.AbstractChannel) -> None:
             [reply_bind],
             True,
         )
+        # 配置队列与命令队列同构（一个 mode 一条、精确键），只是参数不同：
+        # x-max-length=1 只留最新一条，见 bus_config.mode_cfg_arguments。
+        cfg_q, cfg_bind = bus_config.mode_cfg(mode_key)
+        queues[cfg_q] = (CFG_EXCHANGE, [cfg_bind], True)
     for row in bus_config.shared_queues():
         name = str(row.get("name") or "")
         if not name:
@@ -270,7 +298,7 @@ async def declare_topology(channel: aio_pika.abc.AbstractChannel) -> None:
                 )
             await q.bind(exchange, routing_key=key)
     mode_count = len(bus_config.modes())
-    log.info("topology declared: %d queues (%d modes × 2 + shared)", len(queues), mode_count)
+    log.info("topology declared: %d queues (%d modes x 3 + shared)", len(queues), mode_count)
 
 
 async def consume_mode(bus: Bus, mode_key: str, handler) -> aio_pika.abc.AbstractConsumer:
@@ -292,6 +320,36 @@ async def consume(
         queue_name, durable=True, arguments=queue_args(queue_name), passive=True
     )
     return await queue.consume(handler, no_ack=False)
+
+
+async def consume_cfg(bus: Bus, mode_key: str, handler):
+    """消费本 mode 的配置队列（独立 channel：prefetch=1，不占命令通道的配额）。
+
+    用 ``get_queue`` 而不是 passive 声明：passive declare 要 configure 权限，
+    而 ``basic.consume`` 只要 read —— 少绑一个权限维度，也让「升级后账号还没重跑
+    setup_broker」的老 broker 能给出可辨认的错误（403/404 都在这里被接住，
+    调用方降级为 HTTP 周期拉取，而不是让整个 agent 起不来）。
+
+    返回 consumer；队列不可用时返回 ``None`` 并把原因写进日志 —— 配置通道是增益，
+    不是启动依赖。
+    """
+    queue_name, _bind = bus_config.mode_cfg(mode_key)
+    channel = await bus.open_channel(prefetch=1)
+    try:
+        queue = await channel.get_queue(queue_name)
+        return await queue.consume(handler, no_ack=False)
+    except Exception as exc:
+        log.warning(
+            "cfg_queue_unavailable mode=%s queue=%s err=%s（降级：只靠 HTTP 拉取收敛）",
+            mode_key,
+            queue_name,
+            str(exc)[:200],
+        )
+        try:
+            await channel.close()
+        except Exception:
+            pass
+        return None
 
 
 async def nack_to_dlq(message: aio_pika.abc.AbstractIncomingMessage) -> None:

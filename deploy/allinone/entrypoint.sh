@@ -86,6 +86,19 @@ if ! runuser -u postgres -- psql -tAc "select 1 from pg_database where datname='
   runuser -u postgres -- createdb ci_triage
 fi
 export PG_DSN="${PG_DSN:-postgresql://postgres:${CI_DEMO_PASS}@127.0.0.1:5432/ci_triage}"
+# LLM 配置兜底拉取地址（GET /api/llm/config 永远返回最新发布代；总线推送之外的第二条腿）。
+# 容器内同主机：默认指向编排层自己的 HTTP 口；外部 agent 部署时自行覆盖。
+export ORCH_API_URL="${ORCH_API_URL:-http://127.0.0.1:${HTTP_PORT}}"
+
+# DSH 助手（同容器）两侧的地址在这里定：
+# - 编排层这侧 DSH_BASE 为空 = 聊天页那一族直接关闭（契约见 docs/api/README.md 的 DSH_* 表），
+#   所以给默认值；想关掉就把 DSH_ASSISTANT 设成 off（下面不起助手进程）并清掉 DSH_BASE。
+# - 助手这侧 IQE_PG_DSN 复用上面那份 PG_DSN：同容器回环直连 5432，不用为问数多开任何端口。
+#   代价写明白：助手拿到的是 postgres 账号而不是专用只读账号，读侧约束目前由 siteops-fetch
+#   自己执行（readOnly: true、maxRows 50）；改成专用只读角色 + 只授 SELECT 是后续项。
+export DSH_ASSISTANT="${DSH_ASSISTANT:-on}"
+export DSH_ASSISTANT_PORT="${DSH_ASSISTANT_PORT:-3401}"
+export DSH_BASE="${DSH_BASE:-http://127.0.0.1:${DSH_ASSISTANT_PORT}}"
 
 # ------------------------------------------------------------------ 2) RabbitMQ
 # MQ 数据目录同样要处理属主（emptyDir / PVC 挂进来属主都是 root，rabbitmq 用户建不出
@@ -135,20 +148,32 @@ log "management API 已就绪（HTTP ${MGMT_CODE}）"
 # 配好了就跳过；harden_mq 仍每次都跑（它本来就幂等，且镜像升级新增的
 # ci_integration 账号要靠它在老卷上补出来）。
 # 除了 vhost 和 ci_orch，还要确认 per-mode 账号在：卷从拆分前复用过来时，
-# ci_orch 与 27 条队列看着都在，但 ci_agent_<stage>_<mode> 一个都没有，
+# ci_orch 与 39 条队列看着都在，但 ci_agent_<stage>_<mode> 一个都没有，
 # agent 起来第一步 passive 声明就 403，现象是「容器起来了、日志里全是 ACCESS_REFUSED」。
+# 还要确认 ci_orch 的 write 权限里有 ci.cfg：配置推送（LLM 配置世代）上线前的老卷
+# 没有这一条，编排层重启后 declare_topology 建新队列/绑定会被 ACCESS_REFUSED ——
+# 与其让它 CrashLoop，不如判定「没配好」，走下面的自愈分支重跑 setup_broker。
 broker_provisioned() {
   runuser -u rabbitmq -- rabbitmqctl list_vhosts -q 2>/dev/null | grep -qx "$VHOST" \
     && runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
        | awk '{print $1}' | grep -qx ci_orch \
     && runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
-       | awk '{print $1}' | grep -qx ci_agent_monitor_scan
+       | awk '{print $1}' | grep -qx ci_agent_monitor_scan \
+    && runuser -u rabbitmq -- rabbitmqctl -p "$VHOST" list_permissions -q 2>/dev/null \
+       | awk '$1 == "ci_orch"' | grep -q cfg
 }
 
 if broker_provisioned; then
   log "vhost ${VHOST} 与账号已存在（卷复用），跳过 setup_broker"
 else
-  log "创建 vhost ${VHOST} 与 $((1 + ${#MODES[@]})) 个账号（星型权限：只有 ci_orch 能写 ci.cmd）"
+  # 自愈分支：老卷上 guest 已被 harden_mq 随机掉口令（原地重启场景），而 setup_broker
+  # 要登管理台。rabbitmqctl 走 erlang cookie 不受口令影响，先把 guest 恢复成
+  # guest/guest + administrator，跑完 setup_broker 后 harden_mq（每次都跑）会再废掉它。
+  if runuser -u rabbitmq -- rabbitmqctl -q list_users 2>/dev/null | awk '{print $1}' | grep -qx guest; then
+    runuser -u rabbitmq -- rabbitmqctl change_password guest guest >/dev/null 2>&1 || true
+    runuser -u rabbitmq -- rabbitmqctl set_user_tags guest administrator >/dev/null 2>&1 || true
+  fi
+  log "创建/补齐 vhost ${VHOST} 与 $((1 + ${#MODES[@]})) 个账号（星型权限：只有 ci_orch 能写 ci.cmd 与 ci.cfg）"
   runuser -u "$APP_USER" -- "$PYTHON" -m iqe_orchestrator.tools.setup_broker \
     --mgmt "http://127.0.0.1:${MGMT_PORT}" --admin-user guest --admin-pass guest \
     --vhost "$VHOST" --app-pass "$CI_DEMO_PASS" >"$LOG_DIR/setup_broker.log" 2>&1 \
@@ -214,6 +239,78 @@ for _ in $(seq 1 120); do
 done
 curl -fsS -m 2 "http://127.0.0.1:${HTTP_PORT}/readyz" >/dev/null 2>&1 \
   || die "编排层 /readyz 未就绪（拓扑没声明成功）"
+
+# ------------------------------------------------------------------ 3.5) DSH 助手（同容器，只听 127.0.0.1）
+# 崩溃语义**故意与编排层不同**：助手不进 PIDS。
+#   编排层 / PG / RabbitMQ 任一退出 → 容器停（第 5 节的 wait -n）；
+#   助手退出 → 这里的看门狗原地拉起，最多 6 次；连续快速失败才放弃并喊出来。
+#   现象区别写清楚：助手真起不来时 /api/chat/health 会一直 Not ready（界面看得见），
+#   但台账、巡检、大屏不受影响——聊天页是读侧便利，不该把整个环境（含 PG 数据）带进重启循环。
+# DSH_HOME 指到 /data/dsh-home（可写、属 appuser）：harness 的 sessions / storages 落在这里，
+# profile 目录用符号链接指回镜像里的 /app/openHarness/profiles —— 与本机 openHarness/.dsh/profiles
+# 的做法一致（那边也是 symlink）。这份状态故意不上 PVC：会话本来就是短命的。
+DSH_STATE=/data/dsh-home
+if [ "${DSH_ASSISTANT}" = "on" ]; then
+  mkdir -p "$DSH_STATE/profiles" 2>/dev/null || true
+  chown -R "$APP_USER":"$APP_USER" "$DSH_STATE" 2>/dev/null || true
+  ln -sfn /app/openHarness/profiles/webfetch-webapi "$DSH_STATE/profiles/webfetch-webapi" 2>/dev/null || true
+  # 技能文档里的 <BASE> 换成本实例的编排层地址。为什么要替：这个运行时里助手只有 skill + web_fetch，
+  # 「编排层在哪」除了写进它读到的文本没有别的通道能告诉它；留占位符它就只能照形状猜——实测猜出了
+  # orchestrator:8080 并撞上白名单，而这里放行的恰恰是 127.0.0.1:8080（同一个 pod，最短路径）。
+  # 渲染失败就退回镜像里那份技能树：宁可继续用旧文本，也不要让 DSH_IQE_SKILLS 指向一棵半成品。
+  SKILLS_DIR=/app/openHarness/skills
+  if bash /app/openHarness/scripts/render-skills.sh /app/openHarness/skills "$DSH_STATE/skills" \
+       "http://127.0.0.1:${HTTP_PORT}" >>"$LOG_DIR/dsh-assistant.log" 2>&1; then
+    SKILLS_DIR="$DSH_STATE/skills"
+    # 渲染发生在上面那次 chown 之后，产物归 root：读没问题，但 harness 有过"往目录里写状态"的行为
+    # （profile 目录里那份 cordis.yml 就是它写的），这里顺手把属主跟上前面的口径，不赌它只读。
+    chown -R "$APP_USER":"$APP_USER" "$DSH_STATE/skills" 2>/dev/null || true
+  else
+    echo "[entrypoint] 技能渲染失败：退回镜像里的技能树（文本里会留着 <BASE>）" >&2
+  fi
+  (
+    n=0
+    while :; do
+      n=$((n + 1))
+      rc=0
+      # 直接跑 bin/dsh，不要写成 `node bin/dsh`：那三行是 **sh 脚本**（它自己 exec node）。
+      # 交给 node 解析会当场 SyntaxError（实测 rc=1，日志里打出来的是脚本第 2 行那句中文注释）。
+      # DSH_WORKSPACE / DSH_IQE_SKILLS 必须是绝对路径：profile 里这两项的兜底是相对路径
+      # （'openHarness' 与 'openHarness/skills'），不给就会得到
+      # 「session header cwd must be an absolute path, got "openHarness"」（2026-12-10 实测踩过）。
+      # 并发按助手插件自己的缺省（2）放行：会话之间各自一个 session，压成 1 会让
+      # 「另一个会话正在跑」当场把这一问拒掉（实测 429 并发已满）。要串行就在这个
+      # Deployment 的环境里写 DSH_MAX_CONCURRENT=1，不必改镜像。
+      #
+      # 这段注释必须留在命令外面：反斜杠续行中间插一行注释，注释会把这条逻辑命令
+      # 就地截断——`env 变量=... ` 后面没有程序，于是它只把环境打印到容器 stdout；
+      # 后半截 `DSH_MAX_CONCURRENT=2 PATH=... runtime/bin/dsh --profile ...` 变成另一条
+      # 命令，HOME/DSH_HOME/IQE_*/DSH_TOKEN 全丢，助手当场报
+      # 「profile "webfetch-webapi" does not exist」，聊天页显示「助手服务没连上」
+      # （2026-12-11 线上实测，见 tools/sh_continuation_check.py 与 make entry-check）。
+      runuser -u "$APP_USER" -- env HOME="$DSH_STATE" DSH_HOME="$DSH_STATE" \
+        IQE_ORCH_HOST="127.0.0.1:${HTTP_PORT}" \
+        IQE_GATEWAY_BASE="http://127.0.0.1:${HTTP_PORT}/api/llm/gateway/v1" \
+        IQE_PG_DSN="${IQE_PG_DSN:-$PG_DSN}" \
+        DSH_WORKSPACE=/app/openHarness DSH_IQE_SKILLS="$SKILLS_DIR" \
+        DSH_LLM_PROVIDER=iqe-llm DSH_LLM_MODEL=iqe-active \
+        DSH_TOKEN="${DSH_TOKEN:-}" DSH_BIND_HOST=127.0.0.1 DSH_WEB_PORT="${DSH_ASSISTANT_PORT}" \
+        DSH_MAX_CONCURRENT="${DSH_MAX_CONCURRENT:-2}" \
+        PATH=/usr/local/bin:/usr/bin:/bin \
+        /app/openHarness/runtime/bin/dsh --profile webfetch-webapi \
+        >>"$LOG_DIR/dsh-assistant.log" 2>&1 || rc=$?
+      if [ "$n" -ge 6 ]; then
+        log "DSH 助手第 ${n} 次退出（rc=${rc}）：看门狗停止拉起，聊天页会一直 Not ready"
+        break
+      fi
+      log "DSH 助手退出（rc=${rc}），5 秒后第 $((n + 1)) 次拉起"
+      sleep 5
+    done
+  ) &
+  log "启动 DSH 助手（127.0.0.1:${DSH_ASSISTANT_PORT}，profile webfetch-webapi，模型走本容器 ${HTTP_PORT} 的模型网关，问数走 127.0.0.1:5432）"
+else
+  log "DSH_ASSISTANT=${DSH_ASSISTANT}：不起助手进程（DSH_BASE=${DSH_BASE}，聊天页那一族按它判定）"
+fi
 
 # ------------------------------------------------------------------ 4) 消费端说明（本镜像不含 agent，2026-12-08 收口）
 # 历史上这里有个 RUN_MOCK_AGENTS 开关，开着时起 12 个 mock；用户口径：消费端不需要打入编排层服务。

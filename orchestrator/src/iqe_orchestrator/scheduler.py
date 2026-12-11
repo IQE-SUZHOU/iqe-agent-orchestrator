@@ -1,7 +1,8 @@
 """定时触发：巡检计划到点下发 + 每日日报。只发命令，不越权替 Agent 决策。
 
-巡检不再由「编排层每 N 秒扫一遍」驱动，而是每条计划自己带着 next_run_at；
-tick 只是去库里问一句「有没有到点的」。旧的 MONITOR_SCAN_INTERVAL_S 保留成开关，默认关。
+巡检由每条计划自己的 next_run_at 驱动，tick 只是去库里问一句「有没有到点的」。
+旧 MONITOR_SCAN_INTERVAL_S 的全局 mock 扫描已随统一下发型退役（v1.5：url 必填、
+编排层无 mock 兜底），该配置不再启动任何循环。
 """
 
 from __future__ import annotations
@@ -28,24 +29,20 @@ class Scheduler:
         self.stop = asyncio.Event()
 
     async def start(self) -> None:
-        if cfg.scheduler_enabled:
-            if self.inspections is not None:
-                self.tasks.append(asyncio.create_task(self._inspection_loop()))
-            if cfg.monitor_scan_interval_s > 0:  # 旧的全局定时扫描，默认关
-                self.tasks.append(asyncio.create_task(self._scan_loop()))
+        if cfg.scheduler_enabled and self.inspections is not None:
+            self.tasks.append(asyncio.create_task(self._inspection_loop()))
         self.tasks.append(asyncio.create_task(self._daily_loop()))
         log_with(
             log,
             "info",
             "scheduler_started",
-            scan_interval_s=cfg.monitor_scan_interval_s,
             scheduler_enabled=cfg.scheduler_enabled,
             inspection_tick_s=cfg.inspection_tick_s,
             report_at=cfg.report_at,
         )
 
     async def _inspection_loop(self) -> None:
-        # 与旧扫描同样给 Agent 侧留宽限期：编排层先起来时队列消费者往往还没挂上。
+        # 给 Agent 侧留宽限期：编排层先起来时队列消费者往往还没挂上。
         await asyncio.sleep(cfg.scan_startup_delay_s)
         while not self.stop.is_set():
             try:
@@ -54,19 +51,6 @@ class Scheduler:
                 log_with(log, "error", "inspection_tick_failed", err=repr(exc)[:300])
             try:
                 await asyncio.wait_for(self.stop.wait(), timeout=cfg.inspection_tick_s)
-            except TimeoutError:
-                pass
-
-    async def _scan_loop(self) -> None:
-        # 启动后先跑一轮，便于演示与冒烟（等 Agent 侧的消费者都挂上队列）
-        await asyncio.sleep(cfg.scan_startup_delay_s)
-        while not self.stop.is_set():
-            try:
-                await self.runner.run_scan(scenario=cfg.mock_scenario or "default")
-            except Exception as exc:
-                log_with(log, "error", "scheduled_scan_failed", err=repr(exc)[:300])
-            try:
-                await asyncio.wait_for(self.stop.wait(), timeout=cfg.monitor_scan_interval_s)
             except TimeoutError:
                 pass
 

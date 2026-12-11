@@ -27,7 +27,8 @@
 # - 但 dev 与形态 A（20-orchestrator.yaml 那套，共用集群 infra-database 的 MQ）互斥，
 #   同时跑会让 q.agent.* 出现两个消费者。dev 与形态 A 只能活一个。
 #   走 deploy/deploy_allinone.sh（Jenkins 入口）时它已自动处理：MODE=deploy 先把形态 A
-#   scale 到 0 并把原副本数写进 deploy/.allinone_prev，MODE=restore 按锚点恢复。
+#   scale 到 0 并把原副本数写进回滚锚点（默认 ~/.iqe-allinone/allinone_prev，故意放在仓库外：
+#   取码步骤每次 git clean -qfdx，仓库里的 deploy/.allinone_prev 会被清掉），MODE=restore 按锚点恢复。
 #   只有直接调本脚本 deploy 时才需要自己缩：kubectl -n ci-triage scale deploy/orchestrator --replicas=0。
 #   red/blue 在独立 ns，不影响形态 A。
 # - 三个环境的 PV 各自独立（32 那份里 claimRef 一对一钉死），删一套不碰另一套的数据。
@@ -122,6 +123,14 @@ json.dump({"apiVersion": "v1", "kind": "Secret",
       --from-literal=CI_DEMO_PASS="$(openssl rand -base64 40 | tr -d '/+=' | cut -c1-28)" >/dev/null
     info "  已为 ${ns} 生成随机口令 secret/allinone-credentials（不回显）"
     printf '  取口令：kubectl -n %s get secret allinone-credentials -o jsonpath="{.data.CI_DEMO_PASS}" | base64 -d\n' "$ns"
+  fi
+  # 聊天页助手的凭据（30-allinone.yaml 里 DSH_TOKEN 指的就是这一份）。
+  # 为什么在这里生成、而不是"上线前手工建一次"：清单里的 secretKeyRef 缺这份时，Pod 会直接
+  # 卡在 ContainerCreating——比"助手不可用"严重得多，整个环境都起不来。新环境必须有这一份。
+  if ! kubectl -n "$ns" get secret dsh-assistant >/dev/null 2>&1; then
+    kubectl -n "$ns" create secret generic dsh-assistant \
+      --from-literal=token="$(openssl rand -hex 16)" >/dev/null
+    info "  已为 ${ns} 生成助手 token secret/dsh-assistant（不回显）"
   fi
 }
 

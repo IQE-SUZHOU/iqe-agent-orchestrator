@@ -9,7 +9,7 @@
 拓扑口径见 ``docs/architecture/12``：**一个 mode = 一条命令队列 + 一条回程队列 + 一个账号**
 （``q.agent.<stage>.<mode>`` / ``q.reply.<stage>.<mode>`` / ``ci_agent_<stage>_<mode>``），
 绑定键一律 4 段精确到 mode，不再有 ``#`` 通配；``q.agent.<stage>`` 那种 stage 级队列是
-拆分前的旧形状，本文件不再出现。broker 上共 27 条：12 收 + 12 发 + ``q.dlq`` + 2 条审计镜像。
+拆分前的旧形状，本文件不再出现。broker 上共 39 条：12 收 + 12 发 + 12 配置 + ``q.dlq`` + 2 条审计镜像。
 
 配置文件也用 ``BUS_QUEUES_PATH`` 指到 tmp，绝不写仓库里那份出厂默认值。
 """
@@ -131,7 +131,7 @@ def _mode_queue(name: str, **over) -> dict:
 
 @pytest.fixture
 def fake_broker(monkeypatch):
-    """装好新拓扑的 27 条队列（12 cmd + 12 reply + q.dlq + 2 审计）与 monitor.scan 的一个消费者。
+    """装好新拓扑的 39 条队列（12 cmd + 12 reply + 12 cfg + q.dlq + 2 审计）与 monitor.scan 的一个消费者。
 
     队列名 / 绑定键都从 ``bus_config.modes()`` 取 —— 工厂只负责 broker 形状，
     名字对不对是数据文件的事，断言里两边都会撞上。
@@ -147,6 +147,7 @@ def fake_broker(monkeypatch):
             _mode_queue(cfg["cmd_queue"], consumers=1 if mode_key == "monitor.scan" else 0)
         )
         queues.append(_mode_queue(cfg["reply_queue"]))
+        queues.append(_mode_queue(cfg["cfg_queue"]))
     queues += [
         {
             "name": "q.dlq",
@@ -756,11 +757,11 @@ def test_put_no_change_is_a_noop(fake_broker, tmp_config):
 
 
 # --------------------------------------------------------------------------- GET /api/bus/queues
-def test_queues_endpoint_covers_27_queues(fake_broker, tmp_config):
-    """运行状态页要能看全 27 条（对外 25 + 审计镜像 2），agent 队列排最前。"""
+def test_queues_endpoint_covers_39_queues(fake_broker, tmp_config):
+    """运行状态页要能看全 39 条（对外 37 + 审计镜像 2），agent 队列排最前。"""
     body = client.get("/api/bus/queues").json()
     names = [i["name"] for i in body["items"]]
-    assert len(names) == 27
+    assert len(names) == 39
     assert set(names) == set(bus_config.all_queue_names())
     assert names[0] == "q.agent.monitor.scan"
     assert names[:12] == sorted(names[:12]) and all(n.startswith("q.agent.") for n in names[:12])

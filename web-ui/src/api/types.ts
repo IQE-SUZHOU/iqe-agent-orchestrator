@@ -106,11 +106,24 @@ export interface Scan {
 export const INSPECTION_STRATEGIES = ["once", "at", "interval", "daily", "cron"] as const;
 export type InspectionStrategy = (typeof INSPECTION_STRATEGIES)[number];
 
+/** watch 会话状态（inspection_plans.watch_state）：盯一个构建的循环进度。 */
+export interface InspectionWatchState {
+  build: number;
+  round: number;
+  session: string;
+  started_at?: string;
+  dispatch_task_id?: string;
+}
+
 /** GET /api/inspections 的行。`strategy_text` 是后端算好的人话（含时区），前端不自己拼。 */
 export interface InspectionPlan {
   plan_id: string;
   name: string;
-  pipelines: (string | InspectionPipelineItem)[];
+  pipelines: InspectionPipelineItem[];
+  /** 计划里有 watch 条目（带 build）时为 true：这一类计划会循环复查同一构建 */
+  watched?: boolean;
+  /** 进行中的 watch 会话；没跑过或已收口为 null */
+  watch_state?: InspectionWatchState | null;
   strategy: string;
   params: Record<string, unknown>;
   strategy_text: string;
@@ -135,7 +148,7 @@ export interface InspectionPlanList {
 
 export interface InspectionPlanBody {
   name: string;
-  pipelines: (string | InspectionPipelineItem)[];
+  pipelines: InspectionPipelineItem[];
   strategy: InspectionStrategy | string;
   params?: Record<string, unknown>;
   lookback?: string;
@@ -149,7 +162,9 @@ export interface InspectionExec {
   plan_id: string;
   scan_id: string;
   fire_reason: string; // schedule | manual
-  pipelines: string[];
+  pipelines: InspectionPipelineItem[];
+  /** 这一轮是盯构建（watch）复查，不是窗口扫描 */
+  watched?: boolean;
   status: string;
   counts?: ScanCounts | null;
   error?: Record<string, unknown> | null;
@@ -157,12 +172,15 @@ export interface InspectionExec {
   finished_at?: string | null;
 }
 
-/** 巡检计划 pipelines 的新条目形状（三层：环境 → pipeline → 地址）；旧计划是纯字符串数组，读取兼容。 */
+/** 巡检条目（下发 agent 的形状）：``{url, build?, env_id?}``，url 必填。
+ *  - ``build`` 缺省/None = 窗口扫描；正整数 = watch 盯这个构建号；"auto" = watch 盯最新构建；
+ *  - watch 条目（build 非空）一个计划里最多 1 条，且不能与扫描条目混在同一条计划里。 */
 export interface InspectionPipelineItem {
+  /** Jenkins job 基址（…/job/a/job/b/）；构建地址就是 {url}{build}/ */
+  url: string;
+  build?: number | "auto" | null;
   /** 引用 jenkins_envs；下发时编排层实时解析成凭据注入命令，计划本身不存 token */
   env_id?: string | null;
-  name: string;
-  url?: string | null;
 }
 
 /** Jenkins 环境实体（jenkins_envs 表）。token 永不回显，has_token 表示是否已配。 */
@@ -210,6 +228,15 @@ export interface JenkinsPipelines {
   message?: string | null;
   items: { name: string; url?: string | null; color?: string | null }[];
   count?: number;
+  error?: string | null;
+}
+
+/** GET /api/jenkins/builds：triager 刷新构建号。坏地址/拉取失败也回 200（ok=false + error），
+ *  前端展示提示但仍允许用户手填构建号。builds 已按号倒序，[0] 即最新。 */
+export interface JenkinsBuilds {
+  ok: boolean;
+  url?: string;
+  builds: { number: number; building: boolean; result?: string | null }[];
   error?: string | null;
 }
 
@@ -895,7 +922,7 @@ export interface BusUpdateResult {
 export interface BusQueueItem {
   name: string;
   queue: string;
-  /** 后端归类：agent_cmd / agent_reply / audit / dlq / legacy_stage / stale_mode / legacy_orch */
+  /** 后端归类：agent_cmd / agent_reply / agent_cfg / audit / dlq / legacy_stage / stale_mode / legacy_orch */
   category?: string;
   /** 该不该存在（按 .plans/bus-queues.json 台账判定）；false = 环境遗留 */
   expected?: boolean;
@@ -985,4 +1012,139 @@ export interface BusChangesResponse {
   }[];
   storage: string;
   note?: string;
+}
+
+/* ------------------------------ LLM 配置（模型分区的「模型配置」） ------------------------------
+ *
+ * 与后端 schemas/llm-config.schema.json 对齐：一代配置 = { defaults, agents, meta }。
+ * defaults 对全体 agent 生效，agents 里按 mode_key（stage.mode）覆盖同名字段。
+ * api_key 原文只出现在 GET /api/llm/config 与总线消息里（内网信任域），其余读法一律打码。 */
+export interface LlmProfile {
+  enabled?: boolean;
+  provider?: "openai-compatible" | "ollama" | "mock";
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  temperature?: number;
+  max_tokens?: number;
+  timeout_s?: number;
+}
+
+export interface LlmConfigDoc {
+  meta?: { version?: string; sha?: string };
+  /** 默认那一份的完整快照：给了 models 时由发布路径按 models[active] 重写 */
+  defaults: LlmProfile;
+  /** 可配置的多份 LLM（设置页里增删改）；整份文档全量下发，用哪份由各消费方决定 */
+  models?: Record<string, LlmProfile>;
+  /** 默认用 models 里的哪一份（给了 models 就必须有，且必须命中） */
+  active?: string;
+  /** 按 mode_key 的覆盖项：保留透传，界面不再维护 */
+  agents?: Record<string, LlmProfile>;
+}
+
+/** GET /api/llm/config：最新发布的一代；一代都没发布过时 published=false、doc=null。 */
+export interface LlmConfigResponse {
+  published: boolean;
+  version: string | null;
+  sha: string | null;
+  published_at: string | null;
+  actor: string | null;
+  note: string | null;
+  doc: LlmConfigDoc | null;
+  degraded: boolean;
+  /** 带 ?agent=<mode_key> 时才有：为该 agent 解析好的生效配置 */
+  effective?: LlmProfile & { source?: string; version?: string; sha?: string };
+}
+
+/** POST /api/llm/config 与 /rollback：发布回执。noop=true 表示内容没变、未发新世代。 */
+export interface LlmPublishResult {
+  version: string;
+  sha: string;
+  noop: boolean;
+  materialized: string | null;
+  mq: Record<string, string>;
+}
+
+/** POST /api/llm/config/probe 的逐份结果：探的是**请求里这份草稿**，不是已发布那一代。 */
+export interface LlmProbeRow {
+  name: string;
+  /** ok=可用；warn=探不到或答得含糊（不是坏）；fail=明确不行 */
+  level: "ok" | "warn" | "fail";
+  /** 失败/警告发生在哪一步：配置 / 清单 / 模型名 / 真跑 */
+  stage: string;
+  reason: string;
+  model: string;
+  base_url: string;
+  upstream_host: string;
+  enabled: boolean;
+  /** 上游 /v1/models 给出的真实模型 id（探不到就是 null） */
+  served: string[] | null;
+  /** 真跑一小口的用时；没跑或没跑成是 null */
+  latency_ms: number | null;
+}
+
+/** POST /api/llm/config/probe：只读探测，不产生新世代。 */
+export interface LlmProbeResult {
+  probed: number;
+  deep: boolean;
+  results: LlmProbeRow[];
+  summary: { ok: number; warn: number; fail: number };
+  /** 草稿形状不合法的原因（对发布是真拦，对探针只是提示） */
+  doc_errors: string[];
+  active: string | null;
+  checked_at: string;
+  note: string;
+}
+
+/** GET /api/llm/config/history：发布历史（新→旧），doc 为打码版。 */
+export interface LlmConfigHistoryItem {
+  version: string;
+  sha: string;
+  status: string | null;
+  note: string | null;
+  actor: string | null;
+  created_at: string | null;
+  published_at: string | null;
+  doc: LlmConfigDoc | null;
+}
+
+export interface LlmConfigHistory {
+  kind: string;
+  count: number;
+  items: LlmConfigHistoryItem[];
+}
+
+/** GET /api/llm/gateway/status：模型网关自述。upstreams 只露 host:port，永不含 api_key。 */
+export interface LlmGatewayUpstream {
+  name: string;
+  enabled: boolean;
+  active: boolean;
+  model: string;
+  host: string;
+}
+
+/** 谁在用网关：自报的客户端名（DSH 的 provider 头里写死 dsh）+ 用过哪一代 + 时间。 */
+export interface LlmGatewayConsumer {
+  client: string;
+  peer: string;
+  version: string;
+  model: string;
+  seen_at: number;
+  seen_iso: string;
+  hits: number;
+}
+
+export interface LlmGatewayStatus {
+  ok: boolean;
+  published: boolean;
+  reason?: string;
+  version?: string;
+  sha?: string;
+  published_at?: string | null;
+  actor?: string | null;
+  alias?: string;
+  active?: string | null;
+  pool?: string[];
+  upstreams?: LlmGatewayUpstream[];
+  consumers: LlmGatewayConsumer[];
 }

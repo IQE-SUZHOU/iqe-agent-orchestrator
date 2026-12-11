@@ -66,6 +66,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [views/ · 4+1 五视图](views/README.md) | **先读这组**：[场景](views/01-场景视图.md) / [逻辑](views/02-逻辑视图.md) / [进程](views/03-进程视图.md) / [开发](views/04-开发视图.md) / [物理](views/05-物理视图.md)；一页纸综述见 [架构说明](../架构说明.md) |
 | [00-代码结构与拆分.md](00-代码结构与拆分.md) | 代码布局、两个子项目拆分、共享层真源/副本/门禁、设计条目 ↔ 代码位置 |
 | [01-架构总览.md](01-架构总览.md) | 组件拓扑、两分支时序、状态机、设计原则 |
 | [02-消息总线与消息契约.md](02-消息总线与消息契约.md) | exchange/queue/binding、subject 注册表、Envelope、幂等、DLX、权限矩阵 |
@@ -81,6 +82,7 @@
 | [12-队列按mode拆分与跨团队强制边界.md](12-队列按mode拆分与跨团队强制边界.md) | 把「合同」从消息字段搬到 broker 边界：12+12 队列 + 12 个 agent 进程（8101–8112）+ 星型账号权限，L1 不可路由 / L2 越权 403 / L3 回程独占，三层强制的现网自证 |
 | [13-3D大屏后端接口实现与差异裁决.md](13-3D大屏后端接口实现与差异裁决.md) | 大屏分支要的全部后端接口（快照 / WS 实时通道 / 队列速率 / peek / e2e）落地记录，两份接口文档的冲突裁决 D1–D10，以及「集成测试与现场探针互抢」这类实测坑 |
 | [14-合并jsd_web_ui_3d与巡检深度验收.md](14-合并jsd_web_ui_3d与巡检深度验收.md) | 合并 `feature/jsd_web_ui_3d`（巡检重做 + 大屏同源 + Event Bus 页）：6 处冲突怎么判、巡检五种策略的真语义、深度测试矩阵与实测数（466/43/待办 0/mypy 96）、无人值守部署实况（6 次部署里 1 次崩、最后 22 项线上验收全过）、抓出的 4 类真缺陷（含信封枚举缺码、**镜像漏装大屏**）、线上形态与配置真相（30680 才是入口、30099 已失效） |
+| [15-巡检统一下发条目与盯构建自动停止.md](15-巡检统一下发条目与盯构建自动停止.md) | 巡检形状统一（`feature/jsd_Inspection`）：计划/扫描/命令三层统一条目 `{url, build?, env_id?}`（url 硬必填、存量作废 422 点名、mock 兜底删除）；「盯构建（watch）」状态机——`building=true` 按策略续轮、`false` 收口自动停计划（FAILURE/ABORTED 立案 triage）、`max_watch_s` 兜底；monitor 契约 v2 重签与会话存储 `plans.watch_state` |
 | [schemas/stage-contracts.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/stage-contracts.json) | mode 归属与出入参形状（唯一权威） |
 | [schemas/plan.schema.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/plan.schema.json) | 计划契约：steps / on 路由 / validator 版本 |
 | [schemas/envelope.schema.json](../../orchestrator/src/iqe_orchestrator/common/data/schemas/envelope.schema.json) | 消息信封 |
@@ -94,8 +96,8 @@
 - **Plan**：一条 task 的执行路径（YAML）。`source=workflow`（命中 `workflows/*.yaml`）或 `source=llm`。
 - **Workflow**：可复用的流程定义（`key/title/enabled/priority/match` + `steps`），人工编写、PR 评审。
 - **Step**：计划里的一步 = 一个 Agent + 一个 mode（`id` 在计划内唯一，输出按 `id` 存放）。
-- **Execution unit**：`stage:mode`，共 13 个（monitor 1 / triage 1 / reviewer 3 / remediation 1 /
-  reproduction 2 / regression 2 / ticketing 1 / reporting 2）。
+- **Execution unit**：`stage:mode`，共 **12 个**（monitor 1 / triage 1 / reviewer 3 / remediation 1 /
+  reproduction 2 / regression 2 / ticketing 1 / reporting 1）。
 - **Verb**：result 里的结论词，路由用它选下一步：`internal/external/approve/rework/needs_info/reject/
   regression/not_regression/blocked/end`。
 - **Signal**：Monitor 对一次构建的判定（`none` / `error`）。
