@@ -34,7 +34,7 @@ FastAPI 应用：LangGraph 引擎 + 总线网关 + Admin API + Web UI（Vue SPA 
 | `POST /api/review-breakpoints` `{task_id, step_id}` | 201 | task 不存在 404；状态 ∈ `graph.NON_ADVANCING_STATUSES`（终态词表 ∪ `_SCAN_EXCLUDE`，含 blocked）409；step 不在 `progress.plan_steps` 422；step 已在 `progress.completed` 409 |
 | `GET /api/review-breakpoints?task_id=` | 200 `{items}` | — |
 | `DELETE /api/review-breakpoints/{task_id}/{step_id}` | 200 | 不存在 404 |
-| `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 `agent_output`） | — |
+| `GET /api/review-pauses?status=&limit=` | 200 `{items}`（含 `agent_output`；limit 夹取 [1,500]） | — |
 | `POST /api/review-pauses/{pause_id}/resume` `{action, output?, actor, reason?}` | 202 `{status:"resuming"}`（waiting 首次 claim；或 resuming 同 decision 重试的幂等重投递） | pause 不存在 404；action/actor 非法、reject 带 output、override output 过不了 mode output schema 422；非 waiting / claim 竞态失败 / resuming 不同 decision / task 非 waiting_review / worker busy 409 |
 | `GET /api/review-pauses/stats` | 200 `{hit_rate, latency_seconds:{p50,p90,samples}, recovery:{scanned,resumed,success_rate}}`（效能口径，见下） | —（无 404；db 缺席时 latency 全 null、recovery 仍回计数实际值） |
 | `GET /api/review-pauses/counts` | 200 `{items:[{task_id, waiting, done, latest_created_at}]}`（按 latest 倒序；resuming 等过渡态不计入口径但 task 行仍出现） | —（无 404；空台账回空 items）。任务下拉「暂停×N」徽标数据源；**必须注册在 `{pause_id}` 路由之前**（FastAPI 注册序匹配，落在后面 "counts" 被当 pause_id 吞掉） |

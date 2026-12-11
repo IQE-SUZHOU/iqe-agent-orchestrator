@@ -320,6 +320,21 @@ def test_breakpoint_api_terminal_vs_replayable_status(monkeypatch: pytest.Monkey
     asyncio.run(scenario())
 
 
+def test_list_pauses_limit_clamped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """limit 被夹到 [1,500]：PG 的 LIMIT 负数语义是「不限行数」，直传等于全表泄漏。"""
+    async def scenario() -> None:
+        monkeypatch.setattr(cfg, "review_pauses_enabled", True)
+        db, saver, gw = ReviewFakeDB(), MemorySaver(), FakeGateway()
+        tid = ulid()
+        await _paused_engine(db, saver, gw, tid)
+        async with _api(db, _engine(db, FakeGateway(), MemorySaver())) as c:
+            for bad in (-1, 0, 99999):
+                r = await c.get("/api/review-pauses", params={"limit": bad})
+                assert r.status_code == 200
+                assert len(r.json()["items"]) == 1  # 台账只有 1 条 waiting
+    asyncio.run(scenario())
+
+
 # ── 慢动作旋钮（REVIEW_STEP_DELAY_S）：巡检秒级跑完来不及挂断点的应对 ────────
 
 

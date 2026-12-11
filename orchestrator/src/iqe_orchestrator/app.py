@@ -966,7 +966,9 @@ async def api_delete_review_breakpoint(task_id: str, step_id: str):
 @app.get("/api/review-pauses")
 async def api_list_review_pauses(status: str | None = None, limit: int = 50):
     db, _ = _review_ready()
-    return {"items": await db.list_pauses(status=status, limit=limit)}
+    # limit 夹取 [1,500]：负数/0 会让 SQL LIMIT 行为未定义（负数在 PG 里是「不限」，
+    # 等于全表泄漏），超大值拖垮台账查询；与 /api/tasks/{id}/checkpoints 同范式。
+    return {"items": await db.list_pauses(status=status, limit=max(min(limit, 500), 1))}
 
 
 @app.post("/api/review-pauses/{pause_id}/resume", status_code=202)
